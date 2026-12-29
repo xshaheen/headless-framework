@@ -922,6 +922,19 @@ public sealed class JobsSchedulerControlTests : TestBase
         public void Restart() { }
     }
 
+    [Theory]
+    [InlineData("worker@eu-west@1", "worker@eu-west")]
+    [InlineData("worker@eu-west", "worker@eu-west")]
+    [InlineData("node-a@3", "node-a")]
+    [InlineData("node-a", "node-a")]
+    public void node_id_of_preserves_at_signs_in_the_node_id_and_strips_only_the_incarnation_suffix(
+        string identity,
+        string expectedNodeId
+    )
+    {
+        JobsForwarding.NodeIdOf(identity).Should().Be(expectedNodeId);
+    }
+
     private static INodeMembership _CreateMembership(NodeIdentity local, IReadOnlyList<NodeIdentity> nodes)
     {
         var membership = Substitute.For<INodeMembership>();

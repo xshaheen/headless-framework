@@ -51,7 +51,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await using var scheduler = _Create(timeProvider: new FakeTimeProvider());
         var release = await _BlockSlotAsync(scheduler);
 
-        var drained = scheduler.WaitForRunningTasksAsync();
+        var drained = scheduler.WaitForRunningTasksAsync(cancellationToken: AbortToken);
         release.TrySetResult();
 
         (await _AwaitAsync(drained)).Should().BeTrue();
@@ -218,6 +218,65 @@ public sealed class JobsTaskSchedulerTests : TestBase
         (await _AwaitAsync(observed)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task parked_long_running_drain_and_drop_continuations_do_not_observe_the_queueing_callers_ambient_context()
+    {
+        var ambient = new AsyncLocal<string?>();
+
+        // Dropped path: parked long-running admission cancelled before slot opens.
+        await using (var dropScheduler = _Create(maxConcurrency: 1, maxLongRunningConcurrency: 1))
+        {
+            var release = await _BlockSlotAsync(dropScheduler, JobPriority.LongRunning);
+            var observedOnDrop = _Signal<string?>();
+            using var callerCts = new CancellationTokenSource();
+
+            ambient.Value = "request-drop";
+            await dropScheduler.QueueAsync(
+                _ => Task.CompletedTask,
+                JobPriority.LongRunning,
+                callerCts.Token,
+                notAdmitted: () =>
+                {
+                    observedOnDrop.TrySetResult(ambient.Value);
+                    return Task.CompletedTask;
+                }
+            );
+            ambient.Value = null;
+
+            await callerCts.CancelAsync();
+            (await _AwaitAsync(observedOnDrop)).Should().BeNull();
+
+            release.SetResult();
+            await _DrainAsync(dropScheduler);
+        }
+
+        // Drained path: parked long-running admission handed back via BeginDrain + CancelExecutionsAsync.
+        await using (var drainScheduler = _Create(maxConcurrency: 1, maxLongRunningConcurrency: 1))
+        {
+            var release = await _BlockSlotAsync(drainScheduler, JobPriority.LongRunning);
+            var observedOnDrain = _Signal<string?>();
+
+            ambient.Value = "request-drain";
+            await drainScheduler.QueueAsync(
+                _ =>
+                {
+                    observedOnDrain.TrySetResult(ambient.Value);
+                    return Task.CompletedTask;
+                },
+                JobPriority.LongRunning,
+                AbortToken
+            );
+            ambient.Value = null;
+
+            drainScheduler.BeginDrain();
+            await drainScheduler.CancelExecutionsAsync();
+            (await _AwaitAsync(observedOnDrain)).Should().BeNull();
+
+            release.SetResult();
+            await _DrainAsync(drainScheduler);
+        }
+    }
+
     [Theory]
     [InlineData(JobPriority.Normal)]
     [InlineData(JobPriority.LongRunning)]
@@ -257,7 +316,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await using var scheduler = _Create(idleWorkerTimeout: TimeSpan.FromMilliseconds(25));
         var release = await _BlockSlotAsync(scheduler);
 
-        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(50))).Should().BeFalse();
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(50), AbortToken)).Should().BeFalse();
 
         release.SetResult();
 

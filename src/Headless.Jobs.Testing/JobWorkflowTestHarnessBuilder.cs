@@ -28,10 +28,7 @@ public sealed class JobWorkflowTestHarnessBuilder
     private DateTimeOffset _startTime = _DefaultStartTime;
     private readonly List<Action<IServiceCollection>> _serviceConfigurators = [];
     private readonly List<Action<JobsOptionsBuilder>> _jobsConfigurators = [];
-    private readonly List<Action<JobsCatalogBuilder>> _inlineRegistrations = [];
-
-    // The policy of an inline job that states none, or null when the harness's own default covers it. Set by Build.
-    private Func<FailurePolicy>? _unstatedPolicy;
+    private readonly List<Action<JobsCatalogBuilder, Func<FailurePolicy>?>> _inlineRegistrations = [];
 
     /// <summary>Sets the initial UTC time of the harness's <see cref="FakeTimeProvider"/>.</summary>
     public JobWorkflowTestHarnessBuilder StartTime(DateTimeOffset startTime)
@@ -77,35 +74,37 @@ public sealed class JobWorkflowTestHarnessBuilder
         JobContract.ValidateVersion(contractVersion);
         Argument.IsNotNull(handler);
 
-        _inlineRegistrations.Add(catalog =>
-        {
-            catalog.AddFunctions(
-                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
-                {
-                    [functionName] = new()
+        _inlineRegistrations.Add(
+            (catalog, unstatedPolicy) =>
+            {
+                catalog.AddFunctions(
+                    new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                     {
-                        CronExpression = string.Empty,
-                        Priority = priority,
-                        Delegate = (_, ctx, ct) => handler(ctx, ct).AsTask(),
-                        MaxConcurrency = 0,
-                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
-                    },
-                }
-            );
-            catalog.AddDescriptors(
-                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
-                {
-                    [functionName] = new(
-                        functionName,
-                        requestType: null,
-                        string.Empty,
-                        priority,
-                        maxConcurrency: 0,
-                        contractVersion
-                    ),
-                }
-            );
-        });
+                        [functionName] = new()
+                        {
+                            CronExpression = string.Empty,
+                            Priority = priority,
+                            Delegate = (_, ctx, ct) => handler(ctx, ct).AsTask(),
+                            MaxConcurrency = 0,
+                            FailurePolicy = failurePolicy ?? unstatedPolicy,
+                        },
+                    }
+                );
+                catalog.AddDescriptors(
+                    new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                    {
+                        [functionName] = new(
+                            functionName,
+                            requestType: null,
+                            string.Empty,
+                            priority,
+                            maxConcurrency: 0,
+                            contractVersion
+                        ),
+                    }
+                );
+            }
+        );
 
         return this;
     }
@@ -126,48 +125,50 @@ public sealed class JobWorkflowTestHarnessBuilder
         JobContract.ValidateVersion(contractVersion);
         Argument.IsNotNull(handler);
 
-        _inlineRegistrations.Add(catalog =>
-        {
-            catalog.AddFunctions(
-                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
-                {
-                    [functionName] = new()
+        _inlineRegistrations.Add(
+            (catalog, unstatedPolicy) =>
+            {
+                catalog.AddFunctions(
+                    new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                     {
-                        CronExpression = string.Empty,
-                        Priority = priority,
-                        Delegate = async (sp, ctx, ct) =>
+                        [functionName] = new()
                         {
-                            var request = await sp.GetRequiredService<IInternalJobManager>()
-                                .GetRequestAsync<TArgs>(ctx, ct)
-                                .ConfigureAwait(false);
-                            var typedContext = new JobContext<TArgs>(ctx, request!);
-                            await handler(typedContext, ct).ConfigureAwait(false);
+                            CronExpression = string.Empty,
+                            Priority = priority,
+                            Delegate = async (sp, ctx, ct) =>
+                            {
+                                var request = await sp.GetRequiredService<IInternalJobManager>()
+                                    .GetRequestAsync<TArgs>(ctx, ct)
+                                    .ConfigureAwait(false);
+                                var typedContext = new JobContext<TArgs>(ctx, request!);
+                                await handler(typedContext, ct).ConfigureAwait(false);
+                            },
+                            MaxConcurrency = 0,
+                            FailurePolicy = failurePolicy ?? unstatedPolicy,
                         },
-                        MaxConcurrency = 0,
-                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
-                    },
-                }
-            );
-            catalog.AddRequestTypes(
-                new Dictionary<string, (string, Type)>(StringComparer.Ordinal)
-                {
-                    [functionName] = (typeof(TArgs).Name, typeof(TArgs)),
-                }
-            );
-            catalog.AddDescriptors(
-                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
-                {
-                    [functionName] = new(
-                        functionName,
-                        typeof(TArgs),
-                        string.Empty,
-                        priority,
-                        maxConcurrency: 0,
-                        contractVersion
-                    ),
-                }
-            );
-        });
+                    }
+                );
+                catalog.AddRequestTypes(
+                    new Dictionary<string, (string, Type)>(StringComparer.Ordinal)
+                    {
+                        [functionName] = (typeof(TArgs).Name, typeof(TArgs)),
+                    }
+                );
+                catalog.AddDescriptors(
+                    new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                    {
+                        [functionName] = new(
+                            functionName,
+                            typeof(TArgs),
+                            string.Empty,
+                            priority,
+                            maxConcurrency: 0,
+                            contractVersion
+                        ),
+                    }
+                );
+            }
+        );
 
         return this;
     }
@@ -185,36 +186,38 @@ public sealed class JobWorkflowTestHarnessBuilder
         JobContract.ValidateVersion(contractVersion);
 
         _serviceConfigurators.Add(static services => services.AddTransient<TJob>());
-        _inlineRegistrations.Add(catalog =>
-        {
-            catalog.AddFunctions(
-                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
-                {
-                    [functionName] = new()
+        _inlineRegistrations.Add(
+            (catalog, unstatedPolicy) =>
+            {
+                catalog.AddFunctions(
+                    new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                     {
-                        CronExpression = string.Empty,
-                        Priority = priority,
-                        Delegate = (sp, ctx, ct) => sp.GetRequiredService<TJob>().ExecuteAsync(ctx, ct).AsTask(),
-                        MaxConcurrency = 0,
-                        JobType = typeof(TJob),
-                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
-                    },
-                }
-            );
-            catalog.AddDescriptors(
-                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
-                {
-                    [functionName] = new(
-                        functionName,
-                        requestType: null,
-                        string.Empty,
-                        priority,
-                        maxConcurrency: 0,
-                        contractVersion
-                    ),
-                }
-            );
-        });
+                        [functionName] = new()
+                        {
+                            CronExpression = string.Empty,
+                            Priority = priority,
+                            Delegate = (sp, ctx, ct) => sp.GetRequiredService<TJob>().ExecuteAsync(ctx, ct).AsTask(),
+                            MaxConcurrency = 0,
+                            JobType = typeof(TJob),
+                            FailurePolicy = failurePolicy ?? unstatedPolicy,
+                        },
+                    }
+                );
+                catalog.AddDescriptors(
+                    new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                    {
+                        [functionName] = new(
+                            functionName,
+                            requestType: null,
+                            string.Empty,
+                            priority,
+                            maxConcurrency: 0,
+                            contractVersion
+                        ),
+                    }
+                );
+            }
+        );
 
         return this;
     }
@@ -232,49 +235,53 @@ public sealed class JobWorkflowTestHarnessBuilder
         JobContract.ValidateVersion(contractVersion);
 
         _serviceConfigurators.Add(static services => services.AddTransient<TJob>());
-        _inlineRegistrations.Add(catalog =>
-        {
-            catalog.AddFunctions(
-                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
-                {
-                    [functionName] = new()
+        _inlineRegistrations.Add(
+            (catalog, unstatedPolicy) =>
+            {
+                catalog.AddFunctions(
+                    new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                     {
-                        CronExpression = string.Empty,
-                        Priority = priority,
-                        Delegate = async (sp, ctx, ct) =>
+                        [functionName] = new()
                         {
-                            var request = await sp.GetRequiredService<IInternalJobManager>()
-                                .GetRequestAsync<TArgs>(ctx, ct)
-                                .ConfigureAwait(false);
-                            var typedContext = new JobContext<TArgs>(ctx, request!);
-                            await sp.GetRequiredService<TJob>().ExecuteAsync(typedContext, ct).ConfigureAwait(false);
+                            CronExpression = string.Empty,
+                            Priority = priority,
+                            Delegate = async (sp, ctx, ct) =>
+                            {
+                                var request = await sp.GetRequiredService<IInternalJobManager>()
+                                    .GetRequestAsync<TArgs>(ctx, ct)
+                                    .ConfigureAwait(false);
+                                var typedContext = new JobContext<TArgs>(ctx, request!);
+                                await sp.GetRequiredService<TJob>()
+                                    .ExecuteAsync(typedContext, ct)
+                                    .ConfigureAwait(false);
+                            },
+                            MaxConcurrency = 0,
+                            JobType = typeof(TJob),
+                            FailurePolicy = failurePolicy ?? unstatedPolicy,
                         },
-                        MaxConcurrency = 0,
-                        JobType = typeof(TJob),
-                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
-                    },
-                }
-            );
-            catalog.AddRequestTypes(
-                new Dictionary<string, (string, Type)>(StringComparer.Ordinal)
-                {
-                    [functionName] = (typeof(TArgs).Name, typeof(TArgs)),
-                }
-            );
-            catalog.AddDescriptors(
-                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
-                {
-                    [functionName] = new(
-                        functionName,
-                        typeof(TArgs),
-                        string.Empty,
-                        priority,
-                        maxConcurrency: 0,
-                        contractVersion
-                    ),
-                }
-            );
-        });
+                    }
+                );
+                catalog.AddRequestTypes(
+                    new Dictionary<string, (string, Type)>(StringComparer.Ordinal)
+                    {
+                        [functionName] = (typeof(TArgs).Name, typeof(TArgs)),
+                    }
+                );
+                catalog.AddDescriptors(
+                    new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                    {
+                        [functionName] = new(
+                            functionName,
+                            typeof(TArgs),
+                            string.Empty,
+                            priority,
+                            maxConcurrency: 0,
+                            contractVersion
+                        ),
+                    }
+                );
+            }
+        );
 
         return this;
     }
@@ -303,6 +310,8 @@ public sealed class JobWorkflowTestHarnessBuilder
             configure(services);
         }
 
+        Func<FailurePolicy>? unstatedPolicy = null;
+
         services.AddHeadlessJobs(options =>
         {
             foreach (var configure in _jobsConfigurators)
@@ -310,7 +319,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                 configure(options);
             }
 
-            _unstatedPolicy = options.FreezeDefaultFailurePolicy() is null
+            unstatedPolicy = options.FreezeDefaultFailurePolicy() is null
                 ? static () => new NoRetryFailurePolicy()
                 : null;
 
@@ -324,7 +333,7 @@ public sealed class JobWorkflowTestHarnessBuilder
             {
                 foreach (var register in inlineRegistrations)
                 {
-                    register(catalog);
+                    register(catalog, unstatedPolicy);
                 }
 
                 catalog.AddExecuteMiddleware(

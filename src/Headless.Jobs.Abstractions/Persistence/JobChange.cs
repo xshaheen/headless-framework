@@ -117,7 +117,7 @@ public sealed record JobChangeCursor
     /// <param name="latestChangedAt">The store's latest change marker, or <see langword="null"/> for an empty store.</param>
     public static JobChangeCursor StartAt(DateTimeOffset? latestChangedAt)
     {
-        var start = latestChangedAt ?? DateTimeOffset.MinValue;
+        var start = (latestChangedAt ?? DateTimeOffset.MinValue).ToUniversalTime();
 
         return new JobChangeCursor { PassAfter = start, PassThrough = start };
     }
@@ -161,10 +161,11 @@ public sealed record JobChangeCursor
     {
         Argument.IsPositiveOrZero(overlapWindow);
 
-        var after = PassThrough.UtcTicks < overlapWindow.Ticks ? DateTimeOffset.MinValue : PassThrough - overlapWindow;
-        var latest = latestChangedAt ?? PassThrough;
+        var passThrough = PassThrough.ToUniversalTime();
+        var after = passThrough.UtcTicks < overlapWindow.Ticks ? DateTimeOffset.MinValue : passThrough - overlapWindow;
+        var latest = latestChangedAt?.ToUniversalTime() ?? passThrough;
 
-        return new JobChangeCursor { PassAfter = after, PassThrough = latest > PassThrough ? latest : PassThrough };
+        return new JobChangeCursor { PassAfter = after, PassThrough = latest > passThrough ? latest : passThrough };
     }
 
     /// <summary>Formats the cursor as a string <see cref="TryParse"/> reads back.</summary>

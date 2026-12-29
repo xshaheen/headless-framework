@@ -672,7 +672,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         (await handedBack.Task.WaitAsync(_WaitTimeout, AbortToken)).Should().Equal(jobs[1].Id, jobs[2].Id);
         releasePool.TrySetResult();
-        (await pool.WaitForRunningTasksAsync(_WaitTimeout)).Should().BeTrue();
+        (await pool.WaitForRunningTasksAsync(_WaitTimeout, AbortToken)).Should().BeTrue();
     }
 
     [Fact]

@@ -190,6 +190,68 @@ public sealed class JobsInMemoryIdempotentInsertTests : TestBase
         storedChild.ParentId.Should().Be(job.Id);
     }
 
+    [Fact]
+    public async Task should_reject_caller_supplied_workflow_metadata_even_on_a_dedup_hit()
+    {
+        // given: an active reservation already exists for _Key
+        var store = _CreateStore();
+        var winner = _CreateJob();
+        var first = await store.AddIdempotentTimeJobAsync(winner, _Key, _Window, seeder: null, AbortToken);
+        first.Created.Should().BeTrue();
+
+        var withWorkflowId = _CreateJob();
+        var originalWorkflowJobId = withWorkflowId.Id;
+        withWorkflowId.WorkflowId = Guid.NewGuid();
+
+        var withStepName = _CreateJob();
+        var originalStepJobId = withStepName.Id;
+        withStepName.StepName = "step-1";
+
+        var withChildMetadata = _CreateJob();
+        var originalChildJobId = withChildMetadata.Id;
+        var child = _CreateJob();
+        child.ResultName = "result-1";
+        withChildMetadata.Children = [child];
+
+        var withCompletionChild = _CreateJob();
+        withCompletionChild.Children = [_CreateJob(function: JobContract.WorkflowCompletionFunction)];
+
+        // when
+        var actWorkflowId = () =>
+            store.AddIdempotentTimeJobAsync(withWorkflowId, _Key, _Window, seeder: null, AbortToken);
+        var actStepName = () => store.AddIdempotentTimeJobAsync(withStepName, _Key, _Window, seeder: null, AbortToken);
+        var actChildMetadata = () =>
+            store.AddIdempotentTimeJobAsync(withChildMetadata, _Key, _Window, seeder: null, AbortToken);
+        var actCompletionChild = () =>
+            store.AddIdempotentTimeJobAsync(withCompletionChild, _Key, _Window, seeder: null, AbortToken);
+
+        // then
+        await actWorkflowId.Should().ThrowAsync<InvalidOperationException>();
+        await actStepName.Should().ThrowAsync<InvalidOperationException>();
+        await actChildMetadata.Should().ThrowAsync<InvalidOperationException>();
+        await actCompletionChild.Should().ThrowAsync<InvalidOperationException>();
+        withWorkflowId.Id.Should().Be(originalWorkflowJobId);
+        withStepName.Id.Should().Be(originalStepJobId);
+        withChildMetadata.Id.Should().Be(originalChildJobId);
+    }
+
+    [Fact]
+    public async Task should_reject_cyclic_time_job_chain_with_seeder_in_idempotent_insert()
+    {
+        // given: a cyclic child tree passed with a non-null seeder
+        var store = _CreateStore();
+        var root = _CreateJob();
+        var child = _CreateJob();
+        child.Children = [root];
+        root.Children = [child];
+
+        // when
+        var act = () => store.AddIdempotentTimeJobAsync(root, _Key, _Window, _InOneHour, AbortToken);
+
+        // then: throws JobValidationException instead of looping forever in TimeJobDueTimeSeeding.Apply
+        await act.Should().ThrowAsync<JobValidationException>();
+    }
+
     private static DateTimeOffset? _InOneHour(BaseJobEntity job, DateTimeOffset storeNow) => storeNow.AddHours(1);
 
     private static TimeJobEntity _CreateJob(string function = "orders.export") =>

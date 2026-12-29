@@ -254,6 +254,36 @@ public sealed class JobsModuleOperationTests : TestBase
         (await node.Store.GetJobRunAsync(job.Id, AbortToken))!.Status.Should().Be(JobStatus.Failed);
     }
 
+    [Theory]
+    [InlineData("""{"kind": 999}""")]
+    [InlineData("""{"statuses": ["Failed", 999]}""")]
+    [InlineData("""{"statuses": [999]}""")]
+    public async Task should_refuse_an_operation_filter_with_an_undefined_kind_or_status_and_change_nothing(
+        string filterJson
+    )
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        await node.Store.AddTimeJobsAsync([job], AbortToken);
+        var validScope = await node.Module.PrepareAsync(
+            _Scope("jobs.delete", _Filter(JobsModuleNode.Charge)),
+            AbortToken
+        );
+        using var document = JsonDocument.Parse(filterJson);
+        var filter = document.RootElement.Clone();
+
+        // when
+        var prepare = () => node.Module.PrepareAsync(_Scope("jobs.delete", filter), AbortToken);
+        var runChunk = () =>
+            node.Module.RunChunkAsync(_Chunk("jobs.delete", filter, validScope, cursor: null), AbortToken);
+
+        // then
+        await prepare.Should().ThrowAsync<ArgumentException>().WithParameterName("filter");
+        await runChunk.Should().ThrowAsync<ArgumentException>().WithParameterName("filter");
+        (await node.Store.GetJobRunAsync(job.Id, AbortToken)).Should().NotBeNull();
+    }
+
     private static JsonElement _Filter(string function) =>
         JsonSerializer.SerializeToElement(new { functions = new[] { function } });
 

@@ -766,6 +766,8 @@ internal partial class JobsManager(
 
         try
         {
+            _EnsureAcyclicTimeJobTree(timeJob);
+
             // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
             // sets it.
             _StoreScheduledTimesInUtc(timeJob);
@@ -1051,12 +1053,49 @@ internal partial class JobsManager(
     // from a run's scheduled time relies on that.
     private static void _StoreScheduledTimesInUtc(TimeJobEntity root)
     {
+        if (root.Children.Count == 0)
+        {
+            root.ScheduledAt = root.ScheduledAt?.ToUniversalTime();
+            return;
+        }
+
         var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         pending.Push(root);
 
         while (pending.TryPop(out var node))
         {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
             node.ScheduledAt = node.ScheduledAt?.ToUniversalTime();
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+    }
+
+    private static void _EnsureAcyclicTimeJobTree(TimeJobEntity root)
+    {
+        if (root.Children.Count == 0)
+        {
+            return;
+        }
+
+        var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+            {
+                throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
+            }
 
             foreach (var child in node.Children)
             {
@@ -1285,10 +1324,16 @@ internal partial class JobsManager(
     {
         var errors = new List<string>();
         var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         pending.Push(root);
 
         while (pending.TryPop(out var job))
         {
+            if (!visited.Add(job))
+            {
+                continue;
+            }
+
             if (job.Retries < 0)
             {
                 errors.Add(
@@ -1453,6 +1498,13 @@ internal partial class JobsManager(
                     continue;
                 }
 
+                // Re-check after schedule middleware so a middleware rewrite to an unregistered name cannot persist.
+                if (!jobFunctionsHashSet.Contains(entity.Function))
+                {
+                    (errors ??= []).Add($"Cannot find a registered job with identity {entity.Function}");
+                    continue;
+                }
+
                 try
                 {
                     _EnsureValidRetries(entity);
@@ -1546,8 +1598,23 @@ internal partial class JobsManager(
                 continue;
             }
 
-            await _RunSchedulePipelineAsync(entity, cancellationToken).ConfigureAwait(false);
-            _StampJob(entity, now, assignId: false);
+            try
+            {
+                await _RunSchedulePipelineAsync(entity, cancellationToken).ConfigureAwait(false);
+                _StampJob(entity, now, assignId: false);
+            }
+            catch (JobValidationException ex)
+            {
+                (errors ??= []).AddRange(ex.Errors.Count > 0 ? ex.Errors : [ex.Message]);
+                continue;
+            }
+
+            // Re-check after schedule middleware so a middleware rewrite to an unregistered name cannot persist.
+            if (!_functionRegistry.Functions.ContainsKey(entity.Function))
+            {
+                (errors ??= []).Add($"Cannot find a registered job with identity {entity.Function}");
+                continue;
+            }
 
             var entityIsInvalid = false;
             try
@@ -1729,6 +1796,7 @@ internal partial class JobsManager(
         var rootUICulture = root.UICulture;
 
         var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance) { root };
         foreach (var child in root.Children)
         {
             pending.Push(child);
@@ -1736,6 +1804,11 @@ internal partial class JobsManager(
 
         while (pending.TryPop(out var node))
         {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
             _ResolveDescendantTenant(node, rootTenantId, ambientTenantId);
             _ResolveDescendantCulture(node, rootCulture, rootUICulture);
 
@@ -1901,6 +1974,8 @@ internal partial class JobsManager(
 
             try
             {
+                _EnsureAcyclicTimeJobTree(timeJob);
+
                 foreach (var child in timeJob.Children)
                 {
                     _RejectReservedWorkflowFieldsOnTree(child);

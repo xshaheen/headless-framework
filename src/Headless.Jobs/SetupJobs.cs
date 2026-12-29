@@ -105,8 +105,8 @@ public static class SetupJobs
         );
         Ensure.True(
             schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
-                || reconcileInterval > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
+                || (reconcileInterval > TimeSpan.Zero && reconcileInterval <= maxTimerInterval),
+            $"SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero and at most {maxTimerInterval} when it is set."
         );
         _ = schedulerOptionsBuilder.ResolveLeaseRenewalInterval();
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
@@ -347,6 +347,10 @@ public static class SetupJobs
         services.AddStartupValidator<JobsSeedDeclarationStartupValidator>();
         services.AddStartupValidator<JobsSerializationStartupValidator>();
 
+        // Registered on every host so catalog and policy errors fail during StartingAsync and host CLI verbs
+        // (check, resources, seed, deploy) before any hosted service starts or external resource is mutated.
+        services.AddStartupValidator<JobsCatalogStartupValidator>();
+
         // The activation gate itself — registered before every service that signals or waits on it. Registration order
         // of the hosted services below is a readability convention only; the barrier is the actual ordering guarantee,
         // because HostOptions.ServicesStartConcurrently lets a consuming host start all of them at once.
@@ -371,10 +375,6 @@ public static class SetupJobs
             var activationBarrier = new JobsActivationBarrier();
             activationBarrier.MarkCompleted();
             services.AddSingleton(activationBarrier);
-
-            // The initializer is what built the catalog and policies at startup; without it, keep that check at
-            // startup rather than at the first enqueue.
-            services.AddStartupValidator<JobsCatalogStartupValidator>();
         }
 
         // Post-commit worker for coordinated enqueues — registered even with DisableBackgroundServices(): the
@@ -633,7 +633,6 @@ public static class SetupJobs
                         Priority = JobPriority.Low,
                         Delegate = _RetentionJobDispatch,
                         MaxConcurrency = 1,
-                        ClusterMaxConcurrency = 1,
                         OnOverlap = CronOverlapPolicy.Skip,
                         // Failed retention passes retry on their next scheduled occurrence rather than re-running healthy targets immediately.
                         FailurePolicy = static () => new NoRetryFailurePolicy(),

@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Reflection.Emit;
 using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Sql.Sqlite;
@@ -481,5 +484,196 @@ public sealed class JobsSqliteInstantTests : TestBase
             base.OnModelCreating(modelBuilder);
             modelBuilder.FinalizeJobsModel(this);
         }
+    }
+
+    [Fact]
+    public async Task default_daily_status_count_methods_emit_ef_translatable_utc_range_predicates()
+    {
+        await using var host = await _StartAsync();
+        var day = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc);
+        var dayStart = new DateTimeOffset(day, TimeSpan.Zero);
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "daily.default",
+            Expression = "0 0 * * * *",
+        };
+        await host.Store.InsertCronJobsAsync([cron], AbortToken);
+
+        await host.Store.AddTimeJobsAsync(
+            [
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "daily.default",
+                    Status = JobStatus.Succeeded,
+                    ScheduledAt = dayStart.AddTicks(-1),
+                },
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "daily.default",
+                    Status = JobStatus.Succeeded,
+                    ScheduledAt = dayStart,
+                },
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "daily.default",
+                    Status = JobStatus.Failed,
+                    ScheduledAt = dayStart.AddDays(1).AddTicks(-1),
+                },
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "daily.default",
+                    Status = JobStatus.Failed,
+                    ScheduledAt = dayStart.AddDays(1),
+                },
+            ],
+            AbortToken
+        );
+
+        await host.Store.InsertCronJobOccurrencesAsync(
+            [
+                new CronJobOccurrenceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cron.Id,
+                    Status = JobStatus.Succeeded,
+                    ScheduledAt = dayStart.AddTicks(-1),
+                },
+                new CronJobOccurrenceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cron.Id,
+                    Status = JobStatus.Succeeded,
+                    ScheduledAt = dayStart.AddHours(6),
+                },
+                new CronJobOccurrenceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cron.Id,
+                    Status = JobStatus.Failed,
+                    ScheduledAt = dayStart.AddDays(1),
+                },
+            ],
+            AbortToken
+        );
+
+        await using var db = await host.CreateContextAsync<JobsDbContext>(AbortToken);
+        var defaultProvider = _CreateDefaultInterfaceProvider(db);
+
+        var timeCounts = await defaultProvider.GetTimeJobDailyStatusCountsAsync(day, day, AbortToken);
+        var allCronCounts = await defaultProvider.GetCronOccurrenceDailyStatusCountsAsync(day, day, AbortToken);
+        var singleCronCounts = await defaultProvider.GetCronOccurrenceDailyStatusCountsAsync(
+            cron.Id,
+            day,
+            day,
+            AbortToken
+        );
+        var maxDayTimeCounts = await defaultProvider.GetTimeJobDailyStatusCountsAsync(
+            DateTime.MaxValue.Date,
+            DateTime.MaxValue.Date,
+            AbortToken
+        );
+
+        timeCounts.Should().BeEquivalentTo([(day, JobStatus.Succeeded, 1), (day, JobStatus.Failed, 1)]);
+        allCronCounts.Should().ContainSingle().Which.Should().Be((day, JobStatus.Succeeded, 1));
+        singleCronCounts.Should().ContainSingle().Which.Should().Be((day, JobStatus.Succeeded, 1));
+        maxDayTimeCounts.Should().BeEmpty();
+    }
+
+    public abstract class EfQueryableDailyCountProviderBase(JobsDbContext db)
+    {
+        public virtual Task<TimeJobEntity[]> GetTimeJobsAsync(
+            Expression<Func<TimeJobEntity, bool>>? predicate,
+            CancellationToken cancellationToken = default
+        )
+        {
+            IQueryable<TimeJobEntity> query = db.Set<TimeJobEntity>().AsNoTracking().Where(x => x.ParentId == null);
+            if (predicate is not null)
+            {
+                query = query.Where(predicate);
+            }
+
+            return query.ToArrayAsync(cancellationToken);
+        }
+
+        public virtual Task<CronJobOccurrenceEntity[]> GetAllCronJobOccurrencesAsync(
+            Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
+            CancellationToken cancellationToken = default
+        )
+        {
+            IQueryable<CronJobOccurrenceEntity> query = db.Set<CronJobOccurrenceEntity>().AsNoTracking();
+            if (predicate is not null)
+            {
+                query = query.Where(predicate);
+            }
+
+            return query.ToArrayAsync(cancellationToken);
+        }
+    }
+
+    private static readonly Type _DefaultInterfaceProviderType = _BuildDefaultInterfaceProviderType();
+
+    private static IJobPersistenceProvider _CreateDefaultInterfaceProvider(JobsDbContext db) =>
+        (IJobPersistenceProvider)Activator.CreateInstance(_DefaultInterfaceProviderType, db)!;
+
+    private static Type _BuildDefaultInterfaceProviderType()
+    {
+        var assembly = AssemblyBuilder.DefineDynamicAssembly(
+            new AssemblyName("Headless.Jobs.DefaultInterfaceProviderStub"),
+            AssemblyBuilderAccess.Run
+        );
+        var module = assembly.DefineDynamicModule("Main");
+        var type = module.DefineType(
+            "EfQueryableDefaultDailyCountProvider",
+            TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class,
+            typeof(EfQueryableDailyCountProviderBase),
+            [typeof(IJobPersistenceProvider)]
+        );
+
+        var baseCtor = typeof(EfQueryableDailyCountProviderBase).GetConstructor(
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            [typeof(JobsDbContext)]
+        )!;
+        var ctor = type.DefineConstructor(
+            MethodAttributes.Public,
+            CallingConventions.Standard,
+            [typeof(JobsDbContext)]
+        );
+        var ctorIl = ctor.GetILGenerator();
+        ctorIl.Emit(OpCodes.Ldarg_0);
+        ctorIl.Emit(OpCodes.Ldarg_1);
+        ctorIl.Emit(OpCodes.Call, baseCtor);
+        ctorIl.Emit(OpCodes.Ret);
+
+        var notImplementedCtor = typeof(NotImplementedException).GetConstructor(Type.EmptyTypes)!;
+        foreach (var method in typeof(IJobPersistenceProvider).GetMethods())
+        {
+            if (!method.IsAbstract)
+            {
+                continue;
+            }
+
+            var parameters = method.GetParameters().Select(static p => p.ParameterType).ToArray();
+            if (typeof(EfQueryableDailyCountProviderBase).GetMethod(method.Name, parameters) is not null)
+            {
+                continue;
+            }
+
+            var stub = type.DefineMethod(
+                method.Name,
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot,
+                method.ReturnType,
+                parameters
+            );
+            var il = stub.GetILGenerator();
+            il.Emit(OpCodes.Newobj, notImplementedCtor);
+            il.Emit(OpCodes.Throw);
+        }
+
+        return type.CreateType();
     }
 }

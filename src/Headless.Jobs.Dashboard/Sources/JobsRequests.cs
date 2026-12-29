@@ -52,6 +52,10 @@ internal sealed class JobsTimeJobBodyValidator : AbstractValidator<JobsTimeJobBo
         RuleFor(body => body.Retries).JobsRetries();
         RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
+        RuleFor(body => body.RunCondition)
+            .IsInEnum()
+            .WithErrorCode(DashboardValidation.EnumRule)
+            .WithMessage("runCondition must be a valid run condition.");
         RuleFor(body => body.UnknownFields).JobsNoUnknownFields();
         // A chain step is a time job of its own, so its fields are named by their path: children[0].function.
         RuleForEach(body => body.Children)

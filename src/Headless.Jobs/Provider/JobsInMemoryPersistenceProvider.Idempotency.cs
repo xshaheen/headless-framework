@@ -27,6 +27,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         Argument.IsNotEmpty(idempotencyKey);
         cancellationToken.ThrowIfCancellationRequested();
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        _RejectCallerWorkflowMetadata(job);
         JobContract.ValidateName(idempotencyKey);
         JobContract.ValidateIdempotencyTtl(idempotencyTtl);
 

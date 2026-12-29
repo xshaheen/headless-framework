@@ -23,7 +23,9 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     private readonly Dictionary<Guid, Dictionary<long, DateTimeOffset>> _parkedHandlerTimers = [];
     private readonly AsyncLocal<ExecutionTimerContext?> _executionTimerContext = new();
     private readonly AsyncLocal<(Guid JobId, JobsLifecycleTimerKind Kind)?> _explicitTimerScope = new();
-    private readonly List<Task> _activeTasks = [];
+    private readonly AsyncLocal<ActiveExecution?> _currentExecution = new();
+    private readonly List<ActiveExecution> _activeExecutions = [];
+    private readonly Dictionary<Guid, Queue<ActiveExecution>> _pendingExecutionsByRoot = [];
     private readonly List<CrashScript> _crashScripts = [];
     private int _unattachedExecutions;
     private long _nextHandlerTimerId;
@@ -144,33 +146,60 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
     public void BeginTrackExecution(Guid rootJobId)
     {
+        var execution = new ActiveExecution(rootJobId, scoped: true, previousScope: _currentExecution.Value);
+        _currentExecution.Value = execution;
+
         _Mutate(() =>
         {
             _unattachedExecutions++;
             _pendingRootStarts.Add(rootJobId);
+            if (!_pendingExecutionsByRoot.TryGetValue(rootJobId, out var queue))
+            {
+                queue = new Queue<ActiveExecution>();
+                _pendingExecutionsByRoot[rootJobId] = queue;
+            }
+
+            queue.Enqueue(execution);
+            _activeExecutions.Add(execution);
         });
     }
 
     public void CancelPendingExecution(Guid rootJobId)
     {
+        ActiveExecution? cancelled = null;
+
         _Mutate(() =>
         {
             if (_unattachedExecutions > 0)
             {
                 _unattachedExecutions--;
+            }
+
+            cancelled = _DequeuePendingLocked(rootJobId);
+            if (cancelled is not null)
+            {
+                cancelled.IsCompleted = true;
+                _activeExecutions.Remove(cancelled);
             }
 
             _pendingRootStarts.Remove(rootJobId);
             _PruneCompletedLocked();
-            if (_activeTasks.Count == 0 && _unattachedExecutions == 0)
+            if (_activeExecutions.Count == 0 && _unattachedExecutions == 0)
             {
                 _ClearAllTrackingLocked();
             }
         });
+
+        if (cancelled is not null && ReferenceEquals(_currentExecution.Value, cancelled))
+        {
+            _currentExecution.Value = cancelled.PreviousScope;
+        }
     }
 
     public void AttachExecutionTask(Guid rootJobId, Task executionTask)
     {
+        ActiveExecution? execution = null;
+
         _Mutate(() =>
         {
             if (_unattachedExecutions > 0)
@@ -178,16 +207,28 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                 _unattachedExecutions--;
             }
 
-            _activeTasks.Add(executionTask);
+            execution = _DequeuePendingLocked(rootJobId);
+            if (execution is null)
+            {
+                execution = new ActiveExecution(rootJobId, scoped: false, previousScope: null);
+                _activeExecutions.Add(execution);
+            }
+
+            execution.Task = executionTask;
         });
 
+        if (execution is not null && ReferenceEquals(_currentExecution.Value, execution))
+        {
+            _currentExecution.Value = execution.PreviousScope;
+        }
+
         _ = executionTask.ContinueWith(
-            static (completed, state) =>
+            static (_, state) =>
             {
-                var (hook, jobId) = ((HarnessLifecycleHook, Guid))state!;
-                hook._OnTaskCompleted(completed, jobId);
+                var (hook, tracked) = ((HarnessLifecycleHook, ActiveExecution))state!;
+                hook._OnExecutionCompleted(tracked);
             },
-            (this, rootJobId),
+            (this, execution!),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
@@ -196,9 +237,11 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
     public void TrackExecution(Guid rootJobId, Task executionTask)
     {
+        var execution = new ActiveExecution(rootJobId, scoped: false, previousScope: null) { Task = executionTask };
+
         _Mutate(() =>
         {
-            _activeTasks.Add(executionTask);
+            _activeExecutions.Add(execution);
             if (!_executingJobIds.ContainsKey(rootJobId) && !_seenStartedJobIds.Contains(rootJobId))
             {
                 _pendingRootStarts.Add(rootJobId);
@@ -206,12 +249,12 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         });
 
         _ = executionTask.ContinueWith(
-            static (completed, state) =>
+            static (_, state) =>
             {
-                var (hook, jobId) = ((HarnessLifecycleHook, Guid))state!;
-                hook._OnTaskCompleted(completed, jobId);
+                var (hook, tracked) = ((HarnessLifecycleHook, ActiveExecution))state!;
+                hook._OnExecutionCompleted(tracked);
             },
-            (this, rootJobId),
+            (this, execution),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
@@ -220,16 +263,25 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
     public void OnExecutionStarted(Guid jobId)
     {
+        var current = _currentExecution.Value;
+
         _Mutate(() =>
         {
             _pendingRootStarts.Remove(jobId);
             _seenStartedJobIds.Add(jobId);
             _executingJobIds[jobId] = _executingJobIds.GetValueOrDefault(jobId) + 1;
+
+            if (current is { IsCompleted: false })
+            {
+                current.ExecutingJobs[jobId] = current.ExecutingJobs.GetValueOrDefault(jobId) + 1;
+            }
         });
     }
 
     public void OnExecutionFinished(Guid jobId)
     {
+        var current = _currentExecution.Value;
+
         _Mutate(() =>
         {
             _pendingRootStarts.Remove(jobId);
@@ -247,6 +299,19 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                 else
                 {
                     _executingJobIds[jobId] = count - 1;
+                }
+            }
+
+            var owner = _FindExecutingOwnerLocked(current, jobId);
+            if (owner is not null && owner.ExecutingJobs.TryGetValue(jobId, out var ownerCount))
+            {
+                if (ownerCount <= 1)
+                {
+                    owner.ExecutingJobs.Remove(jobId);
+                }
+                else
+                {
+                    owner.ExecutingJobs[jobId] = ownerCount - 1;
                 }
             }
         });
@@ -319,7 +384,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         return new ScopeRestore<(Guid JobId, JobsLifecycleTimerKind Kind)?>(_explicitTimerScope, previous);
     }
 
-    public Action? OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
+    public HarnessTimeProvider.HandlerTimerRegistration? OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
     {
         if (_explicitTimerScope.Value is { } explicitScope)
         {
@@ -382,7 +447,10 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                 timers[timerId] = wakeAt;
             });
 
-            return () => _RemoveHandlerTimer(jobId, timerId);
+            return new HarnessTimeProvider.HandlerTimerRegistration(
+                () => _RemoveHandlerTimer(jobId, timerId),
+                nextWakeAt => _UpdateHandlerTimer(jobId, timerId, nextWakeAt)
+            );
         }
 
         return null;
@@ -431,7 +499,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                     && _pendingRootStarts.Count == 0
                     && _pendingRetryDelays.Count == 0
                     && _pendingRenewalDelays.Count == 0
-                    && (_activeTasks.Count == 0 || _executingJobIds.Count > 0)
+                    && _AllActiveExecutionsSettledLocked()
                     && _AllExecutingJobsParkedLocked(now)
                     && _AllRenewalsFutureLocked(now)
                 )
@@ -451,8 +519,63 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         lock (_gate)
         {
             _PruneCompletedLocked();
-            return [.. _activeTasks];
+            return [.. _activeExecutions.Where(static e => e.Task is not null).Select(static e => e.Task!)];
         }
+    }
+
+    private bool _AllActiveExecutionsSettledLocked()
+    {
+        foreach (var execution in _activeExecutions)
+        {
+            if (execution.Scoped)
+            {
+                // An active scoped execution with no executing job of its own is finishing or handing off to children.
+                if (execution.ExecutingJobs.Count == 0)
+                {
+                    return false;
+                }
+            }
+            else if (_executingJobIds.Count == 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private ActiveExecution? _DequeuePendingLocked(Guid rootJobId)
+    {
+        if (!_pendingExecutionsByRoot.TryGetValue(rootJobId, out var queue) || queue.Count == 0)
+        {
+            return null;
+        }
+
+        var execution = queue.Dequeue();
+        if (queue.Count == 0)
+        {
+            _pendingExecutionsByRoot.Remove(rootJobId);
+        }
+
+        return execution;
+    }
+
+    private ActiveExecution? _FindExecutingOwnerLocked(ActiveExecution? current, Guid jobId)
+    {
+        if (current is not null && current.ExecutingJobs.ContainsKey(jobId))
+        {
+            return current;
+        }
+
+        foreach (var execution in _activeExecutions)
+        {
+            if (execution.ExecutingJobs.ContainsKey(jobId))
+            {
+                return execution;
+            }
+        }
+
+        return null;
     }
 
     private bool _AllExecutingJobsParkedLocked(DateTimeOffset now)
@@ -510,6 +633,20 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         });
     }
 
+    private void _UpdateHandlerTimer(Guid jobId, long timerId, DateTimeOffset wakeAt)
+    {
+        _Mutate(() =>
+        {
+            if (!_parkedHandlerTimers.TryGetValue(jobId, out var timers))
+            {
+                timers = [];
+                _parkedHandlerTimers[jobId] = timers;
+            }
+
+            timers[timerId] = wakeAt;
+        });
+    }
+
     private static void _ConsiderEarliest(
         IEnumerable<DateTimeOffset> instants,
         DateTimeOffset now,
@@ -538,15 +675,16 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         return true;
     }
 
-    private void _OnTaskCompleted(Task completed, Guid rootJobId)
+    private void _OnExecutionCompleted(ActiveExecution execution)
     {
         _Mutate(() =>
         {
-            _activeTasks.Remove(completed);
-            _pendingRootStarts.Remove(rootJobId);
-            _seenStartedJobIds.Remove(rootJobId);
+            execution.IsCompleted = true;
+            _activeExecutions.Remove(execution);
+            _pendingRootStarts.Remove(execution.RootJobId);
+            _seenStartedJobIds.Remove(execution.RootJobId);
             _PruneCompletedLocked();
-            if (_activeTasks.Count == 0 && _unattachedExecutions == 0)
+            if (_activeExecutions.Count == 0 && _unattachedExecutions == 0)
             {
                 _ClearAllTrackingLocked();
             }
@@ -558,6 +696,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         _pendingRootStarts.Clear();
         _seenStartedJobIds.Clear();
         _executingJobIds.Clear();
+        _pendingExecutionsByRoot.Clear();
         _pendingRetryDelays.Clear();
         _parkedRetryWakeAt.Clear();
         _pendingRenewalDelays.Clear();
@@ -568,13 +707,29 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
     private void _PruneCompletedLocked()
     {
-        for (var i = _activeTasks.Count - 1; i >= 0; i--)
+        for (var i = _activeExecutions.Count - 1; i >= 0; i--)
         {
-            if (_activeTasks[i].IsCompleted)
+            if (_activeExecutions[i].Task is { IsCompleted: true })
             {
-                _activeTasks.RemoveAt(i);
+                _activeExecutions[i].IsCompleted = true;
+                _activeExecutions.RemoveAt(i);
             }
         }
+    }
+
+    private sealed class ActiveExecution(Guid rootJobId, bool scoped, ActiveExecution? previousScope)
+    {
+        public Guid RootJobId { get; } = rootJobId;
+
+        public bool Scoped { get; } = scoped;
+
+        public ActiveExecution? PreviousScope { get; } = previousScope;
+
+        public Task? Task { get; set; }
+
+        public bool IsCompleted { get; set; }
+
+        public Dictionary<Guid, int> ExecutingJobs { get; } = [];
     }
 
     private void _Mutate(Action mutation)

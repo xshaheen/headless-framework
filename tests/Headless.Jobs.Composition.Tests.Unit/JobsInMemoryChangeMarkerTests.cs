@@ -143,6 +143,40 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
     }
 
     [Fact]
+    public async Task update_cron_jobs_deduplicates_duplicate_ids_last_wins_and_rejects_null()
+    {
+        var (store, _) = _Create();
+        var existing = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-dedup",
+            Expression = "0 * * * * *",
+            Description = "original",
+            ScheduleRevision = 1,
+        };
+        (await store.InsertCronJobsAsync([existing], AbortToken)).Should().Be(1);
+
+        var nullAct = () => store.UpdateCronJobsAsync(null!, AbortToken);
+        await nullAct.Should().ThrowAsync<ArgumentNullException>();
+
+        var firstEdit = (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!;
+        firstEdit.Description = "first";
+        var secondEdit = (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!;
+        secondEdit.Description = "second-wins";
+        var unknown = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-unknown",
+            Expression = "0 * * * * *",
+        };
+
+        var updated = await store.UpdateCronJobsAsync([firstEdit, unknown, secondEdit], AbortToken);
+
+        updated.Should().Be(1, "duplicate ids in one batch update one definition once");
+        (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!.Description.Should().Be("second-wins");
+    }
+
+    [Fact]
     public async Task writes_in_one_clock_tick_and_after_the_clock_steps_back_still_raise_the_marker()
     {
         var (store, clock) = _Create();
@@ -248,6 +282,39 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         parsed.Should().Be(cursor);
         JobChangeCursor.TryParse("v1:not-a-cursor", out _).Should().BeFalse();
         JobChangeCursor.TryParse(null, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void start_at_and_next_pass_normalize_non_utc_offsets_and_handle_negative_offset_near_min_value()
+    {
+        var nonUtc = new DateTimeOffset(2026, 11, 5, 14, 0, 0, TimeSpan.FromHours(2));
+        var started = JobChangeCursor.StartAt(nonUtc);
+        started.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        started.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        started.PassAfter.Should().Be(nonUtc.ToUniversalTime());
+        started.PassThrough.Should().Be(nonUtc.ToUniversalTime());
+
+        var laterNonUtc = new DateTimeOffset(2026, 11, 5, 15, 0, 0, TimeSpan.FromHours(2));
+        var next = started.NextPass(laterNonUtc, TimeSpan.FromSeconds(5));
+        next.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        next.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        next.PassAfter.Should().Be(nonUtc.ToUniversalTime().AddSeconds(-5));
+        next.PassThrough.Should().Be(laterNonUtc.ToUniversalTime());
+
+        // Negative offset near 0001-01-01 has local DateTime.Ticks == 0 while UtcTicks == +2h.
+        var minWithNegativeOffset = new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.FromHours(-2));
+        var rawCursor = new JobChangeCursor { PassAfter = minWithNegativeOffset, PassThrough = minWithNegativeOffset };
+        var afterMin = rawCursor.NextPass(minWithNegativeOffset, TimeSpan.FromSeconds(5));
+        afterMin.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        afterMin.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        afterMin.PassAfter.Should().Be(new DateTimeOffset(1, 1, 1, 1, 59, 55, TimeSpan.Zero));
+        afterMin.PassThrough.Should().Be(new DateTimeOffset(1, 1, 1, 2, 0, 0, TimeSpan.Zero));
+
+        // When overlap window exceeds UtcTicks, clamp to DateTimeOffset.MinValue in UTC.
+        var clamped = rawCursor.NextPass(latestChangedAt: null, TimeSpan.FromHours(3));
+        clamped.PassAfter.Should().Be(DateTimeOffset.MinValue);
+        clamped.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        clamped.PassThrough.Offset.Should().Be(TimeSpan.Zero);
     }
 
     private static (IJobPersistenceProvider Store, SettableTimeProvider Clock) _Create()

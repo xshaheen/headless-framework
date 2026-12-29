@@ -59,7 +59,7 @@ public sealed class JobsDispatcherTests : TestBase
         observedCancellation
             .Should()
             .BeFalse("a job the store says is running must not follow the enqueuer's lifetime");
-        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget))
+        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget, AbortToken))
             .Should()
             .BeTrue("the completion update must finish before it is asserted");
         await manager.Received().UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
@@ -182,7 +182,7 @@ public sealed class JobsDispatcherTests : TestBase
                 Arg.Is<JobExecutionState[]>(claims => claims.SequenceEqual(new[] { broken, behind })),
                 CancellationToken.None
             );
-        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget)).Should().BeTrue();
+        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -231,7 +231,7 @@ public sealed class JobsDispatcherTests : TestBase
             unblock.TrySetResult();
         }
 
-        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget)).Should().BeTrue();
+        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -290,7 +290,7 @@ public sealed class JobsDispatcherTests : TestBase
             unblock.TrySetResult();
         }
 
-        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget)).Should().BeTrue();
+        (await taskScheduler.WaitForRunningTasksAsync(_waitBudget, AbortToken)).Should().BeTrue();
         parkedRan.Should().BeFalse("a dropped admission never reaches its handler");
     }
 

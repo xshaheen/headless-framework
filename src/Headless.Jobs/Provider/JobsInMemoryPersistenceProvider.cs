@@ -3661,6 +3661,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     private static void _CollectSubtree(TimeJobEntity job, Guid? parentId, List<TimeJobEntity> collector)
     {
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        _CollectSubtreeCore(job, parentId, collector, visited);
+    }
+
+    private static void _CollectSubtreeCore(
+        TimeJobEntity job,
+        Guid? parentId,
+        List<TimeJobEntity> collector,
+        HashSet<TimeJobEntity> visited
+    )
+    {
+        if (!visited.Add(job))
+        {
+            throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
+        }
+
         // Set the parent ID if this is a child
         if (parentId.HasValue)
         {
@@ -3676,8 +3692,43 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 // Cast to TimeJobEntity since Children is ICollection<TimeJobEntity>
                 if (child is { } childTicker)
                 {
-                    _CollectSubtree(childTicker, job.Id, collector);
+                    _CollectSubtreeCore(childTicker, job.Id, collector, visited);
                 }
+            }
+        }
+    }
+
+    private static void _RejectCallerWorkflowMetadata(TimeJobEntity job)
+    {
+        var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        pending.Push(job);
+
+        while (pending.TryPop(out var current))
+        {
+            if (!visited.Add(current))
+            {
+                throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(current.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
+            if (current.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+            }
+
+            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(current))
+            {
+                throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+            }
+
+            foreach (var child in current.Children)
+            {
+                pending.Push(child);
             }
         }
     }
@@ -3742,7 +3793,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             var (node, effectiveParentId, addedToStoredParent) = entry;
             if (!visited.Add(node))
             {
-                continue;
+                throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
             }
 
             if (JobContract.IsWorkflowCompletionFunction(node.Function))
@@ -3829,9 +3880,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     private void _EnsureCarriedDescendantsEditable(TimeJobEntity root, string? rootOwnerBeforeEdit)
     {
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance) { root };
         var pending = new Stack<TimeJobEntity>(root.Children);
         while (pending.TryPop(out var descendant))
         {
+            if (!visited.Add(descendant))
+            {
+                throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
+            }
+
             if (
                 _timeJobs.TryGetValue(descendant.Id, out var stored)
                 && !TimeJobEditGuard.IsCarriedDescendantEditable(stored, rootOwnerBeforeEdit)
@@ -5726,8 +5783,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     public Task<int> UpdateCronJobsAsync(CronJobEntity[] cronJob, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(cronJob);
+
+        if (cronJob.Length == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        var distinctJobs = _DistinctLastById(cronJob, static x => x.Id);
         var count = 0;
-        foreach (var job in cronJob)
+        foreach (var job in distinctJobs)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -5751,6 +5816,26 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         }
 
         return Task.FromResult(count);
+    }
+
+    private static T[] _DistinctLastById<T>(T[] items, Func<T, Guid> getId)
+    {
+        var lastIndexById = new Dictionary<Guid, int>(items.Length);
+        for (var i = 0; i < items.Length; i++)
+        {
+            lastIndexById[getId(items[i])] = i;
+        }
+
+        var distinct = new List<T>(lastIndexById.Count);
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (lastIndexById[getId(items[i])] == i)
+            {
+                distinct.Add(items[i]);
+            }
+        }
+
+        return [.. distinct];
     }
 
     public Task<int> RemoveCronJobsAsync(Guid[] cronJobIds, CancellationToken cancellationToken = default)
