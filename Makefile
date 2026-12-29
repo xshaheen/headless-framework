@@ -883,16 +883,14 @@ format-changed: ## Format the C# and MSBuild files changed vs AFFECTED_BASE, com
 	if [ "$${#files[@]}" -eq 0 ]; then echo "[format] no changed C# or MSBuild files to format"; exit 0; fi; \
 	$(DOTNET) csharpier format "$${files[@]}"
 
-# Manual pre-push sanity build; no longer wired into the hook. Warning posture is NOT "warnings stay
-# warnings": Headless.NET.Sdk turns CodeAnalysisTreatWarningsAsErrors and MSBuildTreatWarningsAsErrors
-# on whenever it detects an agent CLI (SupportDetectLlmContext.props reads CLAUDECODE and friends;
-# SupportGeneral.targets applies the gate), so under Claude Code, Codex, Copilot CLI and the rest this
-# build fails on any analyzer warning, exactly like CI. A human shell keeps them as warnings. Set
-# HeadlessIsLlmContext=false to build with the human posture. Incremental over warm outputs, so an
-# up-to-date project is skipped entirely and its analyzers do not run; `make rebuild` or
-# `make quality-analyzers` (both --no-incremental) is what actually re-checks everything.
+# Manual pre-push sanity build; no longer wired into the hook. Headless.NET.Sdk gates compiler and
+# analyzer warnings with HeadlessTreatWarningsAsErrors, which defaults to true on CI and in Release
+# builds (CONFIGURATION defaults to Release here) and false in local Debug builds. Pass
+# MSBUILD_ARGS=-p:HeadlessTreatWarningsAsErrors=false to keep warnings as warnings. Incremental over
+# warm outputs, so an up-to-date project is skipped entirely and its analyzers do not run;
+# `make rebuild` or `make quality-analyzers` (both --no-incremental) is what actually re-checks everything.
 .PHONY: hook-build
-hook-build: ## Manual: incremental solution build over warm outputs (no restore, no clean). Agent shells fail on analyzer warnings.
+hook-build: ## Manual: incremental solution build over warm outputs (no restore, no clean). Release builds fail on warnings.
 	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 # These build or pack what ships, so they stamp the version that a local build leaves out (Directory.Build.props).
