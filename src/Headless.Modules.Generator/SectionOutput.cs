@@ -24,6 +24,15 @@ internal sealed record SectionOutput(
     /// </summary>
     public EquatableArray<string> UsedBy { get; init; } = EquatableArray<string>.Empty;
 
+    /// <summary>
+    /// Diagnostics reported even when the project declares no <c>IModule</c>, such as checking caller-side calls
+    /// against referenced assemblies.
+    /// </summary>
+    public EquatableArray<DiagnosticInfo> AlwaysDiagnostics { get; init; } = EquatableArray<DiagnosticInfo>.Empty;
+
     public static SectionOutput Empty { get; } =
         new(Source: null, EquatableArray<ModuleFact>.Empty, EquatableArray<DiagnosticInfo>.Empty);
+
+    public SectionOutput WithoutModule() =>
+        AlwaysDiagnostics.Count == 0 ? Empty : Empty with { AlwaysDiagnostics = AlwaysDiagnostics };
 }

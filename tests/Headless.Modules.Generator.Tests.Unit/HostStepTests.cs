@@ -276,6 +276,39 @@ public sealed class HostStepTests : TestBase
             .BeEmpty();
     }
 
+    [Theory]
+    [InlineData("public sealed partial class LibModule : IModule;")]
+    [InlineData(
+        "public sealed class LibModule : IModule { public static void Register(IServiceCollection services) { } }"
+    )]
+    public void should_not_treat_a_tool_as_a_host_when_a_referenced_library_adds_its_own_empty_or_handwritten_module(
+        string moduleDeclaration
+    )
+    {
+        // given a library whose own module is omitted from its manifest (empty generated or hand-written) and added in its setup
+        var library = HostTestProjects.Library(
+            "Shop.Library",
+            $$"""
+            namespace Shop.Library;
+            {{moduleDeclaration}}
+            public static class Setup
+            {
+                public static void AddLibrary(this IServiceCollection services) => services.AddModule<LibModule>();
+            }
+            """,
+            module: ""
+        );
+
+        // when a non-host executable references both that library and a real module project
+        HostTestProjects
+            .Host(
+                "await RunHeadlessAsync(args); static Task RunHeadlessAsync(string[] args) => Task.CompletedTask;",
+                [library, _Orders]
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     [Fact]
     public void should_not_check_a_test_host_that_serves_requests_and_adds_nothing()
     {

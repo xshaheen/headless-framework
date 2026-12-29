@@ -87,12 +87,12 @@ internal static class HostProjectReader
             attributes
                 .SelectMany(ModuleFactReader.FactsOf)
                 .Where(fact => kinds.Contains(fact.Kind))
-                .Select(fact => _Reduce(fact, types))
+                .Select(fact => _Reduce(fact, assembly, types))
                 .ToEquatableArray()
         );
     }
 
-    private static HostFact _Reduce(ReferencedFact fact, HostTypeNames types) =>
+    private static HostFact _Reduce(ReferencedFact fact, IAssemblySymbol declaringAssembly, HostTypeNames types) =>
         new(
             fact.Kind,
             types.Of(fact.Subject),
@@ -102,6 +102,10 @@ internal static class HostProjectReader
                 ? types.Of(closed.TypeArguments[0])
                 : null,
             fact.Member,
-            fact.IsConsumedElsewhere
+            fact.IsConsumedElsewhere,
+            SubjectIsOwnAssembly: SymbolEqualityComparer.Default.Equals(
+                fact.Subject.ContainingAssembly,
+                declaringAssembly
+            )
         );
 }

@@ -127,7 +127,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             var output = section
                 .Build(sectionContext)
                 .Join(module)
-                .Select(static (source, _) => source.Right is null ? SectionOutput.Empty : source.Left)
+                .Select(static (source, _) => source.Right is null ? source.Left.WithoutModule() : source.Left)
                 .WithTrackingName(TrackingNames.Output(name));
 
             context.RegisterSourceOutput(
@@ -247,9 +247,9 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
                     : null,
                 Facts = output.Facts.Count == 0 ? Facts : Facts.Concat(output.Facts).ToEquatableArray(),
                 Diagnostics =
-                    output.Diagnostics.Count == 0
+                    output.Diagnostics.Count == 0 && output.AlwaysDiagnostics.Count == 0
                         ? Diagnostics
-                        : Diagnostics.Concat(output.Diagnostics).ToEquatableArray(),
+                        : Diagnostics.Concat(output.Diagnostics).Concat(output.AlwaysDiagnostics).ToEquatableArray(),
             };
 
         public ProjectModel With(EquatableArray<ProjectUse> uses, EquatableArray<RequestHandler> unregistered)

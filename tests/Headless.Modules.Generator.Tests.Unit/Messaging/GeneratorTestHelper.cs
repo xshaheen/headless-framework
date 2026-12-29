@@ -84,16 +84,19 @@ internal static class GeneratorTestHelper
         string source,
         IReadOnlyCollection<MetadataReference> additionalReferences,
         out ImmutableArray<Diagnostic> compilationDiagnostics,
-        out Compilation outputCompilation
+        out Compilation outputCompilation,
+        bool declareModule = true
     )
     {
-        var compilation = Tests.GeneratorTestHelper.DeclareModule(
-            GeneratorCompilation.Create(
-                assemblyName,
-                [(assemblyName + ".cs", source)],
-                _References.Value.AddRange(additionalReferences)
-            )
+        var compilation = GeneratorCompilation.Create(
+            assemblyName,
+            [(assemblyName + ".cs", source)],
+            _References.Value.AddRange(additionalReferences)
         );
+        if (declareModule)
+        {
+            compilation = Tests.GeneratorTestHelper.DeclareModule(compilation);
+        }
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new AppModuleGenerator().AsSourceGenerator()],

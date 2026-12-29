@@ -92,10 +92,8 @@ internal sealed class MessagingSection : ModuleSection
                 static (source, _) =>
                     source.Left.Left with
                     {
-                        Diagnostics = source
-                            .Left.Left.Diagnostics.Concat(source.Left.Right)
-                            .Concat(source.Right)
-                            .ToEquatableArray(),
+                        Diagnostics = source.Left.Left.Diagnostics.Concat(source.Left.Right).ToEquatableArray(),
+                        AlwaysDiagnostics = source.Right,
                     }
             );
     }
@@ -177,12 +175,13 @@ internal sealed class MessagingSection : ModuleSection
             .CollectEquatable();
 
         var localResponders = registrationModel
+            .Join(context.Module)
             .Select(
-                static (model, _) =>
-                    model is null
+                static (source, _) =>
+                    source.Right is null || source.Left is null
                         ? EquatableArray<ResponderModel>.Empty
-                        : model
-                            .Consumers.SelectMany(registration => registration.Consumer.Responders)
+                        : source
+                            .Left.Consumers.SelectMany(registration => registration.Consumer.Responders)
                             .ToEquatableArray()
             )
             .WithTrackingName(TrackingNames.LocalResponders);

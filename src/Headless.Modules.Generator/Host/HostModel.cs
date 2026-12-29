@@ -28,11 +28,12 @@ internal sealed class HostModel
         AddedModules = [.. FactsOf(HostFactKinds.ModuleAdded).Select(stated => stated.Fact.Subject)];
         _added = [.. AddedModules];
 
-        // A framework package adds its own module inside its setup, which makes no executable a host.
+        // A framework package adds its own module inside its setup, which makes no executable a host — even when that
+        // module is empty or hand-written and therefore absent from the assembly manifest.
         AddsModules =
             own.Facts.Any(fact => fact.Kind is HostFactKinds.ModuleAdded)
             || references.Any(project =>
-                project.Facts.Any(fact => fact.Kind is HostFactKinds.ModuleAdded && fact.Subject != project.Module)
+                project.Facts.Any(fact => fact.Kind is HostFactKinds.ModuleAdded && !fact.SubjectIsOwnAssembly)
             );
         ServesRequests = servesRequests;
     }
