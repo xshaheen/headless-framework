@@ -155,7 +155,7 @@ Execution span tags:
 | `headless.job.contract_version_error` | Set when this node does not register the stored contract version; the row is released for another node |
 | `exception.type` | Short type name of the last exception, on a failed run |
 
-Exception messages, stacks, and reasons on spans hold at most 1,024 characters. `exception.stacktrace` leaves out the dispatch frames, as [stored exception text](#failure-fingerprints) does.
+Exception messages, stacks, and reasons on spans hold at most 1,024 characters. `exception.stacktrace` leaves out the dispatch frames, as [stored exception text](#failure-fingerprint) does.
 
 ### Metrics
 
