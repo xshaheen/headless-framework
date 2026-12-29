@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Xml;
 using Headless.Checks;
@@ -187,6 +188,8 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
 /// <summary>Active multi-sheet <c>.xlsx</c> workbook reading session over a single <see cref="ExcelDataReader" />.</summary>
 internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 {
+    private static readonly SearchValues<char> _ElapsedTimeChars = SearchValues.Create("hHmMsS");
+
     private readonly ExcelDataReader _reader;
     private readonly TabularLimitsOptions _defaultLimits;
     private readonly TabularReadOptions _defaultOptions;
@@ -677,7 +680,9 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 _ => reader.GetString(ordinal),
             };
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or XmlException)
+        // Sylvan overflows while rounding a typed date in the last instant of year 9999.
+        catch (Exception ex)
+            when (ex is InvalidDataException or FormatException or XmlException or ArgumentOutOfRangeException)
         {
             throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
         }
@@ -697,15 +702,8 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             format = null;
         }
 
-        var isDate = format?.Kind switch
-        {
-            FormatKind.Date => true,
-            // Sylvan calls a format that starts with the time, such as "h:mm d/m/yyyy", a time.
-            FormatKind.Time => _ContainsDateToken(format.Format),
-            _ => false,
-        };
-
-        if (isDate)
+        // Sylvan turns a NaN serial into a real date on some processors, so only a finite one is converted.
+        if (format is not null && _IsDateFormat(format.Format) && double.IsFinite(reader.GetDouble(ordinal)))
         {
             try
             {
@@ -728,17 +726,36 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
     // ISO-8601 whatever the read culture is: a culture with another calendar would write a different year.
     private static string _FormatDate(DateTime date) =>
-        date.ToString(date.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "O", CultureInfo.InvariantCulture);
+        date.ToString(
+            // A UTC or offset value keeps its zone marker even at midnight.
+            date is { Kind: DateTimeKind.Unspecified, TimeOfDay.Ticks: 0 }
+                ? "yyyy-MM-dd"
+                : "O",
+            CultureInfo.InvariantCulture
+        );
 
-    private static bool _ContainsDateToken(string format)
+    // Sylvan's own classification reads "_d" or "*m" padding as a date, calls "h:mm d/m/yyyy" a time, and misses a date
+    // followed by a "[Red]" section, so the format string is read here.
+    private static bool _IsDateFormat(string format)
     {
+        var hasMonth = false;
+        var hasTime = false;
+
         for (var i = 0; i < format.Length; i++)
         {
             switch (format[i])
             {
                 case '"':
                 case '[':
-                    var length = format.AsSpan(i + 1).IndexOf(format[i] == '"' ? '"' : ']');
+                    var rest = format.AsSpan(i + 1);
+                    var length = rest.IndexOf(format[i] == '"' ? '"' : ']');
+
+                    // "[h]", "[mm]" and "[s]" are elapsed time; other brackets are colors, conditions or locales.
+                    if (format[i] == '[' && length > 0 && !rest[..length].ContainsAnyExcept(_ElapsedTimeChars))
+                    {
+                        hasTime = true;
+                    }
+
                     i = length < 0 ? format.Length : i + 1 + length;
                     break;
                 // "\x" is a literal x, "_x" pads by the width of x, and "*x" repeats x.
@@ -747,14 +764,25 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 case '*':
                     i++;
                     break;
+                // The sections after the first format negative numbers, zero and text, never a date serial.
+                case ';':
+                    i = format.Length;
+                    break;
                 case 'd' or 'D' or 'y' or 'Y':
                     return true;
+                case 'm' or 'M':
+                    hasMonth = true;
+                    break;
+                case 'h' or 'H' or 's' or 'S' or ':':
+                    hasTime = true;
+                    break;
                 default:
                     break;
             }
         }
 
-        return false;
+        // "m" means minutes beside hours or seconds, and a month on its own.
+        return hasMonth && !hasTime;
     }
 
     private static string[] _BuildSyntheticHeaders(int count)

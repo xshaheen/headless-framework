@@ -527,6 +527,14 @@ public sealed class XlsxTabularTests : TestBase
     [InlineData("h:mm \"day\"", "32994.5", "32994.5")]
     [InlineData("h:mm yyyy", "32994.5", "1990-05-01T12:00:00.0000000")]
     [InlineData("h:mm *d", "32994.5", "32994.5")]
+    [InlineData("0.00 _d", "32994.5", "32994.5")]
+    [InlineData("#,##0.00_m", "32994.5", "32994.5")]
+    [InlineData("0.00 *d", "32994.5", "32994.5")]
+    [InlineData("MM:SS", "32994.5", "32994.5")]
+    [InlineData("[mm]:ss", "32994.5", "32994.5")]
+    [InlineData("#,##0;[Red]d", "32994.5", "32994.5")]
+    [InlineData("mmmm", "32994", "1990-05-01")]
+    [InlineData("[$-409]yyyy-mm-dd;[Red]\"N/A\"", "32994", "1990-05-01")]
     [InlineData("h:mm \\d", "32994.5", "32994.5")]
     [InlineData("h:mm _d", "32994.5", "32994.5")]
     [InlineData("[Red]h:mm", "32994.5", "32994.5")]
@@ -556,6 +564,7 @@ public sealed class XlsxTabularTests : TestBase
     [InlineData("60", "60")]
     [InlineData("-1", "-1")]
     [InlineData("99999999", "99999999")]
+    [InlineData("NaN", "NaN")]
     public async Task should_keep_a_date_formatted_serial_outside_the_calendar_as_a_number(
         string serial,
         string expected
@@ -596,6 +605,30 @@ public sealed class XlsxTabularTests : TestBase
         var (values, _) = await _ReadAsync(workbook);
 
         values.Should().ContainSingle().Which.Should().Equal("2026-01-15", "2026-01-15T08:30:00.0000000");
+    }
+
+    [Fact]
+    public async Task should_reject_a_date_typed_cell_that_overflows_the_calendar()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "instant")) + _Row(2, """<c r="A2" t="d"><v>9999-12-31T23:59:59.9999999</v></c>""")
+        );
+
+        var act = async () => await _ReadAsync(workbook);
+
+        await act.Should().ThrowAsync<TabularException>();
+    }
+
+    [Fact]
+    public async Task should_keep_the_utc_marker_of_a_date_typed_cell_at_midnight()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "instant")) + _Row(2, """<c r="A2" t="d"><v>2026-01-15T00:00:00Z</v></c>""")
+        );
+
+        var (values, _) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal("2026-01-15T00:00:00.0000000Z");
     }
 
     [Theory]
