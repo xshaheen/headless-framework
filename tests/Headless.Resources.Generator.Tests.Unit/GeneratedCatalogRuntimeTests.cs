@@ -1298,4 +1298,291 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             CultureInfo.CurrentUICulture = originalUi;
         }
     }
+
+    [Fact]
+    public void should_resolve_generate_error_localizer_catalogs_referenced_through_using_aliases()
+    {
+        const string billingEn = """
+            {
+              "name": "Order",
+              "prefix": "billing",
+              "namespace": "MyApp.Billing",
+              "errors": { "conflict": { "failed": "Billing failed." } }
+            }
+            """;
+
+        const string billingAr = """{ "errors": { "failed": "فشل الفوترة." } }""";
+
+        const string nestedBillingEn = """
+            {
+              "name": "Order",
+              "prefix": "billing_res",
+              "namespace": "MyApp.Billing.Resources",
+              "errors": { "conflict": { "failed": "Billing resources failed." } }
+            }
+            """;
+
+        const string nestedBillingAr = """{ "errors": { "failed": "فشل موارد الفوترة." } }""";
+
+        const string shippingEn = """
+            {
+              "name": "Order",
+              "prefix": "shipping",
+              "namespace": "MyApp.Shipping",
+              "errors": { "conflict": { "failed": "Shipping failed." } }
+            }
+            """;
+
+        const string shippingAr = """{ "errors": { "failed": "فشل الشحن." } }""";
+
+        const string globalAliasesCode = """
+            global using GlobalBillingErr = MyApp.Billing.OrderErrors;
+            """;
+
+        const string localizerCode = """
+            using Headless.Primitives;
+            using BillingErr = MyApp.Billing.OrderErrors;
+            using B = MyApp.Billing;
+
+            namespace MyApp.Localization
+            {
+                [GenerateErrorLocalizer(typeof(BillingErr))]
+                public sealed partial class TypeAliasLocalizer;
+
+                [GenerateErrorLocalizer(typeof(B.OrderErrors))]
+                public sealed partial class NamespaceAliasLocalizer;
+
+                [GenerateErrorLocalizer(typeof(B.Resources.OrderErrors))]
+                public sealed partial class NestedNamespaceAliasLocalizer;
+
+                [GenerateErrorLocalizer(typeof(B::OrderErrors))]
+                public sealed partial class AliasQualifiedLocalizer;
+
+                [GenerateErrorLocalizer(typeof(B::Resources.OrderErrors))]
+                public sealed partial class AliasQualifiedNestedLocalizer;
+
+                [GenerateErrorLocalizer(typeof(GlobalBillingErr))]
+                public sealed partial class GlobalAliasLocalizer;
+            }
+
+            namespace MyApp
+            {
+                using RelativeErr = Billing.OrderErrors;
+                using ChainedErr = B::OrderErrors;
+
+                [GenerateErrorLocalizer(typeof(RelativeErr))]
+                public sealed partial class RelativeNamespaceAliasLocalizer;
+
+                [GenerateErrorLocalizer(typeof(ChainedErr))]
+                public sealed partial class ChainedAliasLocalizer;
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles:
+            [
+                ("/proj/Billing/Order.en.res.json", billingEn),
+                ("/proj/Billing/Order.ar.res.json", billingAr),
+                ("/proj/Billing/Resources/Order.en.res.json", nestedBillingEn),
+                ("/proj/Billing/Resources/Order.ar.res.json", nestedBillingAr),
+                ("/proj/Shipping/Order.en.res.json", shippingEn),
+                ("/proj/Shipping/Order.ar.res.json", shippingAr),
+            ],
+            csharpSources: [("/proj/GlobalUsings.cs", globalAliasesCode), ("/proj/AliasLocalizers.cs", localizerCode)]
+        );
+
+        var originalUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+
+            foreach (
+                var typeName in new[]
+                {
+                    "MyApp.Localization.TypeAliasLocalizer",
+                    "MyApp.Localization.NamespaceAliasLocalizer",
+                    "MyApp.Localization.AliasQualifiedLocalizer",
+                    "MyApp.Localization.GlobalAliasLocalizer",
+                    "MyApp.RelativeNamespaceAliasLocalizer",
+                    "MyApp.ChainedAliasLocalizer",
+                }
+            )
+            {
+                var localizer = (IErrorDescriptionLocalizer)
+                    Activator.CreateInstance(loaded.Assembly.GetType(typeName, throwOnError: true)!)!;
+
+                localizer.Localize(new ConflictError("billing:failed", "fb")).Should().Be("فشل الفوترة.", typeName);
+                localizer.Localize(new ConflictError("billing_res:failed", "fb")).Should().BeNull(typeName);
+                localizer.Localize(new ConflictError("shipping:failed", "fb")).Should().BeNull(typeName);
+            }
+
+            foreach (
+                var typeName in new[]
+                {
+                    "MyApp.Localization.NestedNamespaceAliasLocalizer",
+                    "MyApp.Localization.AliasQualifiedNestedLocalizer",
+                }
+            )
+            {
+                var localizer = (IErrorDescriptionLocalizer)
+                    Activator.CreateInstance(loaded.Assembly.GetType(typeName, throwOnError: true)!)!;
+
+                localizer
+                    .Localize(new ConflictError("billing_res:failed", "fb"))
+                    .Should()
+                    .Be("فشل موارد الفوترة.", typeName);
+                localizer.Localize(new ConflictError("billing:failed", "fb")).Should().BeNull(typeName);
+                localizer.Localize(new ConflictError("shipping:failed", "fb")).Should().BeNull(typeName);
+            }
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = originalUi;
+        }
+    }
+
+    [Fact]
+    public void should_resolve_generate_error_localizer_catalogs_in_keyword_escaped_namespaces()
+    {
+        const string defaultNsEn = """
+            {
+              "name": "Order",
+              "prefix": "default_ns",
+              "namespace": "MyApp.default",
+              "errors": { "conflict": { "failed": "Default namespace failed." } }
+            }
+            """;
+
+        const string defaultNsAr = """{ "errors": { "failed": "فشل النطاق الافتراضي." } }""";
+
+        const string otherNsEn = """
+            {
+              "name": "Order",
+              "prefix": "other_ns",
+              "namespace": "MyApp.Other",
+              "errors": { "conflict": { "failed": "Other namespace failed." } }
+            }
+            """;
+
+        const string otherNsAr = """{ "errors": { "failed": "فشل نطاق آخر." } }""";
+
+        // Case 1: MyApp.@default contains ONLY generated types (leftSymbol is null during syntax resolution).
+        const string generatedOnlyLocalizers = """
+            using Headless.Primitives;
+            using MyApp.@default;
+
+            namespace MyApp.Localization;
+
+            [GenerateErrorLocalizer(typeof(MyApp.@default.OrderErrors))]
+            public sealed partial class QualifiedKeywordNsLocalizer;
+
+            [GenerateErrorLocalizer(typeof(global::MyApp.@default.OrderErrors))]
+            public sealed partial class GlobalQualifiedKeywordNsLocalizer;
+
+            [GenerateErrorLocalizer(typeof(OrderErrors))]
+            public sealed partial class UsingKeywordNsLocalizer;
+            """;
+
+        using (
+            var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+                additionalFiles:
+                [
+                    ("/proj/default/Order.en.res.json", defaultNsEn),
+                    ("/proj/default/Order.ar.res.json", defaultNsAr),
+                    ("/proj/Other/Order.en.res.json", otherNsEn),
+                    ("/proj/Other/Order.ar.res.json", otherNsAr),
+                ],
+                csharpSources: [("/proj/KeywordNsLocalizers.cs", generatedOnlyLocalizers)]
+            )
+        )
+        {
+            var originalUi = CultureInfo.CurrentUICulture;
+            try
+            {
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+
+                foreach (
+                    var typeName in new[]
+                    {
+                        "MyApp.Localization.QualifiedKeywordNsLocalizer",
+                        "MyApp.Localization.GlobalQualifiedKeywordNsLocalizer",
+                        "MyApp.Localization.UsingKeywordNsLocalizer",
+                    }
+                )
+                {
+                    var localizer = (IErrorDescriptionLocalizer)
+                        Activator.CreateInstance(loaded.Assembly.GetType(typeName, throwOnError: true)!)!;
+
+                    localizer
+                        .Localize(new ConflictError("default_ns:failed", "fb"))
+                        .Should()
+                        .Be("فشل النطاق الافتراضي.", typeName);
+                    localizer.Localize(new ConflictError("other_ns:failed", "fb")).Should().BeNull(typeName);
+                }
+            }
+            finally
+            {
+                CultureInfo.CurrentUICulture = originalUi;
+            }
+        }
+
+        // Case 2: MyApp.@default already exists in source (leftSymbol resolves to INamespaceSymbol) and hosts a localizer.
+        const string existingNsLocalizers = """
+            using Headless.Primitives;
+
+            namespace MyApp.@default
+            {
+                [GenerateErrorLocalizer(typeof(OrderErrors))]
+                public sealed partial class SameKeywordNsLocalizer;
+            }
+
+            namespace MyApp.Localization
+            {
+                [GenerateErrorLocalizer(typeof(MyApp.@default.OrderErrors))]
+                public sealed partial class ResolvedKeywordNsLocalizer;
+            }
+            """;
+
+        using (
+            var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+                additionalFiles:
+                [
+                    ("/proj/default/Order.en.res.json", defaultNsEn),
+                    ("/proj/default/Order.ar.res.json", defaultNsAr),
+                    ("/proj/Other/Order.en.res.json", otherNsEn),
+                    ("/proj/Other/Order.ar.res.json", otherNsAr),
+                ],
+                csharpSources: [("/proj/ExistingKeywordNsLocalizers.cs", existingNsLocalizers)]
+            )
+        )
+        {
+            var originalUi = CultureInfo.CurrentUICulture;
+            try
+            {
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+
+                foreach (
+                    var typeName in new[]
+                    {
+                        "MyApp.default.SameKeywordNsLocalizer",
+                        "MyApp.Localization.ResolvedKeywordNsLocalizer",
+                    }
+                )
+                {
+                    var localizer = (IErrorDescriptionLocalizer)
+                        Activator.CreateInstance(loaded.Assembly.GetType(typeName, throwOnError: true)!)!;
+
+                    localizer
+                        .Localize(new ConflictError("default_ns:failed", "fb"))
+                        .Should()
+                        .Be("فشل النطاق الافتراضي.", typeName);
+                    localizer.Localize(new ConflictError("other_ns:failed", "fb")).Should().BeNull(typeName);
+                }
+            }
+            finally
+            {
+                CultureInfo.CurrentUICulture = originalUi;
+            }
+        }
+    }
 }

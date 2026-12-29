@@ -315,6 +315,47 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     }
 
     [Fact]
+    public void should_report_HRESX014_for_file_scoped_partial_class_and_partial_record_error_localizers()
+    {
+        const string fileLocal = """
+            using Headless.Primitives;
+
+            namespace Demo;
+
+            [GenerateErrorLocalizer]
+            file sealed partial class FileLocalErrorLocalizer;
+            """;
+
+        var (fileDriver, _, fileDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [],
+            csharpSources: [("/proj/FileLocal.cs", fileLocal)]
+        );
+
+        fileDiagnostics.Should().ContainSingle(d => d.Id == "HRESX014");
+        fileDriver.GetRunResult().Results.Single().GeneratedSources.Should().BeEmpty();
+
+        const string recordLocalizers = """
+            using Headless.Primitives;
+
+            namespace Demo;
+
+            [GenerateErrorLocalizer]
+            public sealed partial record RecordErrorLocalizer;
+
+            [GenerateErrorLocalizer]
+            public sealed partial record class RecordClassErrorLocalizer;
+            """;
+
+        var (recordDriver, _, recordDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [],
+            csharpSources: [("/proj/RecordLocalizers.cs", recordLocalizers)]
+        );
+
+        recordDiagnostics.Where(d => string.Equals(d.Id, "HRESX014", StringComparison.Ordinal)).Should().HaveCount(2);
+        recordDriver.GetRunResult().Results.Single().GeneratedSources.Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_report_HRESX011_for_colliding_member_names_across_catalogs_sharing_namespace_and_base_name()
     {
         const string firstJson = """

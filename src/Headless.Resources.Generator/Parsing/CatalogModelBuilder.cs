@@ -2593,7 +2593,10 @@ internal static class CatalogModelBuilder
 
     private static string _GetUniqueHintName(HashSet<string> used, string ns, string baseName)
     {
-        var candidate = string.IsNullOrEmpty(ns) ? baseName : $"{ns}.{baseName}";
+        // Roslyn rejects '@' in hint names, so drop keyword escapes from the generated file name.
+        var safeNs = ns.Replace("@", string.Empty);
+        var safeBase = baseName.Replace("@", string.Empty);
+        var candidate = string.IsNullOrEmpty(safeNs) ? safeBase : $"{safeNs}.{safeBase}";
         if (used.Add(candidate))
         {
             return candidate;

@@ -59,7 +59,12 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
         {
             if (ResourceCatalogGenerator.IsCatalog(file, options.AnalyzerConfigOptionsProvider))
             {
-                var (directory, stem, _) = CatalogModelBuilder.SplitFilePath(file.Path, global.NeutralCulture);
+                var neutralCulture = ResourceCatalogGenerator.ReadNeutralCulture(
+                    file,
+                    options.AnalyzerConfigOptionsProvider,
+                    global.NeutralCulture
+                );
+                var (directory, stem, _) = CatalogModelBuilder.SplitFilePath(file.Path, neutralCulture);
 
                 // One file for each language, so the second file of a catalog is its second language.
                 if (!catalogs.Add($"{directory}/{stem}"))
@@ -337,11 +342,15 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
 
         private static SyntaxNode? _TextOf(IOperation value)
         {
-            while (value is IConversionOperation or IDelegateCreationOperation)
+            while (value is IConversionOperation or IDelegateCreationOperation or IParenthesizedOperation)
             {
-                value = value is IConversionOperation conversion
-                    ? conversion.Operand
-                    : ((IDelegateCreationOperation)value).Target;
+                value = value switch
+                {
+                    IConversionOperation conversion => conversion.Operand,
+                    IDelegateCreationOperation delegateCreation => delegateCreation.Target,
+                    IParenthesizedOperation parenthesized => parenthesized.Operand,
+                    _ => value,
+                };
             }
 
             if (value is IAnonymousFunctionOperation lambda)
@@ -354,13 +363,29 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
                     .FirstOrDefault(text => text is not null);
             }
 
+            if (value is { ConstantValue: { HasValue: true, Value: string constantText } })
+            {
+                return _HasWords(constantText) ? value.Syntax : null;
+            }
+
             return value switch
             {
                 IInterpolatedStringOperation interpolated
                     when interpolated
                         .Parts.OfType<IInterpolatedStringTextOperation>()
                         .Any(part => _HasWords(part.Text)) => value.Syntax,
-                { ConstantValue: { HasValue: true, Value: string text } } when _HasWords(text) => value.Syntax,
+                IInterpolatedStringAdditionOperation interpolatedAdd
+                    when _TextOf(interpolatedAdd.Left) is not null || _TextOf(interpolatedAdd.Right) is not null =>
+                    value.Syntax,
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary
+                    when _TextOf(binary.LeftOperand) is not null || _TextOf(binary.RightOperand) is not null =>
+                    value.Syntax,
+                IConditionalOperation conditional => _TextOf(conditional.WhenTrue)
+                    ?? (conditional.WhenFalse is not null ? _TextOf(conditional.WhenFalse) : null),
+                ICoalesceOperation coalesce => _TextOf(coalesce.Value) ?? _TextOf(coalesce.WhenNull),
+                ISwitchExpressionOperation switchExpr => switchExpr
+                    .Arms.Select(arm => _TextOf(arm.Value))
+                    .FirstOrDefault(text => text is not null),
                 _ => null,
             };
         }

@@ -384,6 +384,92 @@ public sealed class ValidationTextAnalyzerTests : TestBase
         skipped.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_report_HRESX101_for_concatenated_conditional_coalesced_and_switch_messages()
+    {
+        // given
+        const string source = """
+            public sealed record CreateOrder(string Name, bool IsVip, string? Note, int Kind) : IRequest<int>
+            {
+                public sealed class Validator : AbstractValidator<CreateOrder>
+                {
+                    private const int Max = 5;
+
+                    public Validator()
+                    {
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => "The name " + name + " is too long.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? "VIP name is required." : "Name is required.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? OrderText.Hint() : "Fallback name is required.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? "Default name error.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Kind switch { 1 => "Kind one error.", _ => OrderText.Hint() });
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => $"The name {name}" + " is invalid.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => ("Wrapped " + name));
+
+                        // Localized or non-word expressions stay accepted.
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(_ => OrderText.Hint() + " (" + Max + ")");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? OrderText.Hint() : OrderText.Hint());
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? OrderText.Hint());
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? "");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Kind switch { 1 => OrderText.Hint(), _ => OrderText.Hint() });
+                    }
+                }
+            }
+            """;
+
+        // when
+        var diagnostics = await _AnalyzeAsync(source);
+
+        // then
+        diagnostics
+            .Where(d => string.Equals(d.Id, "HRESX101", StringComparison.Ordinal))
+            .Select(_TextAt)
+            .Should()
+            .BeEquivalentTo(
+                "\"The name \" + name + \" is too long.\"",
+                "\"VIP name is required.\"",
+                "\"Fallback name is required.\"",
+                "\"Default name error.\"",
+                "\"Kind one error.\"",
+                "$\"The name {name}\" + \" is invalid.\"",
+                "\"Wrapped \" + name"
+            );
+    }
+
+    [Fact]
+    public async Task should_report_HRESX101_when_neutral_catalog_uses_per_file_neutral_culture_metadata()
+    {
+        // given
+        var source = _Command(".WithMessage(\"The name is too long.\")");
+        var customNeutralMetadata = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)
+        {
+            ["/proj/Resources/Order.custom.res.json"] = new(StringComparer.Ordinal)
+            {
+                ["build_metadata.AdditionalFiles.NeutralCulture"] = "custom",
+            },
+        };
+
+        // when
+        var twoLanguages = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English), ("/proj/Resources/Order.ar.res.json", _Arabic)],
+            customNeutralMetadata
+        );
+        var singleLanguage = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English)],
+            customNeutralMetadata
+        );
+        var withoutMetadata = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English), ("/proj/Resources/Order.ar.res.json", _Arabic)]
+        );
+
+        // then
+        twoLanguages.Should().ContainSingle(d => d.Id == "HRESX101");
+        singleLanguage.Should().BeEmpty();
+        withoutMetadata.Should().BeEmpty();
+    }
+
     private static string _Command(string message) => $$"""
         public sealed record CreateOrder(string Name) : IRequest<int>
         {

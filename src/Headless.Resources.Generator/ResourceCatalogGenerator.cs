@@ -35,6 +35,10 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
     private const string _GenerateErrorLocalizerAttributeName = "Headless.Primitives.GenerateErrorLocalizerAttribute";
     private const string _ErrorTypeName = "Headless.Primitives.Error";
     private const string _IErrorDescriptionLocalizerTypeName = "Headless.Api.IErrorDescriptionLocalizer";
+    private const int _MaxUsingAliasDepth = 8;
+
+    private static readonly SymbolDisplayFormat _SourceNameFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -81,7 +85,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         var errorLocalizers = context
             .SyntaxProvider.ForAttributeWithMetadataName(
                 _GenerateErrorLocalizerAttributeName,
-                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                predicate: static (node, _) => node is TypeDeclarationSyntax,
                 transform: static (ctx, _) => _ExtractErrorLocalizerTarget(ctx)
             )
             .Collect()
@@ -207,6 +211,17 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         fileOptions.TryGetValue("build_metadata.AdditionalFiles." + metadata, out var value)
         && string.Equals(value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
 
+    internal static string ReadNeutralCulture(
+        AdditionalText additionalText,
+        AnalyzerConfigOptionsProvider optionsProvider,
+        string defaultNeutralCulture
+    )
+    {
+        var fileOptions = optionsProvider.GetOptions(additionalText);
+        fileOptions.TryGetValue("build_metadata.AdditionalFiles.NeutralCulture", out var neutralCulture);
+        return string.IsNullOrWhiteSpace(neutralCulture) ? defaultNeutralCulture : neutralCulture!.Trim();
+    }
+
     private static CatalogFileInput? _ReadCatalogFile(
         AdditionalText additionalText,
         AnalyzerConfigOptionsProvider optionsProvider,
@@ -308,12 +323,19 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
     private static ErrorLocalizerTargetModel _ExtractErrorLocalizerTarget(GeneratorAttributeSyntaxContext context)
     {
         var diagnostics = new List<DiagnosticInfo>();
-        var classDecl = (ClassDeclarationSyntax)context.TargetNode;
+        var typeDecl = (TypeDeclarationSyntax)context.TargetNode;
         var symbol = (INamedTypeSymbol)context.TargetSymbol;
-        var location = classDecl.Identifier.GetLocation();
+        var location = typeDecl.Identifier.GetLocation();
 
-        var isPartial = classDecl.Modifiers.Any(SyntaxKind.PartialKeyword);
-        var isValidShape = isPartial && !symbol.IsStatic && !symbol.IsGenericType && symbol.ContainingType is null;
+        var isPartial = typeDecl.Modifiers.Any(SyntaxKind.PartialKeyword);
+        var isValidShape =
+            typeDecl is ClassDeclarationSyntax
+            && !symbol.IsRecord
+            && isPartial
+            && !symbol.IsStatic
+            && !symbol.IsGenericType
+            && !symbol.IsFileLocal
+            && symbol.ContainingType is null;
 
         if (!isValidShape)
         {
@@ -366,7 +388,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         }
 
         var ns = symbol.ContainingNamespace is { IsGlobalNamespace: false }
-            ? symbol.ContainingNamespace.ToDisplayString()
+            ? symbol.ContainingNamespace.ToDisplayString(_SourceNameFormat)
             : string.Empty;
 
         var accessibility = symbol.DeclaredAccessibility switch
@@ -377,7 +399,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
 
         return new ErrorLocalizerTargetModel(
             Namespace: ns,
-            ClassName: symbol.Name,
+            ClassName: _EscapeIdentifier(symbol.Name),
             Accessibility: accessibility,
             SelectedCatalogFullNames: selectedCatalogs.OrderBy(s => s, StringComparer.Ordinal).ToEquatableArray(),
             IsValid: diagnostics.Count == 0,
@@ -489,13 +511,23 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
             var leftSymbol = semanticModel.GetSymbolInfo(qualified.Left).Symbol;
             if (leftSymbol is INamespaceSymbol { IsGlobalNamespace: false } resolvedNs)
             {
-                selectedCatalogs.Add($"{resolvedNs.ToDisplayString()}.{qualified.Right.Identifier.ValueText}");
+                selectedCatalogs.Add(
+                    $"{resolvedNs.ToDisplayString(_SourceNameFormat)}.{_EscapeIdentifier(qualified.Right.Identifier.ValueText)}"
+                );
                 return;
             }
 
             if (leftSymbol is INamedTypeSymbol resolvedType)
             {
-                selectedCatalogs.Add($"{_FullTypeName(resolvedType)}.{qualified.Right.Identifier.ValueText}");
+                selectedCatalogs.Add(
+                    $"{_FullTypeName(resolvedType)}.{_EscapeIdentifier(qualified.Right.Identifier.ValueText)}"
+                );
+                return;
+            }
+
+            if (_TryResolveAliasQualifiedPath(qualified, semanticModel, out var aliasQualifiedSelector))
+            {
+                selectedCatalogs.Add(aliasQualifiedSelector);
                 return;
             }
 
@@ -508,10 +540,12 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
                 }
                 else
                 {
-                    // Search enclosing namespaces innermost-first, then global, stopping at the first match.
-                    var scopes = new List<string>();
-                    _AddEnclosingNamespaceCandidates(scopes, targetSymbol.ContainingNamespace, rawQualified);
-                    scopes.Add(rawQualified);
+                    var scopes = _BuildQualifiedScopeCandidates(
+                        qualified,
+                        rawQualified,
+                        targetSymbol.ContainingNamespace,
+                        semanticModel
+                    );
                     selectedCatalogs.Add(string.Join(";", scopes));
                 }
 
@@ -522,48 +556,195 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         {
             if (string.Equals(aliasQualified.Alias.Identifier.ValueText, "global", StringComparison.Ordinal))
             {
-                selectedCatalogs.Add(aliasQualified.Name.Identifier.ValueText);
+                selectedCatalogs.Add(_EscapeIdentifier(aliasQualified.Name.Identifier.ValueText));
                 return;
             }
 
             var aliasSymbol = semanticModel.GetSymbolInfo(aliasQualified.Alias).Symbol;
             if (aliasSymbol is INamespaceSymbol { IsGlobalNamespace: false } aliasNs)
             {
-                selectedCatalogs.Add($"{aliasNs.ToDisplayString()}.{aliasQualified.Name.Identifier.ValueText}");
+                selectedCatalogs.Add(
+                    $"{aliasNs.ToDisplayString(_SourceNameFormat)}.{_EscapeIdentifier(aliasQualified.Name.Identifier.ValueText)}"
+                );
+                return;
+            }
+
+            if (_TryResolveAliasQualifiedPath(aliasQualified, semanticModel, out var aliasQualifiedSelector))
+            {
+                selectedCatalogs.Add(aliasQualifiedSelector);
                 return;
             }
         }
         else if (typeSyntax is IdentifierNameSyntax identifier)
         {
-            var simpleName = identifier.Identifier.ValueText;
-            var scopes = _BuildLexicalScopeCandidates(identifier, targetSymbol.ContainingNamespace, simpleName);
-            // Fall back to simple-name match only if no lexical scope matched (e.g., global usings in another file).
-            scopes.Add("*" + simpleName);
+            var rawSimpleName = identifier.Identifier.ValueText;
+            var escapedSimpleName = _EscapeIdentifier(rawSimpleName);
+            var scopes = _BuildLexicalScopeCandidates(
+                identifier,
+                targetSymbol.ContainingNamespace,
+                rawSimpleName,
+                escapedSimpleName,
+                semanticModel,
+                out var resolvedByAlias
+            );
+
+            if (!resolvedByAlias)
+            {
+                // Fall back to simple-name match only if no lexical scope or alias matched (e.g., global usings in another file).
+                scopes.Add("*" + escapedSimpleName);
+            }
+
             selectedCatalogs.Add(string.Join(";", scopes));
             return;
         }
 
-        selectedCatalogs.Add("*" + catalogType.Name);
+        selectedCatalogs.Add("*" + _EscapeIdentifier(catalogType.Name));
+    }
+
+    private static bool _TryResolveAliasQualifiedPath(
+        TypeSyntax syntax,
+        SemanticModel semanticModel,
+        out string selector
+    )
+    {
+        var suffixSegments = new Stack<string>();
+        var current = syntax;
+        while (current is QualifiedNameSyntax qualified)
+        {
+            suffixSegments.Push(_EscapeIdentifier(qualified.Right.Identifier.ValueText));
+            current = qualified.Left;
+        }
+
+        if (
+            current is not AliasQualifiedNameSyntax aliasQualified
+            || string.Equals(aliasQualified.Alias.Identifier.ValueText, "global", StringComparison.Ordinal)
+        )
+        {
+            selector = string.Empty;
+            return false;
+        }
+
+        suffixSegments.Push(_EscapeIdentifier(aliasQualified.Name.Identifier.ValueText));
+        var suffix = string.Join(".", suffixSegments);
+        var aliasName = aliasQualified.Alias.Identifier.ValueText;
+
+        var aliasSymbol = semanticModel.GetSymbolInfo(aliasQualified.Alias).Symbol;
+        if (aliasSymbol is INamespaceSymbol { IsGlobalNamespace: false } aliasNs)
+        {
+            selector = $"{aliasNs.ToDisplayString(_SourceNameFormat)}.{suffix}";
+            return true;
+        }
+
+        var scopes = new List<string>();
+        _ExpandUsingAliasInEnclosingScopes(
+            scopes,
+            aliasQualified.Parent,
+            aliasName,
+            suffix,
+            aliasQualified.Alias,
+            semanticModel,
+            depth: 0
+        );
+
+        if (scopes.Count > 0)
+        {
+            selector = string.Join(";", scopes);
+            return true;
+        }
+
+        selector = string.Empty;
+        return false;
+    }
+
+    private static List<string> _BuildQualifiedScopeCandidates(
+        QualifiedNameSyntax qualified,
+        string rawQualified,
+        INamespaceSymbol? containingNs,
+        SemanticModel semanticModel
+    )
+    {
+        var suffixSegments = new Stack<string>();
+        TypeSyntax leftmost = qualified;
+        while (leftmost is QualifiedNameSyntax q)
+        {
+            suffixSegments.Push(_EscapeIdentifier(q.Right.Identifier.ValueText));
+            leftmost = q.Left;
+        }
+
+        var rootId = leftmost as IdentifierNameSyntax;
+        var rootAliasName = rootId?.Identifier.ValueText;
+        var suffix = suffixSegments.Count > 0 ? string.Join(".", suffixSegments) : string.Empty;
+
+        var scopes = new List<string>();
+        var nsStack = _BuildNamespaceStack(containingNs);
+        var nsIndex = 0;
+
+        for (var current = qualified.Parent; current is not null; current = current.Parent)
+        {
+            if (current is BaseNamespaceDeclarationSyntax nsDecl)
+            {
+                var declParts = _CountNamespaceSegments(nsDecl.Name);
+                var remaining = Math.Min(declParts, nsStack.Count - nsIndex);
+
+                if (remaining > 0)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{rawQualified}");
+                }
+
+                if (rootAliasName is not null && _TryFindAliasDirective(nsDecl.Usings, rootAliasName) is { } nsAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, nsAlias, suffix, semanticModel, depth: 0);
+                    return scopes;
+                }
+
+                for (var i = 1; i < remaining; i++)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{rawQualified}");
+                }
+            }
+            else if (current is CompilationUnitSyntax cu)
+            {
+                while (nsIndex < nsStack.Count)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{rawQualified}");
+                }
+
+                if (rootAliasName is not null && _TryFindAliasDirective(cu.Usings, rootAliasName) is { } cuAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, cuAlias, suffix, semanticModel, depth: 0);
+                    return scopes;
+                }
+
+                if (rootId is not null && _TryAppendSemanticAlias(scopes, rootId, suffix, semanticModel, depth: 0))
+                {
+                    return scopes;
+                }
+
+                scopes.Add(rawQualified);
+            }
+        }
+
+        return scopes;
     }
 
     private static List<string> _BuildLexicalScopeCandidates(
-        SyntaxNode node,
+        IdentifierNameSyntax identifier,
         INamespaceSymbol? containingNs,
-        string simpleName
+        string rawSimpleName,
+        string escapedSimpleName,
+        SemanticModel semanticModel,
+        out bool resolvedByAlias
     )
     {
+        resolvedByAlias = false;
         var scopes = new List<string>();
 
         // Walk syntax scopes from innermost enclosing namespace outward to compilation unit, mirroring C# name lookup:
         // at each namespace level, check the namespace itself first, then its using directives.
-        var nsStack = new List<string>();
-        for (var ns = containingNs; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
-        {
-            nsStack.Add(ns.ToDisplayString());
-        }
-
+        var nsStack = _BuildNamespaceStack(containingNs);
         var nsIndex = 0;
-        for (var current = node.Parent; current is not null; current = current.Parent)
+
+        for (var current = identifier.Parent; current is not null; current = current.Parent)
         {
             if (current is BaseNamespaceDeclarationSyntax nsDecl)
             {
@@ -573,10 +754,17 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
                 // In C#, `namespace A.B { using X; }` searches A.B, then X, then A.
                 if (remaining > 0)
                 {
-                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                    scopes.Add($"{nsStack[nsIndex++]}.{escapedSimpleName}");
                 }
 
-                var usings = _ExtractUsingCandidates(nsDecl.Usings, simpleName);
+                if (_TryFindAliasDirective(nsDecl.Usings, rawSimpleName) is { } nsAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, nsAlias, suffix: string.Empty, semanticModel, depth: 0);
+                    resolvedByAlias = true;
+                    return scopes;
+                }
+
+                var usings = _ExtractUsingCandidates(nsDecl.Usings, escapedSimpleName);
                 if (usings.Count > 0)
                 {
                     scopes.Add(string.Join(",", usings));
@@ -584,19 +772,32 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
 
                 for (var i = 1; i < remaining; i++)
                 {
-                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                    scopes.Add($"{nsStack[nsIndex++]}.{escapedSimpleName}");
                 }
             }
             else if (current is CompilationUnitSyntax cu)
             {
                 while (nsIndex < nsStack.Count)
                 {
-                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                    scopes.Add($"{nsStack[nsIndex++]}.{escapedSimpleName}");
                 }
 
-                scopes.Add(simpleName);
+                if (_TryFindAliasDirective(cu.Usings, rawSimpleName) is { } cuAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, cuAlias, suffix: string.Empty, semanticModel, depth: 0);
+                    resolvedByAlias = true;
+                    return scopes;
+                }
 
-                var usings = _ExtractUsingCandidates(cu.Usings, simpleName);
+                if (_TryAppendSemanticAlias(scopes, identifier, suffix: string.Empty, semanticModel, depth: 0))
+                {
+                    resolvedByAlias = true;
+                    return scopes;
+                }
+
+                scopes.Add(escapedSimpleName);
+
+                var usings = _ExtractUsingCandidates(cu.Usings, escapedSimpleName);
                 if (usings.Count > 0)
                 {
                     scopes.Add(string.Join(",", usings));
@@ -605,6 +806,263 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         }
 
         return scopes;
+    }
+
+    private static List<string> _BuildNamespaceStack(INamespaceSymbol? containingNs)
+    {
+        var nsStack = new List<string>();
+        for (var ns = containingNs; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            nsStack.Add(ns.ToDisplayString(_SourceNameFormat));
+        }
+
+        return nsStack;
+    }
+
+    private static UsingDirectiveSyntax? _TryFindAliasDirective(
+        SyntaxList<UsingDirectiveSyntax> usings,
+        string aliasName
+    )
+    {
+        foreach (var u in usings)
+        {
+            if (
+                u.Alias is not null
+                && u.Name is not null
+                && string.Equals(u.Alias.Name.Identifier.ValueText, aliasName, StringComparison.Ordinal)
+            )
+            {
+                return u;
+            }
+        }
+
+        return null;
+    }
+
+    private static void _ExpandUsingAliasInEnclosingScopes(
+        List<string> scopes,
+        SyntaxNode? startScope,
+        string aliasName,
+        string suffix,
+        IdentifierNameSyntax? aliasIdentifier,
+        SemanticModel semanticModel,
+        int depth
+    )
+    {
+        if (depth >= _MaxUsingAliasDepth)
+        {
+            return;
+        }
+
+        for (var current = startScope; current is not null; current = current.Parent)
+        {
+            if (current is BaseNamespaceDeclarationSyntax nsDecl)
+            {
+                if (_TryFindAliasDirective(nsDecl.Usings, aliasName) is { } nsAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, nsAlias, suffix, semanticModel, depth + 1);
+                    return;
+                }
+            }
+            else if (current is CompilationUnitSyntax cu)
+            {
+                if (_TryFindAliasDirective(cu.Usings, aliasName) is { } cuAlias)
+                {
+                    _AppendExpandedAliasDirective(scopes, cuAlias, suffix, semanticModel, depth + 1);
+                    return;
+                }
+            }
+        }
+
+        if (aliasIdentifier is not null)
+        {
+            _TryAppendSemanticAlias(scopes, aliasIdentifier, suffix, semanticModel, depth + 1);
+        }
+    }
+
+    private static bool _TryAppendSemanticAlias(
+        List<string> scopes,
+        IdentifierNameSyntax nameSyntax,
+        string suffix,
+        SemanticModel semanticModel,
+        int depth
+    )
+    {
+        if (depth >= _MaxUsingAliasDepth)
+        {
+            return false;
+        }
+
+        if (semanticModel.GetAliasInfo(nameSyntax) is { } aliasSymbol)
+        {
+            if (aliasSymbol.Target is INamespaceSymbol { IsGlobalNamespace: false } targetNs)
+            {
+                var nsPath = targetNs.ToDisplayString(_SourceNameFormat);
+                scopes.Add(string.IsNullOrEmpty(suffix) ? nsPath : $"{nsPath}.{suffix}");
+                return true;
+            }
+
+            if (aliasSymbol.Target is INamedTypeSymbol { TypeKind: not TypeKind.Error } targetType)
+            {
+                var typePath = _FullTypeName(targetType);
+                scopes.Add(string.IsNullOrEmpty(suffix) ? typePath : $"{typePath}.{suffix}");
+                return true;
+            }
+
+            if (
+                aliasSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is SyntaxNode declNode
+                && declNode.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } usingDirective
+            )
+            {
+                var beforeCount = scopes.Count;
+                _AppendExpandedAliasDirective(scopes, usingDirective, suffix, semanticModel, depth + 1);
+                return scopes.Count > beforeCount;
+            }
+        }
+
+        // Global using aliases whose target is not yet generated may not bind via GetAliasInfo; scan compilation global usings.
+        var aliasName = nameSyntax.Identifier.ValueText;
+        foreach (var tree in semanticModel.Compilation.SyntaxTrees)
+        {
+            if (tree.GetRoot() is not CompilationUnitSyntax root)
+            {
+                continue;
+            }
+
+            foreach (var u in root.Usings)
+            {
+                if (
+                    u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)
+                    && u.Alias is not null
+                    && u.Name is not null
+                    && string.Equals(u.Alias.Name.Identifier.ValueText, aliasName, StringComparison.Ordinal)
+                )
+                {
+                    var beforeCount = scopes.Count;
+                    _AppendExpandedAliasDirective(scopes, u, suffix, semanticModel, depth + 1);
+                    return scopes.Count > beforeCount;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void _AppendExpandedAliasDirective(
+        List<string> scopes,
+        UsingDirectiveSyntax aliasDirective,
+        string suffix,
+        SemanticModel semanticModel,
+        int depth
+    )
+    {
+        if (depth >= _MaxUsingAliasDepth || aliasDirective.Name is null)
+        {
+            return;
+        }
+
+        var targetName = aliasDirective.Name;
+        var targetPath = _ExtractDottedTypeName(targetName, out var isGlobalQualified);
+        if (string.IsNullOrEmpty(targetPath))
+        {
+            return;
+        }
+
+        var combined = string.IsNullOrEmpty(suffix) ? targetPath : $"{targetPath}.{suffix}";
+
+        if (isGlobalQualified)
+        {
+            scopes.Add(combined);
+            return;
+        }
+
+        // A using alias inside a namespace may reference an enclosing namespace or an outer-scope alias.
+        var enclosingNamespaces = _GetSyntaxEnclosingNamespaces(aliasDirective);
+        foreach (var ns in enclosingNamespaces)
+        {
+            scopes.Add($"{ns}.{combined}");
+        }
+
+        if (aliasDirective.Parent?.Parent is { } outerScope)
+        {
+            var suffixSegments = new Stack<string>();
+            if (!string.IsNullOrEmpty(suffix))
+            {
+                suffixSegments.Push(suffix);
+            }
+
+            TypeSyntax leftmost = targetName;
+            while (leftmost is QualifiedNameSyntax q)
+            {
+                suffixSegments.Push(_EscapeIdentifier(q.Right.Identifier.ValueText));
+                leftmost = q.Left;
+            }
+
+            string? outerAliasName = null;
+            if (leftmost is IdentifierNameSyntax targetRoot)
+            {
+                outerAliasName = targetRoot.Identifier.ValueText;
+            }
+            else if (
+                leftmost is AliasQualifiedNameSyntax targetAlias
+                && !string.Equals(targetAlias.Alias.Identifier.ValueText, "global", StringComparison.Ordinal)
+            )
+            {
+                suffixSegments.Push(_EscapeIdentifier(targetAlias.Name.Identifier.ValueText));
+                outerAliasName = targetAlias.Alias.Identifier.ValueText;
+            }
+
+            if (outerAliasName is not null)
+            {
+                var nestedSuffix = suffixSegments.Count > 0 ? string.Join(".", suffixSegments) : string.Empty;
+                var beforeOuter = scopes.Count;
+                _ExpandUsingAliasInEnclosingScopes(
+                    scopes,
+                    outerScope,
+                    outerAliasName,
+                    nestedSuffix,
+                    aliasIdentifier: null,
+                    semanticModel,
+                    depth + 1
+                );
+
+                if (scopes.Count > beforeOuter)
+                {
+                    return;
+                }
+            }
+        }
+
+        scopes.Add(combined);
+    }
+
+    private static List<string> _GetSyntaxEnclosingNamespaces(SyntaxNode node)
+    {
+        var parts = new List<string>();
+        for (var current = node.Parent; current is not null; current = current.Parent)
+        {
+            if (current is BaseNamespaceDeclarationSyntax nsDecl)
+            {
+                var nsName = _ExtractDottedTypeName(nsDecl.Name, out _);
+                if (!string.IsNullOrEmpty(nsName))
+                {
+                    var segments = nsName.Split('.');
+                    for (var i = segments.Length - 1; i >= 0; i--)
+                    {
+                        parts.Add(segments[i]);
+                    }
+                }
+            }
+        }
+
+        parts.Reverse();
+        var result = new List<string>(parts.Count);
+        for (var count = parts.Count; count >= 1; count--)
+        {
+            result.Add(string.Join(".", parts.Take(count)));
+        }
+
+        return result;
     }
 
     private static int _CountNamespaceSegments(NameSyntax name)
@@ -638,34 +1096,24 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         {
             case IdentifierNameSyntax id:
                 isGlobalQualified = false;
-                return id.Identifier.ValueText;
+                return _EscapeIdentifier(id.Identifier.ValueText);
             case AliasQualifiedNameSyntax alias:
                 isGlobalQualified = string.Equals(alias.Alias.Identifier.ValueText, "global", StringComparison.Ordinal);
                 return isGlobalQualified
-                    ? alias.Name.Identifier.ValueText
-                    : $"{alias.Alias.Identifier.ValueText}.{alias.Name.Identifier.ValueText}";
+                    ? _EscapeIdentifier(alias.Name.Identifier.ValueText)
+                    : $"{_EscapeIdentifier(alias.Alias.Identifier.ValueText)}.{_EscapeIdentifier(alias.Name.Identifier.ValueText)}";
             case QualifiedNameSyntax qualified:
                 var left = _ExtractDottedTypeName(qualified.Left, out isGlobalQualified);
-                return string.IsNullOrEmpty(left)
-                    ? qualified.Right.Identifier.ValueText
-                    : $"{left}.{qualified.Right.Identifier.ValueText}";
+                var right = _EscapeIdentifier(qualified.Right.Identifier.ValueText);
+                return string.IsNullOrEmpty(left) ? right : $"{left}.{right}";
             default:
                 isGlobalQualified = false;
                 return string.Empty;
         }
     }
 
-    private static void _AddEnclosingNamespaceCandidates(
-        List<string> selectedCatalogs,
-        INamespaceSymbol? containingNs,
-        string typePath
-    )
-    {
-        for (var ns = containingNs; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
-        {
-            selectedCatalogs.Add($"{ns.ToDisplayString()}.{typePath}");
-        }
-    }
+    private static string _EscapeIdentifier(string identifier) =>
+        SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None ? "@" + identifier : identifier;
 
     private static string _FullTypeName(INamedTypeSymbol type)
     {
@@ -673,12 +1121,12 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         var current = type;
         while (current is not null)
         {
-            names.Push(current.Name);
+            names.Push(_EscapeIdentifier(current.Name));
             current = current.ContainingType;
         }
 
         var ns = type.ContainingNamespace is { IsGlobalNamespace: false }
-            ? type.ContainingNamespace.ToDisplayString()
+            ? type.ContainingNamespace.ToDisplayString(_SourceNameFormat)
             : string.Empty;
 
         var typePath = string.Join(".", names);
