@@ -31,12 +31,9 @@ public sealed class TabularImportConfirmFailurePolicyTests : TestBase
 
         // when / then
         policy.ShouldFail(new TimeoutException()).Should().BeFalse();
+        policy.ShouldFail(new InvalidOperationException("No handler registered on this host.")).Should().BeFalse();
         policy
             .ShouldFail(new TabularException(TabularImportsErrors.TabularImportLeaseConflict("import-1")))
-            .Should()
-            .BeFalse();
-        policy
-            .ShouldFail(new TabularException(TabularImportsErrors.TabularImportHandlerNotFound("items")))
             .Should()
             .BeFalse();
     }
@@ -53,6 +50,10 @@ public sealed class TabularImportConfirmFailurePolicyTests : TestBase
             .Should()
             .BeTrue();
         policy.ShouldFail(new TabularException(TabularImportsErrors.TabularImportNotFound())).Should().BeTrue();
+        policy
+            .ShouldFail(new TabularException(TabularImportsErrors.TabularImportHandlerNotFound("items")))
+            .Should()
+            .BeTrue();
     }
 
     private sealed class LowestRandom : Random

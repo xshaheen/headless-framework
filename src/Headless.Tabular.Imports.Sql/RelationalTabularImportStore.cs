@@ -172,8 +172,14 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             _dialect.Render(new SqlLockedRead(t.Table, t.KeyColumns, allCols))
             + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
 
-        _getSql =
-            $"SELECT {_selectColumns} FROM {t.Table} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;";
+        _getSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"SELECT {_selectColumns}, {now} FROM {t.Table} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;"
+            )
+            {
+                ReadsOneRow = true,
+            }
+        );
 
         _recordPreviewSql = _dialect.Render(
             new SqlClockedStatement(
@@ -220,7 +226,8 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     {t.UpdatedAt} = {now}
                 WHERE {t.TenantId} = @TenantId
                   AND {t.ImportId} = @ImportId
-                  AND {t.Status} IN ({staged}, {previewed});
+                  AND {t.Status} IN ({staged}, {previewed})
+                  AND {t.ExpiresAt} > {now};
                 """
             )
         );
@@ -254,29 +261,32 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             )
         );
 
+        string[] sweepColumns = [t.TenantId, t.ImportId, t.BlobContainer, t.BlobPath, t.Status, t.BlobDeleted];
+        string[] sweepOrderBy =
+        [
+            $"{t.BlobDeleteAttempts} ASC",
+            $"{t.ExpiresAt} ASC",
+            $"{t.TenantId} ASC",
+            $"{t.ImportId} ASC",
+        ];
+
         _selectUnclaimedBlobsSql = _dialect.Render(
-            new SqlClockedStatement(
-                $"""
-                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.Status}
-                FROM {t.Table}
-                WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
-                   OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})
-                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
-                {_dialect.Limit("BatchSize")};
-                """
+            new SqlLockBatch(
+                t.Table,
+                sweepColumns,
+                $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})",
+                sweepOrderBy,
+                "BatchSize"
             )
         );
 
         _selectUnclaimedBlobsWithCompletedSql = _dialect.Render(
-            new SqlClockedStatement(
-                $"""
-                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.Status}
-                FROM {t.Table}
-                WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
-                   OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})
-                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
-                {_dialect.Limit("BatchSize")};
-                """
+            new SqlLockBatch(
+                t.Table,
+                sweepColumns,
+                $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})",
+                sweepOrderBy,
+                "BatchSize"
             )
         );
 
@@ -484,7 +494,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     return null;
                 }
 
-                return _ReadStoredRun(reader);
+                var stored = _ReadStoredRun(reader);
+                var dbNow = _ReadDateTimeOffset(reader, 34);
+                return stored with { StoreNow = dbNow };
             },
             cancellationToken
         );
@@ -999,6 +1011,8 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         CancellationToken cancellationToken = default
     )
     {
+        var minRowNumber = TabularRequestResolver.ValidateCheckpointRowResults(checkpoint);
+
         if (unitOfWork is not null)
         {
             ValidateEnlistment(unitOfWork);
@@ -1009,6 +1023,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         connection,
                         transaction,
                         checkpoint,
+                        minRowNumber,
                         leaseDuration,
                         cancellationToken
                     ),
@@ -1022,7 +1037,14 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 "tabular.checkpoint",
                 async (connection, transaction, ct) =>
                 {
-                    await _RecordChunkCheckpointCoreAsync(connection, transaction, checkpoint, leaseDuration, ct)
+                    await _RecordChunkCheckpointCoreAsync(
+                            connection,
+                            transaction,
+                            checkpoint,
+                            minRowNumber,
+                            leaseDuration,
+                            ct
+                        )
                         .ConfigureAwait(false);
                     return true;
                 },
@@ -1035,6 +1057,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         DbConnection connection,
         DbTransaction transaction,
         TabularImportCheckpoint checkpoint,
+        int? minRowNumber,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken
     )
@@ -1042,6 +1065,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         var key = new TabularImportRunKey(checkpoint.TenantId, checkpoint.ImportId);
         var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, checkpoint.LeaseGeneration);
         var confirming = TabularImportRunTable.StatusLiteral(TabularImportStatus.Confirming);
+        var minRequiredAdvance = minRowNumber ?? checkpoint.LastCommittedRow;
 
         var write = new FencedRowWrite(
             Set: $"""
@@ -1055,12 +1079,13 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             Bind: cmd =>
             {
                 _dialect.AddParameter(cmd, "LastRow", SqlColumnType.Int32, checkpoint.LastCommittedRow);
+                _dialect.AddParameter(cmd, "MinRow", SqlColumnType.Int32, minRequiredAdvance);
                 _dialect.AddParameter(cmd, "DeltaNew", SqlColumnType.Int32, checkpoint.DeltaNewCount);
                 _dialect.AddParameter(cmd, "DeltaUpdate", SqlColumnType.Int32, checkpoint.DeltaUpdateCount);
                 _dialect.AddParameter(cmd, "DeltaSkip", SqlColumnType.Int32, checkpoint.DeltaSkipCount);
                 _dialect.AddParameter(cmd, "DeltaInvalid", SqlColumnType.Int32, checkpoint.DeltaInvalidCount);
             },
-            Condition: $"{_t.Status} = {confirming} AND {_t.LastCommittedRow} < @LastRow"
+            Condition: $"{_t.Status} = {confirming} AND {_t.LastCommittedRow} < @MinRow"
         );
 
         var result = await FencedRows
@@ -1156,7 +1181,13 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 }
 
                 var refreshed = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false);
-                return refreshed!.Value.Stored.Run;
+                var run = refreshed!.Value.Stored.Run;
+                if (run.Status != TabularImportStatus.Completed)
+                {
+                    throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+                }
+
+                return run;
             },
             cancellationToken
         );
@@ -1215,7 +1246,13 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 }
 
                 var refreshed = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false);
-                return refreshed!.Value.Stored.Run;
+                var run = refreshed!.Value.Stored.Run;
+                if (run.Status != TabularImportStatus.Failed)
+                {
+                    throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+                }
+
+                return run;
             },
             cancellationToken
         );
@@ -1234,7 +1271,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         );
     }
 
-    public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
+    public ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
         int batchSize,
         bool includeCompleted,
         CancellationToken cancellationToken = default
@@ -1246,7 +1283,13 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             "tabular.sweep",
             async (connection, transaction, ct) =>
             {
-                var raw = new List<(TabularImportRunKey Key, BlobLocation Blob, TabularImportStatus Status)>();
+                var raw =
+                    new List<(
+                        TabularImportRunKey Key,
+                        BlobLocation Blob,
+                        TabularImportStatus Status,
+                        bool BlobDeleted
+                    )>();
 
                 await using (var select = _Command(selectSql, connection, transaction))
                 {
@@ -1257,12 +1300,14 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         var key = new TabularImportRunKey(reader.GetString(0), reader.GetString(1));
                         var blob = new BlobLocation(reader.GetString(2), reader.GetString(3));
                         var status = (TabularImportStatus)reader.GetInt16(4);
-                        raw.Add((key, blob, status));
+                        var blobDeleted = reader.GetBoolean(5);
+                        raw.Add((key, blob, status, blobDeleted));
                     }
                 }
 
+                var expiredRuns = 0;
                 var results = new List<TabularExpiredRunCandidate>(raw.Count);
-                foreach (var (itemKey, itemBlob, itemStatus) in raw)
+                foreach (var (itemKey, itemBlob, itemStatus, itemBlobDeleted) in raw)
                 {
                     if (itemStatus is TabularImportStatus.Staged or TabularImportStatus.Previewed)
                     {
@@ -1270,16 +1315,20 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         var expired = await expireCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
                         if (expired)
                         {
-                            results.Add(new TabularExpiredRunCandidate(itemKey, itemBlob, NewlyExpired: true));
+                            expiredRuns++;
+                            if (!itemBlobDeleted)
+                            {
+                                results.Add(new TabularExpiredRunCandidate(itemKey, itemBlob, NewlyExpired: true));
+                            }
                         }
                     }
-                    else
+                    else if (!itemBlobDeleted)
                     {
                         results.Add(new TabularExpiredRunCandidate(itemKey, itemBlob, NewlyExpired: false));
                     }
                 }
 
-                return (IReadOnlyList<TabularExpiredRunCandidate>)results;
+                return new TabularSweepClaimResult(expiredRuns, results);
             },
             cancellationToken
         );

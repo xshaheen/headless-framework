@@ -45,6 +45,32 @@ public sealed class RelationalTabularImportStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_use_skip_locked_when_claiming_expired_runs_for_sweep()
+    {
+        string? capturedSql = null;
+        var dialect = new FakeSqlDialect(typeof(FakeDbConnection), typeof(FakeDbTransaction), createConnection: () =>
+            new FakeDbConnection(onCommandText: sql => capturedSql = sql)
+        );
+        var storage = new RelationalTabularStorage(
+            dialect,
+            "Headless.Tabular.Imports.SqlServer",
+            () => dialect.CreateConnection("Server=fake;"),
+            commandTimeoutSeconds: 30,
+            new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
+        );
+        var services = new ServiceCollection();
+        services.AddSingleton(storage);
+        services.AddSingleton(TimeProvider.System);
+        await using var sp = services.BuildServiceProvider();
+        var store = ActivatorUtilities.CreateInstance<RelationalTabularImportStore>(sp);
+
+        _ = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+
+        capturedSql.Should().NotBeNull();
+        capturedSql.Should().Contain("UPDLOCK").And.Contain("READPAST").And.Contain("ROWLOCK");
+    }
+
+    [Fact]
     public async Task should_translate_cancelled_enlisted_try_begin_confirm_db_exception_to_operation_canceled()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);

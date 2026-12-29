@@ -476,10 +476,25 @@ internal sealed class TabularBlobExportService(
         return downloadFileName;
     }
 
-    private static string _BuildBlobPath(string trimmedPrefix, int partNumber, bool isMultiPart, string extension) =>
-        isMultiPart ? $"{trimmedPrefix}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}.{extension}"
-        : trimmedPrefix.EndsWith($".{extension}", StringComparison.OrdinalIgnoreCase) ? trimmedPrefix
-        : $"{trimmedPrefix}.{extension}";
+    private static string _BuildBlobPath(string trimmedPrefix, int partNumber, bool isMultiPart, string extension)
+    {
+        var suffix = $".{extension}";
+        if (!isMultiPart)
+        {
+            return trimmedPrefix.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                ? trimmedPrefix
+                : $"{trimmedPrefix}{suffix}";
+        }
+
+        var basePrefix =
+            trimmedPrefix.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+            && trimmedPrefix.Length > suffix.Length
+            && trimmedPrefix[^(suffix.Length + 1)] != '/'
+                ? trimmedPrefix[..^suffix.Length]
+                : trimmedPrefix;
+
+        return $"{basePrefix}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}{suffix}";
+    }
 
     private static string _BuildDownloadFileName(
         string downloadFileName,

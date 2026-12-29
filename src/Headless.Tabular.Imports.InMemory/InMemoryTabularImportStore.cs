@@ -100,9 +100,10 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var now = timeProvider.GetUtcNow();
 
         return ValueTask.FromResult(
-            _table.Read(key) is { } entry ? new TabularImportStoredRun(entry.Run, entry.ReadOptions) : null
+            _table.Read(key) is { } entry ? new TabularImportStoredRun(entry.Run, entry.ReadOptions, now) : null
         );
     }
 
@@ -509,6 +510,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         CancellationToken cancellationToken = default
     )
     {
+        var minRowNumber = TabularRequestResolver.ValidateCheckpointRowResults(checkpoint);
         var key = new TabularImportRunKey(checkpoint.TenantId, checkpoint.ImportId);
 
         if (unitOfWork is not null)
@@ -517,29 +519,33 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             var transaction = _table.Join(unitOfWork);
             await transaction.LockAsync(key, cancellationToken).ConfigureAwait(false);
             var now = transaction.Now(timeProvider);
-            var nextEntry = _ApplyCheckpoint(transaction.Read(key), checkpoint, leaseDuration, now);
+            var nextEntry = _ApplyCheckpoint(transaction.Read(key), checkpoint, minRowNumber, leaseDuration, now);
             transaction.Stage(key, nextEntry);
             return;
         }
 
         using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
         var currentNow = timeProvider.GetUtcNow();
-        var updated = _ApplyCheckpoint(_table.Read(key), checkpoint, leaseDuration, currentNow);
+        var updated = _ApplyCheckpoint(_table.Read(key), checkpoint, minRowNumber, leaseDuration, currentNow);
         _table.Write(key, updated);
     }
 
     private static StoredEntry _ApplyCheckpoint(
         StoredEntry? entry,
         TabularImportCheckpoint checkpoint,
+        int? minRowNumber,
         TimeSpan leaseDuration,
         DateTimeOffset now
     )
     {
+        var minRequiredAdvance = minRowNumber ?? checkpoint.LastCommittedRow;
+
         if (
             entry is null
             || RowLeaseRules.Judge(entry.Lease, checkpoint.LeaseGeneration, now) != LeaseFenceStatus.Current
             || entry.Run.Status != TabularImportStatus.Confirming
             || entry.Run.Progress.LastCommittedRow >= checkpoint.LastCommittedRow
+            || entry.Run.Progress.LastCommittedRow >= minRequiredAdvance
         )
         {
             throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
@@ -549,6 +555,18 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         if (renew.Status != LeaseRenewalStatus.Renewed)
         {
             throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
+        }
+
+        if (checkpoint.RowResults.Count > 0 && entry.RowResults.Count > 0)
+        {
+            var existingRows = entry.RowResults.Select(static r => r.RowNumber).ToHashSet();
+            foreach (var result in checkpoint.RowResults)
+            {
+                if (existingRows.Contains(result.RowNumber))
+                {
+                    throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
+                }
+            }
         }
 
         var nextRowResults =
@@ -595,6 +613,11 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
 
         if (!settled.Wrote)
         {
+            if (entry.Run.Status != TabularImportStatus.Completed)
+            {
+                throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+            }
+
             return entry.Run;
         }
 
@@ -635,6 +658,11 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
 
         if (!settled.Wrote)
         {
+            if (entry.Run.Status != TabularImportStatus.Failed)
+            {
+                throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+            }
+
             return entry.Run;
         }
 
@@ -658,6 +686,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         if (
             _table.Read(key) is not { } entry
             || entry.Run.Status is not (TabularImportStatus.Staged or TabularImportStatus.Previewed)
+            || entry.Run.ExpiresAt <= now
         )
         {
             return false;
@@ -673,7 +702,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         return true;
     }
 
-    public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
+    public ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
         int batchSize,
         bool includeCompleted,
         CancellationToken cancellationToken = default
@@ -691,9 +720,12 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             .ToList();
 
         var results = new List<TabularExpiredRunCandidate>(Math.Min(batchSize, candidates.Count));
+        var expiredRuns = 0;
+        var claimed = 0;
+
         foreach (var key in candidates)
         {
-            if (results.Count >= batchSize)
+            if (claimed >= batchSize)
             {
                 break;
             }
@@ -713,6 +745,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                 continue;
             }
 
+            claimed++;
             var newlyExpired = entry.Run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed;
             if (newlyExpired)
             {
@@ -723,12 +756,16 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                         Run = entry.Run with { Status = TabularImportStatus.Expired, UpdatedAt = currentNow },
                     }
                 );
+                expiredRuns++;
             }
 
-            results.Add(new TabularExpiredRunCandidate(key, entry.Run.StagedBlob, newlyExpired));
+            if (!entry.Run.BlobDeleted)
+            {
+                results.Add(new TabularExpiredRunCandidate(key, entry.Run.StagedBlob, newlyExpired));
+            }
         }
 
-        return ValueTask.FromResult<IReadOnlyList<TabularExpiredRunCandidate>>(results);
+        return ValueTask.FromResult(new TabularSweepClaimResult(expiredRuns, results));
     }
 
     public ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default)

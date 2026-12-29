@@ -141,8 +141,9 @@ public sealed class TabularImportChunk<TRow>
     /// <param name="outcome">What the commit did with the row.</param>
     /// <param name="code">A stable reason code. Never pass a value from the file.</param>
     /// <exception cref="ArgumentException">
-    /// <paramref name="rowNumber" /> is not in <see cref="Rows" />, or <paramref name="code" /> is blank or longer than
-    /// <see cref="TabularImportFieldLimits.RowResultCodeMaxLength" />.
+    /// <paramref name="rowNumber" /> is not in <see cref="Rows" />, or <paramref name="code" /> is blank, longer than
+    /// <see cref="TabularImportFieldLimits.RowResultCodeMaxLength" />, or contains a NUL character or unpaired UTF-16
+    /// surrogate.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The checkpoint was already recorded, so the report would be lost. A replay that did not call
@@ -156,6 +157,7 @@ public sealed class TabularImportChunk<TRow>
         {
             Argument.IsNotNullOrWhiteSpace(code);
             Argument.HasMaxLength(code, TabularImportFieldLimits.RowResultCodeMaxLength);
+            _ValidatePortableCode(code);
         }
 
         _rowNumbers ??= [.. Rows.Select(static row => row.RowNumber)];
@@ -245,6 +247,32 @@ public sealed class TabularImportChunk<TRow>
                 _classifiedCheckpoint.DeltaInvalidCount + counts.GetValueOrDefault(TabularRowOutcome.Invalid),
             RowResults = [.. results.Values.OrderBy(static result => result.RowNumber)],
         };
+    }
+
+    private static void _ValidatePortableCode(string code)
+    {
+        for (var i = 0; i < code.Length; i++)
+        {
+            var c = code[i];
+            if (c == '\0')
+            {
+                throw new ArgumentException("Reason code must not contain NUL characters.", nameof(code));
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= code.Length || !char.IsLowSurrogate(code[i + 1]))
+                {
+                    throw new ArgumentException("Reason code must not contain unpaired surrogates.", nameof(code));
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                throw new ArgumentException("Reason code must not contain unpaired surrogates.", nameof(code));
+            }
+        }
     }
 }
 

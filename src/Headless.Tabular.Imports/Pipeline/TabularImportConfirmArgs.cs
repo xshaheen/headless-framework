@@ -21,10 +21,10 @@ public sealed record TabularImportConfirmArgs(string TenantId, string ImportId)
 /// picked up once that lease ends.
 /// </summary>
 /// <remarks>
-/// Two coded failures leave the run confirming: a lease another execution holds, and a handler this host does not
-/// register, which another host may during a rolling deploy. Any other <see cref="TabularException"/> has settled the
-/// run as failed or found none to confirm. A retry would find the settled run, return, and record the failed import's
-/// job as succeeded.
+/// One coded <see cref="TabularException" /> leaves the run confirming: a lease another execution holds. A handler
+/// this host does not register throws <see cref="InvalidOperationException" />, which also retries so another host
+/// during a rolling deploy can resume it. Any other <see cref="TabularException" /> has settled the run as failed or
+/// found none to confirm. A retry would find the settled run, return, and record the failed import's job as succeeded.
 /// </remarks>
 internal sealed class TabularImportConfirmFailurePolicy : FailurePolicy
 {
@@ -32,14 +32,7 @@ internal sealed class TabularImportConfirmFailurePolicy : FailurePolicy
         policy
             .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
             .FailWhen(static ex =>
-                ex
-                    is TabularException
-                    {
-                        Code: not (
-                            TabularImportsErrors.Codes.TabularImportLeaseConflict
-                            or TabularImportsErrors.Codes.TabularImportHandlerNotFound
-                        )
-                    }
+                ex is TabularException { Code: not TabularImportsErrors.Codes.TabularImportLeaseConflict }
             );
 }
 

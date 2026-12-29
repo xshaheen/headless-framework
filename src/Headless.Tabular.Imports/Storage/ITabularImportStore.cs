@@ -92,7 +92,7 @@ internal interface ITabularImportStore
 
     ValueTask<bool> CancelAsync(TabularImportRunKey key, CancellationToken cancellationToken = default);
 
-    ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
+    ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
         int batchSize,
         bool includeCompleted,
         CancellationToken cancellationToken = default
@@ -150,8 +150,12 @@ internal sealed record TabularImportStoredOptions
     public bool TrimWhitespace { get; init; }
 }
 
-/// <summary>Persisted run paired with its stored read options.</summary>
-internal sealed record TabularImportStoredRun(TabularImportRun Run, TabularImportStoredOptions ReadOptions);
+/// <summary>Persisted run paired with its stored read options and optional store-clock timestamp.</summary>
+internal sealed record TabularImportStoredRun(
+    TabularImportRun Run,
+    TabularImportStoredOptions ReadOptions,
+    DateTimeOffset? StoreNow = null
+);
 
 /// <summary>Payload written when staging a new import run.</summary>
 internal sealed record TabularImportStageInsert
@@ -213,8 +217,11 @@ internal sealed record TabularConfirmLeaseAcquisition(
     DateTimeOffset? LeaseExpiresAt
 );
 
-/// <summary>An expired or cancelled run whose staged blob still needs deletion.</summary>
+/// <summary>An expired, cancelled, or completed run whose staged blob still needs deletion.</summary>
 internal sealed record TabularExpiredRunCandidate(TabularImportRunKey Key, BlobLocation StagedBlob, bool NewlyExpired);
+
+/// <summary>Result of claiming expired runs and pending blob deletions for a sweep pass.</summary>
+internal sealed record TabularSweepClaimResult(int ExpiredRuns, IReadOnlyList<TabularExpiredRunCandidate> Candidates);
 
 /// <summary>Keyset cursor advancing retention candidate scans past runs whose blob deletion failed transiently.</summary>
 [StructLayout(LayoutKind.Auto)]

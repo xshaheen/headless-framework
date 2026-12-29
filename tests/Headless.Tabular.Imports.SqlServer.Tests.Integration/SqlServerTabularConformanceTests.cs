@@ -217,6 +217,81 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
         planXml.Should().NotBeNull();
         return planXml!;
     }
+
+    [Fact]
+    public async Task should_skip_locked_expired_run_during_sweep_claim_under_rcsi_off()
+    {
+        var (sp, _, _) = await CreateHostAsync(previewTtl: TimeSpan.FromMinutes(10));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+
+        await using var lockedStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nL1,1.00\n"));
+        var lockedRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "locked.csv",
+                Content = lockedStream,
+            },
+            AbortToken
+        );
+
+        await using var unlockedStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nU1,1.00\n"));
+        var unlockedRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "unlocked.csv",
+                Content = unlockedStream,
+            },
+            AbortToken
+        );
+
+        await Fixture.AdvanceStoreClockAsync(
+            lockedRun.TenantId,
+            lockedRun.ImportId,
+            TimeSpan.FromMinutes(20),
+            AbortToken
+        );
+        await Fixture.AdvanceStoreClockAsync(
+            unlockedRun.TenantId,
+            unlockedRun.ImportId,
+            TimeSpan.FromMinutes(20),
+            AbortToken
+        );
+
+        var table = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRuns]";
+        await using var lockConn = (SqlConnection)Fixture.CreateConnection();
+        await lockConn.OpenAsync(AbortToken);
+        await using var lockTx = (SqlTransaction)await lockConn.BeginTransactionAsync(AbortToken);
+
+        await using (
+            var lockCmd = new SqlCommand(
+                $"SELECT 1 FROM {table} WITH (UPDLOCK, ROWLOCK) WHERE [TenantId] = @t AND [ImportId] = @i;",
+                lockConn,
+                lockTx
+            )
+        )
+        {
+            lockCmd.Parameters.AddWithValue("@t", lockedRun.TenantId);
+            lockCmd.Parameters.AddWithValue("@i", lockedRun.ImportId);
+            var lockedRow = await lockCmd.ExecuteScalarAsync(AbortToken);
+            lockedRow.Should().NotBeNull();
+        }
+
+        var firstClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(unlockedRun.ImportId);
+        firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().NotContain(lockedRun.ImportId);
+
+        await lockTx.RollbackAsync(AbortToken);
+
+        var secondClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        secondClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(lockedRun.ImportId);
+    }
 }
 
 [Collection<SqlServerRcsiTabularFixture>]

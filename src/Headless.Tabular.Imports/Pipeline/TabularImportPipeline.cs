@@ -99,9 +99,8 @@ internal sealed class TabularImportPipeline(
         };
 
         var blobStorage = _ResolveBlobStorage(options);
-        var prefix = string.IsNullOrWhiteSpace(options.StagingPrefix)
-            ? string.Empty
-            : $"{options.StagingPrefix.Trim('/')}/";
+        var trimmedPrefix = options.StagingPrefix?.Trim('/');
+        var prefix = string.IsNullOrWhiteSpace(trimmedPrefix) ? string.Empty : $"{trimmedPrefix}/";
         var blobPath = $"{prefix}{Guid.CreateVersion7().ToString("N", CultureInfo.InvariantCulture)}.{extension}";
         var location = new BlobLocation(options.StagingContainer, blobPath);
 
@@ -220,12 +219,24 @@ internal sealed class TabularImportPipeline(
         CancellationToken cancellationToken = default
     )
     {
+        if (request?.MaxErrors is { } requestedMaxErrors)
+        {
+            Argument.IsPositiveOrZero(requestedMaxErrors, paramName: nameof(request));
+        }
+
         var key = resolver.ResolveKey(importId);
         var stored = await store.GetWithOptionsAsync(key, cancellationToken).ConfigureAwait(false)
             ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var run = stored.Run;
-        if (run.Status == TabularImportStatus.Expired)
+        if (
+            run.Status == TabularImportStatus.Expired
+            || (
+                run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed
+                && stored.StoreNow is { } storeNow
+                && run.ExpiresAt <= storeNow
+            )
+        )
         {
             throw new TabularException(TabularImportsErrors.TabularImportExpired(importId));
         }
@@ -498,12 +509,19 @@ internal sealed class TabularImportPipeline(
         var run = stored.Run;
         var leaseGeneration = acquisition.LeaseGeneration!.Value;
 
+        if (!handlers.TryGet(run.ImportType, out var adapter))
+        {
+            // This host does not register the handler; release the lease so a host that does can run it at once.
+            TabularLog.ConfirmHandlerNotRegistered(logger, key.ImportId, run.ImportType);
+            await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
+            adapter = handlers.GetRequired(run.ImportType);
+        }
+
         TabularImportRun completedRun;
         IBlobStorage blobStorage;
 
         try
         {
-            var adapter = handlers.GetRequired(run.ImportType);
             blobStorage = _ResolveBlobStorage(options);
 
             await using var download = await blobStorage
@@ -564,18 +582,6 @@ internal sealed class TabularImportPipeline(
             )
         {
             // Another worker already took over the lease; do not overwrite its state or release its lease.
-            throw;
-        }
-        catch (TabularException ex)
-            when (string.Equals(
-                    ex.Code,
-                    TabularImportsErrors.Codes.TabularImportHandlerNotFound,
-                    StringComparison.Ordinal
-                )
-            )
-        {
-            // This host does not register the handler; release the lease so a host that does can run it at once.
-            await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
             throw;
         }
         catch (TabularException ex)
@@ -819,4 +825,11 @@ internal static partial class TabularLog
         string path,
         Exception exception
     );
+
+    [LoggerMessage(
+        EventId = 8109,
+        Level = LogLevel.Warning,
+        Message = "Tabular import '{ImportId}' requires handler '{ImportType}', which is not registered on this host; releasing lease so another host can resume it."
+    )]
+    public static partial void ConfirmHandlerNotRegistered(ILogger logger, string importId, string importType);
 }

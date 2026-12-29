@@ -148,6 +148,76 @@ internal sealed class TabularRequestResolver(
         _ValidateNoNulOrUnpairedSurrogates(value, paramName);
     }
 
+    /// <summary>
+    /// Validates every <see cref="TabularImportRowResult" /> in <paramref name="checkpoint" /> for relational parity
+    /// (1-based row bounds, <c>Skip</c>/<c>Invalid</c> outcome, portable code length/characters, and intra-batch
+    /// uniqueness) and returns the smallest row number present, or <see langword="null" /> when empty.
+    /// </summary>
+    public static int? ValidateCheckpointRowResults(TabularImportCheckpoint checkpoint)
+    {
+        Argument.IsNotNull(checkpoint);
+        Argument.IsNotNull(checkpoint.RowResults, paramName: nameof(checkpoint));
+
+        if (checkpoint.RowResults.Count == 0)
+        {
+            return null;
+        }
+
+        var seenRows = new HashSet<int>(checkpoint.RowResults.Count);
+        var minRowNumber = int.MaxValue;
+
+        foreach (var result in checkpoint.RowResults)
+        {
+            Argument.IsNotNull(result, paramName: nameof(checkpoint));
+
+            if (result.RowNumber <= 0 || result.RowNumber > checkpoint.LastCommittedRow)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(checkpoint),
+                    result.RowNumber,
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Row result number {result.RowNumber} must be between 1 and LastCommittedRow ({checkpoint.LastCommittedRow})."
+                    )
+                );
+            }
+
+            if (result.Outcome is not (TabularRowOutcome.Skip or TabularRowOutcome.Invalid))
+            {
+                throw new ArgumentException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Row result outcome for row {result.RowNumber} must be Skip or Invalid, not {result.Outcome}."
+                    ),
+                    nameof(checkpoint)
+                );
+            }
+
+            if (result.Code is not null)
+            {
+                ValidatePortableText(result.Code, TabularImportFieldLimits.RowResultCodeMaxLength, nameof(checkpoint));
+            }
+
+            if (!seenRows.Add(result.RowNumber))
+            {
+                throw new ArgumentException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Checkpoint contains duplicate row result for row {result.RowNumber}."
+                    ),
+                    nameof(checkpoint)
+                );
+            }
+
+            if (result.RowNumber < minRowNumber)
+            {
+                minRowNumber = result.RowNumber;
+            }
+        }
+
+        return minRowNumber;
+    }
+
     private static void _ValidateNoNulOrUnpairedSurrogates(string value, string paramName)
     {
         for (var i = 0; i < value.Length; i++)

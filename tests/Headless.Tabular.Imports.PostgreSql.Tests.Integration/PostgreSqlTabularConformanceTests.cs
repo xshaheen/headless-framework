@@ -5,6 +5,7 @@ using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Tabular;
+using Headless.Tabular.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
@@ -74,5 +75,80 @@ public sealed class PostgreSqlTabularConformanceTests(PostgreSqlTabularFixture f
 
         var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
         await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_skip_locked_expired_run_during_sweep_claim()
+    {
+        var (sp, _, _) = await CreateHostAsync(previewTtl: TimeSpan.FromMinutes(10));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+
+        await using var lockedStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nL1,1.00\n"));
+        var lockedRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "locked.csv",
+                Content = lockedStream,
+            },
+            AbortToken
+        );
+
+        await using var unlockedStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nU1,1.00\n"));
+        var unlockedRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "unlocked.csv",
+                Content = unlockedStream,
+            },
+            AbortToken
+        );
+
+        await Fixture.AdvanceStoreClockAsync(
+            lockedRun.TenantId,
+            lockedRun.ImportId,
+            TimeSpan.FromMinutes(20),
+            AbortToken
+        );
+        await Fixture.AdvanceStoreClockAsync(
+            unlockedRun.TenantId,
+            unlockedRun.ImportId,
+            TimeSpan.FromMinutes(20),
+            AbortToken
+        );
+
+        var table = $"\"{HeadlessStorageDefaults.Schema}\".tabular_import_runs";
+        await using var lockConn = (NpgsqlConnection)Fixture.CreateConnection();
+        await lockConn.OpenAsync(AbortToken);
+        await using var lockTx = await lockConn.BeginTransactionAsync(AbortToken);
+
+        await using (
+            var lockCmd = new NpgsqlCommand(
+                $"SELECT 1 FROM {table} WHERE tenant_id = @t AND import_id = @i FOR UPDATE;",
+                lockConn,
+                lockTx
+            )
+        )
+        {
+            lockCmd.Parameters.AddWithValue("t", lockedRun.TenantId);
+            lockCmd.Parameters.AddWithValue("i", lockedRun.ImportId);
+            var lockedRow = await lockCmd.ExecuteScalarAsync(AbortToken);
+            lockedRow.Should().NotBeNull();
+        }
+
+        var firstClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(unlockedRun.ImportId);
+        firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().NotContain(lockedRun.ImportId);
+
+        await lockTx.RollbackAsync(AbortToken);
+
+        var secondClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        secondClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(lockedRun.ImportId);
     }
 }

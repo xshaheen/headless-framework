@@ -16,6 +16,7 @@ using Headless.Tabular.Storage;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -1625,7 +1626,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         public ValueTask<bool> CancelAsync(TabularImportRunKey key, CancellationToken cancellationToken = default) =>
             inner.CancelAsync(key, cancellationToken);
 
-        public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
+        public ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
             int batchSize,
             bool includeCompleted,
             CancellationToken cancellationToken = default
@@ -1981,5 +1982,149 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
         public ValueTask CommitChunkAsync(TabularImportChunk<SimpleItem> chunk, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("///")]
+    [InlineData("/ /")]
+    [InlineData("../escape")]
+    [InlineData("staged/../escape")]
+    [InlineData("staged\0bad")]
+    [InlineData("staged\nbad")]
+    [InlineData("\\abs")]
+    public void should_reject_slash_only_and_invalid_staging_prefix_in_options(string prefix)
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.StagingPrefix = prefix);
+        });
+
+        using var sp = services.BuildServiceProvider();
+        var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_stage_safely_when_staging_prefix_is_empty_or_unvalidated_slashes()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var optionsMonitor = Substitute.For<IOptionsMonitor<TabularImportsOptions>>();
+        optionsMonitor.CurrentValue.Returns(new TabularImportsOptions { StagingPrefix = "/", SweepInterval = null });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+        services.AddSingleton(optionsMonitor);
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nS-1,5\n"));
+        var staged = await pipeline.StageAsync(_CreateStageRequest(ms), AbortToken);
+
+        staged.StagedBlob.Path.Should().NotStartWith("/");
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_release_confirm_lease_and_log_missing_handler_without_chunk_failure_when_handler_is_absent()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var loggedEventIds = new List<int>();
+        var captureLogger = new RecordingLogger<Headless.Tabular.Pipeline.TabularImportPipeline>(loggedEventIds);
+
+        await using var first = _CreateHost(blobs, withHandler: true);
+        var sharedStore = first.GetRequiredService<ITabularImportStore>();
+
+        var secondServices = new ServiceCollection();
+        secondServices.AddLogging();
+        secondServices.AddSingleton<IBlobStorage>(blobs);
+        secondServices.AddSingleton<ILogger<Headless.Tabular.Pipeline.TabularImportPipeline>>(captureLogger);
+        secondServices.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+        });
+        secondServices.AddSingleton(sharedStore);
+        await using var second = secondServices.BuildServiceProvider();
+
+        var firstPipeline = first.GetRequiredService<ITabularImportPipeline>();
+        var secondPipeline = second.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nH-1,3\n"));
+        var staged = await firstPipeline.StageAsync(_CreateStageRequest(ms), AbortToken);
+        await firstPipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        await sharedStore.TryBeginConfirmAsync(
+            unitOfWork: null,
+            new TabularImportRunKey(staged.TenantId, staged.ImportId),
+            staged.ContentSha256,
+            TabularConfirmMode.Job,
+            allowInvalidRows: false,
+            AbortToken
+        );
+
+        var act = () => secondPipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'items'*");
+
+        // Must NOT log EventId 8101 (ConfirmChunkFailed); must log the dedicated missing-handler event instead.
+        loggedEventIds.Should().NotContain(8101);
+        loggedEventIds.Should().Contain(8109);
+
+        // Lease was released immediately so Host 1 can execute and complete right away without advancing the clock.
+        var completed = await firstPipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        completed.Status.Should().Be(TabularImportStatus.Completed);
+        completed.Progress.CommittedNewCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reject_negative_max_errors_in_preview_while_allowing_zero()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        await using var sp = _CreateHost(blobs, withHandler: true);
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\nBAD-1,nope\n,3\n"));
+        var staged = await pipeline.StageAsync(_CreateStageRequest(ms), AbortToken);
+
+        var actNegative = () =>
+            pipeline
+                .PreviewAsync(staged.ImportId, new TabularImportPreviewRequest { MaxErrors = -1 }, AbortToken)
+                .AsTask();
+        await actNegative.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        var zeroPreview = await pipeline.PreviewAsync(
+            staged.ImportId,
+            new TabularImportPreviewRequest { MaxErrors = 0 },
+            AbortToken
+        );
+        zeroPreview.Errors.Should().BeEmpty();
+        zeroPreview.ErrorsTruncated.Should().BeTrue();
+        zeroPreview.Run.Progress.PreviewErrorCount.Should().Be(2);
+    }
+
+    private sealed class RecordingLogger<T>(List<int> eventIds) : ILogger<T>
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => eventIds.Add(eventId.Id);
     }
 }

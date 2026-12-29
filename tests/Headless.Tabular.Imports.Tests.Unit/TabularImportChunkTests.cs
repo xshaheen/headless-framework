@@ -78,6 +78,28 @@ public sealed class TabularImportChunkTests : TestBase
         });
     }
 
+    [Fact]
+    public async Task should_refuse_nul_and_unpaired_surrogate_codes_in_report()
+    {
+        await _ImportAsync("A\n", (chunk, _, _) =>
+        {
+            var nulCode = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\0code");
+            nulCode.Should().Throw<ArgumentException>().WithParameterName("code");
+
+            var loneHigh = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\uD800code");
+            loneHigh.Should().Throw<ArgumentException>().WithParameterName("code");
+
+            var loneLow = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\uDC00code");
+            loneLow.Should().Throw<ArgumentException>().WithParameterName("code");
+
+            // A valid surrogate pair is portable UTF-8 and stays accepted.
+            chunk.Report(1, TabularRowOutcome.Invalid, "err:\U0001F600");
+            chunk.Checkpoint.RowResults.Should().ContainSingle(static r => r.Code == "err:\U0001F600");
+
+            return ValueTask.CompletedTask;
+        });
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
