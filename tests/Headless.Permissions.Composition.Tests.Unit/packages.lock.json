@@ -64,18 +64,6 @@
         "resolved": "5.6.0",
         "contentHash": "Kcobt3pnOdO0A+6CKiMHZdTEluJpsfxiV20axtZdmfBQnDmiWTKPJADlgAfdTuKNAnVarrkJa0UEGwuOo91muw=="
       },
-      "Microsoft.EntityFrameworkCore.Sqlite": {
-        "type": "Direct",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "D3rdVJSxYn0eBigQxvvNVA5KS7MEsRZR04s2bQmNdEIn5ntiRYZGnbTuR+3hC5WYqjq12MzMBlvDMWVsdmyJJw==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore.Sqlite.Core": "[11.0.1, 12.0.0-a)",
-          "Microsoft.Extensions.DependencyModel": "11.0.1",
-          "SQLitePCLRaw.bundle_e_sqlite3": "3.0.5",
-          "SQLitePCLRaw.core": "3.0.5"
-        }
-      },
       "Microsoft.Extensions.TimeProvider.Testing": {
         "type": "Direct",
         "requested": "[11.1.0, )",
@@ -628,36 +616,6 @@
           "Headless.Extensions": "[1.0.0, )"
         }
       },
-      "headless.entityframework": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.AuditLog.Abstractions": "[1.0.0, )",
-          "Headless.Context": "[1.0.0, )",
-          "Headless.Context.Abstractions": "[1.0.0, )",
-          "Headless.Domain": "[1.0.0, )",
-          "Headless.EntityFramework.Primitives": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )",
-          "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore": "[11.0.1, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )",
-          "Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore": "[11.0.1, )"
-        }
-      },
-      "headless.entityframework.primitives": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.AuditLog.Abstractions": "[1.0.0, )",
-          "Headless.Checks": "[1.0.0, )",
-          "Headless.Domain": "[1.0.0, )",
-          "Headless.Extensions": "[1.0.0, )",
-          "Headless.Primitives": "[1.0.0, )",
-          "Headless.Primitives.Generator.Abstractions": "[1.0.0, )",
-          "Headless.Serializer.Json": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore": "[11.0.1, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
-        }
-      },
       "headless.extensions": {
         "type": "Project",
         "dependencies": {
@@ -847,19 +805,18 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.permissions.storage.entityframework": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.EntityFramework": "[1.0.0, )",
-          "Headless.Permissions": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
-        }
-      },
       "headless.permissions.storage.postgresql": {
         "type": "Project",
         "dependencies": {
           "Headless.Permissions": "[1.0.0, )",
           "Headless.Sql.PostgreSql": "[1.0.0, )"
+        }
+      },
+      "headless.permissions.storage.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Permissions": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )"
         }
       },
       "headless.permissions.storage.sqlserver": {
@@ -874,8 +831,7 @@
         "dependencies": {
           "AwesomeAssertions": "[9.6.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "Headless.Permissions": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
+          "Headless.Permissions": "[1.0.0, )"
         }
       },
       "headless.primitives": {
@@ -927,6 +883,17 @@
           "Headless.Sql.Abstractions": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
           "Npgsql": "[11.0.0, )"
+        }
+      },
+      "headless.sql.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Sql": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Microsoft.Data.Sqlite": "[11.0.1, )"
         }
       },
       "headless.sql.sqlserver": {
@@ -1033,6 +1000,17 @@
           "System.Configuration.ConfigurationManager": "10.0.15"
         }
       },
+      "Microsoft.Data.Sqlite": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "c5wvzCbCL/1rG0CwWsRxiEyNbOvhWo6SuYbnvXvmjqctxzfQdVeXHhG9Oy0w7Fj2pqZ5nq8qmb/EONffm4lBRg==",
+        "dependencies": {
+          "Microsoft.Data.Sqlite.Core": "[11.0.1, 12.0.0-a)",
+          "SQLitePCLRaw.bundle_e_sqlite3": "3.0.5",
+          "SQLitePCLRaw.core": "3.0.5"
+        }
+      },
       "Microsoft.EntityFrameworkCore": {
         "type": "CentralTransitive",
         "requested": "[11.0.1, )",
@@ -1052,6 +1030,18 @@
           "Microsoft.EntityFrameworkCore": "[11.0.1, 12.0.0-a)"
         }
       },
+      "Microsoft.EntityFrameworkCore.Sqlite": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "D3rdVJSxYn0eBigQxvvNVA5KS7MEsRZR04s2bQmNdEIn5ntiRYZGnbTuR+3hC5WYqjq12MzMBlvDMWVsdmyJJw==",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.Sqlite.Core": "[11.0.1, 12.0.0-a)",
+          "Microsoft.Extensions.DependencyModel": "11.0.1",
+          "SQLitePCLRaw.bundle_e_sqlite3": "3.0.5",
+          "SQLitePCLRaw.core": "3.0.5"
+        }
+      },
       "Microsoft.Extensions.Compliance.Abstractions": {
         "type": "CentralTransitive",
         "requested": "[11.1.0, )",
@@ -1065,15 +1055,6 @@
         "contentHash": "TMBdIPl82B2p68k2tXsl28fKirB/lmmw7IfP0b+03xV2FDJg+z2Wj32FB4QIBdST11O05hb8iN0ZwsLEWyx+sA==",
         "dependencies": {
           "Microsoft.Extensions.Compliance.Abstractions": "11.1.0"
-        }
-      },
-      "Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore": {
-        "type": "CentralTransitive",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "ywI9IdtSTVXxwuTuKNfBYoKSrw0JOiMQApBbQAgeX2vsbLD5Qgs1DRIe7E8G88h+xfe0wiIwxnjxqE093ziyUg==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore.Relational": "11.0.1"
         }
       },
       "Microsoft.Extensions.Telemetry.Abstractions": {

@@ -5,7 +5,6 @@ using Headless.MultiTenancy;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -33,11 +32,11 @@ public sealed class SettingValueProviderChainTests : TestBase
         if (beforeAddHeadlessSettings)
         {
             builder.Services.AddSettingValueProviderBelow<AccountSettingValueProvider, UserSettingValueProvider>();
-            builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+            builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         }
         else
         {
-            builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+            builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
             builder.Services.AddSettingValueProviderBelow<AccountSettingValueProvider, UserSettingValueProvider>();
         }
 
@@ -64,7 +63,7 @@ public sealed class SettingValueProviderChainTests : TestBase
 
         // when
         builder.Services.AddSettingValueProvider<AccountSettingValueProvider>();
-        builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = builder.Services.BuildServiceProvider();
 
@@ -77,7 +76,7 @@ public sealed class SettingValueProviderChainTests : TestBase
     {
         // given
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         builder.Services.AddSettingValueProvider<AccountSettingValueProvider>();
 
         // when
@@ -122,7 +121,7 @@ public sealed class SettingValueProviderChainTests : TestBase
     {
         // given
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         builder.Services.AddSettingValueProviderBelow<AccountSettingValueProvider, UnregisteredSettingValueProvider>();
 
         using var serviceProvider = builder.Services.BuildServiceProvider();
@@ -155,7 +154,7 @@ public sealed class SettingValueProviderChainTests : TestBase
         var services = new ServiceCollection();
         services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
         services.AddSettingValueProviderBelow<AccountSettingValueProvider, UserSettingValueProvider>();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -180,7 +179,7 @@ public sealed class SettingValueProviderChainTests : TestBase
         var services = new ServiceCollection();
         services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
         services.AddSettingValueProviderBelow<AccountSettingValueProvider, WorkspaceSettingValueProvider>();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -199,7 +198,7 @@ public sealed class SettingValueProviderChainTests : TestBase
         services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
         services.AddSettingValueProviderBelow<AccountSettingValueProvider, GlobalSettingValueProvider>();
         services.AddSettingValueProviderBelow<UnregisteredSettingValueProvider, AccountSettingValueProvider>();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -224,7 +223,7 @@ public sealed class SettingValueProviderChainTests : TestBase
         // given an Account provider below User, a stored global value, and an account value for one account only
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSettingValueProviderBelow<AccountSettingValueProvider, UserSettingValueProvider>();
-        builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         var store = Substitute.For<ISettingValueStore>();
         store
@@ -402,6 +401,4 @@ public sealed class SettingValueProviderChainTests : TestBase
             return Task.FromResult(settings.Select(setting => new SettingValue(setting.Name, null)).ToList());
         }
     }
-
-    private sealed class ChainTestDbContext(DbContextOptions<ChainTestDbContext> options) : DbContext(options);
 }

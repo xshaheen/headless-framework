@@ -47,9 +47,7 @@ Headless.Mediator
 Headless.Messaging.Abstractions
 Headless.MultiTenancy.Abstractions
 Headless.Permissions.Abstractions
-Headless.Permissions.Storage.EntityFramework
 Headless.Settings.Abstractions
-Headless.Settings.Storage.EntityFramework
 Headless.UnitOfWork.EntityFramework
 ```
 
@@ -69,9 +67,9 @@ Headless.Messaging.InMemory
 Headless.Messaging.Storage.InMemory
 Headless.MultiTenancy
 Headless.Permissions
-Headless.Permissions.Storage.EntityFramework
+Headless.Permissions.Storage.Sqlite
 Headless.Settings
-Headless.Settings.Storage.EntityFramework
+Headless.Settings.Storage.Sqlite
 Headless.Sql.Sqlite
 Headless.UnitOfWork.EntityFramework
 Microsoft.AspNetCore.Authentication.JwtBearer
@@ -103,6 +101,7 @@ using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Security;
 using Headless.Settings;
+using Headless.Sql;
 using Headless.Sql.Sqlite;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
@@ -122,20 +121,16 @@ builder
         (services, options) =>
             options.UseSqlite(services.GetRequiredService<IConfiguration>().GetConnectionString("Shop"))
     )
-    .AddDomainEvents(); // the rows of permissions and settings raise events too
+    .AddDomainEvents();
 builder.Services.AddEntityFrameworkUnitOfWork();
+builder.Services.AddSqliteSql(services => services.GetRequiredService<IConfiguration>().GetConnectionString("Shop")!);
 
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
-builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<ShopDbContext>());
-builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ShopDbContext>());
+builder.Services.AddHeadlessPermissions(setup => setup.UseSqlite());
+builder.Services.AddHeadlessSettings(setup => setup.UseSqlite());
 
-builder.Services.AddHeadlessCoordination(setup =>
-    setup.UseSqlite(
-        (options, services) =>
-            options.ConnectionString = services.GetRequiredService<IConfiguration>().GetConnectionString("Shop")!
-    )
-);
+builder.Services.AddHeadlessCoordination(setup => setup.UseSqlite());
 builder.Services.AddHeadlessJobs(jobs =>
     jobs.UseEntityFramework(ef =>
         ef.UsePortableClaims(SqliteDialect.Instance)
@@ -209,7 +204,8 @@ This host is complete for development and tests. For a deployed one, replace eac
 
 | Above | A deployed host on PostgreSQL | Package |
 | --- | --- | --- |
-| `UseSqlite(...)` | `UseNpgsql(...)` | `Npgsql.EntityFrameworkCore.PostgreSQL` |
+| `UseSqlite(...)` and `AddSqliteSql(...)` | `UseNpgsql(...)` and `AddPostgreSqlSql(...)` | `Npgsql.EntityFrameworkCore.PostgreSQL`, `Headless.Sql.PostgreSql` |
+| Permissions and Settings `UseSqlite()` | `UsePostgreSql()` | `Headless.Permissions.Storage.PostgreSql`, `Headless.Settings.Storage.PostgreSql` |
 | Cache `UseInMemory()` | `AddMemoryTier()`, `AddRedisTier(...)`, `UseHybrid()`, and `UseRedisBackplane()` | `Headless.Caching.Hybrid`, `Headless.Caching.InMemory`, `Headless.Caching.Redis` |
 | Locks `UseInMemory()` | `UseRedis()` | `Headless.DistributedLocks.Redis` |
 | `AddHeadlessCoordination(...)` and `jobs.UseEntityFramework(...)` | `jobs.UsePostgreSql<ShopDbContext>(c => c.ConfigureOptions(o => o.ClusterName = "shop"))` alone, which registers coordination itself | `Headless.Jobs.EntityFramework.PostgreSql` |
@@ -392,8 +388,6 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options) : Hea
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder); // adds the tenant filter, so a query never sees another tenant's rows
-        modelBuilder.ConfigureHeadlessPermissions(this);
-        modelBuilder.ConfigureHeadlessSettings(this);
 
         modelBuilder.Entity<Order>(order =>
         {

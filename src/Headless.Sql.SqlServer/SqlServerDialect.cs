@@ -114,6 +114,15 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string StartsWithOrdinal(string expression, string prefixParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(expression);
+        Argument.IsNotNullOrWhiteSpace(prefixParameter);
+
+        return $"{expression} COLLATE {_KeyCollation} LIKE "
+            + $"REPLACE(REPLACE(REPLACE(REPLACE(CAST(@{prefixParameter} AS nvarchar(max)), N'\\', N'\\\\'), N'%', N'\\%'), N'_', N'\\_'), N'[', N'\\[') + N'%' ESCAPE N'\\'";
+    }
+
     public string JsonText(string jsonExpression, string keyParameter)
     {
         Argument.IsNotNullOrWhiteSpace(jsonExpression);

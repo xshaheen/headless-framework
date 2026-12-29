@@ -158,6 +158,16 @@ public sealed class SqliteDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string StartsWithOrdinal(string expression, string prefixParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(expression);
+        Argument.IsNotNullOrWhiteSpace(prefixParameter);
+
+        // SQLite LIKE ignores ASCII case; BINARY >= + substr keeps exact ordinal matching and lets a B-tree index seek
+        // from the prefix lower bound.
+        return $"({expression} >= @{prefixParameter} AND substr({expression}, 1, length(@{prefixParameter})) = @{prefixParameter})";
+    }
+
     public string JsonText(string jsonExpression, string keyParameter)
     {
         Argument.IsNotNullOrWhiteSpace(jsonExpression);

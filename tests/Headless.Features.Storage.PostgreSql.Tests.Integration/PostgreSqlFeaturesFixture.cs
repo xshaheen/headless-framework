@@ -6,7 +6,6 @@ using Headless.Features;
 using Headless.Hosting;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 namespace Tests;
@@ -53,51 +52,6 @@ public sealed class PostgreSqlFeaturesFixture
     }
 
     public StorageNamingStyle NamingStyle => StorageNamingStyle.SnakeCase;
-
-    public void UseEntityFrameworkProvider(DbContextOptionsBuilder builder, string connectionString)
-    {
-        builder.UseNpgsql(connectionString);
-    }
-
-    public async Task<FeaturesStoreObjects> ReadStoreObjectsAsync(string schema, CancellationToken cancellationToken)
-    {
-        await using var connection = new NpgsqlConnection(ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        var columns = await _ReadPairsAsync(
-            connection,
-            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = @schema",
-            schema,
-            cancellationToken
-        );
-        var indexes = await _ReadPairsAsync(
-            connection,
-            "SELECT tablename, indexname FROM pg_indexes WHERE schemaname = @schema",
-            schema,
-            cancellationToken
-        );
-
-        return new FeaturesStoreObjects(columns, indexes);
-    }
-
-    private static async Task<HashSet<string>> _ReadPairsAsync(
-        NpgsqlConnection connection,
-        string sql,
-        string schema,
-        CancellationToken cancellationToken
-    )
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        command.Parameters.AddWithValue(nameof(schema), schema);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var pairs = new HashSet<string>(StringComparer.Ordinal);
-
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            pairs.Add($"{reader.GetString(0)}.{reader.GetString(1)}");
-        }
-
-        return pairs;
-    }
 
     // The refusal tests only need a second database on the same server; a derived one keeps them off the shared
     // server's admin database.
@@ -164,6 +118,16 @@ public sealed class PostgreSqlFeaturesFixture
     )
     {
         return factory.RunAsync((NpgsqlConnection)connection, work, cancellationToken);
+    }
+
+    public async Task RunReplayableUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+        await factory.RunAsync(dataSource, (unit, _, ct) => work(unit, ct), cancellationToken);
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

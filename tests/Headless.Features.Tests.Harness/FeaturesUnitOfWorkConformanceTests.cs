@@ -15,7 +15,6 @@ using Headless.Primitives;
 using Headless.Security;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using IsolationLevel = System.Data.IsolationLevel;
@@ -27,10 +26,9 @@ namespace Tests;
 /// <summary>
 /// <c>unit.Features</c> on every raw-ADO features provider: a write commits or rolls back with the caller's unit, the
 /// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an
-/// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write. The
-/// versioned scenarios also run on the EF Core store over the same tables: of two saves from one version, one succeeds,
-/// whatever the units' isolation. On both stores, a definition save and every read given no unit stay outside a caller's
-/// <see cref="TransactionScope" />.
+/// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write. Of two
+/// versioned saves from one version, one succeeds whatever the units' isolation, and a definition save and every read
+/// given no unit stay outside a caller's <see cref="TransactionScope" />.
 /// </summary>
 public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IFeaturesStorageFixture
@@ -44,23 +42,20 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private readonly IBus _bus = Substitute.For<IBus>();
 
-    /// <summary>Each store, over an empty group and one with a stored value, at each isolation level.</summary>
+    /// <summary>Over an empty group and one with a stored value, at each isolation level.</summary>
 #pragma warning disable CA1000 // False positive: xUnit reads MemberData from a static member, and no caller names this generic type.
-    public static TheoryData<bool, bool, IsolationLevel> EveryStoreGroupAndIsolation
+    public static TheoryData<bool, IsolationLevel> GroupAndIsolation
 #pragma warning restore CA1000
     {
         get
         {
-            var data = new TheoryData<bool, bool, IsolationLevel>();
+            var data = new TheoryData<bool, IsolationLevel>();
 
-            foreach (var entityFramework in new[] { false, true })
+            foreach (var stored in new[] { false, true })
             {
-                foreach (var stored in new[] { false, true })
-                {
-                    data.Add(entityFramework, stored, IsolationLevel.ReadCommitted);
-                    data.Add(entityFramework, stored, IsolationLevel.RepeatableRead);
-                    data.Add(entityFramework, stored, IsolationLevel.Serializable);
-                }
+                data.Add(stored, IsolationLevel.ReadCommitted);
+                data.Add(stored, IsolationLevel.RepeatableRead);
+                data.Add(stored, IsolationLevel.Serializable);
             }
 
             return data;
@@ -175,6 +170,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var otherFeature = Feature.FromRuntimeName<string?>(_OtherFeature);
         await manager.SetAndCommitAsync(_FeatureKey, "a", provider, "ws_1:user-a", AbortToken);
         await manager.SetAndCommitAsync(otherFeature, "b", provider, "ws_1:user-b", AbortToken);
+        await manager.SetAndCommitAsync(_FeatureKey, "upper", provider, "WS_1:user-upper", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "c", provider, "wsX1:user-c", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "d", provider, "ws%1:user-d", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "e", provider, "ws_%_a[1]\\:user-e", AbortToken);
@@ -205,6 +201,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // then
         (await _ValueAsync(manager, provider, "ws_1:user-a")).Should().BeNull();
         (await _StoredAsync(host, provider, "ws_1:user-b")).Should().BeEmpty();
+        (await _ValueAsync(manager, provider, "WS_1:user-upper")).Should().Be("upper");
         (await _ValueAsync(manager, provider, "wsX1:user-c")).Should().Be("c");
         (await _ValueAsync(manager, provider, "ws%1:user-d")).Should().Be("d");
         _bus.ReceivedCalls().Should().HaveCount(2);
@@ -242,16 +239,12 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         _bus.ReceivedCalls().Should().ContainSingle();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit(
-        bool entityFramework
-    )
+    [Fact]
+    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit()
     {
         // given scopes with a stored value for the writes that remove one
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         await _SeedScopesAsync(host.Services.GetRequiredService<IFeatureManager>());
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -275,37 +268,29 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         _bus.ReceivedCalls().Should().HaveCount(16);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_store_and_announce_every_scoped_write_once_when_the_block_is_rehearsed(
-        bool entityFramework
-    )
+    [Fact]
+    public async Task should_store_and_announce_every_scoped_write_once_when_the_block_is_rehearsed()
     {
         // given a host that rehearses, as an application does in Test
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework, rehearses: true);
+        using var host = await _StartStoreHostAsync(rehearses: true);
         await _SeedScopesAsync(host.Services.GetRequiredService<IFeatureManager>());
         _bus.ClearReceivedCalls();
-        var contexts = host.Services.GetRequiredService<IDbContextFactory<FeaturesDbContext>>();
-        await using var db = await contexts.CreateDbContextAsync(AbortToken);
         var passes = 0;
 
         // when
-        await host
-            .Services.GetRequiredService<IUnitOfWorkFactory>()
-            .RunAsync(
-                db,
-                async (unit, cancellationToken) =>
-                {
-                    passes++;
-                    await _WriteScopesAsync(unit.Features, cancellationToken);
+        await fixture.RunReplayableUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            async (unit, cancellationToken) =>
+            {
+                passes++;
+                await _WriteScopesAsync(unit.Features, cancellationToken);
 
-                    // then the pass that rolled back announced nothing
-                    _bus.ReceivedCalls().Should().BeEmpty();
-                },
-                cancellationToken: AbortToken
-            );
+                // then the pass that rolled back announced nothing
+                _bus.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         // and the pass that committed stores every write and announces each one once
         passes.Should().Be(2);
@@ -313,14 +298,12 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         _bus.ReceivedCalls().Should().HaveCount(16);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
+    [Fact]
+    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back()
     {
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         await _SeedScopesAsync(host.Services.GetRequiredService<IFeatureManager>());
         var before = await _ReadScopesAsync(host);
         _bus.ClearReceivedCalls();
@@ -445,14 +428,12 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().ContainSingle();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_leave_an_observed_unit_replayable_and_usable_when_a_key_does_not_fit(bool entityFramework)
+    [Fact]
+    public async Task should_leave_an_observed_unit_replayable_and_usable_when_a_key_does_not_fit()
     {
         // given a transaction the caller commits itself
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
         await using var unit = fixture.EnlistUnitOfWork(
@@ -494,28 +475,27 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         });
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_commit_a_versioned_save_with_the_callers_own_writes(bool entityFramework)
+    [Fact]
+    public async Task should_commit_a_versioned_save_with_the_callers_own_writes()
     {
         // given a group with one stored value, a warm cache, and a table the caller owns
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         (await _TenantAsync(manager)).Should().Be("10");
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+        var ordersTable = fixture.QualifyTable(_Schema, "orders");
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {ordersTable} (id int NOT NULL)");
         string version;
 
         // when
         await using (var transaction = await connection.BeginTransactionAsync(AbortToken))
         await using (var unit = _Enlist(host, connection, transaction))
         {
-            await _ExecuteAsync(connection, transaction, $"INSERT INTO {_Schema}.orders (id) VALUES (1)");
+            await _ExecuteAsync(connection, transaction, $"INSERT INTO {ordersTable} (id) VALUES (1)");
             version = await _SaveAsync(unit, ("20", "30"), read.Version);
 
             // then nothing shows outside the unit before the commit, and the unit cannot replay without the check
@@ -536,26 +516,25 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _CountOrdersAsync(connection)).Should().Be(1);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_discard_a_versioned_save_when_the_unit_rolls_back(bool entityFramework)
+    [Fact]
+    public async Task should_discard_a_versioned_save_when_the_unit_rolls_back()
     {
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+        var ordersTable = fixture.QualifyTable(_Schema, "orders");
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {ordersTable} (id int NOT NULL)");
 
         // when
         await using (var transaction = await connection.BeginTransactionAsync(AbortToken))
         await using (var unit = _Enlist(host, connection, transaction))
         {
-            await _ExecuteAsync(connection, transaction, $"INSERT INTO {_Schema}.orders (id) VALUES (1)");
+            await _ExecuteAsync(connection, transaction, $"INSERT INTO {ordersTable} (id) VALUES (1)");
             await _SaveAsync(unit, ("20", "30"), read.Version);
             await transaction.RollbackAsync(AbortToken);
             await unit.RollbackAsync();
@@ -569,16 +548,17 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     }
 
     [Theory]
-    [MemberData(nameof(EveryStoreGroupAndIsolation))]
+    [MemberData(nameof(GroupAndIsolation))]
     public async Task should_let_one_of_two_enlisted_saves_from_the_same_version_succeed(
-        bool entityFramework,
         bool stored,
         IsolationLevel isolation
     )
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given two transactions that both began, and on PostgreSQL took their snapshot, before either saved
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
 
         if (stored)
@@ -626,14 +606,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_let_the_waiting_save_succeed_when_the_first_unit_rolls_back(bool entityFramework)
+    [Fact]
+    public async Task should_let_the_waiting_save_succeed_when_the_first_unit_rolls_back()
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
         await using var firstConnection = await _OpenAsync(fixture.ConnectionString);
@@ -658,18 +638,15 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task should_let_an_enlisted_save_win_over_an_injected_save_from_the_same_version(
-        bool entityFramework,
-        bool stored
-    )
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_an_enlisted_save_win_over_an_injected_save_from_the_same_version(bool stored)
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
 
         if (stored)
@@ -700,14 +677,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("20", null);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_fail_a_versioned_save_that_waited_for_an_ordinary_write(bool entityFramework)
+    [Fact]
+    public async Task should_fail_a_versioned_save_that_waited_for_an_ordinary_write()
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given an ordinary write of a name the group had no value for, not committed yet
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -734,19 +711,16 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task should_fail_a_versioned_save_whose_snapshot_hides_a_newer_write(
-        bool entityFramework,
-        bool scopeWrittenBefore
-    )
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_a_versioned_save_whose_snapshot_hides_a_newer_write(bool scopeWrittenBefore)
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given a transaction whose snapshot was taken before another write committed, so every read it makes still
         // returns the version the caller holds
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
 
         if (scopeWrittenBefore)
@@ -775,14 +749,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("20", null);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_save_two_groups_of_one_scope_one_after_the_other(bool entityFramework)
+    [Fact]
+    public async Task should_save_two_groups_of_one_scope_one_after_the_other()
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given two groups that share no name
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var seats = await readAsync(_Feature);
         var exports = await readAsync(_OtherFeature);
@@ -823,19 +797,18 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_never_write_a_row_for_a_name_that_stays_empty(bool entityFramework)
+    [Fact]
+    public async Task should_never_write_a_row_for_a_name_that_stays_empty()
     {
         // given a trigger that counts every row a statement touches in the values table
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+        var ordersTable = fixture.QualifyTable(_Schema, "orders");
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {ordersTable} (id int NOT NULL)");
 
-        foreach (var statement in fixture.CountValueWritesSql(_Schema, $"{_Schema}.orders"))
+        foreach (var statement in fixture.CountValueWritesSql(_Schema, ordersTable))
         {
             await _ExecuteAsync(connection, null, statement);
         }
@@ -853,16 +826,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _CountOrdersAsync(connection)).Should().Be(1);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_return_the_checked_version_when_another_write_commits_during_an_unchanged_save(
-        bool entityFramework
-    )
+    [Fact]
+    public async Task should_return_the_checked_version_when_another_write_commits_during_an_unchanged_save()
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given an ordinary write that commits right after the save read the group to check its version
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
         using var probe = new CommandProbe(() => manager.SetForTenantAndCommitAsync(_FeatureKey, "20", "t1"));
@@ -886,14 +857,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         version.Should().Be(read.Version).And.NotBe((await _ReadGroupAsync(manager)).Version);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_hold_the_scope_of_an_unchanged_enlisted_save_until_the_unit_ends(bool entityFramework)
+    [Fact]
+    public async Task should_hold_the_scope_of_an_unchanged_enlisted_save_until_the_unit_ends()
     {
+        _SkipUnlessConcurrentWriteBlocking();
+
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -919,14 +890,12 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal(null, "30");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_keep_saved_definitions_when_a_callers_transaction_scope_rolls_back(bool entityFramework)
+    [Fact]
+    public async Task should_keep_saved_definitions_when_a_callers_transaction_scope_rolls_back()
     {
         // given
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var definitions = host.Services.GetRequiredService<IFeatureDefinitionRecordRepository>();
         var group = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "Reports", "Reports");
         var feature = new FeatureDefinitionRecord(Guid.NewGuid(), "Reports", _Feature, null, _Feature);
@@ -943,16 +912,12 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await definitions.GetFeaturesListAsync(AbortToken)).Should().ContainSingle().Which.Name.Should().Be(_Feature);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_let_a_callers_transaction_scope_commit_when_the_stores_are_read_inside_it(
-        bool entityFramework
-    )
+    [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_stores_are_read_inside_it()
     {
         // given (the caller's own connection joins the scope, as a repository's connection does)
         using var provisioned = await _StartHostAsync();
-        using var host = await _StartStoreHostAsync(entityFramework);
+        using var host = await _StartStoreHostAsync();
         var values = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
         var definitions = host.Services.GetRequiredService<IFeatureDefinitionRecordRepository>();
 
@@ -1122,41 +1087,35 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await command.ExecuteNonQueryAsync(AbortToken);
     }
 
-    private static async Task<int> _CountOrdersAsync(DbConnection connection)
+    private void _SkipUnlessConcurrentWriteBlocking()
+    {
+        Assert.SkipUnless(
+            fixture.SupportsConcurrentWriteBlocking,
+            "The engine serializes writers at the database file instead of holding per-scope row locks."
+        );
+    }
+
+    private async Task<int> _CountOrdersAsync(DbConnection connection)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT COUNT(*) FROM {_Schema}.orders";
+        command.CommandText = $"SELECT COUNT(*) FROM {fixture.QualifyTable(_Schema, "orders")}";
 
         return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
     }
 #pragma warning restore CA2100
 
-    /// <summary>
-    /// Returns a host over the tables <see cref="_StartHostAsync"/> created: the same raw-ADO store, or the EF Core store
-    /// mapped to them.
-    /// </summary>
-    private async Task<IHost> _StartStoreHostAsync(bool entityFramework, bool rehearses = false)
+    /// <summary>Returns a host over the tables <see cref="_StartHostAsync"/> created.</summary>
+    private async Task<IHost> _StartStoreHostAsync(bool rehearses = false)
     {
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = EnvironmentNames.Test }
         );
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
-        builder.Services.AddDbContextFactory<FeaturesDbContext>(options =>
-            fixture.UseEntityFrameworkProvider(options, fixture.ConnectionString)
-        );
         builder.Services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureStorage(options => options.Schema = _Schema);
-
-            if (entityFramework)
-            {
-                setup.UseEntityFramework<FeaturesDbContext>();
-            }
-            else
-            {
-                fixture.UseStorage(setup, fixture.ConnectionString);
-            }
+            fixture.UseStorage(setup, fixture.ConnectionString);
         });
         _AddFeatureServices(builder.Services);
         builder.Services.AddSingleton(_bus);
@@ -1171,14 +1130,6 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await host.StartAsync(AbortToken);
 
         return host;
-    }
-
-    private sealed class FeaturesDbContext(DbContextOptions<FeaturesDbContext> options) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(this);
-        }
     }
 
     private async Task<IHost> _StartHostAsync(Action<IServiceCollection>? configureServices = null)

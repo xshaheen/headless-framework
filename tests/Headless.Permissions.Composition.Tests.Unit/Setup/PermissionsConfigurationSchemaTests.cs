@@ -3,6 +3,7 @@
 using System.Text.Json;
 using Headless.Permissions;
 using Headless.Permissions.PostgreSql;
+using Headless.Permissions.Sqlite;
 using Headless.Permissions.SqlServer;
 using Headless.Sql;
 using Microsoft.Extensions.Configuration;
@@ -87,6 +88,12 @@ public sealed class PermissionsConfigurationSchemaTests
         PostgreSqlPermissionsOptions.SectionPath,
         "Headless:Permissions:Storage:PostgreSql",
         "PostgreSql"
+    )]
+    [InlineData(
+        "Headless.Permissions.Storage.Sqlite",
+        SqlitePermissionsOptions.SectionPath,
+        "Headless:Permissions:Storage:Sqlite",
+        "Sqlite"
     )]
     [InlineData(
         "Headless.Permissions.Storage.SqlServer",

@@ -780,17 +780,15 @@ internal sealed class RelationalPermissionGrantRepository(
         string? tenantId
     )
     {
-        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
-        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
         var sql =
             $"{_select} WHERE {tables.Column("ProviderName")} = @ProviderName"
-            + $" AND {tables.Column("ProviderKey")} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}'"
+            + $" AND {_dialect.StartsWithOrdinal(tables.Column("ProviderKey"), "ProviderKeyPrefix")}"
             + $" AND {_byTenant};";
 
         return (sql, command =>
         {
             _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
-            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, pattern);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, providerKeyPrefix);
             _AddTenant(command, tenantId);
         });
     }

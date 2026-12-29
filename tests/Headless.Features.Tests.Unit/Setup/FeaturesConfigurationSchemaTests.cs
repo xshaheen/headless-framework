@@ -3,6 +3,7 @@
 using System.Text.Json;
 using Headless.Features;
 using Headless.Features.PostgreSql;
+using Headless.Features.Sqlite;
 using Headless.Features.SqlServer;
 using Headless.Sql;
 using Microsoft.Extensions.Configuration;
@@ -89,6 +90,12 @@ public sealed class FeaturesConfigurationSchemaTests
         PostgreSqlFeaturesOptions.SectionPath,
         "Headless:Features:Storage:PostgreSql",
         "PostgreSql"
+    )]
+    [InlineData(
+        "Headless.Features.Storage.Sqlite",
+        SqliteFeaturesOptions.SectionPath,
+        "Headless:Features:Storage:Sqlite",
+        "Sqlite"
     )]
     [InlineData(
         "Headless.Features.Storage.SqlServer",

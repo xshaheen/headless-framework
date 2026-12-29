@@ -180,8 +180,8 @@ public interface IFeatureValueRecordRepository
     )
     {
         throw new NotSupportedException(
-            "The configured feature value repository cannot write a versioned group. Use the EF Core, PostgreSQL, or "
-                + "SQL Server features storage, or implement SaveIfVersionAsync."
+            "The configured feature value repository cannot write a versioned group. Use the PostgreSQL, SQL Server, or "
+                + "SQLite features storage, or implement SaveIfVersionAsync."
         );
     }
 
@@ -327,16 +327,16 @@ public interface IFeatureValueRecordRepository
     private static NotSupportedException _NotEnlistable()
     {
         return new NotSupportedException(
-            "The configured feature value repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, or "
-                + "SQL Server features storage, or write through the injected IFeatureManager."
+            "The configured feature value repository cannot run inside a unit of work. Use the PostgreSQL, SQL Server, "
+                + "or SQLite features storage, or write through the injected IFeatureManager."
         );
     }
 
     private static NotSupportedException _NotBulkQueryable()
     {
         return new NotSupportedException(
-            "The configured feature value repository does not implement multi-key or prefix queries. Use the PostgreSQL "
-                + "or SQL Server features storage, or implement the bulk read members."
+            "The configured feature value repository does not implement multi-key or prefix queries. Use the PostgreSQL, "
+                + "SQL Server, or SQLite features storage, or implement the bulk read members."
         );
     }
 }

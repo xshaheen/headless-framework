@@ -2,7 +2,6 @@
 
 using Headless.Hosting;
 using Headless.Permissions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -19,7 +18,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = "custom:permissions_lock");
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -40,7 +39,7 @@ public sealed class ConfigureOptionsTests
             setup.ConfigureOptions(
                 (options, _) => options.CrossApplicationsCommonLockKey = "custom:permissions_lock_sp"
             );
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -59,7 +58,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -80,7 +79,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.PolicyNamePrefix = prefix);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -101,7 +100,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.PolicyNamePrefix = prefix);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -123,7 +122,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = expiration);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -142,7 +141,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -161,7 +160,7 @@ public sealed class ConfigureOptionsTests
         services.AddLogging();
 
         // when
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then - seeding is opt-in: the seeder is registered, but the startup seed runner that
         // AddDeployStepsOnStartup adds is not, so nothing seeds when the host starts
@@ -173,6 +172,4 @@ public sealed class ConfigureOptionsTests
             .Should()
             .NotContain("SeedStartupService");
     }
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

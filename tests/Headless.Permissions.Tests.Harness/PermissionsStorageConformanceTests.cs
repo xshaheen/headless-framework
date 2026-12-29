@@ -12,8 +12,6 @@ using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,10 +20,10 @@ using Microsoft.Extensions.Options;
 namespace Tests;
 
 /// <summary>
-/// Storage behavior every raw-ADO permissions provider must share: schema initialization and parity with the EF
-/// model, grant and definition round-trip, batched and atomic grant writes, tenant-scoped reads, key and length
-/// guards, and configurable column lengths. Backend-specific behavior (index repair, chunk sizes, parameter sizing,
-/// driver error codes) stays in each provider's integration project.
+/// Storage behavior every raw-ADO permissions provider must share: schema initialization, grant and definition
+/// round-trip, batched and atomic grant writes, tenant-scoped reads, key and length guards, and configurable column
+/// lengths. Backend-specific behavior (index repair, chunk sizes, parameter sizing, driver error codes) stays in each
+/// provider's integration project.
 /// </summary>
 public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IPermissionsStorageFixture
@@ -34,30 +32,6 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
 
     // The shape a consumer app composes from two prefixed identifiers: 72 characters, past the default 64.
     private static readonly string _LongProviderKey = "ws_" + new string('a', 32) + ":usr_" + new string('b', 32);
-
-    [Fact]
-    public async Task should_create_the_same_tables_columns_and_indexes_the_ef_model_maps()
-    {
-        // given — the raw schema contribution and the EF mapping must agree name for name, or an application that
-        // provisions with one and reads with the other fails at its first query
-        await fixture.DropSchemaAsync(_Schema, AbortToken);
-        using var host = fixture.CreateHost(_Schema);
-        await host.StartAsync(AbortToken);
-        var builder = new DbContextOptionsBuilder<ParityDbContext>();
-        fixture.UseEntityFrameworkProvider(builder, fixture.ConnectionString);
-        await using var context = new ParityDbContext(
-            builder.Options,
-            new PermissionsStorageOptions { Schema = _Schema }
-        );
-
-        // when
-        var created = await fixture.ReadStoreObjectsAsync(_Schema, AbortToken);
-        var (mappedColumns, mappedIndexes) = _MappedObjects(context.Model);
-
-        // then — the schema runner's history table sits beside the feature's tables but is no part of the EF model
-        _WithoutHistory(created.Columns).Should().BeEquivalentTo(mappedColumns);
-        _WithoutHistory(created.Indexes).Should().BeEquivalentTo(mappedIndexes);
-    }
 
     [Fact]
     public async Task should_create_the_scope_table_under_its_configured_name()
@@ -183,7 +157,10 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         using var host = fixture.CreateHost(_Schema);
         await host.StartAsync(AbortToken);
         var grantRepository = host.Services.GetRequiredService<IPermissionGrantRepository>();
-        await fixture.CreateInsertCommandCounterAsync(_Schema, AbortToken);
+        if (fixture.SupportsStatementInsertCounter)
+        {
+            await fixture.CreateInsertCommandCounterAsync(_Schema, AbortToken);
+        }
         var records = Enumerable
             .Range(0, count)
             .Select(index => new PermissionGrantRecord(
@@ -213,7 +190,10 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // then
         enumerationCount.Should().Be(1);
         stored.Should().HaveCount(count);
-        (await fixture.ReadInsertCommandCountAsync(_Schema, AbortToken)).Should().Be((count + 99) / 100);
+        if (fixture.SupportsStatementInsertCounter)
+        {
+            (await fixture.ReadInsertCommandCountAsync(_Schema, AbortToken)).Should().Be((count + 99) / 100);
+        }
     }
 
     [Fact]
@@ -547,6 +527,11 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     [Fact]
     public async Task should_create_every_column_at_its_configured_length()
     {
+        Assert.SkipUnless(
+            fixture.SupportsInformationSchemaColumnLengths,
+            "The engine has no INFORMATION_SCHEMA.COLUMNS view; length checks run through CHECK constraints."
+        );
+
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema, options =>
@@ -940,48 +925,5 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     private static string _Normalize(string name)
     {
         return name.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
-    }
-
-    private static IEnumerable<string> _WithoutHistory(IEnumerable<string> objects)
-    {
-        return objects.Where(x => !x.StartsWith(SchemaRunner.HistoryTableName + ".", StringComparison.Ordinal));
-    }
-
-    private static (HashSet<string> Columns, HashSet<string> Indexes) _MappedObjects(IModel model)
-    {
-        var columns = new HashSet<string>(StringComparer.Ordinal);
-        var indexes = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var entity in model.GetEntityTypes())
-        {
-            var tableName = entity.GetTableName()!;
-            var table = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-
-            foreach (var property in entity.GetProperties())
-            {
-                columns.Add($"{tableName}.{property.GetColumnName(table)}");
-            }
-
-            indexes.Add($"{tableName}.{entity.FindPrimaryKey()!.GetName()}");
-
-            foreach (var index in entity.GetIndexes())
-            {
-                indexes.Add($"{tableName}.{index.GetDatabaseName()}");
-            }
-        }
-
-        return (columns, indexes);
-    }
-
-    private sealed class ParityDbContext(DbContextOptions<ParityDbContext> options, PermissionsStorageOptions storage)
-        : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessPermissions(
-                storage,
-                HeadlessStorageNaming.ForProvider(Database.ProviderName)
-            );
-        }
     }
 }

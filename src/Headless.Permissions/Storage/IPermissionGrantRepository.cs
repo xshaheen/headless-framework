@@ -5,8 +5,8 @@ using Headless.UnitOfWork;
 namespace Headless.Permissions;
 
 /// <summary>
-/// Storage contract for persisting and querying permission grant records. Implemented by the EF Core /
-/// PostgreSQL / SQL Server provider packages.
+/// Storage contract for persisting and querying permission grant records. Implemented by the PostgreSQL,
+/// SQL Server, and SQLite provider packages.
 /// </summary>
 /// <remarks>
 /// <see cref="SaveIfVersionAsync"/> defaults to throwing <see cref="NotSupportedException" />, so a versioned write
@@ -176,8 +176,8 @@ public interface IPermissionGrantRepository
     )
     {
         throw new NotSupportedException(
-            "The configured permission grant repository cannot write a versioned group. Use the EF Core, PostgreSQL, "
-                + "or SQL Server permissions storage, or implement SaveIfVersionAsync."
+            "The configured permission grant repository cannot write a versioned group. Use the PostgreSQL, SQL Server, "
+                + "or SQLite permissions storage, or implement SaveIfVersionAsync."
         );
     }
 
@@ -331,16 +331,16 @@ public interface IPermissionGrantRepository
     private static NotSupportedException _NotEnlistable()
     {
         return new NotSupportedException(
-            "The configured permission grant repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, "
-                + "or SQL Server permissions storage, or write through the injected IPermissionManager."
+            "The configured permission grant repository cannot run inside a unit of work. Use the PostgreSQL, SQL Server, "
+                + "or SQLite permissions storage, or write through the injected IPermissionManager."
         );
     }
 
     private static NotSupportedException _NotBulkQueryable()
     {
         return new NotSupportedException(
-            "The configured permission grant repository does not implement multi-key or prefix queries. Use the EF Core, "
-                + "PostgreSQL, or SQL Server permissions storage, or implement the bulk read members."
+            "The configured permission grant repository does not implement multi-key or prefix queries. Use the PostgreSQL, "
+                + "SQL Server, or SQLite permissions storage, or implement the bulk read members."
         );
     }
 }

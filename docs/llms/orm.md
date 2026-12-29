@@ -67,7 +67,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Check a version the client sent with `db.Entry(entity).Property(x => x.Version).RequireConcurrencyToken(expected)` right after the load, not by assigning `OriginalValue`, which reports a stale version only when the save writes the row. See [Stale tokens](#stale-tokens).
 - Map concurrency versions natively: a `uint` property to `xmin` with `IsRowVersion()` on PostgreSQL, and a `byte[]` property to `rowversion` on SQL Server. Derive HTTP entity tags at the API boundary. Do not model a provider-neutral `byte[]` as a database-generated row version.
 - Lock rows with `query.ForUpdate()`, not `FromSql` with a hand-written `FOR UPDATE` or `UPDLOCK`, which drops the lock from composed queries and needs its own tenant predicate. Enable it with `UsePostgreSqlRowLocks()` or `UseSqlServerRowLocks()`, and run it inside a transaction. See [Row-lock queries](#row-lock-queries).
-- Map feature storage tables with the `ModelBuilder` extensions inside `OnModelCreating`: `ConfigureHeadlessAuditLog(...)`, `ConfigureHeadlessFeatures(...)`, `ConfigureHeadlessPermissions(...)`, and `ConfigureHeadlessSettings(...)`.
+- Map feature storage tables with the `ModelBuilder` extensions inside `OnModelCreating`: `ConfigureHeadlessAuditLog(...)`.
 - Query `LocalizedText` columns in SQL with `LocalizedTextFunctions.Value(e.Name, culture)`, `LocalizedTextFunctions.PickExpression(...)`, `OrderByLocalized`, `ThenByLocalized`, `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` instead of pulling rows into memory to call `.Pick(...)`. On a plain `DbContext` that does not derive from `HeadlessDbContext`, call `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` in `ConfigureConventions` (or call `modelBuilder.HasHeadlessLocalizedText(Database.ProviderName)` in `OnModelCreating` after all entity, owned-type, and complex-type configurations) and add `LocalizedSearchSaveChangesInterceptor` if you use `HasLocalizedSearchColumn`. Pass canonical culture tags (or normalize via `LocalizedText.NormalizeCultureKey`) when calling `LocalizedTextFunctions.Value` with a runtime variable; compile-time constant culture strings are normalized automatically.
 - Keep values queried with `LocalizedTextFunctions.Value` under 4,000 characters on SQL Server. SQL Server's `JSON_VALUE` returns `nvarchar(4000)` and yields `NULL` for longer strings; full `LocalizedText` materialization through `LocalizedTextValueConverter` reads the complete `nvarchar(max)` JSON document.
 - Clamp a page size that comes from a request before you page with it: `query.ToIndexPageAsync(index, Math.Clamp(size, 1, MaxPageSize), ct)`, not `query.ToIndexPageAsync(index, size, ct)` with the query-string value passed through. Nothing in the framework caps a page size, so `ToIndexPageAsync(0, int.MaxValue, ct)` reads every row. Clamp the `Size` of an `IIndexPageRequest` or a `DataGridRequest.Page` the same way before you pass it to `ToIndexPageAsync(request, ct)` or `ToDataGridAsync(request, ct)`. Choose the cap per endpoint.
@@ -611,9 +611,6 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     base.OnModelCreating(modelBuilder);
     modelBuilder.ConfigureHeadlessAuditLog(_auditLogStorage.Value);
-    modelBuilder.ConfigureHeadlessFeatures(_featuresStorage.Value);
-    modelBuilder.ConfigureHeadlessPermissions(_permissionsStorage.Value);
-    modelBuilder.ConfigureHeadlessSettings(_settingsStorage.Value);
 }
 ```
 

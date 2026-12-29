@@ -38,32 +38,11 @@
         "resolved": "18.13.4",
         "contentHash": "R/EkzNp9FRxDC5m81PVtytvlXgy04CKEv6YL4gvcooK1/UcfFfMyN6dec27O4kcmRc7dhooZZ2jkRsE2Ajv9uw=="
       },
-      "Npgsql.EntityFrameworkCore.PostgreSQL": {
-        "type": "Direct",
-        "requested": "[11.0.0, )",
-        "resolved": "11.0.0",
-        "contentHash": "qis2Q6aRq8AeHhDBqrXialkhpvCS3PgRk3pZFqE4bDFpXa0wFD51pGK95g/9wbZAS2vEJECYR0Txzt+KpfXf4w==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[11.0.0, 12.0.0)",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, 12.0.0)",
-          "Npgsql": "11.0.0"
-        }
-      },
       "SmartAnalyzers.MultithreadingAnalyzer": {
         "type": "Direct",
         "requested": "[1.1.31, )",
         "resolved": "1.1.31",
         "contentHash": "2f2k7bbhDd132ArglCKpzKoWBcp3uzbIFcb4aosnlqIKlfYKDE2HevBVRNVa+LkWFnjXFFWs47Bo96fu8iS//Q=="
-      },
-      "Microsoft.EntityFrameworkCore.Abstractions": {
-        "type": "Transitive",
-        "resolved": "11.0.1",
-        "contentHash": "hSl+sv4V7je8/s58+VWRrvGb2wN0zGiai0RDbJ1D4GD08kozuU84PvoT/brpumUHwY+JkBFC5EceXhFCKaqnqw=="
-      },
-      "Microsoft.EntityFrameworkCore.Analyzers": {
-        "type": "Transitive",
-        "resolved": "11.0.1",
-        "contentHash": "JffDZoavcwcIl5y4iCO48wCiko8ZHwSITVL5R5iWHgxB0ltO5udC73zDOur7Cz7f8sWg951FUqqC1lR6PrTOyA=="
       },
       "Nito.AsyncEx.Context": {
         "type": "Transitive",
@@ -149,11 +128,28 @@
           "Headless.Extensions": "[1.0.0, )"
         }
       },
+      "headless.caching": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Caching.Abstractions": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Serializer.Abstractions": "[1.0.0, )",
+          "OpenTelemetry.Api": "[1.22.0, )"
+        }
+      },
       "headless.caching.abstractions": {
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Primitives": "[1.0.0, )"
+        }
+      },
+      "headless.caching.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Caching": "[1.0.0, )",
+          "Headless.Caching.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
         }
       },
       "headless.checks": {
@@ -196,36 +192,6 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.Context.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )"
-        }
-      },
-      "headless.entityframework": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.AuditLog.Abstractions": "[1.0.0, )",
-          "Headless.Context": "[1.0.0, )",
-          "Headless.Context.Abstractions": "[1.0.0, )",
-          "Headless.Domain": "[1.0.0, )",
-          "Headless.EntityFramework.Primitives": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )",
-          "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore": "[11.0.1, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )",
-          "Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore": "[11.0.1, )"
-        }
-      },
-      "headless.entityframework.primitives": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.AuditLog.Abstractions": "[1.0.0, )",
-          "Headless.Checks": "[1.0.0, )",
-          "Headless.Domain": "[1.0.0, )",
-          "Headless.Extensions": "[1.0.0, )",
-          "Headless.Primitives": "[1.0.0, )",
-          "Headless.Primitives.Generator.Abstractions": "[1.0.0, )",
-          "Headless.Serializer.Json": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore": "[11.0.1, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
         }
       },
       "headless.extensions": {
@@ -332,12 +298,11 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.permissions.storage.entityframework": {
+      "headless.permissions.storage.postgresql": {
         "type": "Project",
         "dependencies": {
-          "Headless.EntityFramework": "[1.0.0, )",
           "Headless.Permissions": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
+          "Headless.Sql.PostgreSql": "[1.0.0, )"
         }
       },
       "headless.primitives": {
@@ -366,8 +331,30 @@
           "Headless.Serializer.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.sql": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Nito.AsyncEx": "[5.1.2, )",
+          "OpenTelemetry.Api": "[1.22.0, )"
+        }
+      },
       "headless.sql.abstractions": {
         "type": "Project"
+      },
+      "headless.sql.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Sql": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Npgsql": "[11.0.0, )"
+        }
       },
       "headless.unitofwork": {
         "type": "Project",
@@ -384,14 +371,6 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Primitives": "[1.0.0, )"
-        }
-      },
-      "headless.unitofwork.entityframework": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Checks": "[1.0.0, )",
-          "Headless.UnitOfWork": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
         }
       },
       "FluentValidation": {
@@ -415,25 +394,6 @@
           "Microsoft.OpenApi": "[3.11.0, 4.0.0)"
         }
       },
-      "Microsoft.EntityFrameworkCore": {
-        "type": "CentralTransitive",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "3FDEdLxNPSaBhGwiguzDcqCfoB6McyT0pvgdM6o3MwcAV37qKG7Gyy9VXL19m99R172AkdZG6Nm5xnO7/9jdeg==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore.Abstractions": "[11.0.1, 12.0.0-a)",
-          "Microsoft.EntityFrameworkCore.Analyzers": "[11.0.1, 12.0.0-a)"
-        }
-      },
-      "Microsoft.EntityFrameworkCore.Relational": {
-        "type": "CentralTransitive",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "C8UJpziGSgsmIhHGO1LcxTTgB8vhangZhvTwD3oA083qNuBOtaSTexnvGsnjZlpgpmcF+ziSuaRQlUBNiW6tlw==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[11.0.1, 12.0.0-a)"
-        }
-      },
       "Microsoft.Extensions.Compliance.Abstractions": {
         "type": "CentralTransitive",
         "requested": "[11.1.0, )",
@@ -447,15 +407,6 @@
         "contentHash": "TMBdIPl82B2p68k2tXsl28fKirB/lmmw7IfP0b+03xV2FDJg+z2Wj32FB4QIBdST11O05hb8iN0ZwsLEWyx+sA==",
         "dependencies": {
           "Microsoft.Extensions.Compliance.Abstractions": "11.1.0"
-        }
-      },
-      "Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore": {
-        "type": "CentralTransitive",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "ywI9IdtSTVXxwuTuKNfBYoKSrw0JOiMQApBbQAgeX2vsbLD5Qgs1DRIe7E8G88h+xfe0wiIwxnjxqE093ziyUg==",
-        "dependencies": {
-          "Microsoft.EntityFrameworkCore.Relational": "11.0.1"
         }
       },
       "Microsoft.Extensions.Telemetry.Abstractions": {

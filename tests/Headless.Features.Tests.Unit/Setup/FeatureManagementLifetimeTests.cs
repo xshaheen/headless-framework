@@ -4,7 +4,6 @@ using Headless.Caching;
 using Headless.Features;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Setup;
@@ -21,8 +20,7 @@ public sealed class FeatureManagementLifetimeTests : TestBase
         // because AddHeadlessFeatures registers the manager with TryAddSingleton.
         services.AddSingleton(Substitute.For<IFeatureDefinitionManager>());
         services.AddSingleton(Substitute.For<ICache>());
-        services.AddDbContextFactory<FeaturesDbContext>(static options => options.UseSqlite("Data Source=:memory:"));
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<FeaturesDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // when - resolved the way the authorization middleware does, from a request scope
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
@@ -44,13 +42,5 @@ public sealed class FeatureManagementLifetimeTests : TestBase
             .Should()
             .ContainSingle(handler => handler is FeatureRequirementHandler)
             .Which;
-    }
-
-    private sealed class FeaturesDbContext(DbContextOptions<FeaturesDbContext> options) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(this);
-        }
     }
 }

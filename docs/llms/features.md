@@ -1,11 +1,11 @@
 ---
 domain: Feature Management
-packages: Features.Abstractions, Features, Features.Storage.EntityFramework, Features.Storage.PostgreSql, Features.Storage.SqlServer
+packages: Features.Abstractions, Features, Features.Storage.PostgreSql, Features.Storage.SqlServer, Features.Storage.Sqlite
 ---
 
 # Feature Management
 
-> Feature flags and feature values per tenant and edition, resolved Tenant > Edition > Default, cached, and stored through EF Core, PostgreSQL, or SQL Server.
+> Feature flags and feature values per tenant and edition, resolved Tenant > Edition > Default, cached, and stored on PostgreSQL, SQL Server, or SQLite.
 
 ## Orientation
 
@@ -15,9 +15,9 @@ Install `Headless.Features.Abstractions`, `Headless.Features`, and exactly one s
 | --- | --- |
 | `Headless.Features.Abstractions` | `Feature<T>`, `IFeatureManager`, `IFeatureDefinitionProvider`, `IFeatureDefinitionManager`, `unit.Features` |
 | `Headless.Features` | The implementation, caching, value providers, the definitions seeder, and the HTTP gate (`[RequiresFeature]`) |
-| `Headless.Features.Storage.EntityFramework` | Storage in your own `DbContext`, tables created by EF migrations |
 | `Headless.Features.Storage.PostgreSql` | Raw ADO.NET storage for PostgreSQL, tables created by `resources provision` |
 | `Headless.Features.Storage.SqlServer` | Raw ADO.NET storage for SQL Server, tables created by `resources provision` |
+| `Headless.Features.Storage.Sqlite` | Raw ADO.NET storage for SQLite, tables created by `resources provision` |
 
 `Headless.Features` references only the host-agnostic `Microsoft.AspNetCore.Authorization` package, so console and worker hosts run every package above without the ASP.NET Core runtime.
 
@@ -28,32 +28,32 @@ Default registration:
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddPostgreSqlSql(connectionString);
 
 // The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers MyFeatureDefinitionProvider
-builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());
+builder.Services.AddHeadlessFeatures(setup => setup.UsePostgreSql());
 ```
 
-**Verify:** the host starts. A missing cache fails the start with `MissingRequiredServiceException`. A `DbContext` without the feature entities fails it with `InvalidOperationException` naming `modelBuilder.ConfigureHeadlessFeatures(this)`. In a test, `await features.GetAsync(AppFeatures.MaxUsers)` returns the definition's default.
+**Verify:** the host starts after `resources provision`. A missing cache fails the start with `MissingRequiredServiceException`. In a test, `await features.GetAsync(AppFeatures.MaxUsers)` returns the definition's default.
 
 ## Agent Rules
 
 - Inject `IFeatureManager` to read and write feature values. Do not use `Microsoft.FeatureManagement`. It is a separate system with a different model.
 - Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. The start checks only a key that a static field or property holds with a constant name. A key made anywhere else goes unchecked, and nothing reports it. For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
 - Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Do not register it by hand: the [generated module](core.md#generated-module) of its project does. Call `services.AddFeatureDefinitionProvider<T>()` only in a project that has no module.
-- Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
+- Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UsePostgreSql`, `UseSqlServer`, or `UseSqlite`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
 - Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureOptions(...)` for `FeatureManagementOptions` (parameterless `ConfigureOptions()` binds `Headless:Features`, plus `IConfiguration` and delegate overloads) and `setup.ConfigureStorage(...)` for schema and table names (parameterless `ConfigureStorage()` binds `Headless:Features:Storage`, plus `IConfiguration` and delegate overloads). `services.Configure<FeatureManagementOptions>(...)` also works in any order.
-- For EF storage, register a singleton `IDbContextFactory<TContext>` and call `modelBuilder.ConfigureHeadlessFeatures(this)` in `OnModelCreating`. `AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, and `AddHeadlessDbContextPool` all register a singleton factory. A scoped or transient factory fails the start with `InvalidServiceLifetimeException`.
-- For PostgreSQL or SQL Server storage, run `resources provision` (or `deploy`) at deploy time. The host start never creates tables. It verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning).
+- Run `resources provision` (or `deploy`) at deploy time. The host start never creates tables. It verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning).
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
-- Write through `IFeatureManager` or `unit.Features`. Both update the value cache. A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale until it expires.
+- Write through `IFeatureManager` or `unit.Features`. Both update the value cache. Raw SQL or a direct call to `IFeatureValueRecordRepository` leaves the cache stale until it expires.
 - To commit a feature value with your other writes, write on the unit you hold: `unit.Features.SetForTenantAsync(...)`. The injected `IFeatureManager` never joins a unit. See [Writing feature values inside a unit of work](#writing-feature-values-inside-a-unit-of-work).
 - A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a tenant or an edition inherit, call `UnsetForTenantAndCommitAsync` or `UnsetForEditionAndCommitAsync`, or write `null` in a dictionary. Do not write a copy of the inherited value. See [Writing values](#writing-values).
 - To write several features atomically, call `SetAndCommitAsync(values, providerName, providerKey)` with an `IReadOnlyDictionary<string, string?>`. See [Writing values](#writing-values).
 - For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(keys, providerName, providerKey)` and save with `SetVersionedAndCommitAsync(values, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:feature_version_mismatch` (`FeatureErrors.Codes.FeatureVersionMismatch`, namespace `Headless.Features.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:feature_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
-- `DeleteAndCommitAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. It skips read-only providers. For a name no provider is registered under, the values left in the feature store are deleted, so you can clean up after a provider you removed. Always pass the key: `null` throws `ArgumentNullException` and never means the current tenant or edition. A key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate throws `ArgumentException`.
+- `DeleteAndCommitAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. `DeleteAndCommitAsync(providerName, providerKeys)` removes several scopes in one batch, and `DeleteByProviderKeyPrefixAndCommitAsync(providerName, providerKeyPrefix)` removes every composite key sharing a literal ordinal prefix (such as `"{tenantId}:{workspaceId}:"`) on a custom provider; built-in single-identity providers (`Global`, `Tenant`, `Edition`, `User`) refuse prefix deletes with `NotSupportedException` before running SQL, and a custom `StoreFeatureValueProvider` can enforce its own prefix format by overriding `ValidateDeletePrefix(string)`. It skips read-only providers. For a name no provider is registered under, the values left in the feature store are deleted, so you can clean up after a provider you removed. Always pass the key: `null` throws `ArgumentNullException` and never means the current tenant or edition. A key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate throws `ArgumentException`.
 - `FeatureDefinition.Providers` limits which providers may hold a value. An empty list allows all. A write through another provider throws `ConflictException` with error code `g:feature_provider_not_allowed` (`FeatureErrors.Codes.FeatureProviderNotAllowed`), and reads ignore a value another provider holds. A feature limited to `Edition` cannot be overridden by a tenant value. The list covers the default too: add `DefaultValue` to it, or a typed read with nothing stored throws `InvalidOperationException` (a nullable type reads `null`, and `IsEnabledAsync` reads `false`).
 - Gate HTTP endpoints with `[RequiresFeature("Name")]`, `.WithMetadata(new RequiresFeatureAttribute("Name"))`, or `.RequireAuthorization(policy => policy.RequireFeatures(AppFeatures.Reports))`. The attribute takes the name, because an attribute argument must be a constant. A disabled feature returns 403 (401 for an anonymous caller). `IFeatureManager.EnsureEnabledAsync` in application code throws `ConflictException` instead, returned as 409. See [Gating HTTP endpoints](#gating-http-endpoints).
 - Never combine `[AllowAnonymous]` with a feature gate. `[AllowAnonymous]` skips all authorization, feature requirements included.
@@ -143,12 +143,11 @@ Resolved values are cached in the registered `ICache`, or in the named cache `Fe
 
 - `IFeatureManager` writes and deletes update the affected cache entries. A distributed or hybrid cache propagates the change to other nodes through `CacheInvalidationMessage`, so the window between nodes is the cache backplane's.
 - A write through `unit.Features` updates the cache only after its unit commits. A rolled-back unit leaves the cache unchanged.
-- When a `unit.Features` write, a `SetVersionedAndCommitAsync` save, a delete's extra provider scopes, or a direct EF `IFeatureValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateFeatureCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires (5 hours).
+- When a `unit.Features` write, a `SetVersionedAndCommitAsync` save, or a delete's extra provider scopes cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateFeatureCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires (5 hours).
 - When any other `IFeatureManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `FeatureChangedMessage`. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires or until a retry clears it.
 - Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAndCommitAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value. Repeating `unit.Features.DeleteAsync` does the same repair after its commit, and logs a fault as warning `FailedToCheckFeatureCacheAfterDelete` instead of throwing it.
 - A retried `DeleteAndCommitAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until the entry expires. It is served only if the definition returns before then, or to a direct `IFeatureValueStore` read. Clear it with `IFeatureValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `FeatureChangedMessage` lists the names.
-- A direct write to the EF `IFeatureValueRecordRepository` also updates the cache.
-- A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale.
+- A write through raw SQL or a direct call to `IFeatureValueRecordRepository` leaves the cache stale.
 - Concurrent writers and readers leave the last committed value cached. Each store write costs one extra repository read to guarantee this.
 
 ### Reacting to a change
@@ -260,7 +259,7 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 - **Returned version.** `SetVersionedAndCommitAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts serving the old value.
 - **On its own connection.** `IFeatureManager.SetVersionedAndCommitAsync` commits on its own connection. Do not wrap it in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. To commit the save with your own writes, call `unit.Features.SetVersionedAsync`.
-- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `IFeatureValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `IFeatureValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `FeatureValueVersion.Compute`. The defaults of these three members throw `NotSupportedException`. `IEnlistableFeatureValueProvider.SetAllVersionedEnlistedAsync`, `IFeatureValueStore.SetAllVersionedEnlistedAsync`, `IFeatureValueRecordRepository.SaveIfVersionEnlistedAsync`, and `IUnitOfWorkFeatures.SetVersionedAsync` have no default, so each implementation declares them, test doubles included. One that cannot save inside a unit throws `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
+- **Supported stores.** The PostgreSQL, SQL Server, and SQLite storage providers support it. A custom `IFeatureValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `IFeatureValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `FeatureValueVersion.Compute`. The defaults of these three members throw `NotSupportedException`. `IEnlistableFeatureValueProvider.SetAllVersionedEnlistedAsync`, `IFeatureValueStore.SetAllVersionedEnlistedAsync`, `IFeatureValueRecordRepository.SaveIfVersionEnlistedAsync`, and `IUnitOfWorkFeatures.SetVersionedAsync` have no default, so each implementation declares them, test doubles included. One that cannot save inside a unit throws `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
 
 #### Saving a versioned group with your own writes
 
@@ -290,9 +289,8 @@ Every write locks its scope until its transaction ends: one provider name and pr
 
 - **Keep a unit short after its first write.** Other writes to the scope wait until the unit commits or rolls back.
 - **Use one path per unit.** After `unit.Features` wrote a scope, do not await `IFeatureManager` for that scope inside the same unit. The injected manager uses its own connection, so it waits for your unit while your unit waits for it, until the command times out.
-- **No `TransactionScope` with EF Core storage.** Every write on the injected services opens its own transaction, so one inside your `TransactionScope` throws `InvalidOperationException`. To commit a write with your own, use `unit.Features`.
 - **Lock order.** Two units that write the same scopes in opposite orders can deadlock. The database ends one of them. Write the scopes in one fixed order.
-- **Lock rows stay.** The lock is a row in the `feature_value_scopes` table (`FeatureValueScopes` outside PostgreSQL). It stays after the scope's values are deleted, and it holds the provider key, which can be a user ID. Do not delete lock rows while hosts run. Include the table when you erase a user's data, and delete the row in a maintenance window.
+- **Lock rows stay.** The lock is a row in the `feature_value_scopes` table (`FeatureValueScopes` on SQL Server). It stays after the scope's values are deleted, and it holds the provider key, which can be a user ID. Do not delete lock rows while hosts run. Include the table when you erase a user's data, and delete the row in a maintenance window.
 - **First writes on SQL Server.** The first write to a scope creates its lock row and also locks the gap beside it. First writes to neighboring scopes can wait for it until its transaction ends. Later writes lock only their own row.
 - **SQL Server row locks still count.** With `READ_COMMITTED_SNAPSHOT` off, a read can wait for an uncommitted row of the same table. When the table is small enough that SQL Server scans it, that row can belong to another scope. Turn `READ_COMMITTED_SNAPSHOT` on so that reads do not wait.
 - **Raw SQL takes no lock.** A script that changes values directly is not serialized with these writes. A versioned save can then miss its change.
@@ -301,7 +299,7 @@ Every write locks its scope until its transaction ends: one provider name and pr
 
 ### Writing feature values inside a unit of work
 
-`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It has each manager write under the same name without `AndCommit`: `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetVersionedAsync` ([a group with optimistic concurrency](#saving-a-versioned-group-with-your-own-writes)), `DeleteAsync(providerName, providerKey)`, and `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` and `RevokeFromTenantAsync` (one key or several), and `DeleteForTenantAsync`, with the same six for `Edition`. A null tenant or edition ID throws `ArgumentNullException`; it never means the current one. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
+`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It has each manager write under the same name without `AndCommit`: `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetVersionedAsync` ([a group with optimistic concurrency](#saving-a-versioned-group-with-your-own-writes)), `DeleteAsync(providerName, providerKey)`, `DeleteAsync(providerName, providerKeys)`, `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`, and `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` and `RevokeFromTenantAsync` (one key or several), and `DeleteForTenantAsync`, with the same six for `Edition`. A null tenant or edition ID throws `ArgumentNullException`; it never means the current one. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
@@ -316,8 +314,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) warns about it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 - **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw ADO.NET unit (`RunAsync(connection, …)`), on all three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Features` also throws `InvalidOperationException` when `AddHeadlessFeatures` was not called.
-- **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Deleting a scope.** `unit.Features.DeleteAsync` deletes every value each writable provider stores for the key, including values whose definition no longer exists. It treats the key and an unregistered provider name as `IFeatureManager.DeleteAndCommitAsync` does.
+- **Deleting a scope.** `unit.Features.DeleteAsync` deletes every value each writable provider stores for one key or a batch of keys, and `unit.Features.DeleteByProviderKeyPrefixAsync` deletes every composite key sharing a literal ordinal prefix on a custom provider (built-in single-identity providers throw `NotSupportedException`), including values whose definition no longer exists. They treat the key and an unregistered provider name as `IFeatureManager.DeleteAndCommitAsync` and `DeleteByProviderKeyPrefixAndCommitAsync` do.
 - **One attempt.** An enlisted batch is not retried on a concurrent-writer collision. The failed statement aborts the unit's transaction, and the unit's owner decides whether to run the unit again.
 - **After commit.** The cache update and `FeatureChangedMessage` run after the unit commits. A rolled-back unit does neither.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`.
@@ -348,9 +345,9 @@ A host that never seeds still serves its code definitions from memory. But defin
 
 | Provider | Use when | Avoid when | Trade-off |
 |---|---|---|---|
-| `Headless.Features.Storage.EntityFramework` | You use EF Core and manage schema with EF migrations | You want no EF dependency | Works on any EF-supported database. The start fails when a feature entity is missing from the model |
-| `Headless.Features.Storage.PostgreSql` | You use PostgreSQL without EF Core | You run SQL Server or want EF migrations | `resources provision` creates the tables. Table names are checked against PostgreSQL identifier rules |
-| `Headless.Features.Storage.SqlServer` | You use SQL Server without EF Core | You run PostgreSQL or want EF migrations | `resources provision` creates the tables. Table names are checked against SQL Server identifier rules |
+| `Headless.Features.Storage.PostgreSql` | You run PostgreSQL in production | You run SQL Server or SQLite | `resources provision` creates the tables. Full concurrent scope locking |
+| `Headless.Features.Storage.SqlServer` | You run SQL Server or Azure SQL in production | You run PostgreSQL or SQLite | `resources provision` creates the tables. Full concurrent scope locking |
+| `Headless.Features.Storage.Sqlite` | Local development, tests, or single-host embedded deployments | Write-heavy or multi-host production workloads | `resources provision` creates the tables in one SQLite file; writes serialize on the database write lock |
 
 ---
 
@@ -424,13 +421,14 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddPostgreSqlSql(connectionString);
 
 // Add the project's module, which registers its feature definitions
 // The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 
 // Register the management core + storage in one call
-builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());
+builder.Services.AddHeadlessFeatures(setup => setup.UsePostgreSql());
 ```
 
 To add a custom value provider:
@@ -468,7 +466,7 @@ services.AddHeadlessFeatures(setup =>
         // How long dynamic definitions stay in the in-process cache before the distributed stamp is re-checked (default: 30 seconds; TimeSpan.Zero re-checks on every read, negative refused at startup)
         options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.FromSeconds(30);
     });
-    setup.UseEntityFramework<AppDbContext>();
+    setup.UsePostgreSql();
 });
 ```
 
@@ -484,16 +482,16 @@ services.AddHeadlessFeatures(setup =>
     setup.ConfigureStorage(o =>
     {
         o.Schema = "headless"; // default, shared by every Headless feature
-        o.FeatureValuesTableName = null; // default: feature_values on PostgreSQL, FeatureValues elsewhere
+        o.FeatureValuesTableName = null; // default: feature_values on PostgreSQL and SQLite, FeatureValues on SQL Server
         o.FeatureValueScopesTableName = null; // default: feature_value_scopes / FeatureValueScopes
         o.FeatureDefinitionsTableName = null; // default: feature_definitions / FeatureDefinitions
         o.FeatureGroupDefinitionsTableName = null; // default: feature_group_definitions / FeatureGroupDefinitions
     });
-    setup.UseEntityFramework<AppDbContext>();
+    setup.UsePostgreSql();
 });
 ```
 
-- On PostgreSQL, tables, columns, keys, and indexes are snake_case (`feature_values`, `provider_key`, `pk_feature_values`, `ix_feature_values_provider_name_provider_key`). On SQL Server and other databases they are PascalCase (`FeatureValues`, `ProviderKey`, `PK_FeatureValues`, `IX_FeatureValues_ProviderName_ProviderKey`). The raw providers and the EF mapping produce the same names on the same database.
+- On PostgreSQL and SQLite, tables, columns, keys, and indexes are snake_case (`feature_values`, `provider_key`, `pk_feature_values`, `ix_feature_values_provider_name_provider_key`); on SQLite, the schema prefixes each table and index name (`headless_feature_values`). On SQL Server they are PascalCase (`FeatureValues`, `ProviderKey`, `PK_FeatureValues`, `IX_FeatureValues_ProviderName_ProviderKey`).
 - A table name you set is used verbatim, and its key and index names derive from it (`pk_MyValues`).
 - PostgreSQL truncates identifiers longer than 63 bytes, so every provider refuses a table name whose longest derived key or index name would exceed that: at most 23 characters for the values table, 49 for definitions, 55 for groups, and 60 for scopes. Set custom names at the first install. Changing a name later makes `resources provision` run every schema step again, which creates new empty tables for the names you changed and, on SQL Server, rebuilds indexes, so do it in a maintenance window.
 
@@ -520,15 +518,12 @@ setup.ConfigureStorage(o => o.FeatureValuesProviderKeyMaxLength = 128);
 ```
 
 - Each value must be between 1 and 4000. The registration refuses anything else when the options are first read.
-- One option sets the EF Core model, the raw providers' `CREATE TABLE`, and their parameter sizes. Set it before the tables are created.
-- A provider key or provider name that does not fit throws `ArgumentException` before the write, and the message names the option to raise. The check runs on every database, so EF Core on SQLite refuses the key too, although SQLite would store it. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
+- One option sets the raw providers' `CREATE TABLE` (including `CHECK (length(...) <= N)` constraints on SQLite) and their parameter sizes. Set it before the tables are created.
+- A provider key or provider name that does not fit throws `ArgumentException` before the write, and the message names the option to raise. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
 - A definition value that does not fit throws `ArgumentOutOfRangeException` when definitions are saved.
 - The values table's unique indexes cover `Name`, `ProviderName`, and `ProviderKey`; the definitions table indexes `Name` and `GroupName`, and the group definitions table `Name`. SQL Server limits a nonclustered index key to 1,700 bytes (850 `nvarchar` characters), so the three values lengths together, and each indexed name length, must total at most 850. The registration refuses a wider configuration when the options are first read, on every provider, so one configuration stays valid on each database. `Value` is not indexed.
 
-**Changing a length after the tables exist needs a migration in your application.** The option does not alter an existing column, and `resources provision` never re-runs an applied step. Change the option and the column in the same release:
-
-- **EF Core storage**: change the option, then add a migration (`dotnet ef migrations add WidenFeatureValueProviderKeyColumn`). It contains the `AlterColumn`.
-- **Raw PostgreSQL or SQL Server storage**: run the `ALTER` with the tool that owns your schema, then deploy the option.
+**Changing a length after the tables exist needs a migration in your application.** The option does not alter an existing column, and `resources provision` never re-runs an applied step. Run the `ALTER` with the tool that owns your schema, then deploy the option:
 
   ```sql
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
@@ -631,63 +626,48 @@ public sealed class ReportsController : ControllerBase
 
 ---
 
-## Headless.Features.Storage.EntityFramework
+## Headless.Features.Storage.Sqlite
 
-Feature storage in your own `DbContext`. The package ships no `DbContext` of its own.
+Raw ADO.NET feature storage for SQLite.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Features.Storage.EntityFramework
+dotnet add package Headless.Features.Storage.Sqlite
 ```
 
 ```csharp
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
-{
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating(modelBuilder);
-        // Resolves FeaturesStorageOptions from the context's service provider —
-        // no need to inject IOptions<FeaturesStorageOptions> into the constructor.
-        modelBuilder.ConfigureHeadlessFeatures(this);
-    }
-}
+builder.Services.AddSqliteSql("Data Source=app.db");
+builder.Services.AddHeadlessFeatures(setup => setup.UseSqlite());
 
-builder.Services.AddDbContextFactory<AppDbContext>(options =>
-    options.UseNpgsql(connectionString)
-);
-
-// AddHeadlessFeatures registers the management core automatically.
+// Or give this feature its own connection and schema prefix:
 builder.Services.AddHeadlessFeatures(setup =>
 {
     setup.ConfigureStorage(storage => storage.Schema = "app_features");
-    setup.UseEntityFramework<AppDbContext>();
+    setup.UseSqlite("Data Source=features.db");
 });
 ```
 
-Then add an EF migration for the feature tables. The EF provider writes no DDL. The model includes the [scope lock table](#concurrent-writes-to-one-scope), so an existing database needs a migration that creates it.
+`UseSqlite()` with no argument binds `Headless:Features:Storage:Sqlite` when present and falls back to the connection from `AddSqliteSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `SqliteFeaturesOptions`, an `Action<SqliteFeaturesOptions>`, or an `Action<SqliteFeaturesOptions, IServiceProvider>`.
 
-If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for feature definitions and values. Without one, a host that defines features does not start, because saving their definitions in the `seed` step would throw. A host that defines none, or sets `FeatureManagementOptions.SaveStaticFeaturesToDatabase` to `false`, may only read, so it starts, and its first write throws instead. A plain EF `DbContext` needs no dispatcher.
-
-**Verify:** the host starts. A context that does not map the feature entities fails the start with `InvalidOperationException`: "the registered DbContext ... does not contain ... Call `modelBuilder.ConfigureHeadlessFeatures(this)`".
+**Verify:** `dotnet app.dll resources provision` creates the tables, and `dotnet app.dll resources verify` then succeeds. A host started before provisioning fails at startup because the schema step is missing.
 
 ### Configuration
 
-- `ConfigureHeadlessFeatures(this)` reads `FeaturesStorageOptions` from the context's service provider and picks the naming style from the database provider: snake_case on Npgsql, PascalCase on every other provider.
-- `ConfigureHeadlessFeatures(FeaturesStorageOptions options, StorageNamingStyle style)` takes options you already hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessFeatures(this)` sets `Latin1_General_100_BIN2` on `FeatureValueRecord.Name`, `FeatureValueRecord.ProviderName`, `FeatureValueRecord.ProviderKey`, `FeatureDefinitionRecord.GroupName`, `FeatureDefinitionRecord.Name`, and `FeatureGroupDefinitionRecord.Name` so names and keys that differ in case or accent stay distinct. It sets the same collation on `FeatureValueScope.ProviderName` and `FeatureValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `FeaturesStorageOptions` directly or map the entities yourself, set those column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row columns. Without the collation on the lock table, writes to scopes that differ only in case wait for each other.
-- Startup throws `InvalidOperationException` if the SQL Server model gives any of those value or definition columns a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering `ProviderKey`. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
-- `FeaturesStorageOptions` defaults: `Schema = "headless"`, the schema every Headless feature shares (see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features)). Table names default to `feature_values`, `feature_value_scopes`, `feature_definitions`, and `feature_group_definitions` on PostgreSQL, and `FeatureValues`, `FeatureValueScopes`, `FeatureDefinitions`, and `FeatureGroupDefinitions` elsewhere. See [Column lengths](#column-lengths).
-- Identifier names are validated against SQL Server rules, the stricter set.
+`SqliteFeaturesOptions`:
+
+| Option | Default | Description |
+|---|---|---|
+| `ConnectionString` | `""` | SQLite connection string (required). |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
+
+Set schema prefix and table names through `setup.ConfigureStorage(...)`.
 
 ### Runtime behavior
 
-- Reads use a fresh context from `IDbContextFactory<TContext>` with `AsNoTracking()`. Writes commit through their own context, so they do not enlist in your outer transaction. Use `unit.Features` for that.
-- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a feature read or write needs longer. Your own queries on the same context keep EF Core's behavior.
-- **SQLite.** Run `PRAGMA journal_mode=WAL;` once on the database file. Without it, every write, including the definitions `seed` saves, waits for the reads in progress on the file. See [SQLite in the kit](sql.md#sqlite-in-the-kit).
-- `CreatedAt` and `UpdatedAt` on each value row are stamped by the Headless audit save-processor on `HeadlessDbContext`, or from `TimeProvider` on a plain `DbContext`; detached updates preserve the stored `CreatedAt` on both.
-- Value uniqueness uses two filtered unique indexes, `(Name, ProviderName, ProviderKey)` where `ProviderKey` is not null and `(Name, ProviderName)` where it is null, so values without a key stay unique on databases that treat NULLs as distinct (PostgreSQL, SQLite).
+- `resources provision` applies one schema step, `Features/1`, creating the schema-prefixed snake_case tables (`headless_feature_values`, `headless_feature_value_scopes`, `headless_feature_definitions`, `headless_feature_group_definitions`), their filtered unique indexes, and `CHECK (length(...) <= N)` length constraints matching `FeaturesStorageOptions`.
+- Use a file-backed SQLite database (not `:memory:`) and enable `PRAGMA journal_mode=WAL;` once on the database file. See [SQLite in the kit](sql.md#sqlite-in-the-kit).
+- The host start only verifies the step. See [Resource provisioning](utilities.md#resource-provisioning).
 
 ---
 

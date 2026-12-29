@@ -12,7 +12,6 @@ using Headless.Messaging.Transport;
 using Headless.Permissions;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -103,7 +102,7 @@ public sealed class PermissionMessageContractTests : TestBase
 
         void registerPermissions()
         {
-            services.AddHeadlessPermissions(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+            services.AddHeadlessPermissions(static setup => setup.UseSqlite("Data Source=:memory:"));
             services.AddPermissionDefinitionProvider<ContractPermissionDefinitionProvider>();
         }
 
@@ -193,7 +192,7 @@ public sealed class PermissionMessageContractTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessPermissions(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessPermissions(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.ConfigureMessaging(messaging =>
         {
             if (declareDynamicDefinitions)
@@ -229,7 +228,7 @@ public sealed class PermissionMessageContractTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessPermissions(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessPermissions(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
         services.AddHeadlessMessaging(static setup =>
         {
@@ -261,7 +260,7 @@ public sealed class PermissionMessageContractTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<IDistributedLock>(_CreateAcquiringLock());
         services.AddSingleton(TimeProvider.System);
-        services.AddHeadlessPermissions(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessPermissions(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.AddPermissionDefinitionProvider<ContractPermissionDefinitionProvider>();
         services.AddSingleton(spyBus);
         services.Replace(ServiceDescriptor.Singleton(grantStore));
@@ -415,7 +414,7 @@ public sealed class PermissionMessageContractTests : TestBase
         return MessagingTestHarness.CreateAsync(
             services =>
             {
-                services.AddHeadlessPermissions(setup => setup.UseEntityFramework<ContractTestDbContext>());
+                services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
                 services.AddHeadlessMessaging(setup =>
                 {
                     setup.UseInMemory();
@@ -439,8 +438,6 @@ public sealed class PermissionMessageContractTests : TestBase
             .Single(metadata => metadata.ConsumerType == typeof(TConsumer))
             .MessageContractVersion;
     }
-
-    private sealed class ContractTestDbContext(DbContextOptions<ContractTestDbContext> options) : DbContext(options);
 }
 
 /// <summary>An application's consumer of the grant announcement, declared the way any host declares one.</summary>

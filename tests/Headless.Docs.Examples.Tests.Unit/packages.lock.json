@@ -1559,6 +1559,25 @@
           "Microsoft.AspNetCore.OpenApi": "[11.0.1, )"
         }
       },
+      "headless.permissions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Caching.Abstractions": "[1.0.0, )",
+          "Headless.Context": "[1.0.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.DistributedLocks.Abstractions": "[1.0.0, )",
+          "Headless.Domain": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Messaging.Abstractions": "[1.0.0, )",
+          "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
+          "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
+          "Headless.Permissions.Abstractions": "[1.0.0, )",
+          "Headless.Serializer.Json": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )"
+        }
+      },
       "headless.permissions.abstractions": {
         "type": "Project",
         "dependencies": {
@@ -1566,6 +1585,13 @@
           "Headless.Context.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.permissions.storage.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Permissions": "[1.0.0, )",
+          "Headless.Sql.PostgreSql": "[1.0.0, )"
         }
       },
       "headless.primitives": {
@@ -1687,12 +1713,37 @@
           "Headless.Serializer.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.settings": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Caching.Abstractions": "[1.0.0, )",
+          "Headless.Context": "[1.0.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.DistributedLocks.Abstractions": "[1.0.0, )",
+          "Headless.Domain": "[1.0.0, )",
+          "Headless.Encryption.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Messaging.Abstractions": "[1.0.0, )",
+          "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
+          "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
+          "Headless.Settings.Abstractions": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )"
+        }
+      },
       "headless.settings.abstractions": {
         "type": "Project",
         "dependencies": {
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Serializer.Json": "[1.0.0, )",
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.settings.storage.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Settings": "[1.0.0, )",
+          "Headless.Sql.PostgreSql": "[1.0.0, )"
         }
       },
       "headless.sms": {

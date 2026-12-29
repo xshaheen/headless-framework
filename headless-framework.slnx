@@ -281,15 +281,15 @@
     <Folder Name="/Features/">
         <Project Path="src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
         <Project Path="src\Headless.Features\Headless.Features.csproj" />
-        <Project Path="src\Headless.Features.Storage.EntityFramework\Headless.Features.Storage.EntityFramework.csproj" />
         <Project Path="src\Headless.Features.Storage.PostgreSql\Headless.Features.Storage.PostgreSql.csproj" />
+        <Project Path="src\Headless.Features.Storage.Sqlite\Headless.Features.Storage.Sqlite.csproj" />
         <Project Path="src\Headless.Features.Storage.SqlServer\Headless.Features.Storage.SqlServer.csproj" />
     </Folder>
     <Folder Name="/Features/Tests/">
         <Project Path="tests\Headless.Features.Storage.PostgreSql.Tests.Integration\Headless.Features.Storage.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Features.Storage.Sqlite.Tests.Integration\Headless.Features.Storage.Sqlite.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Features.Storage.SqlServer.Tests.Integration\Headless.Features.Storage.SqlServer.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Features.Tests.Harness\Headless.Features.Tests.Harness.csproj" />
-        <Project Path="tests\Headless.Features.Tests.Integration\Headless.Features.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Features.Tests.Unit\Headless.Features.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Fencing/">
@@ -652,8 +652,8 @@
     <Folder Name="/Permissions/">
         <Project Path="src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
         <Project Path="src\Headless.Permissions\Headless.Permissions.csproj" />
-        <Project Path="src\Headless.Permissions.Storage.EntityFramework\Headless.Permissions.Storage.EntityFramework.csproj" />
         <Project Path="src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
+        <Project Path="src\Headless.Permissions.Storage.Sqlite\Headless.Permissions.Storage.Sqlite.csproj" />
         <Project Path="src\Headless.Permissions.Storage.SqlServer\Headless.Permissions.Storage.SqlServer.csproj" />
         <Project Path="src\Headless.Permissions.Testing\Headless.Permissions.Testing.csproj" />
         <Project Path="benchmarks\Headless.Management.Benchmarks\Headless.Management.Benchmarks.csproj" />
@@ -664,9 +664,9 @@
     <Folder Name="/Permissions/Tests/">
         <Project Path="tests\Headless.Permissions.Composition.Tests.Unit\Headless.Permissions.Composition.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Permissions.Storage.PostgreSql.Tests.Integration\Headless.Permissions.Storage.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Permissions.Storage.Sqlite.Tests.Integration\Headless.Permissions.Storage.Sqlite.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Permissions.Storage.SqlServer.Tests.Integration\Headless.Permissions.Storage.SqlServer.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Permissions.Tests.Harness\Headless.Permissions.Tests.Harness.csproj" />
-        <Project Path="tests\Headless.Permissions.Tests.Integration\Headless.Permissions.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/PushNotifications/">
         <Project Path="src\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
@@ -750,16 +750,16 @@
     <Folder Name="/Settings/">
         <Project Path="src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
         <Project Path="src\Headless.Settings\Headless.Settings.csproj" />
-        <Project Path="src\Headless.Settings.Storage.EntityFramework\Headless.Settings.Storage.EntityFramework.csproj" />
         <Project Path="src\Headless.Settings.Storage.PostgreSql\Headless.Settings.Storage.PostgreSql.csproj" />
+        <Project Path="src\Headless.Settings.Storage.Sqlite\Headless.Settings.Storage.Sqlite.csproj" />
         <Project Path="src\Headless.Settings.Storage.SqlServer\Headless.Settings.Storage.SqlServer.csproj" />
         <Project Path="src\Headless.Settings.Testing\Headless.Settings.Testing.csproj" />
     </Folder>
     <Folder Name="/Settings/Tests/">
         <Project Path="tests\Headless.Settings.Storage.PostgreSql.Tests.Integration\Headless.Settings.Storage.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Settings.Storage.Sqlite.Tests.Integration\Headless.Settings.Storage.Sqlite.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Settings.Storage.SqlServer.Tests.Integration\Headless.Settings.Storage.SqlServer.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Settings.Tests.Harness\Headless.Settings.Tests.Harness.csproj" />
-        <Project Path="tests\Headless.Settings.Tests.Integration\Headless.Settings.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Settings.Tests.Unit\Headless.Settings.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Sms/">

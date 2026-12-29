@@ -7,7 +7,6 @@ using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Hosting;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -24,7 +23,7 @@ public sealed class FeatureRegistrationTests : TestBase
         services.AddSingleton(descriptor);
 
         // when
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
 
         // then
@@ -56,7 +55,7 @@ public sealed class FeatureRegistrationTests : TestBase
         services.AddSingleton(editions);
         services.AddSingleton(store);
         services.AddSingleton(Substitute.For<ICache>());
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -86,7 +85,7 @@ public sealed class FeatureRegistrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddSingleton(typeof(IFeatureDefinitionProvider), definitionProvider);
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
         var validators = provider
             .GetServices<IHeadlessStartupValidator>()
@@ -119,7 +118,6 @@ public sealed class FeatureRegistrationTests : TestBase
         var customManager = Substitute.For<IFeatureManager>();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<RegistrationTestDbContext>();
         services.AddSingleton(Substitute.For<ICache>());
         services.AddSingleton(Substitute.For<Headless.DistributedLocks.IDistributedLock>());
         services.AddSingleton(Substitute.For<Headless.IGuidGenerator>());
@@ -127,7 +125,7 @@ public sealed class FeatureRegistrationTests : TestBase
         services.AddSingleton(customManager);
 
         // when
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
 
         // then
@@ -143,7 +141,7 @@ public sealed class FeatureRegistrationTests : TestBase
         var services = new ServiceCollection();
         services.AddFeatureDefinitionProvider<ValidProvider>();
         services.AddFeatureDefinitionProvider<ValidProvider>();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -180,7 +178,4 @@ public sealed class FeatureRegistrationTests : TestBase
         }
     }
 #pragma warning restore HA019
-
-    private sealed class RegistrationTestDbContext(DbContextOptions<RegistrationTestDbContext> options)
-        : DbContext(options);
 }

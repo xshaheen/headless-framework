@@ -11,7 +11,6 @@ using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -31,7 +30,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         await using var harness = await MessagingTestHarness.CreateAsync(
             services =>
             {
-                services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ContractTestDbContext>());
+                services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
                 services.AddHeadlessMessaging(setup =>
                 {
                     setup.UseInMemory();
@@ -90,7 +89,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
 
         void registerFeatures()
         {
-            services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+            services.AddHeadlessFeatures(static setup => setup.UseSqlite("Data Source=:memory:"));
             services.AddFeatureDefinitionProvider<ContractFeatureDefinitionProvider>();
         }
 
@@ -170,7 +169,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddLogging();
         services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessFeatures(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.ConfigureMessaging(static messaging =>
             messaging.Message(FeatureTopics.Changed, MessageLanes.Bus, "1")
         );
@@ -199,7 +198,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddLogging();
         services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessFeatures(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
         services.AddHeadlessMessaging(static setup =>
         {
@@ -229,7 +228,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddLogging();
         services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
+        services.AddHeadlessFeatures(static setup => setup.UseSqlite("Data Source=:memory:"));
         services.AddFeatureDefinitionProvider<ContractFeatureDefinitionProvider>();
         services.AddSingleton(spyBus);
         services.Replace(ServiceDescriptor.Singleton(valueStore));
@@ -362,8 +361,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
             CancellationToken cancellationToken
         ) => Task.FromResult<IReadOnlyList<KeyValuePair<string, string>>>([]);
     }
-
-    private sealed class ContractTestDbContext(DbContextOptions<ContractTestDbContext> options) : DbContext(options);
 }
 
 /// <summary>An application's consumer of the announcement, declared the way any host declares one.</summary>

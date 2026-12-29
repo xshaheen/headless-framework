@@ -46,9 +46,9 @@ public sealed class SettingsStorageOptions
     /// cref="SettingValueRecordConstants.NameMaxLength"/> (128).
     /// </summary>
     /// <remarks>
-    /// Every <c>MaxLength</c> option sizes a column when the table is created, the EF Core model, and the lookup
-    /// parameters of the raw providers. A table that already exists keeps its width until the application's own
-    /// migration alters it, so change the option and the column together.
+    /// Every <c>MaxLength</c> option sizes a column when the table is created and sizes the lookup parameters of the
+    /// relational providers. A table that already exists keeps its width until altered, so change the option and the
+    /// column together.
     /// </remarks>
     public int SettingValuesNameMaxLength { get; set; } = SettingValueRecordConstants.NameMaxLength;
 
@@ -129,7 +129,7 @@ public sealed class SettingsStorageOptions
     }
 }
 
-/// <summary>The column-length rules every settings storage validator applies, relational and EF Core alike.</summary>
+/// <summary>The column-length rules every settings storage validator applies.</summary>
 internal static class SettingsStorageOptionsRules
 {
     /// <summary>

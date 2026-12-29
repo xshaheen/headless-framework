@@ -16,8 +16,6 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options) : Hea
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder); // adds the tenant filter, so a query never sees another tenant's rows
-        modelBuilder.ConfigureHeadlessPermissions(this);
-        modelBuilder.ConfigureHeadlessSettings(this);
 
         modelBuilder.Entity<Order>(order =>
         {

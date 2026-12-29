@@ -21,9 +21,7 @@ internal sealed class SettingValueStore(
     ILogger<SettingValueStore> logger
 ) : ISettingValueStore
 {
-    private readonly ISettingValueRecordRepository _repository = (
-        valueRepository as ISettingValueRepositoryForStore
-    )?.ForStore(cache) ?? valueRepository;
+    private readonly ISettingValueRecordRepository _repository = valueRepository;
 
     private readonly TimeSpan _cacheExpiration = options.Value.ValueCacheExpiration;
 

@@ -7,7 +7,6 @@ using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Permissions;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -25,7 +24,7 @@ public sealed class DynamicPermissionDefinitionStoreLifetimeTests : TestBase
     {
         var services = new ServiceCollection();
 
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<LifetimeProbeDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         services
             .Single(descriptor => descriptor.ServiceType == typeof(IDynamicPermissionDefinitionStore))
@@ -59,6 +58,4 @@ public sealed class DynamicPermissionDefinitionStoreLifetimeTests : TestBase
         // then
         provider.GetRequiredService<IDynamicPermissionDefinitionStore>().Should().NotBeNull();
     }
-
-    private sealed class LifetimeProbeDbContext(DbContextOptions<LifetimeProbeDbContext> options) : DbContext(options);
 }

@@ -2,7 +2,6 @@
 
 using Headless.Permissions;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -22,11 +21,11 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
         if (beforeAddHeadlessPermissions)
         {
             services.AddPermissionGrantProvider<RolePermissionGrantProvider>();
-            services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+            services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         }
         else
         {
-            services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+            services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
             services.AddPermissionGrantProvider<RolePermissionGrantProvider>();
         }
 
@@ -46,7 +45,6 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
         var customStore = Substitute.For<IPermissionGrantStore>();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<RegistrationTestDbContext>();
         services.AddSingleton(Substitute.For<Headless.Caching.ICache>());
         services.AddSingleton(Substitute.For<Headless.DistributedLocks.IDistributedLock>());
         services.AddSingleton(Substitute.For<Headless.IGuidGenerator>());
@@ -54,7 +52,7 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
         services.AddSingleton(customStore);
 
         // when
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
 
         // then
@@ -70,7 +68,7 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
         var services = new ServiceCollection();
         services.AddPermissionDefinitionProvider<SamplePermissionDefinitionProvider>();
         services.AddPermissionDefinitionProvider<SamplePermissionDefinitionProvider>();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -92,7 +90,4 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
             context.AddGroup("Sample").AddChild(Permission.FromRuntimeName("Sample.Read"));
         }
     }
-
-    private sealed class RegistrationTestDbContext(DbContextOptions<RegistrationTestDbContext> options)
-        : DbContext(options);
 }

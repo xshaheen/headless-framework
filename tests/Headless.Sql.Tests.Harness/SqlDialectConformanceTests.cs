@@ -1011,6 +1011,40 @@ public abstract class SqlDialectConformanceTests : TestBase
     }
 
     [Fact]
+    public virtual async Task should_match_ordinal_prefix_literally()
+    {
+        var table = await _CreateTableAsync();
+        var stamp = new DateTimeOffset(2026, 10, 1, 10, 0, 0, TimeSpan.Zero);
+        await _ExecuteAsync(
+            $"INSERT INTO {table} ({_Column("Key")}, {_Column("Value")}, {_Column("Stamp")}, {_Column("Owner")}) VALUES "
+                + "('k1', 1, @s, 'ws_a:u1'), "
+                + "('k2', 2, @s, 'WS_A:u1'), "
+                + "('k3', 3, @s, 'wsXa:u1'), "
+                + "('k4', 4, @s, 'a%b[c]\\*?:1'), "
+                + "('k5', 5, @s, 'aXb1'), "
+                + "('k6', 6, @s, 'prefix:ws_a:u1'), "
+                + "('k7', 7, @s, NULL)",
+            command => Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, stamp)
+        );
+
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_a:")
+            )
+        )
+            .Should()
+            .Equal("k1");
+
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "a%b[c]\\*?:")
+            )
+        )
+            .Should()
+            .Equal("k4");
+    }
+
+    [Fact]
     public virtual async Task should_round_trip_binary_memory_whether_it_spans_its_array_or_not()
     {
         // Over 8,000 bytes, so SQL Server binds varbinary(max) rather than a sized varbinary.
@@ -1703,6 +1737,24 @@ public abstract class SqlDialectConformanceTests : TestBase
         await using var connection = await _OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT {_Column("Key")} FROM {table} ORDER BY {_Column("Key")} {limit}";
+        bind(command);
+
+        var keys = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+
+        while (await reader.ReadAsync(AbortToken))
+        {
+            keys.Add(reader.GetString(0));
+        }
+
+        return keys;
+    }
+
+    private async Task<List<string>> _KeysWhereAsync(string table, string whereClause, Action<DbCommand> bind)
+    {
+        await using var connection = await _OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {_Column("Key")} FROM {table} WHERE {whereClause} ORDER BY {_Column("Key")}";
         bind(command);
 
         var keys = new List<string>();

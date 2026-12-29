@@ -850,16 +850,14 @@ internal sealed class RelationalFeatureValueRecordRepository(
 
     private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(string providerName, string providerKeyPrefix)
     {
-        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
-        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
         var sql =
             $"{_select} WHERE {_providerName} = @ProviderName"
-            + $" AND {_providerKey} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}';";
+            + $" AND {_dialect.StartsWithOrdinal(_providerKey, "ProviderKeyPrefix")};";
 
         return (sql, command =>
         {
             _AddFilter(command, "ProviderName", _lengths.FeatureValuesProviderNameMaxLength, providerName);
-            _AddFilter(command, "ProviderKeyPrefix", _lengths.FeatureValuesProviderKeyMaxLength, pattern);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.FeatureValuesProviderKeyMaxLength, providerKeyPrefix);
         });
     }
 

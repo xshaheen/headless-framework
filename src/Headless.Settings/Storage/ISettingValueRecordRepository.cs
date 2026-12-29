@@ -177,8 +177,8 @@ public interface ISettingValueRecordRepository
     )
     {
         throw new NotSupportedException(
-            "The configured setting value repository cannot write a versioned group. Use the EF Core, PostgreSQL, or "
-                + "SQL Server settings storage, or implement SaveIfVersionAsync."
+            "The configured setting value repository cannot write a versioned group. Use the PostgreSQL, SQL Server, or "
+                + "SQLite settings storage, or implement SaveIfVersionAsync."
         );
     }
 
@@ -325,16 +325,16 @@ public interface ISettingValueRecordRepository
     private static NotSupportedException _NotEnlistable()
     {
         return new NotSupportedException(
-            "The configured setting value repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, or "
-                + "SQL Server settings storage, or write through the injected ISettingManager."
+            "The configured setting value repository cannot run inside a unit of work. Use the PostgreSQL, SQL Server, "
+                + "or SQLite settings storage, or write through the injected ISettingManager."
         );
     }
 
     private static NotSupportedException _NotBulkQueryable()
     {
         return new NotSupportedException(
-            "The configured setting value repository does not implement multi-key or prefix queries. Use the PostgreSQL "
-                + "or SQL Server settings storage, or implement the bulk read members."
+            "The configured setting value repository does not implement multi-key or prefix queries. Use the PostgreSQL, "
+                + "SQL Server, or SQLite settings storage, or implement the bulk read members."
         );
     }
 }

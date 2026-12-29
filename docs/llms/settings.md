@@ -1,6 +1,6 @@
 ---
 domain: Settings
-packages: Settings.Abstractions, Settings, Settings.Storage.EntityFramework, Settings.Storage.PostgreSql, Settings.Storage.SqlServer, Settings.Testing
+packages: Settings.Abstractions, Settings, Settings.Storage.PostgreSql, Settings.Storage.SqlServer, Settings.Storage.Sqlite, Settings.Testing
 ---
 
 # Settings
@@ -13,7 +13,7 @@ Install three packages:
 
 - `Headless.Settings.Abstractions`: the contracts application code calls (`ISettingManager`, `ISettingDefinitionProvider`, `ISettingsSnapshot<T>`).
 - `Headless.Settings`: the implementation, the value providers, the value cache, encrypted settings, and the definitions seeder.
-- Exactly one storage provider: `Headless.Settings.Storage.EntityFramework`, `Headless.Settings.Storage.PostgreSql`, or `Headless.Settings.Storage.SqlServer`.
+- Exactly one storage provider: `Headless.Settings.Storage.PostgreSql`, `Headless.Settings.Storage.SqlServer`, or `Headless.Settings.Storage.Sqlite`.
 
 Minimal wiring:
 
@@ -21,8 +21,9 @@ Minimal wiring:
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddPostgreSqlSql(connectionString);
 
-builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
+builder.Services.AddHeadlessSettings(setup => setup.UsePostgreSql());
 // The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 ```
@@ -50,10 +51,10 @@ Declare each setting once, as a [`Setting<T>` key](#setting-keys) in a `static r
 - An `ISettingManager` write commits on its own connection and does not join a unit of work the caller has open. To write inside the unit, call `unit.Settings.SetAsync(...)`, or `unit.Settings.SetVersionedAsync(...)` for an edit form. See [Writing settings inside a unit of work](#writing-settings-inside-a-unit-of-work).
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
-- To remove every value of a deleted tenant or user, call `DeleteAndCommitAsync(providerName, providerKey)`. Every writable provider registered under that name deletes its own values. The Global provider keeps one scope, so it deletes every global value whatever key you pass. For a name no provider is registered under, the values left in the setting store are deleted, so you can clean up after a provider you removed.
+- To remove every value of a deleted tenant or user, call `DeleteAndCommitAsync(providerName, providerKey)`. To remove several scopes in one batch, call `DeleteAndCommitAsync(providerName, providerKeys)`. To remove every composite key sharing a literal ordinal prefix (such as `"{tenantId}:{workspaceId}:"`) on a custom provider, call `DeleteByProviderKeyPrefixAndCommitAsync(providerName, providerKeyPrefix)`; built-in single-identity providers (`Global`, `Tenant`, `Edition`, `User`) refuse prefix deletes with `NotSupportedException` before running SQL, and a custom `StoreSettingValueProvider` can enforce its own prefix format by overriding `ValidateDeletePrefix(string)`. Every writable provider registered under that name deletes its own values. The Global provider keeps one scope, so `DeleteAndCommitAsync(Global, ...)` deletes every global value whatever key you pass. For a name no provider is registered under, the values left in the setting store are deleted, so you can clean up after a provider you removed.
 - To read a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(key, userId)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
 - A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a scope inherit, call `Unset*`, or write `null` in a dictionary. Do not write a copy of the inherited value. See [Writing values](#writing-values).
-- Write through `ISettingManager`, `unit.Settings`, or the EF `ISettingValueRecordRepository` only. A raw SQL write, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
+- Write through `ISettingManager` or `unit.Settings` only. Raw SQL or a direct call to `ISettingValueRecordRepository` leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
 - Normalize setting names, provider names, and provider keys at your own boundary. Every read and write throws `ArgumentException` for a key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate.
 - Create definitions through `ISettingDefinitionContext.Add(key, defaultValue, new SettingDefinitionCreateOptions { … })`. The options are optional. The `SettingDefinition` constructor is not public. `Add` returns the definition, so you can then change its `Providers` or `ExtraProperties`.
 
@@ -171,8 +172,8 @@ Scoped helpers on `ISettingManager`:
 
 Resolved values are cached in the registered `ICache`, or in the named cache `SettingManagementOptions.SettingValueCacheName` selects, for `ValueCacheExpiration` (5 hours by default).
 
-- A write through `ISettingManager`, the EF `ISettingValueRecordRepository`, or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
-- When a `unit.Settings` write, a `SetVersionedAndCommitAsync` save, a delete's extra provider scopes, or a direct EF `ISettingValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
+- A write through `ISettingManager` or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
+- When a `unit.Settings` write, a `SetVersionedAndCommitAsync` save, or a delete's extra provider scopes cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
 - When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `SettingChangedMessage`. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration` or until a retry clears it.
 - Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAndCommitAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value. Repeating `unit.Settings.DeleteAsync` does the same repair after its commit, and logs a fault as warning `FailedToCheckSettingCacheAfterDelete` instead of throwing it.
 - A retried `DeleteAndCommitAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until `ValueCacheExpiration`. It is served only if the definition returns before then, or to a direct `ISettingValueStore` read. Clear it with `ISettingValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `SettingChangedMessage` lists the names.
@@ -239,7 +240,7 @@ public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedM
 
 ### Writing settings inside a unit of work
 
-`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It has each manager write under the same name without `AndCommit`: `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetVersionedAsync`, `DeleteAsync(providerName, providerKey)`, `SetGlobalAsync`, `UnsetGlobalAsync`, `SetAllGlobalAsync`, and `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync` with the same three for `User`. A null tenant or user ID throws `ArgumentNullException`; it never means the current one. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
+`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It has each manager write under the same name without `AndCommit`: `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetVersionedAsync`, `DeleteAsync(providerName, providerKey)`, `DeleteAsync(providerName, providerKeys)`, `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`, `SetGlobalAsync`, `UnsetGlobalAsync`, `SetAllGlobalAsync`, and `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync` with the same three for `User`. A null tenant or user ID throws `ArgumentNullException`; it never means the current one. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
@@ -261,7 +262,6 @@ A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#h
 - **After commit.** The committed values go to the cache and `SettingChangedMessage` is published. A rolled-back unit does neither.
 - **Validation and encryption.** Definition and provider checks throw `ConflictException` before the unit is touched. An encrypted setting is encrypted as `ISettingManager.SetAndCommitAsync` encrypts it.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`, because the pipeline's replay cannot restore rows written outside its change tracker.
-- **EF with a retrying execution strategy.** A context configured with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
 - **Custom providers.** A custom `ISettingValueProvider` joins a unit by also implementing `IEnlistableSettingValueProvider`, and a custom `ISettingValueRecordRepository` by overriding its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. `GetAllEnlistedAsync` and `GetOrDefaultEnlistedAsync` read on a unit's transaction, and default to the ordinary reads. A versioned save of an encrypted setting inside a unit calls `GetAllEnlistedAsync`, so a provider that reads the unit's database overrides it. No write calls `GetOrDefaultEnlistedAsync`. A host that replaces `ISettingManager` keeps the framework's enlisted path.
 
 ### Editing a group with optimistic concurrency
@@ -304,7 +304,7 @@ app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dict
 - **Returned version.** `SetVersionedAndCommitAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts serving the old value.
 - **On its own connection.** `ISettingManager.SetVersionedAndCommitAsync` commits on its own connection. Do not wrap it in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. To commit the save with your own writes, call `unit.Settings.SetVersionedAsync`.
-- **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `ISettingValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `ISettingValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `SettingValueVersion.Compute`. The defaults of these three members throw `NotSupportedException`, so a versioned call never silently runs unversioned. `IEnlistableSettingValueProvider.SetAllVersionedEnlistedAsync`, `ISettingValueStore.SetAllVersionedEnlistedAsync`, `ISettingValueRecordRepository.SaveIfVersionEnlistedAsync`, and `IUnitOfWorkSettings.SetVersionedAsync` have no default, so each implementation declares them, test doubles included. One that cannot save inside a unit throws `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
+- **Supported stores.** The PostgreSQL, SQL Server, and SQLite storage providers support it. A custom `ISettingValueProvider` must implement `GetAllVersionedAsync` and `SetAllVersionedAsync`, and a custom `ISettingValueRecordRepository` must implement `SaveIfVersionAsync` and compute the version with `SettingValueVersion.Compute`. The defaults of these three members throw `NotSupportedException`, so a versioned call never silently runs unversioned. `IEnlistableSettingValueProvider.SetAllVersionedEnlistedAsync`, `ISettingValueStore.SetAllVersionedEnlistedAsync`, `ISettingValueRecordRepository.SaveIfVersionEnlistedAsync`, and `IUnitOfWorkSettings.SetVersionedAsync` have no default, so each implementation declares them, test doubles included. One that cannot save inside a unit throws `NotSupportedException`. More than one provider registered under the same name also throws `NotSupportedException`.
 
 #### Saving a versioned group with your own writes
 
@@ -334,9 +334,8 @@ Every write locks its scope until its transaction ends: one provider name and pr
 
 - **Keep a unit short after its first write.** Other writes to the scope wait until the unit commits or rolls back.
 - **Use one path per unit.** After `unit.Settings` wrote a scope, do not await `ISettingManager` for that scope inside the same unit. The injected manager uses its own connection, so it waits for your unit while your unit waits for it, until the command times out.
-- **No `TransactionScope` with EF Core storage.** Every write on the injected services opens its own transaction, so one inside your `TransactionScope` throws `InvalidOperationException`. To commit a write with your own, use `unit.Settings`.
 - **Lock order.** Two units that write the same scopes in opposite orders can deadlock. The database ends one of them. Write the scopes in one fixed order.
-- **Lock rows stay.** The lock is a row in the `setting_value_scopes` table (`SettingValueScopes` outside PostgreSQL). It stays after the scope's values are deleted, and it holds the provider key, which can be a user ID. Do not delete lock rows while hosts run. Include the table when you erase a user's data, and delete the row in a maintenance window.
+- **Lock rows stay.** The lock is a row in the `setting_value_scopes` table (`SettingValueScopes` on SQL Server). It stays after the scope's values are deleted, and it holds the provider key, which can be a user ID. Do not delete lock rows while hosts run. Include the table when you erase a user's data, and delete the row in a maintenance window.
 - **First writes on SQL Server.** The first write to a scope creates its lock row and also locks the gap beside it. First writes to neighboring scopes can wait for it until its transaction ends. Later writes lock only their own row.
 - **SQL Server row locks still count.** With `READ_COMMITTED_SNAPSHOT` off, a read can wait for an uncommitted row of the same table. When the table is small enough that SQL Server scans it, that row can belong to another scope. Turn `READ_COMMITTED_SNAPSHOT` on so that reads do not wait.
 - **Raw SQL takes no lock.** A script that changes values directly is not serialized with these writes. A versioned save can then miss its change.
@@ -425,9 +424,9 @@ Implement `ISettingValueReadProvider` (read-only) or `ISettingValueProvider` (re
 
 | Provider | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
-| `Headless.Settings.Storage.EntityFramework` | You use EF Core and manage the schema with EF migrations | You want no EF Core dependency | Works on any EF Core database. You add the tables through your own migrations |
-| `Headless.Settings.Storage.PostgreSql` | You use PostgreSQL without EF Core | You run SQL Server or manage the schema with EF migrations | `resources provision` creates the tables |
-| `Headless.Settings.Storage.SqlServer` | You use SQL Server without EF Core | You run PostgreSQL or manage the schema with EF migrations | `resources provision` creates the tables |
+| `Headless.Settings.Storage.PostgreSql` | You run PostgreSQL in production | You run SQL Server or SQLite | `resources provision` creates the tables. Full concurrent scope locking |
+| `Headless.Settings.Storage.SqlServer` | You run SQL Server or Azure SQL in production | You run PostgreSQL or SQLite | `resources provision` creates the tables. Full concurrent scope locking |
+| `Headless.Settings.Storage.Sqlite` | Local development, tests, or single-host embedded deployments | Write-heavy or multi-host production workloads | `resources provision` creates the tables in one SQLite file; writes serialize on the database write lock |
 
 ---
 
@@ -484,8 +483,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddPostgreSqlSql(connectionString);
 
-builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
+builder.Services.AddHeadlessSettings(setup => setup.UsePostgreSql());
 // The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 
@@ -532,15 +532,15 @@ services.AddHeadlessSettings(setup =>
     setup.ConfigureStorage(o =>
     {
         o.Schema = "headless"; // default, shared by every Headless feature
-        o.SettingValuesTableName = null; // default: setting_values on PostgreSQL, SettingValues elsewhere
+        o.SettingValuesTableName = null; // default: setting_values on PostgreSQL and SQLite, SettingValues on SQL Server
         o.SettingValueScopesTableName = null; // default: setting_value_scopes or SettingValueScopes
         o.SettingDefinitionsTableName = null; // default: setting_definitions or SettingDefinitions
     });
-    setup.UseEntityFramework<AppDbContext>();
+    setup.UsePostgreSql();
 });
 ```
 
-Every object follows its database's naming convention. On PostgreSQL, tables, columns, keys, and indexes are snake_case (`setting_values`, `provider_key`, `ix_setting_values_name_provider_name_provider_key`). On SQL Server and other databases they are PascalCase (`SettingValues`, `ProviderKey`, `IX_SettingValues_Name_ProviderName_ProviderKey`). A table name you set is used as written, and its key and index names derive from it (`pk_MyValues`). The raw providers and the EF Core mapping produce the same names on the same database. PostgreSQL truncates identifiers longer than 63 bytes, so every provider refuses a table name whose longest derived name would exceed that: at most 23 characters for the values table, 55 for the definitions table, and 60 for the scopes table. Set custom names at the first install. Changing a name later makes `resources provision` run every schema step again, which creates new empty tables for the names you changed and, on SQL Server, rebuilds indexes, so do it in a maintenance window.
+Every object follows its database's naming convention. On PostgreSQL and SQLite, tables, columns, keys, and indexes are snake_case (`setting_values`, `provider_key`, `ix_setting_values_name_provider_name_provider_key`); on SQLite, the schema prefixes each table and index name (`headless_setting_values`). On SQL Server they are PascalCase (`SettingValues`, `ProviderKey`, `IX_SettingValues_Name_ProviderName_ProviderKey`). A table name you set is used as written, and its key and index names derive from it (`pk_MyValues`). PostgreSQL truncates identifiers longer than 63 bytes, so every provider refuses a table name whose longest derived name would exceed that: at most 23 characters for the values table, 55 for the definitions table, and 60 for the scopes table. Set custom names at the first install. Changing a name later makes `resources provision` run every schema step again, which creates new empty tables for the names you changed and, on SQL Server, rebuilds indexes, so do it in a maintenance window.
 
 ##### Column lengths
 
@@ -563,16 +563,13 @@ setup.ConfigureStorage(o => o.SettingValuesProviderKeyMaxLength = 128);
 ```
 
 - Each value must be between 1 and 4000. Anything else throws when the options are first read.
-- One option sizes the EF Core model (`HasMaxLength`), the raw providers' tables, and their query parameters. Set it before the tables are created.
-- A provider key or provider name that does not fit throws `ArgumentException` before the write, and the message names the option to raise. The check runs on every database, so EF Core on SQLite refuses the key too, although SQLite would store it. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
+- One option sizes the raw providers' tables (including `CHECK (length(...) <= N)` constraints on SQLite) and their query parameters. Set it before the tables are created.
+- A provider key or provider name that does not fit throws `ArgumentException` before the write, and the message names the option to raise. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
 - A definition that does not fit throws `ArgumentOutOfRangeException` when definitions are saved, not at the database.
 - The values table's unique indexes cover `Name`, `ProviderName`, and `ProviderKey`, and the definitions table indexes `Name`. SQL Server limits an index key to 1,700 bytes (850 `nvarchar` characters), so the three values lengths together, and the definitions `Name` length, must each total at most 850. The registration refuses a wider configuration when the options are first read, on every provider, so one configuration stays valid on each database. `Value` is not indexed.
 - `SettingDefinitionsDefaultValueMaxLength` is separate from `SettingValuesValueMaxLength`. Raise both when values and defaults grow together.
 
-**Changing a length after the tables exist needs a migration in your application.** The option does not alter an existing column. Change the option and the column in the same release:
-
-- **EF Core storage:** change the option, then add a migration (`dotnet ef migrations add WidenSettingValueProviderKeyColumn`). The migration contains the `AlterColumn`.
-- **Raw PostgreSQL or SQL Server storage:** run the `ALTER` with the tool that owns your schema, then deploy the option. `resources provision` does not widen a column.
+**Changing a length after the tables exist needs a migration in your application.** The option does not alter an existing column, and `resources provision` does not widen a column. Run the `ALTER` with the tool that owns your schema, then deploy the option:
 
   ```sql
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
@@ -595,61 +592,48 @@ The lock table repeats `ProviderName` and `ProviderKey`. Widen both tables toget
 
 ---
 
-## Headless.Settings.Storage.EntityFramework
+## Headless.Settings.Storage.Sqlite
 
-EF Core storage for setting values and definitions, in your own `DbContext`.
+SQLite storage for settings, with no EF Core dependency. `resources provision` creates its tables in a SQLite file.
 
 ```bash
-dotnet add package Headless.Settings.Storage.EntityFramework
+dotnet add package Headless.Settings.Storage.Sqlite
 ```
 
 ```csharp
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
-{
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating(modelBuilder);
-        modelBuilder.ConfigureHeadlessSettings(this);
-    }
-}
-
-builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseNpgsql(connectionString));
-
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
-builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
-builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+builder.Services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
 
+builder.Services.AddSqliteSql("Data Source=app.db");
+builder.Services.AddHeadlessSettings(setup => setup.UseSqlite());
+
+// Or give this feature its own connection and schema prefix:
 builder.Services.AddHeadlessSettings(setup =>
 {
     setup.ConfigureStorage(storage => storage.Schema = "app_settings");
-    setup.UseEntityFramework<AppDbContext>();
+    setup.UseSqlite("Data Source=settings.db");
 });
 ```
 
-Then add an EF Core migration for the settings tables and apply it as you apply every migration. This provider writes no DDL. The model includes the [scope lock table](#concurrent-writes-to-one-scope), so an existing database needs a migration that creates it. The definitions table has a `Scope` column. The generated migration gives saved rows the default `3` (`User`), so each saved definition stays as wide as it was until the next seed run writes its scope.
-
-If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for setting definitions and values. Without one, a host that defines settings does not start, because saving their definitions in the `seed` step would throw. A host that defines none, or sets `SettingManagementOptions.SaveStaticSettingsToDatabase` to `false`, may only read, so it starts, and its first write throws instead. A plain EF `DbContext` needs no dispatcher.
-
-**Verify:** `dotnet app.dll check` passes. Without `ConfigureHeadlessSettings(this)`, it fails with `InvalidOperationException`: "the registered DbContext … does not contain …. Call `modelBuilder.ConfigureHeadlessSettings(this)` in your `OnModelCreating`." A scoped or transient context factory fails with `InvalidServiceLifetimeException`.
+**Verify:** `dotnet app.dll resources provision` creates the tables, and `resources verify` then passes. A host started without provisioning fails, naming the missing step (see [Resource provisioning](utilities.md#resource-provisioning)).
 
 ### Configuration
 
-- Register a singleton `IDbContextFactory<TContext>`: `AddDbContextFactory<TContext>()` or `AddPooledDbContextFactory<TContext>()` for a plain `DbContext`, or `AddHeadlessDbContext<TContext>()` or `AddHeadlessDbContextPool<TContext>()` for a `HeadlessDbContext`. All four register a singleton factory by default.
-- `modelBuilder.ConfigureHeadlessSettings(this)` reads `SettingsStorageOptions` from the context's service provider and picks the naming style from the database provider: snake_case on Npgsql, PascalCase elsewhere. When you already hold the options, call `ConfigureHeadlessSettings(options, HeadlessStorageNaming.ForProvider(Database.ProviderName))` (namespace `Headless.Hosting`).
-- On SQL Server, `ConfigureHeadlessSettings(this)` sets `Latin1_General_100_BIN2` on `SettingValueRecord.Name`, `SettingValueRecord.ProviderName`, `SettingValueRecord.ProviderKey`, and `SettingDefinitionRecord.Name` so names and keys that differ in case or accent stay distinct. It sets the same collation on `SettingValueScope.ProviderName` and `SettingValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `SettingsStorageOptions` directly or map the entities yourself, set those column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row columns. Without the collation on the lock table, writes to scopes that differ only in case wait for each other.
-- Startup throws `InvalidOperationException` if the SQL Server model gives any of those value or definition columns a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering `ProviderKey`. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
-- `SettingsStorageOptions` defaults: `Schema = "headless"`, shared by every Headless feature (see [Shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)). Table names default by convention. See [Column lengths](#column-lengths).
-- Identifier names are validated against cross-provider rules.
+`UseSqlite()` binds `Headless:Settings:Storage:Sqlite` when present and falls back to the connection registered by `AddSqliteSql` (see [Shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)). The other overloads take a connection string, an `IConfiguration` section, an `Action<SqliteSettingsOptions>`, or an `Action<SqliteSettingsOptions, IServiceProvider>`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ConnectionString` | `""` | SQLite connection string. Required |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
+
+Set schema prefix and table names through `setup.ConfigureStorage(...)`.
 
 ### Design and runtime behavior
 
-- Reads use a fresh context from the factory, with `AsNoTracking()`.
-- Writes commit through a fresh context the repository owns, so they do not join your outer transaction. To join, use [`unit.Settings`](#writing-settings-inside-a-unit-of-work).
-- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a settings read or write needs longer. Your own queries on the same context keep EF Core's behavior.
-- **SQLite.** Run `PRAGMA journal_mode=WAL;` once on the database file. Without it, every write, including the definitions `seed` saves, waits for the reads in progress on the file. See [SQLite in the kit](sql.md#sqlite-in-the-kit).
-- **Audit timestamps.** `HeadlessDbContext` stamps `CreatedAt` and `UpdatedAt` in its audit save-processor. A plain `DbContext` stamps them from `TimeProvider` on inserts and updates, and detached updates preserve the stored `CreatedAt` on both context types.
-- Value uniqueness is a pair of filtered unique indexes: on (`Name`, `ProviderName`, `ProviderKey`) where the key is not null, and on (`Name`, `ProviderName`) where it is null. Global values (null key) stay unique on databases that treat nulls as distinct.
+- The schema is one step, `Settings/1`, that creates the schema-prefixed snake_case tables (`headless_setting_values`, `headless_setting_value_scopes`, `headless_setting_definitions`), their filtered unique indexes, and `CHECK (length(...) <= N)` length constraints matching `SettingsStorageOptions`.
+- Use a file-backed SQLite database (not `:memory:`) and enable `PRAGMA journal_mode=WAL;` once on the database file. See [SQLite in the kit](sql.md#sqlite-in-the-kit).
+- A host start only verifies the step and fails fast when it is missing.
+- A direct call to this provider's value repository bypasses the value cache. Write through `ISettingManager` or `unit.Settings`.
 
 ---
 
