@@ -38,10 +38,17 @@ internal sealed class JobsSerializationStartupValidator(IServiceProvider service
 
         var missing = new List<string>();
 
+        // Scheduling and compensation look jobs up in this index, which also holds a job a module declared with a
+        // descriptor alone.
         foreach (
-            var (functionName, (_, requestType)) in registry.RequestTypes.OrderBy(x => x.Key, StringComparer.Ordinal)
+            var (requestType, descriptor) in registry.DescriptorsByRequestType.OrderBy(
+                x => x.Value.FunctionName,
+                StringComparer.Ordinal
+            )
         )
         {
+            var functionName = descriptor.FunctionName;
+
             try
             {
                 if (!options.TryGetTypeInfo(requestType, out _))

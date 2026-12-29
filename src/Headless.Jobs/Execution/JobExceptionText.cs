@@ -23,6 +23,8 @@ internal static class JobExceptionText
     private const string _RetryPipelinePrefix = "Headless.Jobs.JobsRetryPipeline.";
     private const string _AwaitHelperPrefix = "System.Runtime.CompilerServices.AsyncHelpers.";
     private const string _GeneratedInvokerName = ".InvokeJob_";
+    private const string _GeneratedInvokerStateMachine = ".<InvokeJob_";
+    private const string _StateMachineStep = ".MoveNext()";
 
     private const string _GeneratedInvokerParameters =
         "(IServiceProvider serviceProvider, JobContext context, CancellationToken cancellationToken)";
@@ -124,7 +126,21 @@ internal static class JobExceptionText
             }
         }
 
-        // The generated invoker lives in the application's module, so it is known by its name and signature.
+        return _IsGeneratedInvokerFrame(frame);
+    }
+
+    // The generated invoker lives in the application's module, so it is known by its name and signature. Native AOT
+    // does not map an async state machine back to its method, so there the frame names the state machine instead.
+    private static bool _IsGeneratedInvokerFrame(ReadOnlySpan<char> frame)
+    {
+        if (
+            frame.Contains(_GeneratedInvokerStateMachine, StringComparison.Ordinal)
+            && frame.Contains(_StateMachineStep, StringComparison.Ordinal)
+        )
+        {
+            return true;
+        }
+
         return frame.Contains(_GeneratedInvokerName, StringComparison.Ordinal)
             && frame.Contains(_GeneratedInvokerParameters, StringComparison.Ordinal);
     }

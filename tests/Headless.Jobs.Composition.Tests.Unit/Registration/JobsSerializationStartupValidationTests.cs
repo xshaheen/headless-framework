@@ -132,6 +132,31 @@ public sealed partial class JobsSerializationStartupValidationTests : TestBase
     }
 
     [Fact]
+    public async Task should_check_a_job_declared_with_a_descriptor_and_no_request_type()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        );
+        builder.Services.AddLogging();
+        builder.Services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+            jobs.ConfigureRequestJsonOptions(json => json.TypeInfoResolver = JsonTypeInfoResolver.Combine());
+            jobs.AddModule<DescriptorOnlyModule>();
+        });
+        using var host = builder.Build();
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        var error = (await start.Should().ThrowExactlyAsync<InvalidOperationException>()).Which;
+        error.Message.Should().ContainAll(typeof(MissingArgs).ToString(), DescriptorOnlyModule.UndoJob);
+    }
+
+    [Fact]
     public async Task should_leave_a_catalog_that_cannot_be_built_to_the_check_that_owns_it()
     {
         // given
@@ -219,6 +244,23 @@ public sealed partial class JobsSerializationStartupValidationTests : TestBase
         {
             TestJobs.Add(catalog, CollidingJob, typeof(CollidingArgs), typeof(CollidingArgs));
             TestJobs.Add(catalog, MissingJob, typeof(MissingArgs), typeof(MissingArgs));
+        }
+    }
+
+    private sealed class DescriptorOnlyModule : IJobsModule
+    {
+        public const string UndoJob = "tests.arguments.undo";
+
+        private DescriptorOnlyModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            catalog.AddDescriptors(
+                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                {
+                    [UndoJob] = new(UndoJob, typeof(MissingArgs), string.Empty, JobPriority.Normal, 0),
+                }
+            );
         }
     }
 

@@ -127,6 +127,23 @@ public sealed class JobExceptionTextTests : TestBase
     }
 
     [Fact]
+    public void the_state_machine_frame_of_a_generated_invoker_is_removed()
+    {
+        // The shape Native AOT writes: it names the state machine of an async method, not the method.
+        var trace = _Trace(
+            "   at Shop.ShipOrder.<ExecuteAsync>d__0.MoveNext()",
+            "--- End of stack trace from previous location ---",
+            "   at Shop.ShopModule.<InvokeJob_Shop_ShipOrder>d__4.MoveNext()",
+            "--- End of stack trace from previous location ---",
+            "   at Headless.Jobs.JobsExecutionTaskHandler.<Run>d__7.MoveNext()"
+        );
+
+        var stripped = JobExceptionText.StripDispatchFrames(trace);
+
+        stripped.Should().Be("   at Shop.ShipOrder.<ExecuteAsync>d__0.MoveNext()");
+    }
+
+    [Fact]
     public void each_exception_of_a_chain_is_cleaned_and_keeps_only_boundaries_between_frames()
     {
         var trace = _Trace(

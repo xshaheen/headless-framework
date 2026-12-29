@@ -7,6 +7,7 @@ using Headless.Jobs.Testing;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -142,6 +143,33 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_startup_validation_for_an_option_validated_on_start()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureServices(services =>
+                services.AddOptions<CarrierOptions>().Validate(_ => false, "carrier is required").ValidateOnStart()
+            )
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        var error = (await validate.Should().ThrowExactlyAsync<OptionsValidationException>()).Which;
+        error.OptionsType.Should().Be<CarrierOptions>();
+    }
+
+    [Fact]
+    public async Task should_refuse_startup_validation_on_a_disposed_harness()
+    {
+        var harness = JobWorkflowTestHarness.Create().Build();
+        await harness.DisposeAsync();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        await validate.Should().ThrowExactlyAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
     public void should_refuse_a_module_job_that_states_no_policy()
     {
         var builder = JobWorkflowTestHarness.Create().ConfigureJobs(jobs => jobs.AddModule<UndecidedJobsModule>());
@@ -150,6 +178,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         build.Should().Throw<InvalidOperationException>().WithMessage("*no failure policy: 'orders.undecided'*");
     }
+
+    private sealed class CarrierOptions;
 
     private sealed class UndecidedJobsModule : IJobsModule
     {

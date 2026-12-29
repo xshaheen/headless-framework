@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Jobs.Provider;
 using Headless.Jobs.Testing.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Headless.Jobs.Testing;
@@ -124,16 +125,27 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs every startup check registered on the harness services, as starting a host would, such as the check that
-    /// each job argument type has JSON metadata. The harness starts no host, so nothing else runs them.
+    /// Runs the <c>ValidateOnStart</c> options validation and then every startup check registered on the harness
+    /// services, as starting a host would, such as the check that each job argument type has JSON metadata. The harness
+    /// starts no host, so nothing else runs them.
     /// </summary>
     /// <exception cref="StartupValidationException">Two or more checks failed.</exception>
     /// <exception cref="InvalidOperationException">A single check failed with it, such as missing JSON metadata.</exception>
-    public Task ValidateStartupAsync(CancellationToken cancellationToken = default)
+    /// <exception cref="OptionsValidationException">An option validated on start is invalid.</exception>
+    /// <exception cref="ObjectDisposedException">The harness is disposed.</exception>
+    public async Task ValidateStartupAsync(CancellationToken cancellationToken = default)
     {
+        Ensure.NotDisposed(_disposed, this);
+
+        // The order of a real start: the host validates ValidateOnStart options before any lifecycle service.
+        foreach (var validator in _serviceProvider.GetServices<IAsyncStartupValidator>())
+        {
+            await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         var runner = new StartupValidationRunner(_serviceProvider.GetServices<IHeadlessStartupValidator>());
 
-        return runner.StartingAsync(cancellationToken);
+        await runner.StartingAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Clears recorded invocations.</summary>
