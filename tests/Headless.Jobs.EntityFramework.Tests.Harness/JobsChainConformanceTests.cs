@@ -1648,6 +1648,37 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
     }
 
+    [Fact]
+    public virtual async Task reconcile_reports_the_earliest_released_child_of_one_parent_and_of_all_parents()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "chain-reconcile-wake",
+            start: false,
+            cancellationToken: ct
+        );
+        var first = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var root = _NewJob("wake-root", scheduledAt: null);
+        root.Status = JobStatus.Succeeded;
+        var otherRoot = _NewJob("wake-other-root", scheduledAt: null);
+        otherRoot.Status = JobStatus.Succeeded;
+
+        // More children than one statement's id list holds, with the earliest added last.
+        var children = Enumerable
+            .Range(10, 600)
+            .Select(i => _NewChild(root.Id, RunCondition.OnSuccess, first.AddHours(i)))
+            .Append(_NewChild(root.Id, RunCondition.OnSuccess, first.AddHours(2)));
+        var otherChild = _NewChild(otherRoot.Id, RunCondition.OnSuccess, first.AddHours(1));
+        await host.Persistence.AddTimeJobsAsync([root, otherRoot, .. children, otherChild], ct);
+
+        (await host.Persistence.ApplyParentTerminalRunConditionsAsync(root.Id, ct))
+            .Should()
+            .Be(first.AddHours(2), "a parent's pass reports only its own children");
+        (await host.Persistence.ApplyParentTerminalRunConditionsAsync(parentId: null, ct))
+            .Should()
+            .Be(first.AddHours(1), "the all-parents pass reports the earliest of every parent's children");
+    }
+
     /// <summary>
     /// The reconcile reads a terminal parent's timed children more than once. A child whose run condition matched and
     /// that a node claims between those reads must keep its subtree: only a child the parent's end rejects is skipped.
