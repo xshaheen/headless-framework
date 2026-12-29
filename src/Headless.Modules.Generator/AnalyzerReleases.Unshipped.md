@@ -49,6 +49,8 @@ HF022   | Headless.Modules.Generator | Error | Undefined overlap policy on [Job]
 HF023   | Headless.Modules.Generator | Error | Failure policy type cannot be constructed by generated code
 HF024   | Headless.Modules.Generator | Error | Execution timeout on [Job] is negative or exceeds the maximum duration
 HF025   | Headless.Modules.Generator | Error | Contract version on [Job] is empty, too long, or contains non-portable characters
+HF026   | Headless.Modules.Generator | Warning | Job request type uses a custom JSON converter, so no schema is generated
+HF027   | Headless.Modules.Generator | Warning | Job request type has no JSON Schema representation
 HM001   | Headless.Modules.Generator | Error | Invalid consumer identity
 HM002   | Headless.Modules.Generator | Error | Duplicate consumer identity
 HM003   | Headless.Modules.Generator | Error | Consumer class implements none of IConsume<T>, IConsumeBatch<T>, or IRespond<TRequest, TResponse>

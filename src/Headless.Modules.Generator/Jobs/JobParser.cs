@@ -60,31 +60,40 @@ internal static class JobParser
         }
 
         var argsTypeName = argsType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        var job =
-            diagnostics.Count > 0
-                ? null
-                : new JobModel(
-                    classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    // Jobs are top-level classes, so the namespace-qualified name keeps the invoker unique among the
-                    // jobs of the assembly, and the prefix keeps it apart from the members of the other sections.
-                    HandlerSymbols.ToMemberName("InvokeJob_", classSymbol.ToDisplayString()),
-                    argsTypeName,
-                    HandlerSymbols.GetDisposal(compilation, classSymbol),
-                    values.Identity!,
-                    values.CronExpression,
-                    values.TimeZone,
-                    values.Culture,
-                    values.UICulture,
-                    values.Priority,
-                    values.MaxConcurrency,
-                    values.ClusterMaxConcurrency,
-                    values.OnMissedRun,
-                    values.MissedRunGraceSeconds,
-                    values.OnOverlap,
-                    values.TimeoutSeconds,
-                    values.ContractVersion,
-                    values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                );
+        var (schema, example) = _DescribeRequest(
+            argsType,
+            classSymbol.Name,
+            attributeLocation,
+            diagnostics,
+            cancellationToken
+        );
+        // A request the schema cannot describe only warns: the job still registers and runs.
+        var job = diagnostics.Exists(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error)
+            ? null
+            : new JobModel(
+                classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                // Jobs are top-level classes, so the namespace-qualified name keeps the invoker unique among the
+                // jobs of the assembly, and the prefix keeps it apart from the members of the other sections.
+                HandlerSymbols.ToMemberName("InvokeJob_", classSymbol.ToDisplayString()),
+                argsTypeName,
+                HandlerSymbols.GetDisposal(compilation, classSymbol),
+                values.Identity!,
+                values.CronExpression,
+                values.TimeZone,
+                values.Culture,
+                values.UICulture,
+                values.Priority,
+                values.MaxConcurrency,
+                values.ClusterMaxConcurrency,
+                values.OnMissedRun,
+                values.MissedRunGraceSeconds,
+                values.OnOverlap,
+                values.TimeoutSeconds,
+                values.ContractVersion,
+                values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                schema,
+                example
+            );
 
         return new(
             job,
@@ -93,6 +102,39 @@ internal static class JobParser
             LocationInfo.From(attributeLocation),
             diagnostics.ToEquatableArray()
         );
+    }
+
+    private static (string? Schema, string? Example) _DescribeRequest(
+        ITypeSymbol? argsType,
+        string className,
+        Location location,
+        List<DiagnosticInfo> diagnostics,
+        CancellationToken cancellationToken
+    )
+    {
+        // An unresolved type is already a compiler error, so its shape is not reported on top of it.
+        if (argsType is null or { TypeKind: TypeKind.Error })
+        {
+            return default;
+        }
+
+        if (RequestShapeReader.Read(argsType, out var refusal, cancellationToken) is { } document)
+        {
+            return (JsonSchema2020Emitter.Emit(document), JsonExampleWriter.Write(document));
+        }
+
+        diagnostics.Add(
+            DiagnosticInfo.Create(
+                refusal.IsConverter
+                    ? DiagnosticDescriptors.CustomRequestConverter
+                    : DiagnosticDescriptors.UnrepresentableRequest,
+                location,
+                className,
+                refusal.TypeName
+            )
+        );
+
+        return default;
     }
 
     /// <summary>

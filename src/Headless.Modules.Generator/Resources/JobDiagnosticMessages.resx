@@ -138,4 +138,16 @@
   <data name="InaccessibleMiddlewareTypeMessage" xml:space="preserve">
     <value>The Jobs middleware type '{0}' must be accessible from generated code in the declaring assembly</value>
   </data>
+  <data name="CustomRequestConverterTitle" xml:space="preserve">
+    <value>Job request type uses a custom JSON converter</value>
+  </data>
+  <data name="CustomRequestConverterMessage" xml:space="preserve">
+    <value>Job '{0}' gets no request schema because '{1}' is written by a custom JSON converter, whose output cannot be told at compile time</value>
+  </data>
+  <data name="UnrepresentableRequestTitle" xml:space="preserve">
+    <value>Job request type has no JSON Schema representation</value>
+  </data>
+  <data name="UnrepresentableRequestMessage" xml:space="preserve">
+    <value>Job '{0}' gets no request schema because '{1}' cannot be described by JSON Schema</value>
+  </data>
 </root>

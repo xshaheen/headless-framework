@@ -22,8 +22,8 @@ namespace Jobs.SourceGenerator.Tests
         static void global::Headless.Jobs.IJobsModule.Register(global::Headless.Jobs.JobsCatalogBuilder catalog)
         {
             var functions = new global::System.Collections.Generic.Dictionary<string, global::Headless.Jobs.JobFunctionRegistration>(2);
-            functions.Add("billing.run", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "%Jobs:Billing:Cron", Priority = (global::Headless.Jobs.JobPriority)0, Delegate = InvokeJob_Billing_BillingJob, MaxConcurrency = 0, JobType = typeof(global::Billing.BillingJob) });
-            functions.Add("root.payload", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "", Priority = (global::Headless.Jobs.JobPriority)0, Delegate = InvokeJob_Jobs_SourceGenerator_Tests_RootJob, MaxConcurrency = 0, JobType = typeof(global::Jobs.SourceGenerator.Tests.RootJob) });
+            functions.Add("billing.run", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "%Jobs:Billing:Cron", Priority = (global::Headless.Jobs.JobPriority)0, Delegate = InvokeJob_Billing_BillingJob, MaxConcurrency = 0, JobType = typeof(global::Billing.BillingJob), RequestJsonSchema = "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"Id\":{\"type\":[\"string\",\"null\"]}}}", RequestExampleJson = "{\"Id\":\"string\"}" });
+            functions.Add("root.payload", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "", Priority = (global::Headless.Jobs.JobPriority)0, Delegate = InvokeJob_Jobs_SourceGenerator_Tests_RootJob, MaxConcurrency = 0, JobType = typeof(global::Jobs.SourceGenerator.Tests.RootJob), RequestJsonSchema = "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"Id\":{\"type\":\"integer\"}}}", RequestExampleJson = "{\"Id\":0}" });
             catalog.AddFunctions(functions);
             RegisterJobRequestTypes(catalog);
             RegisterJobDescriptors(catalog);

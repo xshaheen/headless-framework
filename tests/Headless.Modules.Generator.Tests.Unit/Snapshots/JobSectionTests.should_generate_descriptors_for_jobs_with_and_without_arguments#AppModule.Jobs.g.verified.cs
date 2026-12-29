@@ -23,7 +23,7 @@ namespace Jobs.SourceGenerator.Tests
         {
             var functions = new global::System.Collections.Generic.Dictionary<string, global::Headless.Jobs.JobFunctionRegistration>(2);
             functions.Add("invoice.cleanup", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "", Priority = (global::Headless.Jobs.JobPriority)0, Delegate = InvokeJob_Demo_CleanupJob, MaxConcurrency = 0, JobType = typeof(global::Demo.CleanupJob) });
-            functions.Add("invoice.create", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "0 */5 * * * *", Priority = (global::Headless.Jobs.JobPriority)1, Delegate = InvokeJob_Demo_CreateInvoiceJob, MaxConcurrency = 3, JobType = typeof(global::Demo.CreateInvoiceJob) });
+            functions.Add("invoice.create", new global::Headless.Jobs.JobFunctionRegistration { CronExpression = "0 */5 * * * *", Priority = (global::Headless.Jobs.JobPriority)1, Delegate = InvokeJob_Demo_CreateInvoiceJob, MaxConcurrency = 3, JobType = typeof(global::Demo.CreateInvoiceJob), RequestJsonSchema = "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"Number\":{\"type\":[\"string\",\"null\"]}}}", RequestExampleJson = "{\"Number\":\"string\"}" });
             catalog.AddFunctions(functions);
             RegisterJobRequestTypes(catalog);
             RegisterJobDescriptors(catalog);

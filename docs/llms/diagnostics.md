@@ -13,7 +13,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | --- | --- | --- |
 | `HA003`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE008` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
-| `HF001`–`HF025` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
+| `HF001`–`HF027` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Primitives.Generator` | `Headless.Primitives.Generator`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3007` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
@@ -1987,6 +1987,73 @@ public sealed class ExportOrders : IJob
 ```
 
 **Suppress:** never. The job is not registered.
+
+## HF026
+
+**Warning.** A job's request type, or one of its members, declares a custom `[JsonConverter]`. The generator cannot tell what the converter writes, so the job gets no request schema or example. The job is still registered and runs. A `JsonStringEnumConverter` on an enum is understood and does not warn.
+
+**Wrong**
+
+```csharp
+public sealed class CodeConverter : JsonConverter<string>
+{
+    public override string Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => reader.GetString()!;
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value);
+}
+
+public sealed record ExportRequest([property: JsonConverter(typeof(CodeConverter))] string Code);
+
+[Job("orders.export")]
+public sealed class ExportOrders : IJob<ExportRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record ExportRequest(string Code);
+
+[Job("orders.export")]
+public sealed class ExportOrders : IJob<ExportRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** when the converter is needed. The job then has no schema, and the dashboard takes its request as raw JSON.
+
+## HF027
+
+**Warning.** A job's request type holds something JSON Schema cannot describe: `object`, `JsonElement` or a `JsonNode`, an interface or abstract class, a polymorphic type, a dictionary whose key is not a string, a type with no usable constructor, a constructor parameter that matches no member, or a framework type with no fixed JSON form. The job gets no request schema or example. It is still registered and runs.
+
+**Wrong**
+
+```csharp
+public sealed record ExportRequest(object Filter);
+
+[Job("orders.export")]
+public sealed class ExportOrders : IJob<ExportRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record ExportRequest(string Filter);
+
+[Job("orders.export")]
+public sealed class ExportOrders : IJob<ExportRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** when the request has to stay dynamic. The job then has no schema, and the dashboard takes its request as raw JSON.
 
 ## HF1000
 

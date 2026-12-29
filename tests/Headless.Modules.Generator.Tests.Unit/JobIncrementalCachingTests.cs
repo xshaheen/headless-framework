@@ -162,6 +162,33 @@ public sealed class JobIncrementalCachingTests : TestBase
     }
 
     [Fact]
+    public void should_regenerate_the_request_schema_when_the_request_type_changes_in_another_file()
+    {
+        var (driver, compilation) = _RunInitial();
+
+        // The record moves to the file the job attribute is not in, so only the type's own file changes.
+        var split = _ReplaceText(
+            compilation,
+            _JobsPath,
+            _JobsSource.Replace("public sealed record Invoice(string Number);", "", StringComparison.Ordinal)
+        );
+        split = _ReplaceText(split, _UnrelatedPath, "namespace Demo; public sealed record Invoice(string Number);");
+        driver = driver.RunGenerators(split, AbortToken);
+
+        var edited = _ReplaceText(split, _UnrelatedPath, "namespace Demo; public sealed record Invoice(int Number);");
+        var result = _Run(driver, edited);
+
+        IncrementalGeneratorAssertions.StepReasons(result, "Jobs").Should().Contain(IncrementalStepRunReason.Modified);
+        result
+            .GeneratedSources.Single(source =>
+                string.Equals(source.HintName, JobGeneratorTestHelper.JobsHintName, StringComparison.Ordinal)
+            )
+            .SourceText.ToString()
+            .Should()
+            .Contain("""\"Number\":{\"type\":\"integer\"}""");
+    }
+
+    [Fact]
     public void should_revalidate_middleware_targets_when_a_referenced_job_is_renamed()
     {
         var (driver, compilation) = _RunInitial();

@@ -225,7 +225,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 ## Generator diagnostics
 
-The build reports a mistake in a `[Job]` class or in Jobs middleware as one of `HF001`–`HF025`, all compile errors. [Headless diagnostics](diagnostics.md#hf001) explains each one with the wrong code, the fix, and what suppressing it loses. The module still holds every job no rule reports, except when two jobs clash (`HF005`, `HF011`), so one broken job causes no second error where the host names the module. A project that declares no module gets no `HF` rule either, because none of its jobs are registered.
+The build reports a mistake in a `[Job]` class or in Jobs middleware as one of `HF001`–`HF027`. All are compile errors except `HF026` and `HF027`, which warn that a request gets no schema and leave the job registered. [Headless diagnostics](diagnostics.md#hf001) explains each one with the wrong code, the fix, and what suppressing it loses. The module still holds every job no rule reports, except when two jobs clash (`HF005`, `HF011`), so one broken job causes no second error where the host names the module. A project that declares no module gets no `HF` rule either, because none of its jobs are registered.
 
 ## Topics
 
