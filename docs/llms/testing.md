@@ -806,7 +806,7 @@ Other types:
 
 ### PostgreSQL test clock
 
-Use one clock per dedicated `HeadlessPostgreSqlFixture` database. After the fixture starts and before the host starts:
+Use one clock per dedicated test database. After the fixture starts and before the host starts:
 
 1. Create a `TimerSignalingFakeTimeProvider` named `fake` at the desired UTC instant. Leave `AutoAdvanceAmount` at zero.
 2. Call `var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, cancellationToken);`. Pass `clock.ConnectionString` to the Jobs context and Messaging storage. Give every host that uses these rows the same connection string and set `InitialTimeProvider = fake`.
@@ -814,7 +814,32 @@ Use one clock per dedicated `HeadlessPostgreSqlFixture` database. After the fixt
 
 **Verify:** on a connection opened with `clock.ConnectionString`, `SELECT now(), clock_timestamp(), statement_timestamp()` returns the fake instant to microsecond precision, including in an open transaction. The original fixture connection string keeps the server clock.
 
-The connection searches the fixture's `headless_test_clock` schema before `pg_catalog` and `public`. Qualify application tables because unqualified creates land in the first schema. All unqualified calls to those three functions on that connection follow the test clock. PostgreSQL timeouts, `CURRENT_TIMESTAMP`, `transaction_timestamp()`, and calls qualified with `pg_catalog` still use real time. Use the original connection string to test clock skew or transaction-start semantics. Disposing the fixture removes the clock with its database.
+`clock.ConnectionString` searches the `headless_test_clock` schema before `pg_catalog`, then the connection string's own `Search Path` entries, or `public` when it has none. Qualify application tables because unqualified creates land in the first schema. All unqualified calls to those three functions on that connection follow the test clock. PostgreSQL timeouts, `CURRENT_TIMESTAMP`, `transaction_timestamp()`, and calls qualified with `pg_catalog` still use real time. Use the original connection string to test clock skew or transaction-start semantics. Disposing the fixture removes the clock with its database.
+
+#### Another database or a restricted login
+
+A suite that creates a database per host installs the clock with an owner connection string for that database instead of the fixture. To let the application's own login read the clock, name its role:
+
+```sql
+-- Run once, as a superuser or a role with CREATEROLE, before installing the clock.
+CREATE ROLE app_reader LOGIN PASSWORD '<password>';
+```
+
+```csharp
+var clock = await PostgreSqlTestClock.CreateAsync(
+    ownerConnectionString,
+    fake,
+    readerRole: "app_reader",
+    cancellationToken: cancellationToken
+);
+var appClocked = PostgreSqlTestClock.WithSearchPath(appConnectionString);
+```
+
+- PostgreSQL roles belong to the server, not the database. A fixture that creates a fixed role such as `app_reader` must override `ShareContainer` to `false` (see [Shared containers](#shared-containers)), or create a role with a unique name per run and drop it with `DROP OWNED BY ...; DROP ROLE ...` at teardown.
+- The role must already exist. Spell it as PostgreSQL stores it: the name is quoted, so `App_Reader` and `app_reader` differ. A blank name, `public`, or one longer than 63 UTF-8 bytes throws `ArgumentException`, and a missing role throws `PostgresException` and installs nothing.
+- The role gets `USAGE` on the `headless_test_clock` schema, `SELECT` on its sequence, and `EXECUTE` on the three clock functions. It reads every advance, and `setval` or `nextval` fails with SQLSTATE `42501`. Grant it access to your own tables yourself.
+- Give the application `appClocked`, not `clock.ConnectionString`, which keeps the owner's credentials. `WithSearchPath` puts `headless_test_clock` and `pg_catalog` first and keeps the connection string's `Search Path` entries after them, or `public` when it has none. A search path set on the role or database (`ALTER ROLE ... SET search_path`) or through the connection string's `Options` is replaced, so list its schemas in `Search Path`.
+- Advance through `clock.AdvanceAsync`, which writes with the owner login.
 
 ### Template databases
 
