@@ -87,7 +87,7 @@ export function jobFunction(overrides: Partial<JobFunction> = {}): JobFunction {
 }
 
 export const functions: JobFunction[] = [
-  jobFunction({ succeeded: 10, failed: 2 }),
+  jobFunction({ requestType: 'Billing.ChargeRequest', succeeded: 10, failed: 2 }),
   jobFunction({ name: 'billing.refund', succeeded: 3 }),
 ]
 
