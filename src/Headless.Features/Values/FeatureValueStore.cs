@@ -1512,7 +1512,7 @@ public interface IFeatureValueStore
     /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>
-    /// One entry per name, holding the stored (still encrypted) value or <see langword="null"/>, and the version that
+    /// One entry per name, holding the stored value or <see langword="null"/>, and the version that
     /// <see cref="FeatureValueVersion.Compute"/> gives the stored records.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>

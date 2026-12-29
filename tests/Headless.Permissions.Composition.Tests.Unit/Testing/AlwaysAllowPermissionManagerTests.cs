@@ -55,4 +55,42 @@ public sealed class AlwaysAllowPermissionManagerTests : TestBase
         result.Should().OnlyContain(r => r.IsGranted);
         result.Select(r => r.Name).Should().BeEquivalentTo(["Permission1", "Permission2", "Permission3"]);
     }
+
+    [Fact]
+    public async Task should_deduplicate_permissions_by_ordinal_name_in_get_all_and_is_granted()
+    {
+        // given
+        var edit = Permission.FromRuntimeName("Orders.Edit");
+        var duplicateEdit = Permission.FromRuntimeName("Orders.Edit");
+        var lowerEdit = Permission.FromRuntimeName("orders.edit");
+        Permission[] requested = [edit, duplicateEdit, lowerEdit];
+
+        // when
+        var all = await _sut.GetAllAsync(requested, _currentUser, cancellationToken: AbortToken);
+        var granted = await _sut.IsGrantedAsync(_currentUser, requested, AbortToken);
+
+        // then
+        all.Select(r => r.Name).Should().Equal("Orders.Edit", "orders.edit");
+        all.Should().OnlyContain(r => r.IsGranted);
+        granted.Grants.Should().HaveCount(2);
+        granted["Orders.Edit"].Should().BeTrue();
+        granted["orders.edit"].Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_reject_null_permissions_or_null_elements_in_get_all()
+    {
+        // when
+        var nullCollection = () => _sut.GetAllAsync(null!, _currentUser, cancellationToken: AbortToken);
+        var nullElement = () =>
+            _sut.GetAllAsync(
+                [Permission.FromRuntimeName("Orders.Edit"), null!],
+                _currentUser,
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await nullCollection.Should().ThrowAsync<ArgumentNullException>();
+        await nullElement.Should().ThrowAsync<ArgumentException>();
+    }
 }

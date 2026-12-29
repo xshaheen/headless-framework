@@ -251,11 +251,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         PermissionGrantScopeValidation.ValidateNames(names);
-        var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
-            providerName,
-            providerKeys,
-            services.GetService<ICurrentTenant>()?.Id
-        );
+        var tenantId = _ValidateProviderKeysScope(providerName, providerKeys);
 
         if (names.Count == 0 || providerKeys.Count == 0)
         {

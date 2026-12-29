@@ -129,6 +129,41 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_resolved_provider_key_after_commit_for_enlisted_ambient_tenant_write()
+    {
+        // given
+        _Define("Reports");
+        _currentTenant.Id.Returns("tenant-a");
+        var store = Substitute.For<IFeatureValueStore>();
+        var tenantProvider = new TenantFeatureValueProvider(store, _currentTenant);
+        _valueProviderManager.ValueProviders.Returns([tenantProvider]);
+
+        // when — ambient tenant is active at write time, then cleared before the unit commits
+        await _sut.SetAsync(
+            _unit,
+            _Values("Reports", "true"),
+            FeatureValueProviderNames.Tenant,
+            providerKey: null,
+            cancellationToken: AbortToken
+        );
+        _currentTenant.Id.Returns((string?)null);
+        await _CommitAsync();
+
+        // then
+        await _bus.Received(1)
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Is<FeatureChangedMessage>(m =>
+                    m.FeatureNames.Single() == "Reports"
+                    && m.ProviderName == FeatureValueProviderNames.Tenant
+                    && m.ProviderKey == "tenant-a"
+                ),
+                Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
+    [Fact]
     public async Task should_reject_a_stale_versioned_save_in_a_unit_and_register_no_announcement()
     {
         // given
@@ -385,6 +420,42 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // then
         await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(UnitOfWorkState.Completed)]
+    [InlineData(UnitOfWorkState.Failed)]
+    [InlineData(UnitOfWorkState.Completing)]
+    public async Task should_refuse_inactive_unit_when_enlisted_delete_targets_a_read_only_provider(
+        UnitOfWorkState state
+    )
+    {
+        // given
+        _valueProviderManager.ValueProviders.Returns([new ConstantProvider("true")]);
+        _unit.State.Returns(state);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, FeatureValueProviderNames.DefaultValue, "tenant-a", AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_allow_enlisted_delete_targeting_a_read_only_provider_on_active_unit()
+    {
+        // given
+        _valueProviderManager.ValueProviders.Returns([new ConstantProvider("true")]);
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.DeleteAsync(_unit, FeatureValueProviderNames.DefaultValue, "tenant-a", AbortToken);
+
+        // then
         _afterCommit.Should().BeEmpty();
         _bus.ReceivedCalls().Should().BeEmpty();
     }

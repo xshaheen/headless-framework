@@ -795,56 +795,69 @@ internal sealed class SettingManager(
         }
 
         var committedVersion = string.Empty;
+        var publishedKeys = new List<string?>(writeProviders.Count);
 
         foreach (var provider in writeProviders)
         {
             var writes = provider.StoresEncryptedValues ? encryptedWrites! : requested;
+            var capturedKey = new CapturedSettingProviderKey();
 
-            if (expectedVersion is not null)
+            using (CapturedSettingProviderKey.CaptureInto(capturedKey))
             {
-                try
+                if (expectedVersion is not null)
                 {
-                    committedVersion = unitOfWork is null
-                        ? await provider
-                            .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
-                            .ConfigureAwait(false)
-                        : await _Enlistable(provider)
-                            .SetAllVersionedEnlistedAsync(
-                                unitOfWork,
-                                writes,
-                                providerKey,
-                                expectedVersion,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
+                    try
+                    {
+                        committedVersion = unitOfWork is null
+                            ? await provider
+                                .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
+                                .ConfigureAwait(false)
+                            : await _Enlistable(provider)
+                                .SetAllVersionedEnlistedAsync(
+                                    unitOfWork,
+                                    writes,
+                                    providerKey,
+                                    expectedVersion,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                    }
+                    catch (DBConcurrencyException exception)
+                    {
+                        throw new VersionMismatchException(
+                            errorsDescriptor.VersionMismatch(providerName),
+                            innerException: exception
+                        );
+                    }
                 }
-                catch (DBConcurrencyException exception)
+                else if (unitOfWork is null)
                 {
-                    throw new VersionMismatchException(
-                        errorsDescriptor.VersionMismatch(providerName),
-                        innerException: exception
-                    );
+                    await provider.SetAllAsync(writes, providerKey, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _Enlistable(provider)
+                        .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
+                        .ConfigureAwait(false);
                 }
             }
-            else if (unitOfWork is null)
-            {
-                await provider.SetAllAsync(writes, providerKey, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await _Enlistable(provider)
-                    .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+
+            var effectiveKey = _ResolveEffectiveKey(provider, providerKey, capturedKey);
+            _AddDistinctKey(publishedKeys, effectiveKey);
         }
+
+        var settingNames = values.Keys.ToArray();
 
         if (unitOfWork is null)
         {
-            await _PublishChangedAsync([.. values.Keys], providerName, providerKey).ConfigureAwait(false);
+            foreach (var publishedKey in publishedKeys)
+            {
+                await _PublishChangedAsync(settingNames, providerName, publishedKey).ConfigureAwait(false);
+            }
         }
         else
         {
-            _PublishChangedAfterCommit(unitOfWork, [.. values.Keys], providerName, providerKey);
+            _PublishChangedAfterCommit(unitOfWork, settingNames, providerName, publishedKeys);
         }
 
         return committedVersion;
@@ -957,26 +970,63 @@ internal sealed class SettingManager(
         Argument.IsPortableKey(providerKey);
 
         var providers = _ProvidersNamed(providerName);
-        var removedNames = new HashSet<string>(StringComparer.Ordinal);
+        var removedGroups = new CommittedSettingDeleteGroups();
 
         try
         {
-            using var committedDeletes = CommittedSettingDeletes.CollectInto(removedNames);
-
             if (providers.Count == 0)
             {
-                // No provider owns the name any more. The store still holds what a retired provider wrote, and this is
-                // the only call that can remove it.
-                removedNames.UnionWith(
-                    await valueStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
-                );
+                var removedNames = new HashSet<string>(StringComparer.Ordinal);
+
+                try
+                {
+                    using var committedDeletes = CommittedSettingDeletes.CollectInto(removedNames);
+
+                    // No provider owns the name any more. The store still holds what a retired provider wrote, and
+                    // this is the only call that can remove it.
+                    removedNames.UnionWith(
+                        await valueStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
+                    );
+                }
+                finally
+                {
+                    if (removedNames.Count > 0)
+                    {
+                        removedGroups.Add(providerKey, removedNames);
+                    }
+                }
             }
 
             foreach (var provider in providers.OfType<ISettingValueProvider>())
             {
-                removedNames.UnionWith(
-                    await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false)
-                );
+                var removedNames = new HashSet<string>(StringComparer.Ordinal);
+                var capturedKey = new CapturedSettingProviderKey();
+                var recorded = false;
+
+                try
+                {
+                    using (CommittedSettingDeletes.CollectInto(removedNames))
+                    using (CapturedSettingProviderKey.CaptureInto(capturedKey))
+                    {
+                        removedNames.UnionWith(
+                            await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false)
+                        );
+                    }
+
+                    if (removedNames.Count > 0)
+                    {
+                        var effectiveKey = _ResolveEffectiveKey(provider, providerKey, capturedKey);
+                        removedGroups.Add(effectiveKey, removedNames);
+                        recorded = true;
+                    }
+                }
+                finally
+                {
+                    if (!recorded && removedNames.Count > 0)
+                    {
+                        removedGroups.Add(capturedKey.HasValue ? capturedKey.Value : providerKey, removedNames);
+                    }
+                }
             }
         }
         finally
@@ -984,7 +1034,7 @@ internal sealed class SettingManager(
             // Also when a delete threw: the rows removed before the fault are gone, and a peer still holds their
             // values. Every removed name rather than a wildcard: a receiver should be able to match on the names it
             // holds without knowing what else this provider scope contained.
-            await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+            await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
         }
     }
 
@@ -1087,33 +1137,50 @@ internal sealed class SettingManager(
         Argument.IsPortableKey(providerKey);
 
         var providers = _ProvidersNamed(providerName);
-        IReadOnlyCollection<string> removedNames;
+        var removedGroups = new CommittedSettingDeleteGroups();
 
         if (providers.Count == 0)
         {
-            removedNames = await valueStore
+            var removedNames = await valueStore
                 .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
                 .ConfigureAwait(false);
+
+            if (removedNames.Count > 0)
+            {
+                removedGroups.Add(providerKey, removedNames);
+            }
         }
         else
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
             // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
             var enlistable = providers.OfType<ISettingValueProvider>().Select(_Enlistable).ToList();
 
-            foreach (var provider in enlistable)
+            if (enlistable.Count == 0)
             {
-                names.UnionWith(
-                    await provider
-                        .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
-                        .ConfigureAwait(false)
-                );
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
             }
 
-            removedNames = names;
+            foreach (var provider in enlistable)
+            {
+                var capturedKey = new CapturedSettingProviderKey();
+                IReadOnlyList<string> removedNames;
+
+                using (CapturedSettingProviderKey.CaptureInto(capturedKey))
+                {
+                    removedNames = await provider
+                        .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (removedNames.Count > 0)
+                {
+                    var effectiveKey = _ResolveEffectiveKey(provider, providerKey, capturedKey);
+                    removedGroups.Add(effectiveKey, removedNames);
+                }
+            }
         }
 
-        _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+        _PublishChangedBatchAfterCommit(unitOfWork, removedGroups, providerName);
     }
 
     /// <inheritdoc/>
@@ -1266,6 +1333,33 @@ internal sealed class SettingManager(
         ];
     }
 
+    private static string? _ResolveEffectiveKey(
+        ISettingValueProvider provider,
+        string? rawKey,
+        CapturedSettingProviderKey captured
+    )
+    {
+        if (captured.HasValue)
+        {
+            return captured.Value;
+        }
+
+        return provider is StoreSettingValueProvider storeProvider ? storeProvider.ResolveProviderKey(rawKey) : rawKey;
+    }
+
+    private static void _AddDistinctKey(List<string?> keys, string? key)
+    {
+        foreach (var existing in keys)
+        {
+            if (string.Equals(existing, key, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        keys.Add(key);
+    }
+
     /// <summary>
     /// Announces an enlisted write once its unit commits, so a peer that re-reads on the announcement loads the
     /// committed value; a rolled-back unit announces nothing. The callback restores the write's tenant, which the
@@ -1275,10 +1369,10 @@ internal sealed class SettingManager(
         IUnitOfWork unitOfWork,
         string[] settingNames,
         string providerName,
-        string? providerKey
+        List<string?> providerKeys
     )
     {
-        if (bus is null || settingNames.Length == 0)
+        if (bus is null || settingNames.Length == 0 || providerKeys.Count == 0)
         {
             return;
         }
@@ -1290,7 +1384,10 @@ internal sealed class SettingManager(
         {
             using (currentTenant.Change(tenantId, tenantName))
             {
-                await _PublishChangedAsync(settingNames, providerName, providerKey).ConfigureAwait(false);
+                foreach (var providerKey in providerKeys)
+                {
+                    await _PublishChangedAsync(settingNames, providerName, providerKey).ConfigureAwait(false);
+                }
             }
         });
     }

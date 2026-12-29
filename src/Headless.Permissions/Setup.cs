@@ -140,7 +140,7 @@ public static class SetupPermissions
             messaging.OptionalMessage(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
         });
 
-        services.AddTransient<IGrantPermissionsSeedHelper, GrantPermissionsSeedHelper>();
+        services.TryAddTransient<IGrantPermissionsSeedHelper, GrantPermissionsSeedHelper>();
 
         services.TryAddSingleton<IPermissionErrorsDescriptor, DefaultPermissionErrorsDescriptor>();
 

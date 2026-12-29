@@ -172,6 +172,13 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
+        // Deletes run before inserts because a replacement reuses the deleted row's unique Name.
+        foreach (var record in deletedGroups)
+        {
+            await _DeleteAsync(connection, transaction, _deleteGroup, record.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await _InsertManyAsync(
                 connection,
                 transaction,
@@ -192,9 +199,9 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
                 .ConfigureAwait(false);
         }
 
-        foreach (var record in deletedGroups)
+        foreach (var record in deletedFeatures)
         {
-            await _DeleteAsync(connection, transaction, _deleteGroup, record.Id, cancellationToken)
+            await _DeleteAsync(connection, transaction, _deleteFeature, record.Id, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -215,12 +222,6 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
             _AddFeatureParameters(command, record, rowIndex: null);
             await RelationalSqlCancellation
                 .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        foreach (var record in deletedFeatures)
-        {
-            await _DeleteAsync(connection, transaction, _deleteFeature, record.Id, cancellationToken)
                 .ConfigureAwait(false);
         }
 

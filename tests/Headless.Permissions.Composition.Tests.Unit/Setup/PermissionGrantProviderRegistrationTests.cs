@@ -62,6 +62,25 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
     }
 
     [Fact]
+    public void should_keep_custom_grant_permissions_seed_helper_when_registered_first()
+    {
+        // given
+        var customSeeder = Substitute.For<IGrantPermissionsSeedHelper>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IPermissionDefinitionManager>());
+        services.AddSingleton(Substitute.For<IPermissionGrantStore>());
+        services.AddSingleton(customSeeder);
+
+        // when
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetRequiredService<IGrantPermissionsSeedHelper>().Should().BeSameAs(customSeeder);
+    }
+
+    [Fact]
     public async Task should_deduplicate_repeated_definition_provider_registrations()
     {
         // given

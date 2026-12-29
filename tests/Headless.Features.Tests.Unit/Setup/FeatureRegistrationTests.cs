@@ -31,6 +31,24 @@ public sealed class FeatureRegistrationTests : TestBase
     }
 
     [Fact]
+    public void should_keep_custom_method_invocation_feature_checker_when_registered_first()
+    {
+        // given
+        var customChecker = Substitute.For<IMethodInvocationFeatureCheckerService>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IFeatureManager>());
+        services.AddSingleton(customChecker);
+
+        // when
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetRequiredService<IMethodInvocationFeatureCheckerService>().Should().BeSameAs(customChecker);
+    }
+
+    [Fact]
     public async Task should_read_features_in_a_host_that_registers_no_principal_accessor()
     {
         // given a worker: no ServiceDefaults, so nothing supplies the current principal, only the tenant's edition

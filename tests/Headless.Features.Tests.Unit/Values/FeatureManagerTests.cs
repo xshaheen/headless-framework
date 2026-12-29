@@ -1361,6 +1361,100 @@ public sealed class FeatureManagerTests : TestBase
         result.Value.Should().Be(expected);
     }
 
+    [Fact]
+    public async Task should_publish_resolved_provider_key_for_ambient_tenant_and_edition_writes()
+    {
+        // given — Tenant and Edition providers resolving ambient keys, plus a keyless custom store provider
+        const string featureName = "Reports";
+        _definitionManager.FindAsync(featureName, AbortToken).Returns(new FeatureDefinition(featureName));
+        var store = Substitute.For<IFeatureValueStore>();
+        store
+            .SetAllVersionedAsync(
+                Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                FeatureValueProviderNames.Tenant,
+                "tenant-a",
+                "v1",
+                AbortToken
+            )
+            .Returns("v2");
+        store.DeleteAsync("CustomKeyless", providerKey: null, AbortToken).Returns([featureName]);
+
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var editionResolver = Substitute.For<ITenantEditionResolver>();
+        editionResolver.GetEditionIdAsync("tenant-a", AbortToken).Returns("pro");
+
+        var tenantProvider = new TenantFeatureValueProvider(store, currentTenant);
+        var editionProvider = new EditionFeatureValueProvider(
+            store,
+            currentTenant,
+            principalAccessor: null,
+            editionResolver: editionResolver
+        );
+        var keylessProvider = new KeylessStoreFeatureValueProvider(store);
+
+        _valueProviderManager.ValueProviders.Returns([tenantProvider, editionProvider, keylessProvider]);
+
+        var published = new List<FeatureChangedMessage>();
+        _ = _bus.PublishAsync(
+            FeatureTopics.Changed,
+            Arg.Do<FeatureChangedMessage>(published.Add),
+            Arg.Any<PublishOptions>(),
+            Arg.Any<CancellationToken>()
+        );
+
+        // when
+        await _sut.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
+            "true",
+            FeatureValueProviderNames.Tenant,
+            providerKey: null,
+            cancellationToken: AbortToken
+        );
+        await _sut.SetVersionedAndCommitAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [featureName] = "false" },
+            FeatureValueProviderNames.Tenant,
+            providerKey: null,
+            expectedVersion: "v1",
+            cancellationToken: AbortToken
+        );
+        await _sut.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
+            "true",
+            FeatureValueProviderNames.Edition,
+            providerKey: null,
+            cancellationToken: AbortToken
+        );
+        await _sut.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
+            "true",
+            "CustomKeyless",
+            providerKey: "ignored",
+            cancellationToken: AbortToken
+        );
+        await _sut.DeleteAndCommitAsync("CustomKeyless", "ignored", AbortToken);
+
+        // then — each message carries the resolved key written to the store, and the edition resolver runs once
+        published
+            .Select(m => (m.ProviderName, m.ProviderKey))
+            .Should()
+            .Equal(
+                (FeatureValueProviderNames.Tenant, "tenant-a"),
+                (FeatureValueProviderNames.Tenant, "tenant-a"),
+                (FeatureValueProviderNames.Edition, "pro"),
+                ("CustomKeyless", null),
+                ("CustomKeyless", null)
+            );
+        await editionResolver.Received(1).GetEditionIdAsync("tenant-a", AbortToken);
+    }
+
+    private sealed class KeylessStoreFeatureValueProvider(IFeatureValueStore store) : StoreFeatureValueProvider(store)
+    {
+        public override string Name => "CustomKeyless";
+
+        protected override string? NormalizeProviderKey(string? providerKey) => null;
+    }
+
     private static IFeatureValueProvider _ReadProvider(string name, string? value)
     {
         var provider = Substitute.For<IFeatureValueProvider>();

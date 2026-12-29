@@ -214,6 +214,26 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         "anonymous-then-other",
         "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids its RolesAuthorizationRequirement; anonymous"
     )]
+    [InlineData(
+        "anonymous-group-bare",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids [Authorize]; anonymous"
+    )]
+    [InlineData(
+        "anonymous-group-exempt",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids [Authorize]; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-bare",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids [Authorize]; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-roles",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids [Authorize(Roles = \"ops\")]; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-schemes",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids [Authorize(AuthenticationSchemes = \"Bearer\")]; anonymous"
+    )]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -224,7 +244,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         {
             app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
 
-            IEndpointRouteBuilder routes = string.Equals(shape, "anonymous-group", StringComparison.Ordinal)
+            IEndpointRouteBuilder routes = shape.StartsWith("anonymous-group", StringComparison.Ordinal)
                 ? app.MapGroup("").AllowAnonymous()
                 : app;
             var reports = routes.MapGet("/reports", () => "reports");
@@ -237,7 +257,18 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "exempt-only" => reports.WithMetadata(new ExemptFromPermissionsAttribute("public report")),
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
                 "anonymous-group" => reports.RequireAuthorization(_Permission),
+                "anonymous-group-bare" => reports.RequireAuthorization(),
+                "anonymous-group-exempt" => reports
+                    .RequireAuthorization()
+                    .WithMetadata(new ExemptFromPermissionsAttribute("own profile")),
                 "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
+                "anonymous-then-bare" => reports.AllowAnonymous().RequireAuthorization(),
+                "anonymous-then-roles" => reports
+                    .AllowAnonymous()
+                    .WithMetadata(new AuthorizeAttribute { Roles = "ops" }),
+                "anonymous-then-schemes" => reports
+                    .AllowAnonymous()
+                    .WithMetadata(new AuthorizeAttribute { AuthenticationSchemes = "Bearer" }),
                 "anonymous-then-required" => reports
                     .AllowAnonymous()
                     .RequirePermission(Permission.FromRuntimeName(_Permission)),
@@ -327,6 +358,52 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             .And.Contain(
                 "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
             );
+    }
+
+    [Theory]
+    [InlineData("anonymous-controller-exempt", "GET /mvc/anonymous-exempt (", "voids [Authorize]; anonymous", false)]
+    [InlineData("anonymous-controller-exempt", "GET /mvc/anonymous-exempt (", "voids [Authorize]; anonymous", true)]
+    [InlineData(
+        "anonymous-controller-roles",
+        "GET /mvc/anonymous-roles (",
+        "voids [Authorize(Roles = \"Admin\")]; anonymous",
+        false
+    )]
+    [InlineData(
+        "anonymous-base-bare-authorize",
+        "GET /mvc/anonymous-base-bare (",
+        "voids [Authorize]; anonymous",
+        false
+    )]
+    public async Task should_fail_when_outer_allow_anonymous_voids_bare_or_role_authorize_on_controller_actions(
+        string shape,
+        string failingEndpoint,
+        string expectedVoided,
+        bool requirePermissionName
+    )
+    {
+        // given
+        await using var app = await _StartAsync(
+            controllers: shape switch
+            {
+                "anonymous-controller-exempt" => [typeof(AnonymousControllerWithExemptAction)],
+                "anonymous-controller-roles" => [typeof(AnonymousControllerWithRolesAction)],
+                _ => [typeof(BareAuthorizeOverAnonymousBaseController)],
+            }
+        );
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = requirePermissionName
+            );
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain(failingEndpoint)
+            .And.Contain(expectedVoided);
     }
 
     [Fact]
@@ -672,5 +749,32 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpGet]
         [Authorize(_Permission)]
         public new string Get() => "derived";
+    }
+
+    [Route("mvc/anonymous-exempt")]
+    [AllowAnonymous]
+    public sealed class AnonymousControllerWithExemptAction : ControllerBase
+    {
+        [HttpGet]
+        [Authorize]
+        [ExemptFromPermissions("every signed-in user")]
+        public string Get() => "exempt";
+    }
+
+    [Route("mvc/anonymous-roles")]
+    [AllowAnonymous]
+    public sealed class AnonymousControllerWithRolesAction : ControllerBase
+    {
+        [HttpGet]
+        [Authorize(Roles = "Admin")]
+        public string Get() => "roles";
+    }
+
+    [Route("mvc/anonymous-base-bare")]
+    public sealed class BareAuthorizeOverAnonymousBaseController : AnonymousBaseController
+    {
+        [HttpGet]
+        [Authorize]
+        public string Get() => "bare";
     }
 }

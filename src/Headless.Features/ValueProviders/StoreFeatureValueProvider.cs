@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Threading;
 using Headless.UnitOfWork;
 
 namespace Headless.Features;
@@ -426,6 +427,8 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             throw CreateMissingProviderKeyException();
         }
 
+        CapturedFeatureProviderKey.Report(pk);
+
         return pk;
     }
 
@@ -497,5 +500,29 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     )
     {
         return ValueTask.FromResult(NormalizeProviderKey(providerKey));
+    }
+}
+
+/// <summary>
+/// Captures the normalized provider key a <see cref="StoreFeatureValueProvider"/> writes or deletes under so
+/// <see cref="FeatureManager"/> announces the actual stored scope without invoking normalization a second time.
+/// </summary>
+internal sealed class CapturedFeatureProviderKey
+{
+    private static readonly AmbientValue<CapturedFeatureProviderKey> _Current = new();
+
+    public bool HasValue { get; private set; }
+
+    public string? Value { get; private set; }
+
+    public static IDisposable CaptureInto(CapturedFeatureProviderKey target) => _Current.Push(target);
+
+    public static void Report(string? providerKey)
+    {
+        if (_Current.Current is { } target)
+        {
+            target.Value = providerKey;
+            target.HasValue = true;
+        }
     }
 }

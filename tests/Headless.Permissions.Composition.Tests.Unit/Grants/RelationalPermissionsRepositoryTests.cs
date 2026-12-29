@@ -44,6 +44,29 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
     }
 
     [Fact]
+    public async Task should_reject_null_or_empty_provider_key_in_get_list_by_names_and_provider_keys_before_opening_connection()
+    {
+        // given a dialect whose CreateConnection throws if any statement runs
+        var dialect = _CreateDialect(() => throw new InvalidOperationException("connection should not open"));
+        var repo = new RelationalPermissionGrantRepository(
+            new RelationalPermissionsTables(dialect, new PermissionsStorageOptions()),
+            new TestRelationalPermissionsOptions { ConnectionString = "test" },
+            new ServiceCollection().BuildServiceProvider(),
+            TimeProvider.System
+        );
+
+        // when
+        var withNullKey = () => repo.GetListAsync(["Users.Read"], "Role", ["admin", null!], AbortToken);
+        var withEmptyKey = () => repo.GetListAsync(["Users.Read"], "Role", ["admin", ""], AbortToken);
+        var withEmptyKeys = await repo.GetListAsync(["Users.Read"], "Role", [], AbortToken);
+
+        // then
+        await withNullKey.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withEmptyKey.Should().ThrowExactlyAsync<ArgumentException>();
+        withEmptyKeys.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_translate_cancelled_database_exceptions_in_relational_repositories()
     {
         // given a driver that throws a DbException when the caller's token cancels mid-command
