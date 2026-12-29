@@ -493,6 +493,161 @@ public sealed class CequensSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
         result.FailureKind.Should().Be(SmsFailureKind.Unknown);
     }
 
+    [Fact]
+    public async Task should_propagate_cancellation_when_disposed_during_in_flight_token_request()
+    {
+        var time = new FakeTimeProvider();
+        var tokenRequestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitForever = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new StubHttpMessageHandler(
+            async (_, ct) =>
+            {
+                tokenRequestStarted.TrySetResult();
+                await waitForever.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+        );
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        var sender = new CequensSmsSender(
+            new HandlerHttpClientFactory(handler),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            NullLogger<CequensSmsSender>.Instance
+        );
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        var sendTask = sender.SendAsync(SmsRequests.Single(), cts.Token).AsTask();
+        await tokenRequestStarted.Task.WaitAsync(AbortToken);
+
+        sender.Dispose();
+        await cts.CancelAsync();
+
+        var act = async () => await sendTask;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_preserve_token_failure_outcome_when_disposed_during_in_flight_token_request()
+    {
+        var time = new FakeTimeProvider();
+        var tokenRequestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseResponse = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var handler = new StubHttpMessageHandler(
+            async (_, ct) =>
+            {
+                tokenRequestStarted.TrySetResult();
+                return await releaseResponse.Task.WaitAsync(ct);
+            }
+        );
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        var sender = new CequensSmsSender(
+            new HandlerHttpClientFactory(handler),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            NullLogger<CequensSmsSender>.Instance
+        );
+
+        var sendTask = sender.SendAsync(SmsRequests.Single(), AbortToken).AsTask();
+        await tokenRequestStarted.Task.WaitAsync(AbortToken);
+
+        sender.Dispose();
+        releaseResponse.TrySetResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+
+        var result = await sendTask;
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.AuthFailure);
+    }
+
+    [Fact]
+    public async Task should_fail_queued_token_waiter_with_object_disposed_when_disposed_while_another_caller_holds_token_lock()
+    {
+        var time = new FakeTimeProvider();
+        var tokenRequestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseResponse = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var handler = new StubHttpMessageHandler(
+            async (_, ct) =>
+            {
+                tokenRequestStarted.TrySetResult();
+                return await releaseResponse.Task.WaitAsync(ct);
+            }
+        );
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        var sender = new CequensSmsSender(
+            new HandlerHttpClientFactory(handler),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            NullLogger<CequensSmsSender>.Instance
+        );
+
+        var holderTask = sender.SendAsync(SmsRequests.Single(), AbortToken).AsTask();
+        await tokenRequestStarted.Task.WaitAsync(AbortToken);
+
+        // Second caller passes CancellationToken.None and blocks on _tokenLock.WaitAsync while holder is in flight.
+        var waiterTask = sender.SendAsync(SmsRequests.Single(), CancellationToken.None).AsTask();
+        waiterTask.IsCompleted.Should().BeFalse();
+
+        sender.Dispose();
+
+        // Queued waiter must fail promptly with ObjectDisposedException instead of hanging forever.
+        var waiterAct = async () => await waiterTask.WaitAsync(AbortToken);
+        await waiterAct.Should().ThrowAsync<ObjectDisposedException>();
+
+        // Active holder's in-flight HTTP call finishes uninterrupted.
+        releaseResponse.TrySetResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        var holderResult = await holderTask.WaitAsync(AbortToken);
+        holderResult.Success.Should().BeFalse();
+        holderResult.FailureKind.Should().Be(SmsFailureKind.AuthFailure);
+    }
+
+    [Fact]
+    public async Task should_throw_object_disposed_when_sending_after_dispose()
+    {
+        var time = new FakeTimeProvider();
+        var sender = _CreateSender(time);
+        sender.Dispose();
+        sender.Dispose();
+
+        var act = async () => await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        await act.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
     private static string _BuildJwt(string payloadJson)
     {
         var header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes("""{"alg":"HS256","typ":"JWT"}"""));

@@ -238,6 +238,44 @@ public sealed class SshBlobStorageOptionsValidatorTests
         result.ShouldHaveValidationErrorFor(x => x.ConnectionString);
     }
 
+    [Theory]
+    [InlineData("ftp://puser:ppass@proxy.local:21")]
+    [InlineData("socks://puser:ppass@proxy.local:1080")]
+    public void should_fail_when_proxy_scheme_is_unsupported_and_proxy_type_is_none(string proxy)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.Proxy = proxy;
+        options.ProxyType = ProxyTypes.None;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.Proxy);
+    }
+
+    [Theory]
+    [InlineData("http://puser:ppass@proxy.local:8080")]
+    [InlineData("https://puser:ppass@proxy.local")]
+    [InlineData("socks4://puser:ppass@proxy.local:1080")]
+    [InlineData("socks4a://puser:ppass@proxy.local")]
+    [InlineData("socks5://puser:ppass@proxy.local:1080")]
+    [InlineData("socks5h://puser:ppass@proxy.local")]
+    public void should_pass_when_proxy_uses_supported_scheme_with_default_proxy_type(string proxy)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.Proxy = proxy;
+        options.ProxyType = ProxyTypes.None;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
     private static SshBlobStorageOptions _CreateValidOptions()
     {
         return new SshBlobStorageOptions

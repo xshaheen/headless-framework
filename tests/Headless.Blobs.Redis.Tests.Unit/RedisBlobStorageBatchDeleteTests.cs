@@ -236,6 +236,93 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
         deleteCalls.Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_record_backend_timeout_cancellation_and_continue_remaining_chunks_in_delete_all(
+        bool useDefaultToken
+    )
+    {
+        // given - 600 keys split into 2 chunks; chunk 1 hits a non-caller TaskCanceledException, chunk 2 still runs
+        var scanEntries = new RedisResult[1200];
+
+        for (var i = 0; i < 600; i++)
+        {
+            scanEntries[i * 2] = RedisResult.Create((RedisValue)$"file-{i:D4}.txt");
+            scanEntries[(i * 2) + 1] = RedisResult.Create((RedisValue)"{}");
+        }
+
+        var deleteCalls = 0;
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(call =>
+            {
+                if (call.ArgAt<string>(0).Contains("HSCAN", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(
+                        RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create(scanEntries)])
+                    );
+                }
+
+                if (++deleteCalls == 1)
+                {
+                    return Task.FromException<RedisResult>(new TaskCanceledException("redis timeout"));
+                }
+
+                var argv = call.ArgAt<RedisValue[]?>(2) ?? [];
+                var outcomes = Enumerable.Repeat(RedisResult.Create(1), argv.Length).ToArray();
+
+                return Task.FromResult(RedisResult.Create(outcomes));
+            });
+
+        await using var storage = _CreateStorage();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
+
+        // when
+        var act = async () => await storage.DeleteAllAsync(new BlobQuery("docs"), token);
+
+        // then
+        var ex = await act.Should().ThrowAsync<AggregateException>();
+        ex.Which.InnerExceptions.Should().ContainSingle().Which.Should().BeOfType<TaskCanceledException>();
+        deleteCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_record_backend_timeout_cancellation_in_bulk_delete_with_default_token()
+    {
+        // given - 501 paths split into 2 chunks; chunk 1 hits a backend TaskCanceledException with CancellationToken.None
+        var calls = 0;
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(_ =>
+                ++calls == 1
+                    ? Task.FromException<RedisResult>(new TaskCanceledException("redis timeout"))
+                    : Task.FromResult(RedisResult.Create([RedisResult.Create(1)]))
+            );
+
+        var paths = Enumerable.Range(0, 501).Select(static i => $"file-{i:D4}.txt").ToArray();
+        await using var storage = _CreateStorage();
+
+        // when
+        var results = await storage.BulkDeleteAsync("docs", paths, CancellationToken.None);
+
+        // then
+        calls.Should().Be(2);
+        results.Should().HaveCount(501);
+        results.Take(500).Should().AllSatisfy(r => r.Exception.Should().BeOfType<TaskCanceledException>());
+        results[500].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
+    }
+
     [Fact]
     public async Task should_throw_operation_canceled_in_bulk_delete_even_when_all_paths_are_invalid()
     {

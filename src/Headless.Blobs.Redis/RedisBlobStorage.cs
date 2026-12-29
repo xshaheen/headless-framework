@@ -519,7 +519,7 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
                             : BlobBulkResult.NotFound(chunk[j].Location);
                     }
                 }
-                catch (OperationCanceledException oce) when (oce.CancellationToken == cancellationToken)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -599,7 +599,11 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
                     }
                 }
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
             {
                 (failures ??= []).Add(e);
             }

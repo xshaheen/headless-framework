@@ -1019,10 +1019,89 @@ public sealed class TusFileSystemStoreTests : TestBase
         {
             // when & then
             (await store.GetUploadLengthAsync(missingId, AbortToken)).Should().BeNull();
+            (await store.GetUploadOffsetAsync(missingId, AbortToken)).Should().Be(0);
+            (await store.GetUploadMetadataAsync(missingId, AbortToken)).Should().BeNull();
             (await store.GetUploadConcatAsync(missingId, AbortToken)).Should().BeNull();
             (await store.GetExpirationAsync(missingId, AbortToken)).Should().BeNull();
             await store.DeleteFileAsync(missingId, AbortToken);
         }
+    }
+
+    [Fact]
+    public async Task should_treat_upload_as_absent_when_data_file_is_gone_but_sidecars_remain()
+    {
+        // given - an upload whose data file was deleted while its sidecars remained on disk
+        var store = _Store();
+        var fileId = await store.CreatePartialFileAsync(10, "filename dGVzdC50eHQ=", AbortToken);
+        await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddHours(1), AbortToken);
+        File.Delete(_Path(fileId));
+
+        File.Exists(_Path(fileId + ".metadata")).Should().BeTrue();
+        File.Exists(_Path(fileId + ".uploadlength")).Should().BeTrue();
+        File.Exists(_Path(fileId + ".expiration")).Should().BeTrue();
+        File.Exists(_Path(fileId + ".uploadconcat")).Should().BeTrue();
+
+        // when & then - every read reports the upload absent instead of exposing stale sidecars or throwing
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        (await store.GetUploadMetadataAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.GetUploadConcatAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(0);
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddHours(2), AbortToken)).Should().BeFalse();
+        (await store.TryClaimAsync(fileId, Guid.NewGuid(), TimeSpan.FromMinutes(1), AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_continue_removing_remaining_expired_files_when_one_file_fails()
+    {
+        // given - two expired unfinished uploads where acquiring the lock for the first one visited fails
+        string? failedId = null;
+        var lockProvider = Substitute.For<ITusFileLockProvider>();
+        lockProvider
+            .AquireLock(Arg.Any<string>())
+            .Returns(call =>
+            {
+                var id = call.Arg<string>();
+                failedId ??= id;
+
+                if (string.Equals(id, failedId, StringComparison.Ordinal))
+                {
+                    return Task.FromException<ITusFileLock>(new IOException("lock backend unavailable"));
+                }
+
+                return InMemoryFileLockProvider.Instance.AquireLock(id);
+            });
+
+        var store = new TusFileSystemStore(
+            new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
+            tenantScope: null,
+            _lifetimes,
+            fileIdProvider: null,
+            lockProvider,
+            LoggerFactory,
+            _clock,
+            httpContextAccessor: null,
+            availableFreeSpace: null
+        );
+
+        var firstId = await store.CreateFileAsync(10, "filename YQ==", AbortToken);
+        var secondId = await store.CreateFileAsync(10, "filename Yg==", AbortToken);
+        var expiresAt = _clock.GetUtcNow().AddMinutes(1);
+        await store.SetExpirationAsync(firstId, expiresAt, AbortToken);
+        await store.SetExpirationAsync(secondId, expiresAt, AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+
+        // when
+        var removed = await store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - the failing upload stays while the remaining expired upload is still removed
+        removed.Should().Be(1);
+        failedId.Should().NotBeNull();
+        var succeededId = string.Equals(failedId, firstId, StringComparison.Ordinal) ? secondId : firstId;
+        (await store.FileExistAsync(failedId!, AbortToken)).Should().BeTrue();
+        (await store.FileExistAsync(succeededId, AbortToken)).Should().BeFalse();
     }
 
     [Fact]

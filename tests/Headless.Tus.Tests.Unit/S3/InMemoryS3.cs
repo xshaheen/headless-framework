@@ -26,7 +26,7 @@ internal sealed class InMemoryS3
 
         Client
             .PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(call => _PutObject(call.Arg<PutObjectRequest>()));
+            .Returns(call => _PutObjectAsync(call.Arg<PutObjectRequest>()));
 
         Client
             .CopyObjectAsync(Arg.Any<CopyObjectRequest>(), Arg.Any<CancellationToken>())
@@ -118,6 +118,12 @@ internal sealed class InMemoryS3
     /// <summary>Fails the write of an object key with this exception instead of storing it.</summary>
     public Func<string, Exception?> FailPut { get; set; } = _ => null;
 
+    /// <summary>Runs before storing an object key, so a test can interleave a concurrent operation.</summary>
+    public Func<string, Task> BeforePut { get; set; } = _ => Task.CompletedTask;
+
+    /// <summary>Runs after storing an object key; returning an exception simulates a lost reply after commit.</summary>
+    public Func<string, Task<Exception?>> AfterPut { get; set; } = _ => Task.FromResult<Exception?>(null);
+
     /// <summary>Runs before each part upload completes, so a test can hold uploads in flight.</summary>
     public Func<int, Task> BeforePartStored { get; set; } = _ => Task.CompletedTask;
 
@@ -144,9 +150,11 @@ internal sealed class InMemoryS3
         _requests.Clear();
     }
 
-    private PutObjectResponse _PutObject(PutObjectRequest request)
+    private async Task<PutObjectResponse> _PutObjectAsync(PutObjectRequest request)
     {
         _requests.Enqueue("PutObject");
+
+        await BeforePut(request.Key).ConfigureAwait(false);
 
         if (FailPut(request.Key) is { } refusal)
         {
@@ -154,7 +162,9 @@ internal sealed class InMemoryS3
         }
 
         using var buffer = new MemoryStream();
-        request.InputStream.CopyTo(buffer);
+        await request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
+
+        string etag;
 
         lock (_objects)
         {
@@ -178,11 +188,16 @@ internal sealed class InMemoryS3
                 }
             }
 
-            var etag = _NextETag();
+            etag = _NextETag();
             _objects[request.Key] = (buffer.ToArray(), etag);
-
-            return new PutObjectResponse { ETag = etag };
         }
+
+        if (await AfterPut(request.Key).ConfigureAwait(false) is { } afterFailure)
+        {
+            throw afterFailure;
+        }
+
+        return new PutObjectResponse { ETag = etag };
     }
 
     private CopyObjectResponse _CopyObject(CopyObjectRequest request)

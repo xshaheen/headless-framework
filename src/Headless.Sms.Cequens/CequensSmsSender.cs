@@ -33,13 +33,18 @@ internal sealed class CequensSmsSender(
     // Snapshot for this instance's options name — never CurrentValue, which binds the default options and
     // would bleed configuration across keyed instances.
     private readonly CequensSmsOptions _options = optionsMonitor.Get(optionsName);
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _tokenLock under a cancelled async waiter nulls m_asyncHead and hangs SemaphoreSlim.WaitUntilCountOrTimeoutAsync, and disposing _disposeCts races with callers linking its token; neither allocates a timer or WaitHandle.
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+#pragma warning restore CA2213
+    private int _disposed;
 
     public async ValueTask<SendSingleSmsResponse> SendAsync(
         SendSingleSmsRequest request,
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Destination);
         Argument.IsNotEmpty(request.Text);
@@ -59,6 +64,7 @@ internal sealed class CequensSmsSender(
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Destinations);
         Argument.IsNotEmpty(request.Destinations);
@@ -97,6 +103,10 @@ internal sealed class CequensSmsSender(
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
         {
             throw;
         }
@@ -226,7 +236,19 @@ internal sealed class CequensSmsSender(
             return TokenAcquireResult.Succeeded(cached.Token, cached);
         }
 
-        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
+        {
+            try
+            {
+                await _tokenLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (Volatile.Read(ref _disposed) != 0 && !cancellationToken.IsCancellationRequested)
+            {
+                Ensure.NotDisposed(disposed: true, this);
+                throw;
+            }
+        }
         try
         {
             // Double-check after acquiring lock
@@ -387,7 +409,12 @@ internal sealed class CequensSmsSender(
 
     public void Dispose()
     {
-        _tokenLock.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _disposeCts.Cancel();
     }
 
     #endregion

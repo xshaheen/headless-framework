@@ -189,6 +189,8 @@ internal sealed class AzureBlobStorage(
             // responses[j] is the outcome for chunk[j].
             foreach (var chunk in batchEntries.Chunk(_MaxBlobBatchSize))
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 try
                 {
                     var batch = batchClient.CreateBatch();
@@ -209,7 +211,11 @@ internal sealed class AzureBlobStorage(
                         results[response.Index] = MapDeleteResponse(response.Location, response.Response);
                     }
                 }
-                catch (RequestFailedException e)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception e)
                 {
                     foreach (var entry in chunk)
                     {
@@ -288,7 +294,11 @@ internal sealed class AzureBlobStorage(
                     .SubmitBatchAsync(batch, throwOnAnyFailure: false, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (RequestFailedException e)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
             {
                 failures.Add(e);
 

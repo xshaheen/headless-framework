@@ -240,6 +240,52 @@ public sealed class SshBlobStorageEngineTests : TestBase
         deletedPaths.Should().NotContain("docs/a.txt.hlmeta");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task delete_all_records_backend_timeout_cancellation_and_continues_remaining_blobs(
+        bool useDefaultToken
+    )
+    {
+        // given - a.txt hits an internal timeout cancellation, b.txt still deletes
+        var (storage, _, pool, client) = _CreateSut();
+        using var _ = pool;
+        await using var __ = storage;
+
+        var fileA = _MakeFile("a.txt", "docs/a.txt", isDirectory: false);
+        var fileB = _MakeFile("b.txt", "docs/b.txt", isDirectory: false);
+        client.ListDirectoryAsync("docs", Arg.Any<CancellationToken>()).Returns(_YieldFiles([fileA, fileB]));
+
+        var deletedPaths = new List<string>();
+        client
+            .DeleteFileAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var path = call.Arg<string>();
+
+                if (string.Equals(path, "docs/a.txt", StringComparison.Ordinal))
+                {
+                    return Task.FromException(new TaskCanceledException("sftp timeout"));
+                }
+
+                deletedPaths.Add(path);
+
+                return Task.CompletedTask;
+            });
+
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
+
+        // when
+        var act = async () => await storage.DeleteAllAsync(new BlobQuery("docs"), token);
+
+        // then
+        var ex = await act.Should().ThrowAsync<AggregateException>();
+        ex.Which.InnerExceptions.Should().ContainSingle().Which.Should().BeOfType<TaskCanceledException>();
+        deletedPaths.Should().Contain("docs/b.txt");
+        deletedPaths.Should().Contain("docs/b.txt.hlmeta");
+        deletedPaths.Should().NotContain("docs/a.txt.hlmeta");
+    }
+
     [Fact]
     public async Task delete_all_does_not_count_blob_already_deleted_concurrently()
     {

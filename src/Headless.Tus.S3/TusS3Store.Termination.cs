@@ -148,15 +148,32 @@ public sealed partial class TusS3Store
             .ConfigureAwait(false);
 
         var infoKey = keys.Info(fileId);
-        List<string> objectKeys =
-        [
-            keys.CompletedRecord(fileId),
-            .. workingSet.Where(key => !string.Equals(key, infoKey, StringComparison.Ordinal)),
-        ];
+        var hasInfo = false;
+        List<string> objectKeys = [keys.CompletedRecord(fileId)];
+
+        foreach (var key in workingSet)
+        {
+            if (string.Equals(key, infoKey, StringComparison.Ordinal))
+            {
+                hasInfo = true;
+            }
+            else
+            {
+                objectKeys.Add(key);
+            }
+        }
+
+        // Only keep info last in a separate delete when other working-set objects depend on it for recovery.
+        var deleteInfoSeparately = hasInfo && objectKeys.Count > 1;
+
+        if (hasInfo && !deleteInfoSeparately)
+        {
+            objectKeys.Add(infoKey);
+        }
 
         await _DeleteObjectKeysAsync(objectKeys).ConfigureAwait(false);
 
-        if (workingSet.Contains(infoKey, StringComparer.Ordinal))
+        if (deleteInfoSeparately)
         {
             await _s3.DeleteObjectAsync(
                     new DeleteObjectRequest { BucketName = _options.Bucket, Key = infoKey },

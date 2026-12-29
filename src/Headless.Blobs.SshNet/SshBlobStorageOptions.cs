@@ -30,7 +30,7 @@ public sealed class SshBlobStorageOptions
 
     /// <summary>
     /// Proxy type to use with <see cref="Proxy"/>. Defaults to <see cref="ProxyTypes.None"/>. When a proxy
-    /// URI is provided and this is <see cref="ProxyTypes.None"/>, HTTP proxy is auto-detected from the URI scheme.
+    /// URI is provided and this is <see cref="ProxyTypes.None"/>, HTTP or SOCKS proxy is auto-detected from the URI scheme.
     /// </summary>
     /// <remarks>
     /// This is a deliberate full-fidelity pass-through of the SSH.NET type <see cref="ProxyTypes"/>: the whole
@@ -130,12 +130,21 @@ internal sealed class SshBlobStorageOptionsValidator : AbstractValidator<SshBlob
             );
 
         RuleFor(x => x.Proxy)
+            .Cascade(CascadeMode.Stop)
             .Must(static proxy =>
                 Uri.TryCreate(proxy, UriKind.Absolute, out var uri)
                 && SftpClientPool.TryParseUserInfo(uri.UserInfo, out _, out _)
             )
-            .When(static x => !string.IsNullOrEmpty(x.Proxy))
-            .WithMessage("Proxy must be an absolute URI containing a non-empty username.");
+            .WithMessage("Proxy must be an absolute URI containing a non-empty username.")
+            .Must(
+                static (options, proxy) =>
+                    Uri.TryCreate(proxy, UriKind.Absolute, out var uri)
+                    && SftpClientPool.TryResolveProxyType(uri, options.ProxyType, out _)
+            )
+            .WithMessage(
+                "Proxy scheme must be http, https, socks4, socks4a, socks5, or socks5h when ProxyType is None."
+            )
+            .When(static x => !string.IsNullOrEmpty(x.Proxy));
 
         RuleFor(x => x.ProxyType).IsInEnum();
         RuleFor(x => x.MaxConcurrentOperations).InclusiveBetween(1, 100);

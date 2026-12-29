@@ -589,6 +589,239 @@ public sealed class TusS3StoreBehaviorTests : TestBase
         reader.ReadCalled.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_report_claim_removed_when_lost_reply_retry_finds_concurrent_cleanup_already_deleted_it()
+    {
+        // given - a finished upload whose deadline already passed, held by an unexpired claim
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var s3 = new InMemoryS3();
+        var options = _Options();
+        var keys = new TusS3Keys(options.NormalizedPrefix);
+        var store = new TusS3Store(s3.Client, options, loggerFactory: LoggerFactory, timeProvider: clock);
+        var fileId = await store.CreateFileAsync(0, "filename dGVzdC50eHQ=", AbortToken);
+        var dueDeadline = now.AddMinutes(-1);
+        (await store.SetRetentionDeadlineAsync(fileId, dueDeadline, AbortToken)).Should().BeTrue();
+        var claimToken = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, claimToken, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+
+        // Simulate a lost reply on the conditional write that commits RemovalClaimedAt/IsConsumed,
+        // while a concurrent cleanup pass finishes deleting the upload before the retry reads the record.
+        var recordKey = keys.CompletedRecord(fileId);
+        var intercepted = false;
+        s3.AfterPut = async key =>
+        {
+            if (intercepted || !string.Equals(key, recordKey, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            intercepted = true;
+            await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+
+            return InMemoryS3.Error(HttpStatusCode.PreconditionFailed, "PreconditionFailed");
+        };
+
+        // when
+        var removed = await store.TryRemoveClaimedAsync(fileId, claimToken, AbortToken);
+
+        // then - consumer's committed removal succeeded while its claim was unexpired
+        removed.Should().BeTrue();
+        s3.Exists(keys.FinishedObject(fileId)).Should().BeFalse();
+        s3.Exists(recordKey).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_report_claim_lost_when_expired_claim_is_deleted_by_sweep_before_retry()
+    {
+        // given - a finished upload whose claim already expired before TryRemoveClaimedAsync retries
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var s3 = new InMemoryS3();
+        var options = _Options();
+        var keys = new TusS3Keys(options.NormalizedPrefix);
+        var store = new TusS3Store(s3.Client, options, loggerFactory: LoggerFactory, timeProvider: clock);
+        var fileId = await store.CreateFileAsync(0, "filename dGVzdC50eHQ=", AbortToken);
+        (await store.SetRetentionDeadlineAsync(fileId, now.AddMinutes(1), AbortToken)).Should().BeTrue();
+        var claimToken = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, claimToken, TimeSpan.FromMinutes(2), AbortToken)).Should().BeTrue();
+        clock.Advance(TimeSpan.FromMinutes(3));
+
+        var recordKey = keys.CompletedRecord(fileId);
+        var intercepted = false;
+        s3.BeforePut = async key =>
+        {
+            if (intercepted || !string.Equals(key, recordKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            intercepted = true;
+            // Concurrent sweep removes the expired upload before the stale consumer's write lands.
+            await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+        };
+
+        // when
+        var removed = await store.TryRemoveClaimedAsync(fileId, claimToken, AbortToken);
+
+        // then - the claim had expired, so the consumer must not mistake the sweep's removal for its own
+        removed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_delete_leftover_committed_info_object_when_removing_claimed_upload()
+    {
+        // given - a finished upload whose completion stopped after marking .tus/{id}/info Committed
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var s3 = new InMemoryS3();
+        var options = _Options();
+        var keys = new TusS3Keys(options.NormalizedPrefix);
+        var store = new TusS3Store(s3.Client, options, loggerFactory: LoggerFactory, timeProvider: clock);
+        var fileId = await store.CreateFileAsync(0, "filename dGVzdC50eHQ=", AbortToken);
+
+        var committedState = new TusS3UploadState
+        {
+            Status = TusS3UploadStatus.Committed,
+            UploadLength = 0,
+            Offset = 0,
+            PreFinalOffset = 0,
+            PartSize = _MinPartSize,
+            Metadata = "filename dGVzdC50eHQ=",
+        };
+        await s3.Client.PutObjectAsync(
+            new PutObjectRequest
+            {
+                BucketName = _Bucket,
+                Key = keys.Info(fileId),
+                InputStream = new MemoryStream(committedState.ToJson()),
+            },
+            AbortToken
+        );
+
+        var claimToken = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, claimToken, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+
+        // when
+        var removed = await store.TryRemoveClaimedAsync(fileId, claimToken, AbortToken);
+
+        // then - leftover Committed info object is deleted along with the upload so it no longer reads as existing
+        removed.Should().BeTrue();
+        s3.Exists(keys.Info(fileId)).Should().BeFalse();
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        (await store.GetUploadMetadataAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.GetFileAsync(fileId, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_refuse_set_retention_deadline_for_unsealed_committing_upload()
+    {
+        // given - a completion that wrote .tus-completed/{id} before sealing .tus/{id}/info as Committed
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var s3 = new InMemoryS3();
+        var options = _Options();
+        var keys = new TusS3Keys(options.NormalizedPrefix);
+        var store = new TusS3Store(s3.Client, options, loggerFactory: LoggerFactory, timeProvider: clock);
+        var fileId = await store.CreateFileAsync(0, "filename dGVzdC50eHQ=", AbortToken);
+
+        var committingState = new TusS3UploadState
+        {
+            Status = TusS3UploadStatus.Committing,
+            UploadLength = 0,
+            Offset = 0,
+            PreFinalOffset = 0,
+            PartSize = _MinPartSize,
+            Metadata = "filename dGVzdC50eHQ=",
+        };
+        await s3.Client.PutObjectAsync(
+            new PutObjectRequest
+            {
+                BucketName = _Bucket,
+                Key = keys.Info(fileId),
+                InputStream = new MemoryStream(committingState.ToJson()),
+            },
+            AbortToken
+        );
+
+        var targetDeadline = now.AddHours(2);
+
+        // when
+        var updated = await store.SetRetentionDeadlineAsync(fileId, targetDeadline, AbortToken);
+
+        // then - refused without mutating the record or writing a marker
+        updated.Should().BeFalse();
+        s3.Exists(keys.ExpiringMarker(fileId, targetDeadline)).Should().BeFalse();
+        var record = TusS3CompletedRecord.FromJson(s3.Read(keys.CompletedRecord(fileId)));
+        record.ExpiresAt.Should().BeNull();
+
+        // when - once completion seals info as Committed, setting the deadline succeeds
+        committingState.Status = TusS3UploadStatus.Committed;
+        await s3.Client.PutObjectAsync(
+            new PutObjectRequest
+            {
+                BucketName = _Bucket,
+                Key = keys.Info(fileId),
+                InputStream = new MemoryStream(committingState.ToJson()),
+            },
+            AbortToken
+        );
+        var afterCommit = await store.SetRetentionDeadlineAsync(fileId, targetDeadline, AbortToken);
+
+        // then
+        afterCommit.Should().BeTrue();
+        s3.Exists(keys.ExpiringMarker(fileId, targetDeadline)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(-5000)]
+    [InlineData(500)]
+    public async Task should_not_strand_upload_when_concurrent_sweep_deletes_due_marker_before_retention_record_write(
+        int deadlineOffsetMs
+    )
+    {
+        // given - a finished upload given an already-due (or same-second) retention deadline while a sweep races
+        // between PutMarkerAsync and UpdateCompletedRecordAsync
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero).AddMilliseconds(250);
+        var clock = new FakeTimeProvider(now);
+        var s3 = new InMemoryS3();
+        var options = _Options();
+        var keys = new TusS3Keys(options.NormalizedPrefix);
+        var store = new TusS3Store(s3.Client, options, loggerFactory: LoggerFactory, timeProvider: clock);
+        var fileId = await store.CreateFileAsync(0, "filename dGVzdC50eHQ=", AbortToken);
+        var deadline = now.AddMilliseconds(deadlineOffsetMs);
+        var recordKey = keys.CompletedRecord(fileId);
+
+        var swept = false;
+        s3.BeforePut = async key =>
+        {
+            if (swept || !string.Equals(key, recordKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            swept = true;
+            // Concurrent sweep sees the due marker against the old record (ExpiresAt == null) and deletes it.
+            await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+        };
+
+        // when
+        var updated = await store.SetRetentionDeadlineAsync(fileId, deadline, AbortToken);
+
+        // then - the marker is restored so a subsequent sweep still discovers and removes the expired upload
+        updated.Should().BeTrue();
+        s3.Exists(keys.ExpiringMarker(fileId, deadline)).Should().BeTrue();
+
+        if (deadlineOffsetMs > 0)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        var removed = await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken);
+        removed.Should().Be(1);
+        s3.Exists(keys.FinishedObject(fileId)).Should().BeFalse();
+    }
+
     private sealed class StubXmlHttpMessageHandler(string xml) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(

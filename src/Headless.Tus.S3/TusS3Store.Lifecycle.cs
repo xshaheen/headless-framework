@@ -51,6 +51,14 @@ public sealed partial class TusS3Store
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
         var keys = _Keys();
 
+        // Read before the record: once no completion is open, none opens again, so the record read next is final.
+        var working = await _stateStore.ReadIncompleteAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
+
+        if (working is { State.Status: not TusS3UploadStatus.Committed })
+        {
+            return false;
+        }
+
         for (var attempt = 1; ; attempt++)
         {
             var read = await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
@@ -81,6 +89,18 @@ public sealed partial class TusS3Store
             {
                 // Lost to another writer, or to a pass that is removing the upload; the next read tells which.
                 continue;
+            }
+
+            // A marker whose rounded-down second is already due could have been deleted as a leftover by a
+            // concurrent sweep before the record write landed; re-put it now that the record names it.
+            if (
+                expiresAt is { } dueDeadline
+                && dueDeadline.ToUnixTimeSeconds() <= _timeProvider.GetUtcNow().ToUnixTimeSeconds()
+            )
+            {
+                await _stateStore
+                    .PutMarkerAsync(keys.ExpiringMarker(fileId, dueDeadline), cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             if (

@@ -56,7 +56,7 @@
             "Socks5",
             "Http"
           ],
-          "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP proxy is auto-detected from the URI scheme.",
+          "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP or SOCKS proxy is auto-detected from the URI scheme.",
           "default": "None"
         }
       },
@@ -126,7 +126,7 @@
                     "Socks5",
                     "Http"
                   ],
-                  "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP proxy is auto-detected from the URI scheme.",
+                  "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP or SOCKS proxy is auto-detected from the URI scheme.",
                   "default": "None"
                 }
               },

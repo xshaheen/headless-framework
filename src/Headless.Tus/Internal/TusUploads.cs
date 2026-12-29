@@ -432,6 +432,7 @@ internal sealed class TusUploads(
 
         try
         {
+            var lockLostToken = fileLock is ITusLeasedFileLock leased ? leased.LockLostToken : CancellationToken.None;
             var isRemoved = false;
             TusUpload? upload;
 
@@ -444,8 +445,22 @@ internal sealed class TusUploads(
                         lockHeld: true,
                         async deleteToken =>
                         {
+                            if (lockLostToken.IsCancellationRequested)
+                            {
+                                throw new TusUploadClaimLostException(fileId);
+                            }
+
                             await _DeleteAsync(fileId, caller.TenantId, deleteToken).ConfigureAwait(false);
                             isRemoved = true;
+                        },
+                        keepToken =>
+                        {
+                            if (lockLostToken.IsCancellationRequested)
+                            {
+                                throw new TusUploadClaimLostException(fileId);
+                            }
+
+                            return _KeepAsync(fileId, caller.TenantId, keepToken);
                         }
                     )
                     .ConfigureAwait(false);
@@ -456,8 +471,40 @@ internal sealed class TusUploads(
                 return TusConsumeResult<T>.Unavailable;
             }
 
-            var decision = await _ProcessAsync(upload, consume, options.RequireSeekable, cancellationToken)
-                .ConfigureAwait(false);
+            if (lockLostToken.IsCancellationRequested)
+            {
+                throw new TusUploadClaimLostException(fileId);
+            }
+
+            using var workCts = lockLostToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lockLostToken)
+                : null;
+            var workToken = workCts?.Token ?? cancellationToken;
+
+            TusConsumeDecision<T> decision;
+
+            try
+            {
+                decision = await _ProcessAsync(upload, consume, options.RequireSeekable, workToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception failure) when (!isRemoved && lockLostToken.IsCancellationRequested)
+            {
+                if (
+                    failure is TusUploadClaimLostException lost
+                    && string.Equals(lost.FileId, fileId, StringComparison.Ordinal)
+                )
+                {
+                    throw;
+                }
+
+                throw new TusUploadClaimLostException(fileId, failure);
+            }
+
+            if (!isRemoved && lockLostToken.IsCancellationRequested)
+            {
+                throw new TusUploadClaimLostException(fileId);
+            }
 
             if (!isRemoved)
             {
