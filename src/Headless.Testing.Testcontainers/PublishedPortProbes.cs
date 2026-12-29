@@ -775,6 +775,10 @@ public static partial class PublishedPortProbes
                 }
             }
         }
+        catch (Exception e) when (SqlServerQueryStore.IsSqlClientCancellation(e, cancellationToken))
+        {
+            throw new OperationCanceledException("SQL Server port probe was cancelled.", e, cancellationToken);
+        }
         catch (SqlException)
         {
             // A login refused while the server recovers its databases looks like one refused by another server, so it

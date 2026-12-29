@@ -149,7 +149,8 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
                 await _SelectAsync(setup, $"SELECT [Id] FROM [dbo].[{_Table}] WHERE [Id] = @Id");
             }
 
-            // Trigger mid-flight cancellation so SqlClient reports cancellation as SqlException rather than short-circuiting.
+            // Trigger mid-flight cancellation so SqlClient reports cancellation as SqlException or
+            // InvalidOperationException rather than short-circuiting.
             var sawReadCancellation = false;
 
             for (var delayMs = 1; delayMs <= 20 && !sawReadCancellation; delayMs++)
