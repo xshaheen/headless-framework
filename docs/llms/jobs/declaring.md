@@ -204,7 +204,7 @@ To target a job by identity, set `Function` on an assembly-level attribute. The 
 The module of the project registers each middleware class of its own project that its `[JobScheduleMiddleware<T>]` or `[JobExecuteMiddleware<T>]` attributes name, as scoped, and does not walk or auto-register the middleware's constructor dependencies. A middleware resolves from the scheduling or execution scope. Register custom services that a middleware takes in DI yourself, and register the middleware itself in these cases:
 
 - **It needs another lifetime.** Your registration wins, before or after the module.
-- **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws unless it is registered.
+- **It is declared in another project** than the attribute that names it, or the attribute names an interface or an abstract class. The build reports nothing, and the first job that runs through it throws unless it is registered.
 - **Only a `Tune` call names it.** The build does not read `UseExecuteMiddleware<T>()` or `UseScheduleMiddleware<T>()`.
 
 ```csharp

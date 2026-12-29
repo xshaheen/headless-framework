@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -120,6 +121,7 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
                 entries[index] = _None;
             }
 
+            var handlerEdges = _CollectHandlerEdges(graph.Root);
             bool changed;
 
             do
@@ -129,10 +131,12 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
 
                 foreach (var block in graph.Blocks)
                 {
-                    var exit = _Apply(graph, block, entries[block.Ordinal], captures, report: false);
+                    var observed = entries[block.Ordinal];
+                    var exit = _Apply(graph, block, observed, captures, report: false, ref observed);
 
-                    changed |= _Flow(graph, block.FallThroughSuccessor, exit, entries, captures);
-                    changed |= _Flow(graph, block.ConditionalSuccessor, exit, entries, captures);
+                    changed |= _PropagateToHandlers(block.Ordinal, observed, handlerEdges, entries);
+                    changed |= _Flow(graph, block.FallThroughSuccessor, exit, entries, captures, handlerEdges);
+                    changed |= _Flow(graph, block.ConditionalSuccessor, exit, entries, captures, handlerEdges);
                 }
             } while (changed);
 
@@ -144,7 +148,8 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
             ControlFlowBranch? branch,
             ImmutableHashSet<ISymbol> state,
             ImmutableHashSet<ISymbol>[] entries,
-            ImmutableDictionary<CaptureId, IOperation> captures
+            ImmutableDictionary<CaptureId, IOperation> captures,
+            List<HandlerEdge> handlerEdges
         )
         {
             if (branch?.Destination is not { } destination)
@@ -152,26 +157,327 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            // The graph jumps past a finally block, so what it does, such as clearing the tracker, is applied here.
+            var changed = false;
+            ImmutableHashSet<ISymbol>? current = state;
+
+            // The graph jumps past a finally block, so what it does, such as clearing the tracker, is evaluated over its
+            // own control flow here, and its entry state is also merged into the graph so diagnostics inside it see it.
             foreach (var region in branch.FinallyRegions)
             {
-                for (var ordinal = region.FirstBlockOrdinal; ordinal <= region.LastBlockOrdinal; ordinal++)
+                changed |= _Merge(entries, region.FirstBlockOrdinal, current);
+                current = _ApplyFinally(graph, region, current, captures, handlerEdges);
+
+                if (current is null)
                 {
-                    state = _Apply(graph, graph.Blocks[ordinal], state, captures, report: false);
+                    return changed;
                 }
             }
 
-            var merged = entries[destination.Ordinal].Union(state);
+            changed |= _Merge(entries, destination.Ordinal, current);
 
-            if (merged.Count == entries[destination.Ordinal].Count)
+            return changed;
+        }
+
+        private ImmutableHashSet<ISymbol>? _ApplyFinally(
+            ControlFlowGraph graph,
+            ControlFlowRegion region,
+            ImmutableHashSet<ISymbol> entryState,
+            ImmutableDictionary<CaptureId, IOperation> captures,
+            List<HandlerEdge> handlerEdges
+        )
+        {
+            var first = region.FirstBlockOrdinal;
+            var last = region.LastBlockOrdinal;
+            var count = last - first + 1;
+
+            if (count <= 0)
+            {
+                return entryState;
+            }
+
+            var localEntries = new ImmutableHashSet<ISymbol>?[count];
+            localEntries[0] = entryState;
+            ImmutableHashSet<ISymbol>? exitState = null;
+            bool changed;
+
+            do
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                changed = false;
+
+                for (var offset = 0; offset < count; offset++)
+                {
+                    if (localEntries[offset] is not { } state)
+                    {
+                        continue;
+                    }
+
+                    var ordinal = first + offset;
+                    var block = graph.Blocks[ordinal];
+                    var observed = state;
+                    var exit = _Apply(graph, block, state, captures, report: false, ref observed);
+
+                    foreach (var edge in handlerEdges)
+                    {
+                        if (
+                            ordinal >= edge.FirstOrdinal
+                            && ordinal <= edge.LastOrdinal
+                            && edge.TargetOrdinal >= first
+                            && edge.TargetOrdinal <= last
+                        )
+                        {
+                            changed |= _MergeNullable(localEntries, edge.TargetOrdinal - first, observed);
+                        }
+                    }
+
+                    changed |= _FlowInFinally(
+                        graph,
+                        region,
+                        block,
+                        block.FallThroughSuccessor,
+                        exit,
+                        localEntries,
+                        captures,
+                        handlerEdges,
+                        ref exitState
+                    );
+                    changed |= _FlowInFinally(
+                        graph,
+                        region,
+                        block,
+                        block.ConditionalSuccessor,
+                        exit,
+                        localEntries,
+                        captures,
+                        handlerEdges,
+                        ref exitState
+                    );
+                }
+            } while (changed);
+
+            return exitState;
+        }
+
+        private bool _FlowInFinally(
+            ControlFlowGraph graph,
+            ControlFlowRegion finallyRegion,
+            BasicBlock source,
+            ControlFlowBranch? branch,
+            ImmutableHashSet<ISymbol> state,
+            ImmutableHashSet<ISymbol>?[] localEntries,
+            ImmutableDictionary<CaptureId, IOperation> captures,
+            List<HandlerEdge> handlerEdges,
+            ref ImmutableHashSet<ISymbol>? exitState
+        )
+        {
+            if (branch is null)
             {
                 return false;
             }
 
-            entries[destination.Ordinal] = merged;
+            if (branch.Destination is { } destination)
+            {
+                var first = finallyRegion.FirstBlockOrdinal;
+                var last = finallyRegion.LastBlockOrdinal;
 
+                if (destination.Ordinal < first || destination.Ordinal > last)
+                {
+                    return false;
+                }
+
+                ImmutableHashSet<ISymbol>? current = state;
+                foreach (var nestedFinally in branch.FinallyRegions)
+                {
+                    current = _ApplyFinally(graph, nestedFinally, current, captures, handlerEdges);
+                    if (current is null)
+                    {
+                        return false;
+                    }
+                }
+
+                return _MergeNullable(localEntries, destination.Ordinal - first, current);
+            }
+
+            if (
+                branch.Semantics is ControlFlowBranchSemantics.StructuredExceptionHandling
+                && _IsDirectExitOf(source, finallyRegion)
+            )
+            {
+                exitState = exitState is null ? state : exitState.Union(state);
+            }
+
+            return false;
+        }
+
+        private static bool _IsDirectExitOf(BasicBlock block, ControlFlowRegion finallyRegion)
+        {
+            for (var current = block.EnclosingRegion; current is not null; current = current.EnclosingRegion)
+            {
+                if (ReferenceEquals(current, finallyRegion))
+                {
+                    return true;
+                }
+
+                if (current.Kind is ControlFlowRegionKind.Finally or ControlFlowRegionKind.Filter)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        private static List<HandlerEdge> _CollectHandlerEdges(ControlFlowRegion root)
+        {
+            var edges = new List<HandlerEdge>();
+            collect(root, edges);
+            return edges;
+
+            static void collect(ControlFlowRegion region, List<HandlerEdge> edges)
+            {
+                if (region.Kind is ControlFlowRegionKind.TryAndCatch)
+                {
+                    var tryRegion = region.NestedRegions.FirstOrDefault(r => r.Kind is ControlFlowRegionKind.Try);
+                    if (tryRegion is not null)
+                    {
+                        foreach (var nested in region.NestedRegions)
+                        {
+                            if (nested.Kind is ControlFlowRegionKind.Catch)
+                            {
+                                edges.Add(
+                                    new(
+                                        tryRegion.FirstBlockOrdinal,
+                                        tryRegion.LastBlockOrdinal,
+                                        nested.FirstBlockOrdinal
+                                    )
+                                );
+                            }
+                            else if (nested.Kind is ControlFlowRegionKind.FilterAndHandler)
+                            {
+                                var filter = nested.NestedRegions.FirstOrDefault(r =>
+                                    r.Kind is ControlFlowRegionKind.Filter
+                                );
+                                var handler = nested.NestedRegions.FirstOrDefault(r =>
+                                    r.Kind is ControlFlowRegionKind.Catch
+                                );
+
+                                if (filter is not null)
+                                {
+                                    edges.Add(
+                                        new(
+                                            tryRegion.FirstBlockOrdinal,
+                                            tryRegion.LastBlockOrdinal,
+                                            filter.FirstBlockOrdinal
+                                        )
+                                    );
+
+                                    if (handler is not null)
+                                    {
+                                        edges.Add(
+                                            new(
+                                                filter.FirstBlockOrdinal,
+                                                filter.LastBlockOrdinal,
+                                                handler.FirstBlockOrdinal
+                                            )
+                                        );
+                                    }
+                                }
+                                else if (handler is not null)
+                                {
+                                    edges.Add(
+                                        new(
+                                            tryRegion.FirstBlockOrdinal,
+                                            tryRegion.LastBlockOrdinal,
+                                            handler.FirstBlockOrdinal
+                                        )
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (region.Kind is ControlFlowRegionKind.TryAndFinally)
+                {
+                    var tryRegion = region.NestedRegions.FirstOrDefault(r => r.Kind is ControlFlowRegionKind.Try);
+                    var finallyRegion = region.NestedRegions.FirstOrDefault(r =>
+                        r.Kind is ControlFlowRegionKind.Finally
+                    );
+
+                    if (tryRegion is not null && finallyRegion is not null)
+                    {
+                        edges.Add(
+                            new(
+                                tryRegion.FirstBlockOrdinal,
+                                tryRegion.LastBlockOrdinal,
+                                finallyRegion.FirstBlockOrdinal
+                            )
+                        );
+                    }
+                }
+
+                foreach (var nested in region.NestedRegions)
+                {
+                    collect(nested, edges);
+                }
+            }
+        }
+
+        private static bool _PropagateToHandlers(
+            int ordinal,
+            ImmutableHashSet<ISymbol> observed,
+            List<HandlerEdge> handlerEdges,
+            ImmutableHashSet<ISymbol>[] entries
+        )
+        {
+            var changed = false;
+
+            foreach (var edge in handlerEdges)
+            {
+                if (ordinal >= edge.FirstOrdinal && ordinal <= edge.LastOrdinal)
+                {
+                    changed |= _Merge(entries, edge.TargetOrdinal, observed);
+                }
+            }
+
+            return changed;
+        }
+
+        private static bool _Merge(ImmutableHashSet<ISymbol>[] entries, int ordinal, ImmutableHashSet<ISymbol> state)
+        {
+            var merged = entries[ordinal].Union(state);
+            if (merged.Count == entries[ordinal].Count)
+            {
+                return false;
+            }
+
+            entries[ordinal] = merged;
             return true;
         }
+
+        private static bool _MergeNullable(
+            ImmutableHashSet<ISymbol>?[] entries,
+            int index,
+            ImmutableHashSet<ISymbol> state
+        )
+        {
+            if (entries[index] is not { } existing)
+            {
+                entries[index] = state;
+                return true;
+            }
+
+            var merged = existing.Union(state);
+            if (merged.Count == existing.Count)
+            {
+                return false;
+            }
+
+            entries[index] = merged;
+            return true;
+        }
+
+        [StructLayout(LayoutKind.Auto)]
+        private readonly record struct HandlerEdge(int FirstOrdinal, int LastOrdinal, int TargetOrdinal);
 
         private ImmutableHashSet<ISymbol> _Apply(
             ControlFlowGraph graph,
@@ -181,12 +487,25 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
             bool report
         )
         {
+            var observed = state;
+            return _Apply(graph, block, state, captures, report, ref observed);
+        }
+
+        private ImmutableHashSet<ISymbol> _Apply(
+            ControlFlowGraph graph,
+            BasicBlock block,
+            ImmutableHashSet<ISymbol> state,
+            ImmutableDictionary<CaptureId, IOperation> captures,
+            bool report,
+            ref ImmutableHashSet<ISymbol> observed
+        )
+        {
             foreach (var operation in block.Operations)
             {
-                state = _Visit(graph, operation, state, captures, report);
+                state = _Visit(graph, operation, state, captures, report, ref observed);
             }
 
-            return block.BranchValue is { } value ? _Visit(graph, value, state, captures, report) : state;
+            return block.BranchValue is { } value ? _Visit(graph, value, state, captures, report, ref observed) : state;
         }
 
         // Operands run before the operation that uses them, so the children come first.
@@ -195,12 +514,13 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
             IOperation operation,
             ImmutableHashSet<ISymbol> state,
             ImmutableDictionary<CaptureId, IOperation> captures,
-            bool report
+            bool report,
+            ref ImmutableHashSet<ISymbol> observed
         )
         {
             foreach (var child in operation.ChildOperations)
             {
-                state = _Visit(graph, child, state, captures, report);
+                state = _Visit(graph, child, state, captures, report, ref observed);
             }
 
             switch (operation)
@@ -214,14 +534,22 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
                     when tracking.ContextTarget(assignment.Target) is { } reassigned:
                     return state.Remove(reassigned);
                 case IInvocationOperation invocation when tracking.IsRun(invocation):
-                    return _Run(graph, invocation, state, captures, report);
+                    state = _Run(graph, invocation, state, captures, report);
+                    observed = observed.Union(state);
+                    return state;
                 case IInvocationOperation invocation:
                     if (tracking.ClearedContext(invocation, captures) is { } cleared)
                     {
                         return state.Remove(cleared);
                     }
 
-                    return tracking.TrackedContext(invocation, captures) is { } tracked ? state.Add(tracked) : state;
+                    if (tracking.TrackedContext(invocation, captures) is { } tracked)
+                    {
+                        observed = observed.Add(tracked);
+                        return state.Add(tracked);
+                    }
+
+                    return state;
                 default:
                     return state;
             }

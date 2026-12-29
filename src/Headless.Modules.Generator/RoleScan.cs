@@ -55,6 +55,7 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
                     type,
                     implemented,
                     constructors,
+                    context.SemanticModel.Compilation,
                     declaration.Identifier.GetLocation()
                 );
                 if (role.Parse(candidate, cancellationToken) is { } model)

@@ -1086,7 +1086,7 @@ public sealed partial class JobSectionTests
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
         _MiddlewareClassRegistrations(driver).Should().BeEmpty();
-        _GeneratedSource(driver).Should().NotContain("ModuleServices.AddMissing");
+        _GeneratedSource(driver).Should().NotContain("TryAddScoped");
     }
 
     [Fact]
@@ -1123,6 +1123,233 @@ public sealed partial class JobSectionTests
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
         GeneratorTestHelper.Reported(driver).Should().BeEmpty();
         _MiddlewareClassRegistrations(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_auto_register_an_abstract_own_middleware_class()
+    {
+        var driver = JobGeneratorTestHelper.Run(
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<Shop.AppExecuteMiddleware>]
+
+            namespace Shop;
+
+            public abstract class AppExecuteMiddleware : IJobExecuteMiddleware
+            {
+                public abstract Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t);
+            }
+
+            public sealed class ConcreteExecuteMiddleware : AppExecuteMiddleware
+            {
+                public override Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            }
+
+            [Job("shop.close")]
+            public sealed class CloseShop : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default;
+            }
+            """,
+            out var compilation
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        _MiddlewareClassRegistrations(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_accept_middleware_with_dynamic_type_argument()
+    {
+        var driver = JobGeneratorTestHelper.Run(
+            """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<Shop.GenericExecuteMiddleware<List<dynamic>>>]
+
+            namespace Shop;
+
+            public sealed class GenericExecuteMiddleware<T> : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            }
+
+            [Job("shop.close")]
+            public sealed class CloseShop : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default;
+            }
+            """,
+            out var diagnostics
+        );
+
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        diagnostics
+            .Where(d =>
+                d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+            )
+            .Should()
+            .BeEmpty();
+        _MiddlewareClassRegistrations(driver)
+            .Should()
+            .Equal("global::Shop.GenericExecuteMiddleware<global::System.Collections.Generic.List<object>>");
+    }
+
+    [Fact]
+    public void should_report_hf015_when_generic_middleware_duplicates_dynamic_and_object_type_arguments()
+    {
+        var driver = JobGeneratorTestHelper.Run(
+            """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<Shop.GenericExecuteMiddleware<List<dynamic>>>]
+            [assembly: JobExecuteMiddleware<Shop.GenericExecuteMiddleware<List<object>>>]
+
+            namespace Shop;
+
+            public sealed class GenericExecuteMiddleware<T> : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(
+                    JobExecuteContext context,
+                    JobExecuteNext next,
+                    CancellationToken cancellationToken
+                ) => next(cancellationToken);
+            }
+
+            [Job("shop.dynamic-dup")]
+            public sealed class DynamicDupJob : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            }
+            """,
+            out var diagnostics
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle(diagnostic => string.Equals(diagnostic.Id, "HF015", StringComparison.Ordinal));
+        diagnostics
+            .Where(d =>
+                d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+            )
+            .Should()
+            .BeEmpty();
+        _MiddlewareClassRegistrations(driver)
+            .Should()
+            .Equal("global::Shop.GenericExecuteMiddleware<global::System.Collections.Generic.List<object>>");
+    }
+
+    [Theory]
+    [InlineData(
+        "file sealed record SyncArgs; [Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncArgs> { ValueTask IJob<SyncArgs>.ExecuteAsync(JobContext<SyncArgs> c, CancellationToken t) => default; }",
+        "SyncArgs",
+        true
+    )]
+    [InlineData(
+        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncJob.PrivateArgs> { private sealed record PrivateArgs; ValueTask IJob<PrivateArgs>.ExecuteAsync(JobContext<PrivateArgs> c, CancellationToken t) => default; }",
+        "PrivateArgs",
+        false
+    )]
+    [InlineData(
+        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<System.Collections.Generic.List<SyncJob.PrivateArgs>> { private sealed record PrivateArgs; ValueTask IJob<System.Collections.Generic.List<PrivateArgs>>.ExecuteAsync(JobContext<System.Collections.Generic.List<PrivateArgs>> c, CancellationToken t) => default; }",
+        "PrivateArgs",
+        false
+    )]
+    public void should_report_hf001_for_inaccessible_job_argument_type(
+        string source,
+        string expectedType,
+        bool hasUserError
+    )
+    {
+        var driver = JobGeneratorTestHelper.Run(_Usings + source, out var diagnostics);
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle(diagnostic => string.Equals(diagnostic.Id, "HF001", StringComparison.Ordinal))
+            .Which.GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain(expectedType);
+        diagnostics
+            .Where(diagnostic =>
+                diagnostic.Severity == DiagnosticSeverity.Error
+                && !string.Equals(diagnostic.Id, "HF001", StringComparison.Ordinal)
+                && (
+                    !hasUserError
+                    || diagnostic.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+                )
+            )
+            .Should()
+            .BeEmpty();
+        _GeneratedSource(driver).Should().NotContain("SyncJob");
+    }
+
+    [Fact]
+    public void should_report_hf001_for_cross_assembly_protected_internal_job_argument_type()
+    {
+        var shared = JobGeneratorTestHelper.EmitReference(
+            "SharedContracts",
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace SharedContracts;
+
+            public abstract class BaseJobHost : IJob<BaseJobHost.SecretArgs>
+            {
+                protected internal sealed record SecretArgs(int Id);
+
+                ValueTask IJob<SecretArgs>.ExecuteAsync(JobContext<SecretArgs> c, CancellationToken t) => default;
+            }
+            """,
+            out var sharedDiagnostics,
+            module: ""
+        );
+        sharedDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+        var driver = JobGeneratorTestHelper.Run(
+            """
+            using Headless.Jobs;
+            using SharedContracts;
+
+            namespace Shop;
+
+            [Job("shop.secret")]
+            public sealed class SecretJob : BaseJobHost;
+            """,
+            out var diagnostics,
+            shared
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle(diagnostic => string.Equals(diagnostic.Id, "HF001", StringComparison.Ordinal))
+            .Which.GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("SecretArgs");
+        diagnostics
+            .Where(diagnostic =>
+                diagnostic.Severity == DiagnosticSeverity.Error
+                && !string.Equals(diagnostic.Id, "HF001", StringComparison.Ordinal)
+            )
+            .Should()
+            .BeEmpty();
+        _GeneratedSource(driver).Should().NotContain("SecretJob");
     }
 
     private const string _Usings = """
@@ -1169,7 +1396,7 @@ public sealed partial class JobSectionTests
         [.. _ScopedDescriptor.Matches(_GeneratedSource(driver)).Select(match => match.Groups["type"].Value)];
 
     [GeneratedRegex(
-        @"ServiceDescriptor\.Scoped<(?<type>.+), \k<type>>\(\)",
+        @"TryAddScoped<(?<type>.+), \k<type>>\(services\)",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]

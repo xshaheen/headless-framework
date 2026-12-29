@@ -224,9 +224,12 @@ internal static class HandRegistrationScan
                             ?.Identifier.ValueText.StartsWith("Get", StringComparison.Ordinal)
                             is true:
                         break;
-                    // AddSingleton<IValidator<Order>>(rules) and a factory that returns Create(). Few calls end here, and
-                    // only the compiler knows the type.
-                    case InvocationExpressionSyntax or IdentifierNameSyntax or MemberAccessExpressionSyntax:
+                    // AddSingleton<IValidator<Order>>(rules), a factory that returns Create(), and target-typed
+                    // new(...) assigned to a local. Few calls end here, and only the compiler knows the type.
+                    case InvocationExpressionSyntax
+                    or IdentifierNameSyntax
+                    or MemberAccessExpressionSyntax
+                    or ImplicitObjectCreationExpressionSyntax:
                         _Add(model.GetTypeInfo(result, cancellationToken).Type, service, HandRegistrationSource.Code);
                         break;
                 }
@@ -234,38 +237,94 @@ internal static class HandRegistrationScan
         }
 
         /// <summary>The expressions whose value a factory or an argument can give, read from the syntax alone.</summary>
-        private static IEnumerable<ExpressionSyntax> _ResultsOf(ExpressionSyntax? expression) =>
+        private static IEnumerable<ExpressionSyntax> _ResultsOf(
+            ExpressionSyntax? expression,
+            BlockSyntax? block = null,
+            HashSet<string>? visitedLocals = null
+        ) =>
             expression switch
             {
                 null => [],
                 AnonymousFunctionExpressionSyntax { ExpressionBody: { } body } => _ResultsOf(body),
-                AnonymousFunctionExpressionSyntax { Block: { } block } => block
-                    .DescendantNodes(static node =>
-                        node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
-                    )
+                AnonymousFunctionExpressionSyntax { Block: { } lambdaBlock } => lambdaBlock
+                    .DescendantNodes(_DescendInBlock)
                     .OfType<ReturnStatementSyntax>()
-                    .SelectMany(statement =>
-                        statement.Expression is IdentifierNameSyntax local
-                            ? _ResultsOf(_InitializerOf(block, local.Identifier.ValueText))
-                            : _ResultsOf(statement.Expression)
-                    ),
-                ParenthesizedExpressionSyntax parenthesized => _ResultsOf(parenthesized.Expression),
-                CastExpressionSyntax cast => _ResultsOf(cast.Expression),
+                    .SelectMany(statement => _ResultsOf(statement.Expression, lambdaBlock)),
+                IdentifierNameSyntax local when block is not null => _ResultsOfLocal(block, local, visitedLocals),
+                ParenthesizedExpressionSyntax parenthesized => _ResultsOf(
+                    parenthesized.Expression,
+                    block,
+                    visitedLocals
+                ),
+                CastExpressionSyntax cast => _ResultsOf(cast.Expression, block, visitedLocals),
                 PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } value =>
-                    _ResultsOf(value.Operand),
-                ConditionalExpressionSyntax conditional => _ResultsOf(conditional.WhenTrue)
-                    .Concat(_ResultsOf(conditional.WhenFalse)),
+                    _ResultsOf(value.Operand, block, visitedLocals),
+                ConditionalExpressionSyntax conditional => _ResultsOf(conditional.WhenTrue, block, visitedLocals)
+                    .Concat(_ResultsOf(conditional.WhenFalse, block, visitedLocals)),
                 BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } coalesce => _ResultsOf(
-                        coalesce.Left
+                        coalesce.Left,
+                        block,
+                        visitedLocals
                     )
-                    .Concat(_ResultsOf(coalesce.Right)),
-                SwitchExpressionSyntax choice => choice.Arms.SelectMany(arm => _ResultsOf(arm.Expression)),
+                    .Concat(_ResultsOf(coalesce.Right, block, visitedLocals)),
+                SwitchExpressionSyntax choice => choice.Arms.SelectMany(arm =>
+                    _ResultsOf(arm.Expression, block, visitedLocals)
+                ),
                 _ => [expression],
             };
 
+        private static bool _DescendInBlock(SyntaxNode node) =>
+            node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+
+        private static List<ExpressionSyntax> _ResultsOfLocal(
+            BlockSyntax block,
+            IdentifierNameSyntax local,
+            HashSet<string>? visitedLocals
+        )
+        {
+            var name = local.Identifier.ValueText;
+            var visited = visitedLocals ?? [with(StringComparer.Ordinal)];
+            if (!visited.Add(name))
+            {
+                return [];
+            }
+
+            try
+            {
+                List<ExpressionSyntax> sources = [];
+
+                if (_InitializerOf(block, name) is { } initializer)
+                {
+                    sources.Add(initializer);
+                }
+
+                foreach (var assignment in block.DescendantNodes(_DescendInBlock).OfType<AssignmentExpressionSyntax>())
+                {
+                    if (
+                        assignment.RawKind == (int)SyntaxKind.SimpleAssignmentExpression
+                        && assignment.Left is IdentifierNameSyntax target
+                        && string.Equals(target.Identifier.ValueText, name, StringComparison.Ordinal)
+                    )
+                    {
+                        sources.Add(assignment.Right);
+                    }
+                }
+
+                // When the identifier is not initialized or assigned in the block (e.g. a field, parameter, or outer
+                // local), keep the identifier itself so _ReadMade binds its type.
+                return sources.Count > 0
+                    ? [.. sources.SelectMany(source => _ResultsOf(source, block, visited))]
+                    : [local];
+            }
+            finally
+            {
+                visited.Remove(name);
+            }
+        }
+
         private static ExpressionSyntax? _InitializerOf(BlockSyntax block, string local) =>
             block
-                .DescendantNodes()
+                .DescendantNodes(_DescendInBlock)
                 .OfType<VariableDeclaratorSyntax>()
                 .FirstOrDefault(variable =>
                     string.Equals(variable.Identifier.ValueText, local, StringComparison.Ordinal)

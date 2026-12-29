@@ -17,13 +17,14 @@ internal static class ConsumerValidator
     /// every type that contains it is visible to the assembly, because the generated file names it fully qualified.
     /// </remarks>
     public static void ValidateClass(
+        Compilation compilation,
         INamedTypeSymbol classSymbol,
         SyntaxToken classIdentifier,
         ICollection<DiagnosticInfo> diagnostics
     )
     {
         var location = classIdentifier.GetLocation();
-        if (!GeneratedCodeAccessibility.IsAccessible(classSymbol))
+        if (!GeneratedCodeAccessibility.IsAccessible(compilation, classSymbol))
         {
             diagnostics.Add(
                 DiagnosticInfo.Create(

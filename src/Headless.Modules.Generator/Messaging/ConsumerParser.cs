@@ -51,7 +51,7 @@ internal static class ConsumerParser
             : classIdentifier.GetLocation();
         var typeName = _Name(classSymbol);
 
-        ConsumerValidator.ValidateClass(classSymbol, classIdentifier, diagnostics);
+        ConsumerValidator.ValidateClass(compilation, classSymbol, classIdentifier, diagnostics);
         var constructors = new ClassConstructors(classSymbol, compilation, cancellationToken);
 
         var messageTypes = _ResolveMessageTypes(compilation, classSymbol);
@@ -177,7 +177,7 @@ internal static class ConsumerParser
                 // A batch registration takes no subscription hook, and an every-instance batch consumer is refused at
                 // startup, so only a single-message class gets the generated call.
                 everyInstance && implementsSubscriptionHook && messageTypes.Count > 0,
-                values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                values.FailurePolicy is null ? null : RoleTypeNames.Of(values.FailurePolicy),
                 _HasSingleActivationConstructor(compilation, constructors)
             );
 
@@ -360,7 +360,7 @@ internal static class ConsumerParser
         }
     }
 
-    private static string _Name(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    private static string _Name(ITypeSymbol type) => RoleTypeNames.Of(type);
 
     private static string _DisplayName(string fullyQualifiedName) =>
         fullyQualifiedName.Replace("global::", string.Empty);

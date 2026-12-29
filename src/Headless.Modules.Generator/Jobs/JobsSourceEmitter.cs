@@ -55,9 +55,9 @@ internal static class JobsSourceEmitter
     }
 
     /// <summary>
-    /// Registers the middleware classes of the project that an attribute names, as scoped. A class that somebody registered
-    /// by hand keeps its lifetime, and the constructor of a middleware is never read: the container reports a dependency
-    /// that nobody registered when the pipeline asks for the middleware.
+    /// Registers the concrete middleware classes of the project that an attribute names, as scoped, via
+    /// <c>TryAddScoped&lt;T, T&gt;</c>. An explicit registration for <c>T</c> keeps its lifetime, while a registration
+    /// keyed only by an interface does not suppress resolving the concrete middleware type.
     /// </summary>
     private static void _WriteMiddlewareClasses(SourceCodeBuilder writer, JobsRegistrationModel model)
     {
@@ -67,23 +67,12 @@ internal static class JobsSourceEmitter
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        if (classes.Count == 0)
+        foreach (var type in classes)
         {
-            return;
-        }
-
-        writer.AppendLine("global::Headless.Hosting.ModuleServices.AddMissing(");
-        writer.AppendLine("    services,");
-
-        for (var index = 0; index < classes.Count; index++)
-        {
-            var type = classes[index];
             writer.AppendLine(
-                $"    {_DependencyInjection}ServiceDescriptor.Scoped<{type}, {type}>(){(index == classes.Count - 1 ? "" : ",")}"
+                $"{_DependencyInjection}Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<{type}, {type}>(services);"
             );
         }
-
-        writer.AppendLine(");");
     }
 
     /// <summary>One fact per registered job, which the build of a referencing project reads.</summary>

@@ -132,6 +132,14 @@ public sealed partial class ValidatorSectionTests : TestBase
         "public sealed class V(System.Collections.Generic.IEnumerable<IValidator<Place>> all) : AbstractValidator<Place>;",
         "HA019 V: The class 'Shop.V' is not registered, so a send of 'Shop.Place' does not run it: it takes another validator of the same type, and both would run;"
     )]
+    [InlineData(
+        "public sealed class V(IValidator<Place>[] all) : AbstractValidator<Place>;",
+        "HA019 V: The class 'Shop.V' is not registered, so a send of 'Shop.Place' does not run it: it takes another validator of the same type, and both would run;"
+    )]
+    [InlineData(
+        "public sealed class V(params IValidator<Place>[] all) : AbstractValidator<Place>;",
+        "HA019 V: The class 'Shop.V' is not registered, so a send of 'Shop.Place' does not run it: it takes another validator of the same type, and both would run;"
+    )]
     public void should_report_a_validator_of_a_request_that_it_cannot_register(string declaration, string message)
     {
         var driver = _Run(declaration, out _);
@@ -146,6 +154,15 @@ public sealed partial class ValidatorSectionTests : TestBase
     [InlineData("services.AddSingleton<IValidator<Place>>(new V(\"EGP\"));")]
     [InlineData("services.AddScoped<IValidator<Place>>(_ => new V(\"EGP\"));")]
     [InlineData("services.AddScoped<IValidator<Place>>(_ => { V made = new(\"EGP\"); return made; });")]
+    [InlineData("var made = new V(\"EGP\"); services.AddSingleton<IValidator<Place>>(sp => { _ = sp; return made; });")]
+    [InlineData("services.AddScoped<IValidator<Place>>(sp => { V made; made = new V(\"EGP\"); return made; });")]
+    [InlineData("services.AddScoped<IValidator<Place>>(sp => { V made; made = new(\"EGP\"); return made; });")]
+    [InlineData(
+        "services.AddScoped<IValidator<Place>>(sp => { IValidator<Place>? made = null; if (sp is not null) made = new V(\"EGP\"); return made!; });"
+    )]
+    [InlineData(
+        "services.AddScoped<IValidator<Place>>(sp => { IValidator<Place> made; made = new V(\"EGP\"); return made; });"
+    )]
     [InlineData("ServiceCollectionServiceExtensions.AddScoped<IValidator<Place>>(services, _ => new V(\"EGP\"));")]
     [InlineData("services.AddRules<V>();")]
     public void should_not_report_a_validator_that_is_registered_by_hand(string registration)
@@ -246,6 +263,73 @@ public sealed partial class ValidatorSectionTests : TestBase
 
         GeneratorTestHelper.Reported(driver).Should().BeEmpty();
         _Registered(driver).Should().Equal(_OrderScoped);
+    }
+
+    [Fact]
+    public void should_skip_a_validator_of_a_cross_assembly_protected_internal_type()
+    {
+        var sharedCompilation = GeneratorTestHelper.CreateCompilation(
+            "SharedContracts",
+            [
+                (
+                    "Shared.cs",
+                    """
+                    using System.Threading;
+                    using System.Threading.Tasks;
+                    using FluentValidation;
+                    using FluentValidation.Results;
+
+                    namespace SharedContracts;
+
+                    public abstract class BaseValidator : IValidator<BaseValidator.SecretOrder>
+                    {
+                        protected internal sealed record SecretOrder(int Id);
+
+                        ValidationResult IValidator<SecretOrder>.Validate(SecretOrder instance) => new();
+                        Task<ValidationResult> IValidator<SecretOrder>.ValidateAsync(
+                            SecretOrder instance,
+                            CancellationToken cancellation
+                        ) => Task.FromResult(new ValidationResult());
+                        ValidationResult IValidator.Validate(IValidationContext context) => new();
+                        Task<ValidationResult> IValidator.ValidateAsync(
+                            IValidationContext context,
+                            CancellationToken cancellation
+                        ) => Task.FromResult(new ValidationResult());
+                        IValidatorDescriptor IValidator.CreateDescriptor() => null!;
+                        bool IValidator.CanValidateInstancesOfType(System.Type type) => type == typeof(SecretOrder);
+                    }
+                    """
+                ),
+            ],
+            module: ""
+        );
+        using var stream = new MemoryStream();
+        sharedCompilation.Emit(stream, cancellationToken: AbortToken).Success.Should().BeTrue();
+        var sharedReference = MetadataReference.CreateFromImage(stream.ToArray());
+
+        var compilation = GeneratorTestHelper
+            .CreateCompilation(
+                "Orders.Api",
+                [
+                    (
+                        "Orders.Api.cs",
+                        """
+                        using SharedContracts;
+
+                        namespace Shop;
+
+                        public sealed class SecretValidator : BaseValidator;
+                        """
+                    ),
+                ]
+            )
+            .AddReferences(sharedReference);
+
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
+
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     private static string _Setup(string registration) =>

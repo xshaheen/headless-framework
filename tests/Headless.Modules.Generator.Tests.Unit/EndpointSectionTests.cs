@@ -149,6 +149,11 @@ public sealed partial class EndpointSectionTests : TestBase
         "already maps"
     )]
     [InlineData(
+        "public abstract class Base<T> : IEndpointGroup { @Map } public sealed class Active : Base<(int A, int B)>; public sealed class Orders : Base<(int X, int Y)>;",
+        "global::Shop.Active",
+        "already maps"
+    )]
+    [InlineData(
         "public class Base : IEndpointGroup { @Map } public sealed class Orders : Base;",
         "global::Shop.Base",
         "already maps"

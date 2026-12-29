@@ -50,9 +50,12 @@ internal sealed record HostType(string Name, string? Assembly)
     }
 
     private static bool _IsReachable(ITypeSymbol part, Compilation compilation) =>
-        part is INamedTypeSymbol named and not IErrorTypeSymbol
-        && compilation.IsSymbolAccessibleWithin(named.OriginalDefinition, compilation.Assembly)
-        && !_HasOnlyAliases(named.ContainingAssembly, compilation);
+        part is IDynamicTypeSymbol
+        || (
+            part is INamedTypeSymbol named and not IErrorTypeSymbol
+            && compilation.IsSymbolAccessibleWithin(named.OriginalDefinition, compilation.Assembly)
+            && !_HasOnlyAliases(named.ContainingAssembly, compilation)
+        );
 
     // A reference with an extern alias alone is out of reach of global::. Almost no project has one, so the assembly is
     // looked up only behind an alias.

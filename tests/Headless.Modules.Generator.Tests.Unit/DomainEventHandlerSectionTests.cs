@@ -368,6 +368,86 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         _Registered(driver).Should().Contain(_SaverCall);
     }
 
+    [Fact]
+    public void should_report_ha015_for_cross_assembly_protected_internal_event()
+    {
+        var sharedCompilation = GeneratorTestHelper.CreateCompilation(
+            "SharedContracts",
+            [
+                (
+                    "Shared.cs",
+                    """
+                    namespace SharedContracts;
+
+                    public class Outer
+                    {
+                        protected internal sealed record SecretEvent(int Id);
+                    }
+                    """
+                ),
+            ],
+            module: ""
+        );
+        using var stream = new MemoryStream();
+        sharedCompilation.Emit(stream, cancellationToken: AbortToken).Success.Should().BeTrue();
+        var sharedReference = MetadataReference.CreateFromImage(stream.ToArray());
+
+        var compilation = GeneratorTestHelper
+            .CreateCompilation(
+                "Orders.Api",
+                [
+                    (
+                        "Orders.Api.cs",
+                        """
+                        using System.Threading;
+                        using System.Threading.Tasks;
+                        using Headless.Domain;
+                        using SharedContracts;
+
+                        namespace Shop;
+
+                        public sealed class Derived : Outer
+                        {
+                            public sealed class EventHandler : IDomainEventHandler<SecretEvent>
+                            {
+                                ValueTask IDomainEventHandler<SecretEvent>.HandleAsync(
+                                    EventContext<SecretEvent> context,
+                                    CancellationToken ct
+                                ) => default;
+                            }
+                        }
+                        """
+                    ),
+                ]
+            )
+            .AddReferences(sharedReference);
+
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
+
+        _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA015 EventHandler:");
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("public sealed class DynamicHandler : IDomainEventHandler<dynamic> { @dynamic }")]
+    [InlineData(
+        "public sealed class DynamicHandler(IDomainEventHandler<dynamic> inner) : IDomainEventHandler<dynamic> { @dynamic }"
+    )]
+    public void should_report_ha017_for_dynamic_domain_event_handler(string declaration)
+    {
+        var driver = _Run(declaration, out var compilation);
+
+        _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA017 DynamicHandler:");
+        _Registered(driver).Should().Equal(_ValidCall);
+        compilation
+            .Where(d =>
+                d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     /// <summary>Compiles a source in which <c>@Event</c> stands for the method that handles the event.</summary>
     private static GeneratorDriver _Run(
         string declaration,
