@@ -651,6 +651,60 @@ public sealed class InternalJobsManagerTests : TestBase
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task reclaim_stalled_resources_carries_moved_rows_when_one_sweep_is_cancelled(bool otherSweepFails)
+    {
+        var sut = _CreateSut();
+        sut.Provider.ReclaimStalledTimeJobsAsync(AbortToken)
+            .ReturnsForAnyArgs(
+                otherSweepFails
+                    ? Task.FromException<JobReclaimCounts>(new InvalidOperationException("store blip"))
+                    : Task.FromResult(new JobReclaimCounts { Released = 2 })
+            );
+        sut.Provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<JobReclaimCounts>(new OperationCanceledException()));
+
+        var act = () => sut.Manager.ReclaimStalledResources(AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<JobReclaimException>();
+        thrown.Which.Reclaimed.Should().Be(new JobReclaimCounts { Released = otherSweepFails ? 0 : 2 });
+        thrown.Which.InnerExceptions.OfType<InvalidOperationException>().Should().HaveCount(otherSweepFails ? 1 : 0);
+        await sut.Provider.DidNotReceiveWithAnyArgs().ApplyParentTerminalRunConditionsAsync(parentId: null, default);
+    }
+
+    [Fact]
+    public async Task reclaim_stalled_resources_carries_moved_rows_when_the_reconcile_is_cancelled()
+    {
+        var sut = _CreateSut();
+        sut.Provider.ReclaimStalledTimeJobsAsync(AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Skipped = 1 }));
+        sut.Provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(default(JobReclaimCounts)));
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<DateTimeOffset?>(new OperationCanceledException()));
+
+        var act = () => sut.Manager.ReclaimStalledResources(AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<JobReclaimException>();
+        thrown.Which.Reclaimed.Should().Be(new JobReclaimCounts { Skipped = 1 });
+    }
+
+    [Fact]
+    public async Task reclaim_stalled_resources_stays_a_cancellation_when_nothing_moved_or_failed()
+    {
+        var sut = _CreateSut();
+        sut.Provider.ReclaimStalledTimeJobsAsync(AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<JobReclaimCounts>(new OperationCanceledException()));
+        sut.Provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(default(JobReclaimCounts)));
+
+        var act = () => sut.Manager.ReclaimStalledResources(AbortToken);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task reclaim_stalled_resources_carries_moved_rows_when_a_phase_fails(bool reconcileFails)
     {
         var sut = _CreateSut();

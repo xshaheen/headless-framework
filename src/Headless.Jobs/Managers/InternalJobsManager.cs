@@ -2439,6 +2439,11 @@ internal sealed partial class InternalJobsManager(
         {
             counts += await _ReleaseDeadNodeResourcesAsync(instanceIdentifier, failures, cancellationToken)
                 .ConfigureAwait(false);
+
+            if (_WasCancelled(failures))
+            {
+                break;
+            }
         }
 
         // All owners share one set-based terminal-child reconciliation. Running it after every owner multiplies
@@ -2527,8 +2532,8 @@ internal sealed partial class InternalJobsManager(
         }
     }
 
-    // Both stores sweep at once. A sweep that faults adds its error and moved nothing that its transaction kept, so the
-    // other sweep's rows still count. Cancellation propagates, as it did before the counts were kept.
+    // Both stores sweep at once. A sweep that faults or is cancelled adds its error and moved nothing that its
+    // transaction kept, so the other sweep's rows still count.
     private static async Task<JobReclaimCounts> _SumSweepsAsync(
         List<Exception> failures,
         Task<JobReclaimCounts> first,
@@ -2542,7 +2547,7 @@ internal sealed partial class InternalJobsManager(
             {
                 counts += await sweep.ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception)
             {
                 failures.Add(exception);
             }
@@ -2559,6 +2564,12 @@ internal sealed partial class InternalJobsManager(
         CancellationToken cancellationToken
     )
     {
+        // A cancelled sweep ends the pass, so its reconcile waits for the next one.
+        if (_WasCancelled(failures))
+        {
+            return;
+        }
+
         try
         {
             var earliest = await persistenceProvider
@@ -2571,7 +2582,7 @@ internal sealed partial class InternalJobsManager(
 
             await FinishInterruptedSkipCascadesAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
         {
             failures.Add(exception);
         }
@@ -2579,7 +2590,23 @@ internal sealed partial class InternalJobsManager(
 
     private static JobReclaimCounts _CountsOrThrow(JobReclaimCounts counts, List<Exception> failures)
     {
-        return failures.Count == 0 ? counts : throw new JobReclaimException(counts, failures);
+        if (failures.Count == 0)
+        {
+            return counts;
+        }
+
+        // A cancel that found nothing moved and nothing broken stays a plain cancellation.
+        if (counts == default && failures.TrueForAll(static x => x is OperationCanceledException))
+        {
+            ExceptionDispatchInfo.Throw(failures[0]);
+        }
+
+        throw new JobReclaimException(counts, failures);
+    }
+
+    private static bool _WasCancelled(List<Exception> failures)
+    {
+        return failures.Exists(static x => x is OperationCanceledException);
     }
 
     public async Task ApplyParentTerminalRunConditionsAsync(
