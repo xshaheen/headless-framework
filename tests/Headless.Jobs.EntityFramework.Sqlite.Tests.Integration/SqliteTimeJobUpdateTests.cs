@@ -52,7 +52,7 @@ public sealed class SqliteTimeJobUpdateTests(SqliteJobsCoordinationFixture fixtu
         var childCopy = copy.Children.Single();
         childCopy.Description = "edited child";
 
-        // Seed both stored UpdatedAt values ahead of SQLite's current clock so an edit must clamp to them rather than step backward.
+        // Seed both stored UpdatedAt values ahead of SQLite's current clock so an edit must advance past them rather than step backward or stay equal.
         var futureRootStamp = (await Fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(10);
         var futureChildStamp = futureRootStamp.AddSeconds(5);
         await Fixture.ExecuteSqlAsync(
@@ -68,19 +68,69 @@ public sealed class SqliteTimeJobUpdateTests(SqliteJobsCoordinationFixture fixtu
             ("@id", child.Id)
         );
 
+        var stalePeekBeforeEdit = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
+
         var updateResult = await manager.UpdateAsync(copy, ct);
         updateResult.IsSucceeded.Should().BeTrue(updateResult.Exception?.ToString());
 
-        copy.UpdatedAt.Should().Be(futureRootStamp);
-        childCopy.UpdatedAt.Should().Be(futureChildStamp);
+        copy.UpdatedAt.Should().Be(futureRootStamp.AddMilliseconds(1));
+        childCopy.UpdatedAt.Should().Be(futureChildStamp.AddMilliseconds(1));
 
         var (_, storedRootUpdatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(root.Id, ct);
         var (_, storedChildUpdatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(child.Id, ct);
-        storedRootUpdatedAt.Should().Be(futureRootStamp);
-        storedChildUpdatedAt.Should().Be(futureChildStamp);
+        storedRootUpdatedAt.Should().Be(futureRootStamp.AddMilliseconds(1));
+        storedChildUpdatedAt.Should().Be(futureChildStamp.AddMilliseconds(1));
 
+        // A pre-edit peek holding the old CAS token must be rejected, while a post-edit reread claims cleanly.
+        (await persistence.QueueTimeJobsAsync([stalePeekBeforeEdit], ct).ToListAsync(ct)).Should().BeEmpty();
         var reread = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
         (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task same_millisecond_edit_after_add_invalidates_a_pre_edit_peek_on_sqlite()
+    {
+        var ct = AbortToken;
+        // Sub-millisecond ticks on the host clock mirror normal TimeProvider.GetUtcNow() precision on AddAsync.
+        var clockAheadBySubMillisecond = (await Fixture.ReadStoreUtcNowAsync(ct)).AddSeconds(5).AddTicks(4567);
+        await using var host = await Fixture.StartHostAsync(
+            "node-sqlite-same-ms",
+            timeProvider: new FrozenNodeClock(clockAheadBySubMillisecond),
+            cancellationToken: ct
+        );
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
+
+        var dueNow = await Fixture.ReadStoreUtcNowAsync(ct);
+        var added = await manager.AddAsync(
+            new TimeJobEntity
+            {
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                Description = "before edit",
+                ScheduledAt = dueNow,
+            },
+            ct
+        );
+        var jobId = added.Id;
+
+        var stalePeek = (await persistence.GetEarliestTimeJobsAsync(ct))
+            .Jobs.Should()
+            .ContainSingle(x => x.Id == jobId)
+            .Subject;
+        var copy = (await persistence.GetTimeJobByIdAsync(jobId, ct))!;
+        copy.Description = "after edit";
+
+        var updated = await manager.UpdateAsync(copy, ct);
+        updated.IsSucceeded.Should().BeTrue(updated.Exception?.ToString());
+        copy.UpdatedAt.Should().BeAfter(stalePeek.UpdatedAt);
+
+        (await persistence.QueueTimeJobsAsync([stalePeek], ct).ToListAsync(ct)).Should().BeEmpty();
+        var reread = (await persistence.GetTimeJobByIdAsync(jobId, ct))!;
+        var claimed = (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        claimed.Description.Should().Be("after edit");
     }
 
     [Fact]
