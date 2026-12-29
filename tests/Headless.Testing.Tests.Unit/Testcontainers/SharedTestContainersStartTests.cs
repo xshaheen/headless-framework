@@ -298,6 +298,135 @@ public sealed class SharedTestContainersStartTests : TestBase
         _ = lease2.Received(1).DeleteAsync(Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_recreate_lease_directory_when_removed_before_opening_gate()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"headless-lease-test-{Guid.NewGuid():N}");
+        const string containerName = "shared-test";
+        var containerDir = Path.Combine(root, containerName);
+        var attempts = 0;
+
+        try
+        {
+            await SharedTestContainers.RegisterActivityAsync(
+                containerName,
+                root,
+                AbortToken,
+                retryDelay: TimeSpan.Zero,
+                maxAttempts: 5,
+                beforeOpenGate: attempt =>
+                {
+                    attempts++;
+
+                    if (attempt == 0 && Directory.Exists(containerDir))
+                    {
+                        Directory.Delete(containerDir, recursive: true);
+                    }
+                }
+            );
+
+            attempts.Should().Be(2);
+            File.Exists(Path.Combine(containerDir, "gate")).Should().BeTrue();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_dispose_private_container_even_when_ownership_release_throws()
+    {
+        var ownership = Substitute.For<IAsyncDisposable>();
+        var container = Substitute.For<IAsyncDisposable>();
+        var releaseFailure = new InvalidOperationException("lease close failed");
+
+        var act = async () =>
+            await SharedTestContainers.DisposeOwnedContainerAsync(
+                ownership,
+                shared: false,
+                releasePrivateOwnership: () => ValueTask.FromException(releaseFailure),
+                takeContainer: () => container
+            );
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(releaseFailure);
+        await container.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_throw_aggregate_exception_when_both_private_ownership_and_container_disposal_fail()
+    {
+        var ownership = Substitute.For<IAsyncDisposable>();
+        var container = Substitute.For<IAsyncDisposable>();
+        var releaseFailure = new InvalidOperationException("lease close failed");
+        var containerFailure = new IOException("container dispose failed");
+        container.DisposeAsync().Returns(ValueTask.FromException(containerFailure));
+
+        var act = async () =>
+            await SharedTestContainers.DisposeOwnedContainerAsync(
+                ownership,
+                shared: false,
+                releasePrivateOwnership: () => ValueTask.FromException(releaseFailure),
+                takeContainer: () => container
+            );
+
+        var aggregate = (await act.Should().ThrowExactlyAsync<AggregateException>()).Which;
+        aggregate.InnerExceptions.Should().Equal(releaseFailure, containerFailure);
+    }
+
+    [Fact]
+    public async Task should_keep_container_available_during_shared_ownership_disposal_and_not_dispose_shared_container()
+    {
+        var container = Substitute.For<IAsyncDisposable>();
+        var activeContainer = container;
+        var containerVisibleDuringOwnershipDispose = false;
+        var ownership = Substitute.For<IAsyncDisposable>();
+        ownership
+            .DisposeAsync()
+            .Returns(_ =>
+            {
+                containerVisibleDuringOwnershipDispose = activeContainer is not null;
+                return ValueTask.CompletedTask;
+            });
+
+        await SharedTestContainers.DisposeOwnedContainerAsync(
+            ownership,
+            shared: true,
+            releasePrivateOwnership: () => ValueTask.FromException(new InvalidOperationException("unused")),
+            takeContainer: () => Interlocked.Exchange(ref activeContainer, null)
+        );
+
+        containerVisibleDuringOwnershipDispose.Should().BeTrue();
+        activeContainer.Should().BeNull();
+        await ownership.Received(1).DisposeAsync();
+        await container.DidNotReceive().DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_surface_callers_cancellation_token_when_redis_cluster_formation_wait_is_cancelled()
+    {
+        using var cts = new CancellationTokenSource();
+
+        var act = () =>
+            HeadlessRedisClusterFixture.WaitUntilFormedCoreAsync(
+                isFormed: ct =>
+                {
+                    cts.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                    return Task.FromResult(false);
+                },
+                timeout: TimeSpan.FromSeconds(30),
+                pollInterval: TimeSpan.FromMilliseconds(10),
+                cancellationToken: cts.Token
+            );
+
+        var thrown = await act.Should().ThrowAsync<OperationCanceledException>();
+        thrown.Which.CancellationToken.Should().Be(cts.Token);
+    }
+
     private static DockerImageNotFoundException _MissingImage()
     {
         return new DockerImageNotFoundException(HttpStatusCode.NotFound, "No such image");

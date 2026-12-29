@@ -117,9 +117,11 @@ public class HeadlessKafkaFixture : IAsyncLifetime
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
     protected virtual async ValueTask DisposeAsyncCore()
     {
-        if (_container is not null && !_shared)
+        var container = Interlocked.Exchange(ref _container, value: null);
+
+        if (container is not null && !_shared)
         {
-            await _container.DisposeAsync().ConfigureAwait(false);
+            await container.DisposeAsync().ConfigureAwait(false);
         }
     }
 

@@ -317,6 +317,28 @@ public sealed class TimerSignalingFakeTimeProviderTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_record_phantom_zero_timer_when_change_to_zero_throws()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        var fired = 0;
+        await using var timer = clock.CreateTimer(_ => fired++, state: null, _Short, Timeout.InfiniteTimeSpan);
+
+        clock.TryTakeTimer(out var initial).Should().BeTrue();
+        initial.Should().Be(_Short);
+
+        var watchedZero = clock.WatchForTimer(TimeSpan.Zero);
+        var invalidChange = () => timer.Change(TimeSpan.Zero, TimeSpan.FromSeconds(-2));
+        invalidChange.Should().Throw<ArgumentOutOfRangeException>();
+
+        clock.Advance(_Short);
+
+        fired.Should().Be(1, "the previously armed timer fires once");
+        clock.TimersCreated.Should().Be(1, "a failed Change must not record a phantom timer");
+        clock.TryTakeTimer(out _).Should().BeFalse();
+        watchedZero.IsCompleted.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_not_steal_subsequent_timer_after_wait_for_timer_times_out()
     {
         var clock = new TimerSignalingFakeTimeProvider { WaitTimeout = TimeSpan.FromMilliseconds(40) };

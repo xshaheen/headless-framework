@@ -127,6 +127,38 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
         failure.Should().Contain("g:tenant_resolution_failed").And.Contain("Seed the probing tenant");
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "g:tenant_unknown")]
+    [InlineData(HttpStatusCode.Forbidden, "g:tenant_disabled")]
+    [InlineData(HttpStatusCode.Forbidden, "g:tenant_identifier_mismatch")]
+    [InlineData(HttpStatusCode.BadRequest, "g:tenant_identifier_invalid")]
+    public async Task should_fail_when_detailed_tenant_resolution_error_rejects_both_requests(
+        HttpStatusCode statusCode,
+        string errorCode
+    )
+    {
+        var body =
+            $$$"""{"status":{{{(int)statusCode}}},"title":"error","error":{"code":"{{{errorCode}}}","message":"x"}}""";
+        using var client = _Client(cross: () => _Json(statusCode, body), missing: () => _Json(statusCode, body));
+
+        var failure = await _Fails(client);
+
+        failure.Should().Contain(errorCode).And.Contain("Seed the probing tenant");
+    }
+
+    [Fact]
+    public async Task should_pass_when_both_requests_answer_not_found_with_a_non_tenant_error_code()
+    {
+        const string body =
+            """{"status":404,"title":"not-found","error":{"code":"g:entity_not_found","message":"missing"}}""";
+        using var client = _Client(
+            cross: () => _Json(HttpStatusCode.NotFound, body),
+            missing: () => _Json(HttpStatusCode.NotFound, body)
+        );
+
+        await _Assert(client);
+    }
+
     [Fact]
     public async Task should_pass_when_details_differ_only_by_the_quoted_request_path()
     {

@@ -1115,7 +1115,7 @@ await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
 ```
 
 - The missing-id request runs first as a control and must answer 404. Otherwise the comparison proves nothing.
-- Either request answering `g:tenant_required` or `g:tenant_resolution_failed` fails the assertion as a test-setup problem: the request never reached the endpoint as the probing tenant. Seed the probing tenant in the catalog, and authenticate the client as that tenant.
+- Either request answering `g:tenant_required` or a tenant-resolution rejection code (`g:tenant_resolution_failed`, `g:tenant_unknown`, `g:tenant_disabled`, `g:tenant_identifier_mismatch`, `g:tenant_identifier_invalid`) fails the assertion as a test-setup problem: the request never reached the endpoint as the probing tenant. Seed the probing tenant in the catalog, and authenticate the client as that tenant.
 - The cross-tenant and missing-id targets must differ (equal URIs or identical contentless requests throw `ArgumentException`).
 - The cross-tenant request must answer 404 with the same content type, entity-metadata headers (`ETag`, `Last-Modified`, `Location`), and body, after `traceId`, `timestamp`, and `instance` are removed and each request's own path is replaced with a placeholder. Pass `ignoredMembers` for application-specific per-request members.
 - The `Func<HttpRequestMessage>` overload sends any verb or body.

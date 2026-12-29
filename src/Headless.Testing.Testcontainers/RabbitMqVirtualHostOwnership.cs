@@ -98,7 +98,14 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
         try
         {
             // No test token is live during disposal; the command timeout is the only bound.
-            await _RunAsync(_container, ["delete_vhost", VirtualHost], _commandTimeout, CancellationToken.None)
+            // allowMissing keeps repeated disposal and disposal after a concurrent sweep idempotent.
+            await _RunAsync(
+                    _container,
+                    ["delete_vhost", VirtualHost],
+                    _commandTimeout,
+                    CancellationToken.None,
+                    allowMissing: true
+                )
                 .ConfigureAwait(false);
         }
         finally

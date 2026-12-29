@@ -71,48 +71,24 @@ public static class SqlServerQueryStore
         return EnableAsync(connection, _ReadyTimeout, cancellationToken);
     }
 
-    /// <summary>Turns the Query Store on as the public overload does, waiting at most <paramref name="readyTimeout"/>.</summary>
-    internal static async Task EnableAsync(
-        SqlConnection connection,
-        TimeSpan readyTimeout,
+    internal static async Task EnableCoreAsync(
+        Func<CancellationToken, Task> enableAndWait,
+        Func<CancellationToken, Task> disable,
         CancellationToken cancellationToken
     )
     {
         try
         {
-            // Emptying the store first drops a probe an interrupted earlier call left behind, which would end the wait
-            // early.
-            await using (
-                var enable = new SqlCommand(
-                    """
-                    ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
-                    ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
-                    """,
-                    connection
-                )
-            )
-            {
-                await enable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await _WaitUntilCapturingAsync(connection, readyTimeout, cancellationToken).ConfigureAwait(false);
-
-            await using var reset = new SqlCommand(
-                """
-                ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
-                ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE;
-                """,
-                connection
-            );
-            await reset.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await enableAndWait(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure)
         {
             // A command cancelled mid-flight fails with SqlException or InvalidOperationException rather than
-            // OperationCanceledException, so the caller's cancellation is read from its token, not from the exception
-            // type.
+            // OperationCanceledException, and _WaitUntilCapturingAsync passes an internal linked token that is
+            // disposed before this catch runs, so normalize any caller-driven cancellation onto cancellationToken.
             var surfaced =
-                failure is not OperationCanceledException && cancellationToken.IsCancellationRequested
+                cancellationToken.IsCancellationRequested
+                && (failure is not OperationCanceledException oce || oce.CancellationToken != cancellationToken)
                     ? new OperationCanceledException(
                         "Turning the Query Store on was cancelled.",
                         failure,
@@ -123,7 +99,7 @@ public static class SqlServerQueryStore
             try
             {
                 // The caller's token may be the reason for the failure, so the cleanup runs on DisableAsync's own bound.
-                await DisableAsync(connection, CancellationToken.None).ConfigureAwait(false);
+                await disable(CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception cleanupFailure)
             {
@@ -141,6 +117,47 @@ public static class SqlServerQueryStore
 
             throw;
         }
+    }
+
+    /// <summary>Turns the Query Store on as the public overload does, waiting at most <paramref name="readyTimeout"/>.</summary>
+    internal static Task EnableAsync(
+        SqlConnection connection,
+        TimeSpan readyTimeout,
+        CancellationToken cancellationToken
+    )
+    {
+        return EnableCoreAsync(
+            async ct =>
+            {
+                // Emptying the store first drops a probe an interrupted earlier call left behind, which would end the wait
+                // early.
+                await using (
+                    var enable = new SqlCommand(
+                        """
+                        ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
+                        ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
+                        """,
+                        connection
+                    )
+                )
+                {
+                    await enable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                await _WaitUntilCapturingAsync(connection, readyTimeout, ct).ConfigureAwait(false);
+
+                await using var reset = new SqlCommand(
+                    """
+                    ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
+                    ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE;
+                    """,
+                    connection
+                );
+                await reset.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            },
+            ct => DisableAsync(connection, ct),
+            cancellationToken
+        );
     }
 
     /// <summary>

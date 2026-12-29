@@ -282,24 +282,52 @@ public class HeadlessRedisClusterFixture()
 
     // Formed means every node reports cluster_state:ok and already lists every peer at its announced host port, so a
     // client that connects next reads a topology it can route by.
-    private async Task _WaitUntilFormedAsync(int[] mappedPorts, CancellationToken cancellationToken)
+    private Task _WaitUntilFormedAsync(int[] mappedPorts, CancellationToken cancellationToken)
+    {
+        return WaitUntilFormedCoreAsync(
+            ct => _IsFormedAsync(mappedPorts, ct),
+            _FormationTimeout,
+            _FormationPollInterval,
+            cancellationToken
+        );
+    }
+
+    internal static async Task WaitUntilFormedCoreAsync(
+        Func<CancellationToken, Task<bool>> isFormed,
+        TimeSpan timeout,
+        TimeSpan pollInterval,
+        CancellationToken cancellationToken
+    )
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_FormationTimeout);
+        deadline.CancelAfter(timeout);
 
         try
         {
-            while (!await _IsFormedAsync(mappedPorts, deadline.Token).ConfigureAwait(false))
+            while (!await isFormed(deadline.Token).ConfigureAwait(false))
             {
-                await Task.Delay(_FormationPollInterval, deadline.Token).ConfigureAwait(false);
+                await Task.Delay(pollInterval, deadline.Token).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
+        {
+            if (e.CancellationToken == cancellationToken)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException(
+                "Waiting for the Redis Cluster to form was cancelled.",
+                e,
+                cancellationToken
+            );
         }
         catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
         {
             throw new InvalidOperationException(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The Redis Cluster did not form within {_FormationTimeout.TotalSeconds} seconds."
+                    $"The Redis Cluster did not form within {timeout.TotalSeconds} seconds."
                 ),
                 e
             );

@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Xml.Linq;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -132,8 +135,176 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
 
         var enable = async () => await SqlServerQueryStore.EnableAsync(connection, cancelled.Token);
 
-        await enable.Should().ThrowAsync<OperationCanceledException>();
+        var thrown = await enable.Should().ThrowAsync<OperationCanceledException>();
+        thrown.Which.CancellationToken.Should().Be(cancelled.Token);
         (await _DesiredStateAsync(connection)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_surface_callers_cancellation_token_when_cancelled_during_readiness_wait()
+    {
+        var target = new SqlConnectionStringBuilder(fixture.ConnectionString);
+        var parts = target.DataSource.Split(',');
+        using var callerCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var proxy = new CancelOnMarkerProxy(
+            parts[0],
+            int.Parse(parts[1], CultureInfo.InvariantCulture),
+            Encoding.Unicode.GetBytes("sp_query_store_flush_db"),
+            () => callerCts.Cancel()
+        );
+
+        var proxyConnectionString = new SqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            DataSource = $"{IPAddress.Loopback},{proxy.Port}",
+            Encrypt = false,
+            Pooling = false,
+        }.ToString();
+
+        await using var connection = new SqlConnection(proxyConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        var act = async () => await SqlServerQueryStore.EnableAsync(connection, callerCts.Token);
+
+        var thrown = await act.Should().ThrowAsync<OperationCanceledException>();
+        proxy.Triggered.Should().BeTrue();
+        thrown.Which.CancellationToken.Should().Be(callerCts.Token);
+
+        await using var check = new SqlConnection(fixture.ConnectionString);
+        await check.OpenAsync(AbortToken);
+        (await _DesiredStateAsync(check)).Should().Be(0);
+    }
+
+    private sealed class CancelOnMarkerProxy : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly string _targetHost;
+        private readonly int _targetPort;
+        private readonly byte[] _marker;
+        private readonly Action _onMatch;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _acceptLoop;
+        private int _triggered;
+
+        public CancelOnMarkerProxy(string targetHost, int targetPort, byte[] marker, Action onMatch)
+        {
+            _targetHost = targetHost;
+            _targetPort = targetPort;
+            _marker = marker;
+            _onMatch = onMatch;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _acceptLoop = _AcceptAsync();
+        }
+
+        public int Port { get; }
+
+        public bool Triggered => Volatile.Read(ref _triggered) != 0;
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            _listener.Stop();
+
+            try
+            {
+                await _acceptLoop;
+            }
+            catch (OperationCanceledException) { }
+            catch (SocketException) { }
+
+            _stop.Dispose();
+        }
+
+        private async Task _AcceptAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                _ = _HandleAsync(client);
+            }
+        }
+
+        private async Task _HandleAsync(TcpClient client)
+        {
+            using var ownedClient = client;
+            using var upstream = new TcpClient();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+
+            try
+            {
+                await upstream.ConnectAsync(_targetHost, _targetPort, linked.Token);
+                await _RelayAsync(ownedClient, upstream, linked);
+            }
+            catch (OperationCanceledException)
+            {
+                // Proxy shutdown or peer direction ended.
+            }
+            catch (IOException)
+            {
+                // Connection closed or reset by peer.
+            }
+            catch (SocketException)
+            {
+                // Connection reset or aborted.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Socket closed to abort the connection.
+            }
+        }
+
+        private async Task _RelayAsync(TcpClient client, TcpClient upstream, CancellationTokenSource linked)
+        {
+            var clientStream = client.GetStream();
+            var upstreamStream = upstream.GetStream();
+            var c2s = _CopyClientToServerAsync(clientStream, upstreamStream, linked.Token);
+            var s2c = upstreamStream.CopyToAsync(clientStream, linked.Token);
+
+            try
+            {
+                _ = await Task.WhenAny(c2s, s2c);
+            }
+            finally
+            {
+                await linked.CancelAsync();
+                await Task.WhenAll(c2s, s2c);
+            }
+        }
+
+        private async Task _CopyClientToServerAsync(
+            NetworkStream clientStream,
+            NetworkStream upstreamStream,
+            CancellationToken cancellationToken
+        )
+        {
+            var buffer = new byte[4096];
+            var tail = Array.Empty<byte>();
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var read = await clientStream.ReadAsync(buffer, cancellationToken);
+
+                if (read == 0)
+                {
+                    break;
+                }
+
+                var combined = new byte[tail.Length + read];
+                Buffer.BlockCopy(tail, 0, combined, 0, tail.Length);
+                Buffer.BlockCopy(buffer, 0, combined, tail.Length, read);
+
+                if (combined.AsSpan().IndexOf(_marker) >= 0 && Interlocked.CompareExchange(ref _triggered, 1, 0) == 0)
+                {
+                    _onMatch();
+                }
+
+                await upstreamStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+
+                var keep = Math.Min(combined.Length, _marker.Length - 1);
+                tail = combined[^keep..];
+            }
+        }
     }
 
     [Fact]

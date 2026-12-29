@@ -189,6 +189,33 @@ public sealed class SqlServerQueryStoreTests : TestBase
             .BeSameAs(unrelated);
     }
 
+    [Fact]
+    public async Task should_normalize_linked_token_cancellation_to_callers_token_in_enable_core()
+    {
+        using var callerCts = new CancellationTokenSource();
+        var disableCalled = false;
+
+        var act = () =>
+            SqlServerQueryStore.EnableCoreAsync(
+                async ct =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    await callerCts.CancelAsync();
+                    linked.Token.ThrowIfCancellationRequested();
+                },
+                _ =>
+                {
+                    disableCalled = true;
+                    return Task.CompletedTask;
+                },
+                callerCts.Token
+            );
+
+        var thrown = await act.Should().ThrowAsync<OperationCanceledException>();
+        thrown.Which.CancellationToken.Should().Be(callerCts.Token);
+        disableCalled.Should().BeTrue();
+    }
+
     internal static SqlException CreateSqlException(int number, string message)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

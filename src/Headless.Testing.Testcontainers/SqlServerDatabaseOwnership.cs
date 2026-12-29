@@ -72,12 +72,11 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
             throw new ArgumentException($"Database {database} does not belong to owner {OwnerId}.", nameof(database));
         }
 
+        var escaped = TestDatabaseOwner.EscapeSqlServerIdentifier(database);
         await using var connection = new SqlConnection(_adminConnectionString());
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new SqlCommand(
-            $"IF DB_ID(N'{database}') IS NULL CREATE DATABASE [{database}];",
-            connection
-        );
+        await using var command = new SqlCommand($"IF DB_ID(@name) IS NULL CREATE DATABASE [{escaped}];", connection);
+        command.Parameters.AddWithValue("@name", database);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -175,6 +174,7 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
         {
             try
             {
+                var escaped = TestDatabaseOwner.EscapeSqlServerIdentifier(database);
                 await using var connection = new SqlConnection(_adminConnectionString());
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
@@ -183,15 +183,16 @@ internal sealed class SqlServerDatabaseOwnership : IAsyncDisposable
                 // drops as it is.
                 await using var command = new SqlCommand(
                     $"""
-                    IF DB_ID(N'{database}') IS NOT NULL
+                    IF DB_ID(@name) IS NOT NULL
                     BEGIN
-                        IF DATABASEPROPERTYEX(N'{database}', 'Status') = 'ONLINE'
-                            ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                        DROP DATABASE [{database}];
+                        IF DATABASEPROPERTYEX(@name, 'Status') = 'ONLINE'
+                            ALTER DATABASE [{escaped}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                        DROP DATABASE [{escaped}];
                     END
                     """,
                     connection
                 );
+                command.Parameters.AddWithValue("@name", database);
                 command.CommandTimeout = 120;
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }

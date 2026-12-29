@@ -152,6 +152,40 @@ public sealed class RequireValidatorsTests : TestBase
             .And.Contain(_NameOf<ArchiveOrder>());
     }
 
+    [Fact]
+    public async Task should_skip_unloadable_types_when_scanning_assembly_for_validators()
+    {
+        var partialAssembly = new PartialLoadAssembly(typeof(CreateOrder), null, typeof(GetServerTime));
+
+        await using var unvalidatedApp = await _StartAsync();
+        _Failure(unvalidatedApp, options => options.RequireValidators(partialAssembly))
+            .Should()
+            .Contain("1 message(s) without a validator")
+            .And.Contain(_NameOf<CreateOrder>());
+
+        await using var validatedApp = await _StartAsync(static services =>
+            services.AddScoped<IValidator<CreateOrder>, CreateOrderValidator>()
+        );
+        var act = () =>
+            EndpointAssertions.ShouldBeValid(validatedApp.Services, options =>
+                options.RequireValidators(partialAssembly)
+            );
+        act.Should().NotThrow();
+    }
+
+    private sealed class PartialLoadAssembly(params Type?[] types) : Assembly
+    {
+        public override Type[] GetTypes() =>
+            throw new ReflectionTypeLoadException(
+                types,
+                [
+                    .. types.Select(static t =>
+                        t is null ? new FileNotFoundException("optional dependency missing") : null
+                    ),
+                ]
+            );
+    }
+
     // The failure writes a nested type as C# does.
     private static string _NameOf<T>() => typeof(T).ToString().Replace('+', '.');
 

@@ -433,7 +433,18 @@ public sealed class TimerSignalingFakeTimeProvider : FakeTimeProvider
             if (dueTime == TimeSpan.Zero)
             {
                 ArmZeroCallbackGuard();
-                var changed = inner.Change(dueTime, period);
+
+                bool changed;
+
+                try
+                {
+                    changed = inner.Change(dueTime, period);
+                }
+                catch
+                {
+                    Volatile.Write(ref _pendingZeroRecord, 0);
+                    throw;
+                }
 
                 if (changed)
                 {

@@ -192,26 +192,18 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     /// <c>DisposeAsync</c> removes it, and Ryuk removes it if the test process dies first. A shared container is left
     /// running for the next fixture; disposing it would stop it under every other run.
     /// </remarks>
-    protected virtual async ValueTask DisposeAsyncCore()
+    protected virtual ValueTask DisposeAsyncCore()
     {
-        if (_ownership is not null)
-        {
-            // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
-            // when a test left the server stopped.
-            if (_shared)
-            {
-                await _ownership.DisposeAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                await _ownership.ReleaseLockAsync().ConfigureAwait(false);
-            }
-        }
+        var ownership = Interlocked.Exchange(ref _ownership, value: null);
 
-        if (_container is not null && !_shared)
-        {
-            await _container.DisposeAsync().ConfigureAwait(false);
-        }
+        // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
+        // when a test left the server stopped.
+        return SharedTestContainers.DisposeOwnedContainerAsync(
+            ownership,
+            _shared,
+            ownership is not null ? ownership.ReleaseLockAsync : null,
+            () => Interlocked.Exchange(ref _container, value: null)
+        );
     }
 
     private static IContainer _Build(string image, string? sharedName)

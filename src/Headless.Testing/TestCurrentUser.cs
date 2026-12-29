@@ -41,13 +41,31 @@ public sealed class TestCurrentUser : ICurrentUser
     }
 
     /// <summary>
-    /// Controls whether the user is considered authenticated. When not explicitly set, reflects
-    /// <see cref="Principal"/>'s <c>Identity.IsAuthenticated</c>.
+    /// Controls whether the user is considered authenticated. When not explicitly set, reflects whether any identity
+    /// on <see cref="Principal"/> is authenticated.
     /// </summary>
     public bool IsAuthenticated
     {
-        get => _isAuthenticated ?? (_explicitPrincipal?.Identity?.IsAuthenticated == true);
+        get => _isAuthenticated ?? _HasAuthenticatedIdentity(_explicitPrincipal);
         set => _isAuthenticated = value;
+    }
+
+    private static bool _HasAuthenticatedIdentity(ClaimsPrincipal? principal)
+    {
+        if (principal is null)
+        {
+            return false;
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
