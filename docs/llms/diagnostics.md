@@ -506,60 +506,6 @@ public sealed class OrderAudit : IDomainEventHandler<OrderPlaced>, IDomainEventH
 
 **Suppress:** never. The handler is not registered.
 
-## HA018
-
-**Warning.** A handler, a message consumer, a job, a job middleware, or another class that the [generated module](core.md#generated-module) registers takes this class, or a job middleware attribute names it. Nothing registers it as itself, and the module does not do it for you. The module registers a class as scoped only when that cannot change what the class does, and the message says why this one [does not qualify](core.md#classes-that-your-features-need). Without a registration the host fails when it creates the handler or runs the middleware.
-
-**Wrong**
-
-As scoped, every request would start counting at 1 again.
-
-```csharp
-public sealed record PlaceOrder(string ProductId) : IRequest<int>;
-
-public sealed class PlaceOrderHandler(OrderNumbers numbers) : IRequestHandler<PlaceOrder, int>
-{
-    public ValueTask<int> Handle(PlaceOrder request, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(numbers.Next());
-}
-
-public sealed class OrderNumbers
-{
-    private int _last;
-
-    public int Next() => Interlocked.Increment(ref _last);
-}
-```
-
-**Right**
-
-Register the class with the lifetime it needs. The message names the line to add.
-
-```csharp
-public sealed record PlaceOrder(string ProductId) : IRequest<int>;
-
-public sealed class PlaceOrderHandler(OrderNumbers numbers) : IRequestHandler<PlaceOrder, int>
-{
-    public ValueTask<int> Handle(PlaceOrder request, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(numbers.Next());
-}
-
-public sealed class OrderNumbers
-{
-    private int _last;
-
-    public int Next() => Interlocked.Increment(ref _last);
-}
-
-public static class OrderSetup
-{
-    public static IServiceCollection AddOrders(this IServiceCollection services) =>
-        services.AddSingleton<OrderNumbers>();
-}
-```
-
-**Suppress:** fair when the class is registered where this build cannot see it, such as in another project or by an assembly scan. The module never replaces that registration.
-
 ## HA019
 
 **Warning.** The [generated module](core.md#generated-module) cannot register a validator of a mediator request, or a permission, setting, or feature definition provider. Generated code cannot name the class, the container cannot create it, or it wraps another validator of the same type and both would run. Without a registration the request is not validated, or the definitions are missing, and nothing fails.

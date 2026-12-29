@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Modules.SourceGenerator;
-using Headless.Modules.SourceGenerator.NeededClasses;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -93,16 +92,13 @@ public sealed class IncrementalCachingTests : TestBase
             using FluentValidation;
             using Headless.Mediator;
             using Headless.Permissions;
-            using Microsoft.AspNetCore.Mvc;
             using Microsoft.Extensions.DependencyInjection;
 
             namespace Shop;
 
             public sealed record Place(int Id) : IRequest;
-            public sealed class Pricing(Rates rates) { public object Rates => rates; }
-            public sealed class Rates;
             public sealed class Counter;
-            public sealed class PlaceHandler(Pricing pricing, Counter counter) : IRequestHandler<Place>
+            public sealed class PlaceHandler(Counter counter) : IRequestHandler<Place>
             {
                 public ValueTask Handle(Place request, CancellationToken token) => default; // comment
             }
@@ -115,7 +111,6 @@ public sealed class IncrementalCachingTests : TestBase
             public static class Setup
             {
                 public static void Add(IServiceCollection services) => services.AddSingleton<Counter>();
-                public static string Get([FromServices] Pricing pricing) => "";
             }
             """;
         var compilation = GeneratorTestHelper.CreateCompilation("Shop.App", [(_GroupsPath, source)]);
@@ -127,7 +122,6 @@ public sealed class IncrementalCachingTests : TestBase
                 "AppModule.Validators.g.cs",
                 "AppModule.DefinitionProviders.g.cs",
                 "AppModule.DefinitionKeys.g.cs",
-                "AppModule.NeededClasses.g.cs",
             ]);
 
         // when
@@ -137,44 +131,9 @@ public sealed class IncrementalCachingTests : TestBase
         );
 
         // then
-        string[] steps =
-        [
-            .. _TrackedSteps,
-            AppModuleGenerator.TrackingNames.HandRegistrations,
-            NeededClassSection.TrackingNames.InjectedParameters,
-            NeededClassSection.TrackingNames.NeededClasses,
-        ];
+        string[] steps = [.. _TrackedSteps, AppModuleGenerator.TrackingNames.HandRegistrations];
         IncrementalGeneratorAssertions.AssertStepsReused(result, steps);
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(result, steps);
-    }
-
-    [Fact]
-    public void should_register_a_needed_class_again_when_only_its_own_file_changes()
-    {
-        // given - the class with the role stays as it is, and the class it needs starts to count
-        const string handler = """
-            namespace Shop;
-            public sealed class Rules(Pricing pricing) : FluentValidation.AbstractValidator<string>;
-            """;
-        var compilation = GeneratorTestHelper.CreateCompilation(
-            "Shop.App",
-            [(_GroupsPath, handler), (_UnrelatedPath, "namespace Shop; public sealed class Pricing;")]
-        );
-        var driver = _CreateDriver(AppModuleGenerator.Sections).RunGenerators(compilation, AbortToken);
-
-        // when
-        var result = _Run(
-            driver,
-            _ReplaceText(
-                compilation,
-                _UnrelatedPath,
-                "namespace Shop; public sealed class Pricing { private int _count; public int Next() => ++_count; }"
-            )
-        );
-
-        // then
-        result.Diagnostics.Should().ContainSingle(diagnostic => diagnostic.Id == "HA018");
-        result.GeneratedSources.Should().NotContain(source => source.HintName == "AppModule.NeededClasses.g.cs");
     }
 
     [Fact]

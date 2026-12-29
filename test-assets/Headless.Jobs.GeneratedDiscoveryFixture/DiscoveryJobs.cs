@@ -7,7 +7,6 @@ namespace Headless.Jobs.GeneratedDiscoveryFixture;
 public sealed record DiscoveryRequest(string Value);
 
 /// <summary>Records what the generated invokers did, so a test can see each job ran with its dependencies.</summary>
-#pragma warning disable HA018 // The test that loads this module registers the probe, to read what it recorded.
 public sealed class DiscoveryProbe
 {
     private readonly List<object> _executions = [];
@@ -21,7 +20,6 @@ public sealed class DiscoveryProbe
 
     public void RecordDisposal() => Interlocked.Increment(ref _disposals);
 }
-#pragma warning restore HA018
 
 [Job(
     FunctionName,

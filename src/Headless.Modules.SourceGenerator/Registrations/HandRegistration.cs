@@ -9,13 +9,7 @@ namespace Headless.Modules.SourceGenerator.Registrations;
 /// nobody can tell.
 /// </param>
 /// <param name="Source">Who creates the objects.</param>
-/// <param name="IsSingleton">Whether the registration makes one object for the whole application.</param>
-internal sealed record HandRegistration(
-    string ClassName,
-    string? ServiceName,
-    HandRegistrationSource Source,
-    bool IsSingleton
-)
+internal sealed record HandRegistration(string ClassName, string? ServiceName, HandRegistrationSource Source)
 {
     /// <summary>
     /// Whether the project creates the objects of <paramref name="contract"/> itself, with arguments that the module does

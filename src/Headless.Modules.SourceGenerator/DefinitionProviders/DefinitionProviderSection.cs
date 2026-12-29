@@ -29,11 +29,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
             DefinitionProvider.Parse(family, candidate)
         );
 
-    /// <summary>
-    /// Whether the module registers <paramref name="provider"/>. It leaves out one that the project makes itself, with
-    /// arguments that the module does not know.
-    /// </summary>
-    public static bool IsRegistered(DefinitionProvider provider, ILookup<string, HandRegistration> byHand) =>
+    private static bool _IsRegistered(DefinitionProvider provider, ILookup<string, HandRegistration> byHand) =>
         provider.Problem is null && !byHand[provider.ClassName].Any(hand => hand.Makes(provider.Contract));
 
     private static SectionOutput _Create(
@@ -60,7 +56,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
                 .ThenBy(provider => provider.TypeName, StringComparer.Ordinal)
         )
         {
-            if (IsRegistered(provider, byHand))
+            if (_IsRegistered(provider, byHand))
             {
                 registered.Add(provider);
             }

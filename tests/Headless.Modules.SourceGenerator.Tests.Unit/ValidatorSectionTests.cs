@@ -173,11 +173,6 @@ public sealed partial class ValidatorSectionTests : TestBase
         "public sealed class V(IDomainEventHandler<Order> inner) : IDomainEventHandler<Order> { public ValueTask HandleAsync(EventContext<Order> c, CancellationToken t) => default; }",
         "HA008 V:"
     )]
-    // It takes the class and not the contract, so the rule about a class that needs another one speaks.
-    [InlineData(
-        "public sealed class Inner : IDomainEventHandler<Order> { public ValueTask HandleAsync(EventContext<Order> c, CancellationToken t) => default; } public sealed class V(Inner inner) : IDomainEventHandler<Order> { public ValueTask HandleAsync(EventContext<Order> c, CancellationToken t) => default; }",
-        "HA018 Inner:"
-    )]
     [InlineData(
         "public class Outer<T> { public sealed class V : AbstractValidator<Place>; } public sealed class V(System.Collections.Generic.List<Outer<Place>.V> all) : AbstractValidator<Place>;",
         "HA019 V:"

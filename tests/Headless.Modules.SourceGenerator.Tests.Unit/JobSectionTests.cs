@@ -1,13 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using NCrontab;
 
 namespace Tests;
 
-public sealed class JobSectionTests
+public sealed partial class JobSectionTests
 {
     [Fact]
     public void explicit_contract_metadata_is_stable_across_source_reference_order_and_clr_rename()
@@ -982,6 +983,143 @@ public sealed class JobSectionTests
         _RegistrationLines(driver).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("[assembly: JobScheduleMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>]", "[JobExecuteMiddleware<Audit>]")]
+    [InlineData("", "[JobScheduleMiddleware<Audit>]")]
+    [InlineData("[assembly: JobScheduleMiddleware<Shop.Audit>, JobExecuteMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>, JobExecuteMiddleware<Shop.Audit>(Priority = 5)]")]
+    public void should_register_an_own_middleware_class_once_without_walking_its_dependencies(
+        string onAssembly,
+        string onJob = ""
+    )
+    {
+        var driver = GeneratorTestHelper.Run(
+            $$"""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            {{onAssembly}}
+
+            namespace Shop;
+
+            public sealed class Pricing { private int _count; public int Next() => ++_count; }
+
+            public sealed class Audit(Pricing pricing) : IJobScheduleMiddleware, IJobExecuteMiddleware
+            {
+                private int _count;
+                public int Next() => ++_count + pricing.Next();
+                public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
+                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            }
+
+            {{onJob}}
+            [Job("shop.close")]
+            public sealed class CloseShop : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default;
+            }
+            """,
+            out var compilation
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _MiddlewareClassRegistrations(driver).Should().Equal("global::Shop.Audit");
+    }
+
+    [Theory]
+    [InlineData("Shop.IAudit", "public interface IAudit : IJobExecuteMiddleware;")]
+    [InlineData("Auditing.Audit", "")]
+    public void should_not_register_an_interface_or_a_middleware_from_another_project(
+        string middleware,
+        string declaration
+    )
+    {
+        var auditing = JobGeneratorTestHelper.EmitReference(
+            "Auditing",
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace Auditing;
+
+            public sealed class Audit : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            }
+            """,
+            out var auditingDiagnostics
+        );
+        auditingDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+        var driver = JobGeneratorTestHelper.Run(
+            $$"""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<{{middleware}}>]
+
+            namespace Shop;
+
+            {{declaration}}
+
+            [Job("shop.close")]
+            public sealed class CloseShop : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default;
+            }
+            """,
+            out var compilation,
+            auditing
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        _MiddlewareClassRegistrations(driver).Should().BeEmpty();
+        _GeneratedSource(driver).Should().NotContain("ModuleServices.AddMissing");
+    }
+
+    [Fact]
+    public void should_not_register_a_middleware_that_only_a_tune_call_names()
+    {
+        var driver = GeneratorTestHelper.Run(
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace Shop;
+
+            public sealed class Audit : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            }
+
+            [Job("shop.close")]
+            public sealed class CloseShop : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default;
+            }
+
+            public static class Setup
+            {
+                public static void Tune(JobsContributionBuilder jobs) =>
+                    jobs.Tune("shop.close", job => job.UseExecuteMiddleware<Audit>());
+            }
+            """,
+            out var compilation
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _MiddlewareClassRegistrations(driver).Should().BeEmpty();
+    }
+
     private const string _Usings = """
         using System.Threading;
         using System.Threading.Tasks;
@@ -1021,4 +1159,14 @@ public sealed class JobSectionTests
                 .Select(line => line.Trim()),
         ];
     }
+
+    private static string[] _MiddlewareClassRegistrations(GeneratorDriver driver) =>
+        [.. _ScopedDescriptor.Matches(_GeneratedSource(driver)).Select(match => match.Groups["type"].Value)];
+
+    [GeneratedRegex(
+        @"ServiceDescriptor\.Scoped<(?<type>.+), \k<type>>\(\)",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _ScopedDescriptor { get; }
 }

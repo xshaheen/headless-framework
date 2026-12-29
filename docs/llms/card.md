@@ -21,7 +21,7 @@ The code is one small application: a host, `Shop.Api`, and a project with one fe
 
 ## Rules that hold everywhere
 
-- **Register a project, never a class.** The build generates one `AppModule` for each project that declares something, in the namespace named after its assembly. The host adds it once with `AddModule<Shop.Orders.AppModule>()`. Never register a handler, validator, endpoint group, consumer, job, event handler, or definition provider by hand. A new class in a project the host already adds needs no other edit.
+- **Register a project's roles with its module, and custom services explicitly.** The build generates one `AppModule` for each project that declares framework roles, in the namespace named after its assembly, and the host adds it once with `AddModule<Shop.Orders.AppModule>()`. Never register a handler, validator, endpoint group, consumer, job, event handler, or definition provider by hand; register your own application services in DI as usual.
 - **Add the module of every project the host runs.** A host that calls `UseHeadless()` and misses one, or all of them, fails its build and names the line to add ([HA021](diagnostics.md#ha021)). A worker or console host that adds no module at all gets no error: it builds, starts, and does nothing. Write its `AddModule` line first.
 - **Declare each key once**, in a `static readonly` field with a constant name, and pass the field. A literal name does not compile or fails the build.
 - **Put writes that belong together in one unit.** Call `IUnitOfWorkFactory.RunAsync(db, ...)`, and inside the block publish through `unit.Outbox` and schedule through `unit.Jobs`. What is written there commits together or not at all. The injected `IBus`, `IQueue`, and `IJobScheduler` never join the unit.

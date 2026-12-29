@@ -9,7 +9,6 @@ using Headless.Modules.SourceGenerator.Endpoints;
 using Headless.Modules.SourceGenerator.Host;
 using Headless.Modules.SourceGenerator.Jobs;
 using Headless.Modules.SourceGenerator.Messaging;
-using Headless.Modules.SourceGenerator.NeededClasses;
 using Headless.Modules.SourceGenerator.Registrations;
 using Headless.Modules.SourceGenerator.RequestHandlers;
 using Headless.Modules.SourceGenerator.Validators;
@@ -44,8 +43,6 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         new ValidatorSection(),
         new DefinitionProviderSection(),
         new DefinitionKeySection(),
-        // Last, so that it sees what the other sections registered.
-        new NeededClassSection(),
     ];
 
     private readonly ImmutableArray<ModuleSection> _sections;

@@ -64,12 +64,11 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleFact("domain-event-handler", typeof(Shop.Orders.Audit<>))]
             [assembly: ModuleFact("validator", typeof(Shop.Orders.OrderRules), Related = typeof(Shop.Orders.Order))]
             [assembly: ModuleFact("permission-definition-provider", typeof(Shop.Orders.Permissions))]
-            [assembly: ModuleFact("service", typeof(Shop.Orders.Clerk))]
             namespace Shop.Orders
             {
                 public sealed class AppModule;
                 class Endpoints; class Sweep; class Remind; class Reminder; class OnPlaced; class Placed; class Prices;
-                class Place; class Find; class Order; class Audit<T>; class OrderRules; class Permissions; class Clerk;
+                class Place; class Find; class Order; class Audit<T>; class OrderRules; class Permissions;
             }
             namespace Headless.Messaging { interface IRespond<T, TResponse>; }
             namespace Headless.Mediator { interface IRequestHandler<T>; interface IRequestHandler<T, TResponse>; }
@@ -121,7 +120,6 @@ public sealed class AppMapToolTests : TestBase
                       request handler: Shop.Orders.Find for int, returns Shop.Orders.Order
                       request handler: Shop.Orders.Place for Shop.Orders.Order
                       responder "orders.price": Shop.Orders.Prices for int, returns decimal
-                      service: Shop.Orders.Clerk
                       validator: Shop.Orders.OrderRules for Shop.Orders.Order
 
                     """
@@ -140,11 +138,11 @@ public sealed class AppMapToolTests : TestBase
             using System.Collections.Generic;
             [assembly: ModuleManifest(1)]
             [assembly: ModuleFact("module-added", typeof(Plain))]
-            [assembly: ModuleFact("service", typeof(Page<int?>.Row<string, List<long>>.Cell))]
-            [assembly: ModuleFact("service", typeof(Page<>.Row<,>))]
-            [assembly: ModuleFact("service", typeof(Page<int>[][,]))]
-            [assembly: ModuleFact("service", typeof((nint, object)))]
-            [assembly: ModuleFact("service", typeof(int*))]
+            [assembly: ModuleFact("domain-event-handler", typeof(Page<int?>.Row<string, List<long>>.Cell))]
+            [assembly: ModuleFact("domain-event-handler", typeof(Page<>.Row<,>))]
+            [assembly: ModuleFact("domain-event-handler", typeof(Page<int>[][,]))]
+            [assembly: ModuleFact("domain-event-handler", typeof((nint, object)))]
+            [assembly: ModuleFact("domain-event-handler", typeof(int*))]
             class Plain;
             class Page<T> { public class Row<TKey, TValue> { public class Cell; } }
             """
@@ -159,14 +157,14 @@ public sealed class AppMapToolTests : TestBase
                 """
                 Shop.Host
                   adds module: Plain
-                  service: Page<,>.Row<,>
+                  domain event handler: Page<,>.Row<,>
                 """.Replace("Page<,>", "Page<>", StringComparison.Ordinal)
                     + """
 
-                      service: Page<int>[][,]
-                      service: Page<int?>.Row<string, System.Collections.Generic.List<long>>.Cell
-                      service: System.ValueTuple<nint, object>
-                      service: int*
+                      domain event handler: Page<int>[][,]
+                      domain event handler: Page<int?>.Row<string, System.Collections.Generic.List<long>>.Cell
+                      domain event handler: System.ValueTuple<nint, object>
+                      domain event handler: int*
 
                     """
             );

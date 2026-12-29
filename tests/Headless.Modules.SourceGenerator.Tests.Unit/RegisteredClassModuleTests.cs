@@ -34,14 +34,12 @@ public sealed class RegisteredClassModuleTests : TestBase
         namespace Orders;
 
         public sealed class Repository(CallLog log) { public CallLog Log => log; }
-        public sealed class Tables(Repository repository) { public Repository Repository => repository; }
-        public sealed class Pricing(Tables tables, Repository repository) { public Tables Tables => tables; public Repository Repository => repository; }
 
-        public sealed class PlaceHandler(Pricing pricing) : IRequestHandler<PlaceCall>
+        public sealed class PlaceHandler(Repository repository) : IRequestHandler<PlaceCall>
         {
             public ValueTask Handle(PlaceCall request, CancellationToken cancellationToken)
             {
-                pricing.Tables.Repository.Log.Entries.Add("handler");
+                repository.Log.Entries.Add("handler");
                 return default;
             }
         }
@@ -125,14 +123,16 @@ public sealed class RegisteredClassModuleTests : TestBase
     )!;
 
     [Fact]
-    public async Task should_resolve_every_class_that_the_modules_register()
+    public async Task should_resolve_every_role_class_that_the_modules_register()
     {
         // given
         using var projects = new Projects();
         var orders = projects.Compile("Orders", _Orders);
         var billing = projects.Compile("Billing", _Billing);
+        var repository = orders.GetType("Orders.Repository", throwOnError: true)!;
         IServiceCollection services = new ServiceCollection();
         services.AddScoped<CallLog>();
+        services.AddScoped(repository);
 
         // when
         _Add(services, orders, billing);
@@ -141,6 +141,7 @@ public sealed class RegisteredClassModuleTests : TestBase
         await using var provider = _Build(services);
         await using var scope = provider.CreateAsyncScope();
         var registered = services
+            .Where(descriptor => descriptor.ServiceType != repository)
             .Select(descriptor => (Service: descriptor.ServiceType, Class: descriptor.ImplementationType))
             .Where(entry => entry.Class?.Assembly == orders || entry.Class?.Assembly == billing)
             .ToList();
@@ -155,9 +156,6 @@ public sealed class RegisteredClassModuleTests : TestBase
                 "Orders.OrderPermissions",
                 "Orders.OrderSettings",
                 "Orders.OrderFeatures",
-                "Orders.Pricing",
-                "Orders.Repository",
-                "Orders.Tables",
                 "Billing.Rules",
                 "Billing.BillingPermissions"
             );
@@ -195,6 +193,7 @@ public sealed class RegisteredClassModuleTests : TestBase
             .Select(_ => ServiceDescriptor.Singleton(typeof(IValidator<PlaceCall>), Activator.CreateInstance(rules)!));
         IServiceCollection services = new ServiceCollection();
         services.AddScoped<CallLog>();
+        services.AddScoped(orders.GetType("Orders.Repository", throwOnError: true)!);
 
         if (!isAfterModule)
         {
@@ -232,6 +231,7 @@ public sealed class RegisteredClassModuleTests : TestBase
         var hand = ServiceDescriptor.Scoped(typeof(IValidator<PlaceCall>), orders.GetType("Orders.Rules", true)!);
         IServiceCollection services = new ServiceCollection();
         services.AddScoped<CallLog>();
+        services.AddScoped(orders.GetType("Orders.Repository", throwOnError: true)!);
 
         if (isByHandBefore)
         {
@@ -257,51 +257,36 @@ public sealed class RegisteredClassModuleTests : TestBase
         log.Entries[..^1].Should().BeEquivalentTo("Orders.Rules", "Orders.StockRules", "Billing.Rules");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_use_the_plain_class_that_the_host_registers(bool isAfterModule)
+    [Fact]
+    public void should_not_register_a_plain_dependency_of_a_role_class()
     {
-        // given
+        // given - the host registers CallLog, while Repository is a plain class that PlaceHandler and StockRules take
         using var projects = new Projects();
         var orders = projects.Compile("Orders", _Orders);
-        var repository = orders.GetType("Orders.Repository", throwOnError: true)!;
-        var own = Activator.CreateInstance(repository, new CallLog())!;
-        var hand = ServiceDescriptor.Singleton(repository, own);
         IServiceCollection services = new ServiceCollection();
         services.AddScoped<CallLog>();
-
-        // when
-        if (!isAfterModule)
-        {
-            services.Add(hand);
-        }
-
         _Add(services, orders);
 
-        if (isAfterModule)
-        {
-            services.Add(hand);
-        }
+        // when
+        var build = () => _Build(services);
 
-        // then
-        await using var provider = _Build(services);
-        await using var scope = provider.CreateAsyncScope();
-        dynamic pricing = scope.ServiceProvider.GetRequiredService(
-            orders.GetType("Orders.Pricing", throwOnError: true)!
-        );
-        ((object)pricing.Repository).Should().BeSameAs(own);
-        services.Count(x => x.ServiceType == repository).Should().Be(isAfterModule ? 2 : 1);
+        // then - ValidateOnBuild catches the unregistered plain dependency
+        build.Should().Throw<AggregateException>().WithMessage("*Orders.Repository*");
     }
 
     [Fact]
     public async Task should_schedule_and_run_a_job_through_the_middleware_that_the_attributes_name()
     {
-        // given - a host that registers neither the middleware nor what they take
+        // given - the host registers the plain Ledger dependency, while the module registers the middleware classes
         using var projects = new Projects();
         var closing = projects.Compile("Closing", _Jobs);
+        var ledger = closing.GetType("Closing.Ledger", throwOnError: true)!;
         var log = new CloseLog();
-        using var host = _JobsHost(log, services => _Add(services, closing));
+        using var host = _JobsHost(log, services =>
+        {
+            services.AddScoped(ledger);
+            _Add(services, closing);
+        });
         await host.StartAsync(AbortToken);
 
         // when
@@ -313,6 +298,23 @@ public sealed class RegisteredClassModuleTests : TestBase
         log.Entries.Should().Equal("scheduled", "before", "monday", "after");
     }
 
+    [Fact]
+    public void should_not_register_the_constructor_dependencies_of_a_job_middleware()
+    {
+        // given - Stamp and Audit take Ledger, and the module registers only the middleware classes themselves
+        using var projects = new Projects();
+        var closing = projects.Compile("Closing", _Jobs);
+        IServiceCollection services = new ServiceCollection();
+        services.AddSingleton<CloseLog>();
+        _Add(services, closing);
+
+        // when
+        var build = () => _Build(services);
+
+        // then
+        build.Should().Throw<AggregateException>().WithMessage("*Closing.Ledger*");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -322,9 +324,11 @@ public sealed class RegisteredClassModuleTests : TestBase
         using var projects = new Projects();
         var closing = projects.Compile("Closing", _Jobs);
         var audit = closing.GetType("Closing.Audit", throwOnError: true)!;
+        var ledger = closing.GetType("Closing.Ledger", throwOnError: true)!;
         var hand = ServiceDescriptor.Transient(audit, audit);
         IServiceCollection services = new ServiceCollection();
         services.AddSingleton<CloseLog>();
+        services.AddScoped(ledger);
 
         // when
         if (!isAfterModule)

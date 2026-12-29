@@ -181,11 +181,10 @@ To target a job a referenced assembly declares, set `Function` on an assembly-le
 [assembly: JobExecuteMiddleware<ExternalInvoiceMiddleware>(Function = "external.invoice.create")]
 ```
 
-The `AppModule` of the project registers the middleware that its attributes name, and the plain classes that a middleware takes, as scoped, [by the same rule as any other needed class](../core.md#classes-that-your-features-need). A middleware resolves from the scheduling or execution scope. Register it yourself in these cases:
+The `AppModule` of the project registers each middleware class of its own project that its `[JobScheduleMiddleware<T>]` or `[JobExecuteMiddleware<T>]` attributes name, as scoped, and does not walk or auto-register the middleware's constructor dependencies. A middleware resolves from the scheduling or execution scope. Register custom services that a middleware takes in DI yourself, and register the middleware itself in these cases:
 
-- **It breaks that rule**, such as one with a counter. [HA018](../diagnostics.md#ha018) reports it and names the line to add.
-- **It needs another lifetime.** Your registration wins, before or after the module. When another project registers it as a singleton, register the plain classes it takes as singletons there too, because the build does not see that line.
-- **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws.
+- **It needs another lifetime.** Your registration wins, before or after the module.
+- **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws unless it is registered.
 - **Only a `Tune` call names it.** The build does not read `UseExecuteMiddleware<T>()` or `UseScheduleMiddleware<T>()`.
 
 ```csharp

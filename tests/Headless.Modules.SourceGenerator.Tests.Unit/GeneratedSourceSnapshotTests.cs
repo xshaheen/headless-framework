@@ -99,7 +99,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
     }
 
     [Fact]
-    public Task should_emit_validators_definition_providers_and_the_classes_they_need()
+    public Task should_emit_validators_and_definition_providers()
     {
         var driver = GeneratorTestHelper.Run(
             """
@@ -116,9 +116,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
 
             public sealed class StockRules(Stock stock) : AbstractValidator<OrderLine>;
 
-            public sealed class Stock(Warehouses warehouses) { public Warehouses Warehouses => warehouses; }
-
-            public sealed class Warehouses;
+            public sealed class Stock;
 
             public sealed class OrderPermissions : IPermissionDefinitionProvider
             {
@@ -177,6 +175,11 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
             public sealed class OrderPermissions : IPermissionDefinitionProvider
             {
                 public void Define(IPermissionDefinitionContext context) { }
+            }
+
+            public static class OrderKeys
+            {
+                public static readonly Permission Place = new("Orders.Place");
             }
 
             public sealed class CancelOrderHandler(Orders orders) : IRequestHandler<CancelOrder>

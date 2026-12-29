@@ -27,6 +27,7 @@ internal static class JobsSourceEmitter
         var jobs = _OrderedByIdentity(model.Jobs).ToList();
         var writer = ModuleSource.OpenSection(model.AssemblyName, SectionName, _Module);
 
+        _WriteMiddlewareClasses(writer, model);
         writer.AppendLine(
             $"{_Jobs}JobsContributionExtensions.ConfigureJobs(services, static jobs => jobs.AddModule<{ModuleSource.ClassName}>());"
         );
@@ -54,6 +55,38 @@ internal static class JobsSourceEmitter
         writer.CloseBracket();
 
         return writer.ToString();
+    }
+
+    /// <summary>
+    /// Registers the middleware classes of the project that an attribute names, as scoped. A class that somebody registered
+    /// by hand keeps its lifetime, and the constructor of a middleware is never read: the container reports a dependency
+    /// that nobody registered when the pipeline asks for the middleware.
+    /// </summary>
+    private static void _WriteMiddlewareClasses(SourceCodeBuilder writer, JobsRegistrationModel model)
+    {
+        var classes = model
+            .Middleware.Where(entry => entry.IsOwnClass)
+            .Select(entry => entry.TypeName)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (classes.Count == 0)
+        {
+            return;
+        }
+
+        writer.AppendLine("global::Headless.Hosting.ModuleServices.AddMissing(");
+        writer.AppendLine("    services,");
+
+        for (var index = 0; index < classes.Count; index++)
+        {
+            var type = classes[index];
+            writer.AppendLine(
+                $"    {_DependencyInjection}ServiceDescriptor.Scoped<{type}, {type}>(){(index == classes.Count - 1 ? "" : ",")}"
+            );
+        }
+
+        writer.AppendLine(");");
     }
 
     /// <summary>One fact per registered job, which the build of a referencing project reads.</summary>

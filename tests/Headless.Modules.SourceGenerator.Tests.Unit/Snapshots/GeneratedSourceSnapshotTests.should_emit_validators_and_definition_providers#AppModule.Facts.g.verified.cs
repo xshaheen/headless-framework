@@ -23,11 +23,6 @@
     "feature-definition-provider",
     typeof(global::Orders.Features.OrderFeatures)
 )]
-[assembly: global::Headless.Hosting.ModuleFacts(
-    "service",
-    typeof(global::Orders.Features.Stock),
-    typeof(global::Orders.Features.Warehouses)
-)]
 [assembly: global::Headless.Hosting.ModuleFactPairs(
     "validator",
     typeof(global::Orders.Features.OrderLineRules), typeof(global::Orders.Features.OrderLine),
