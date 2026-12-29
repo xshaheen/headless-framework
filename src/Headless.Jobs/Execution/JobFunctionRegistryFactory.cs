@@ -459,9 +459,23 @@ internal static class JobFunctionRegistryFactory
     // Only the numbers are configurable: fail rules are code, so they always come from the resolved policy.
     private static FailurePolicyOverrides? _ReadFailurePolicy(IConfigurationSection section, List<string> errors)
     {
-        var settings = section.GetChildren().Select(setting => (setting.Key, setting.Path, setting.Value));
+        var settings = section.GetChildren().ToArray();
+        if (settings.Length == 0 || section.Value is not null)
+        {
+            errors.Add(
+                $"Configuration '{section.Path}' must be a section containing at least one of ImmediateRetries, "
+                    + "DelayedRetries, DelayedInitialDelay, or DelayedMaxDelay."
+            );
+            return null;
+        }
 
-        return FailurePolicyOverrides.TryParse(settings, errors, out var overrides) ? overrides : null;
+        return FailurePolicyOverrides.TryParse(
+            settings.Select(setting => (setting.Key, setting.Path, setting.Value)),
+            errors,
+            out var overrides
+        )
+            ? overrides
+            : null;
     }
 
     private static void _Apply(

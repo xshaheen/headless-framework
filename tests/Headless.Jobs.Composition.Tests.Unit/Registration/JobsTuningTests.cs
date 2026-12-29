@@ -240,6 +240,8 @@ public sealed class JobsTuningTests : TestBase
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "Urgent", "Priority")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "2", "Priority")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Retries", "3", "Retries")]
+    [InlineData("Headless:Jobs:Jobs:billing.close-day:FailurePolicy", "NoRetry", "FailurePolicy")]
+    [InlineData("Headless:Jobs:Jobs:billing.close-day:FailurePolicy", "", "FailurePolicy")]
     public async Task should_fail_startup_on_invalid_job_configuration(string key, string value, string named)
     {
         // given
@@ -252,6 +254,25 @@ public sealed class JobsTuningTests : TestBase
 
         // then
         resolve.Should().Throw<InvalidOperationException>().WithMessage($"*{named}*");
+    }
+
+    [Fact]
+    public async Task should_fail_startup_on_empty_failure_policy_json_section()
+    {
+        // given
+        using var json = new MemoryStream(
+            """{"Headless":{"Jobs":{"Jobs":{"billing.close-day":{"FailurePolicy":{}}}}}}"""u8.ToArray()
+        );
+        var configuration = new ConfigurationBuilder().AddJsonStream(json).Build();
+        var services = _Services();
+        services.AddSingleton<IConfiguration>(configuration);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var resolve = () => provider.GetRequiredService<JobFunctionRegistry>();
+
+        // then
+        resolve.Should().Throw<InvalidOperationException>().WithMessage("*FailurePolicy*");
     }
 
     [Fact]

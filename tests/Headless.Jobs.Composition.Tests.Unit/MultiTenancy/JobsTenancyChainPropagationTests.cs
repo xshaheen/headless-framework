@@ -198,6 +198,72 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
     }
 
     [Fact]
+    public async Task a_cyclic_chain_in_update_is_rejected_not_hung()
+    {
+        var (manager, _) = _CreateManager(ambient: null);
+        var child = _Job();
+        var root = _Job(tenantId: "t1", children: [child]);
+        child.Children.Add(root);
+
+        var result = await manager.UpdateAsync(root, AbortToken);
+
+        result.IsSucceeded.Should().BeFalse();
+        result.Exception.Should().BeOfType<JobValidationException>();
+
+        var selfChild = _Job();
+        selfChild.Children.Add(selfChild);
+        var selfRoot = _Job(tenantId: "t1", children: [selfChild]);
+
+        var selfResult = await manager.UpdateAsync(selfRoot, AbortToken);
+
+        selfResult.IsSucceeded.Should().BeFalse();
+        selfResult.Exception.Should().BeOfType<JobValidationException>();
+    }
+
+    [Fact]
+    public async Task a_cyclic_chain_in_update_batch_is_rejected_not_hung()
+    {
+        var (manager, _) = _CreateManager(ambient: null);
+        var child = _Job();
+        var root = _Job(tenantId: "t1", children: [child]);
+        child.Children.Add(root);
+
+        var result = await manager.UpdateBatchAsync([root], AbortToken);
+
+        result.IsSucceeded.Should().BeFalse();
+        result.Exception.Should().BeOfType<JobValidationException>();
+    }
+
+    [Fact]
+    public async Task a_cyclic_chain_in_in_memory_provider_add_or_update_is_rejected_not_hung()
+    {
+        await using var provider = new ServiceCollection()
+            .AddSingleton<TimeProvider>(TimeProvider.System)
+            .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
+            .BuildServiceProvider();
+        var store = new Headless.Jobs.Provider.JobsInMemoryPersistenceProvider(provider);
+
+        var storedRoot = _Job();
+        await store.AddTimeJobsAsync([storedRoot], AbortToken);
+
+        var updateChild = _Job();
+        var cyclicUpdate = _Job();
+        cyclicUpdate.Id = storedRoot.Id;
+        cyclicUpdate.Children.Add(updateChild);
+        updateChild.Children.Add(cyclicUpdate);
+
+        var updateAct = () => store.UpdateTimeJobsAsync([cyclicUpdate], AbortToken);
+        await updateAct.Should().ThrowAsync<JobValidationException>();
+
+        var addChild = _Job();
+        var cyclicAdd = _Job(children: [addChild]);
+        addChild.Children.Add(cyclicAdd);
+
+        var addAct = () => store.AddTimeJobsAsync([cyclicAdd], AbortToken);
+        await addAct.Should().ThrowAsync<JobValidationException>();
+    }
+
+    [Fact]
     public async Task a_cross_tenant_descendant_is_kept_and_only_warned_by_default()
     {
         // Lateral path default at chain level: a descendant's explicit tenant differing from ambient is kept.

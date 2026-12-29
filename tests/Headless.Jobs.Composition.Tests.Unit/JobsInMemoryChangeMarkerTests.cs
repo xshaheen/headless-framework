@@ -250,6 +250,39 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         JobChangeCursor.TryParse(null, out _).Should().BeFalse();
     }
 
+    [Fact]
+    public void start_at_and_next_pass_normalize_non_utc_offsets_and_handle_negative_offset_near_min_value()
+    {
+        var nonUtc = new DateTimeOffset(2026, 11, 5, 14, 0, 0, TimeSpan.FromHours(2));
+        var started = JobChangeCursor.StartAt(nonUtc);
+        started.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        started.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        started.PassAfter.Should().Be(nonUtc.ToUniversalTime());
+        started.PassThrough.Should().Be(nonUtc.ToUniversalTime());
+
+        var laterNonUtc = new DateTimeOffset(2026, 11, 5, 15, 0, 0, TimeSpan.FromHours(2));
+        var next = started.NextPass(laterNonUtc, TimeSpan.FromSeconds(5));
+        next.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        next.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        next.PassAfter.Should().Be(nonUtc.ToUniversalTime().AddSeconds(-5));
+        next.PassThrough.Should().Be(laterNonUtc.ToUniversalTime());
+
+        // Negative offset near 0001-01-01 has local DateTime.Ticks == 0 while UtcTicks == +2h.
+        var minWithNegativeOffset = new DateTimeOffset(1, 1, 1, 0, 0, 0, TimeSpan.FromHours(-2));
+        var rawCursor = new JobChangeCursor { PassAfter = minWithNegativeOffset, PassThrough = minWithNegativeOffset };
+        var afterMin = rawCursor.NextPass(minWithNegativeOffset, TimeSpan.FromSeconds(5));
+        afterMin.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        afterMin.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+        afterMin.PassAfter.Should().Be(new DateTimeOffset(1, 1, 1, 1, 59, 55, TimeSpan.Zero));
+        afterMin.PassThrough.Should().Be(new DateTimeOffset(1, 1, 1, 2, 0, 0, TimeSpan.Zero));
+
+        // When overlap window exceeds UtcTicks, clamp to DateTimeOffset.MinValue in UTC.
+        var clamped = rawCursor.NextPass(latestChangedAt: null, TimeSpan.FromHours(3));
+        clamped.PassAfter.Should().Be(DateTimeOffset.MinValue);
+        clamped.PassAfter.Offset.Should().Be(TimeSpan.Zero);
+        clamped.PassThrough.Offset.Should().Be(TimeSpan.Zero);
+    }
+
     private static (IJobPersistenceProvider Store, SettableTimeProvider Clock) _Create()
     {
         var clock = new SettableTimeProvider { Now = _Now };

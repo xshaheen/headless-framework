@@ -161,6 +161,37 @@ public sealed class JobsStartupInitializationTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'{TestJobs.BillingCloseDay}'*");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_register_the_catalog_startup_validator_on_default_hosts(bool disableBackgroundServices)
+    {
+        // given: default Jobs host (RegisterStartupInitializer = true) with a duplicate job registration
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(jobs =>
+        {
+            if (disableBackgroundServices)
+            {
+                jobs.DisableBackgroundServices();
+            }
+
+            jobs.AddModule<BillingJobsModule>().AddModule<RivalCloseDayJobsModule>();
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var validators = provider
+            .GetServices<IHeadlessStartupValidator>()
+            .OfType<JobsCatalogStartupValidator>()
+            .ToList();
+
+        // then
+        validators.Should().ContainSingle();
+        var act = () => validators[0].ValidateAsync(AbortToken);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'{TestJobs.BillingCloseDay}'*");
+    }
+
     [Fact]
     public void should_reject_a_disabled_membership_heartbeat_while_background_services_claim()
     {

@@ -21,20 +21,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         cancellationToken.ThrowIfCancellationRequested();
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
-        if (job.WorkflowId is not null)
-        {
-            throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
-        }
-
-        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(job))
-        {
-            throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
-        }
-
-        if (JobContract.IsWorkflowCompletionFunction(job.Function))
-        {
-            throw TimeJobEditGuard.WorkflowCompletionRowRefused();
-        }
+        _RejectCallerWorkflowMetadata(job);
 
         JobIntentFingerprint.Normalize(job);
         lock (_keyedOperations)

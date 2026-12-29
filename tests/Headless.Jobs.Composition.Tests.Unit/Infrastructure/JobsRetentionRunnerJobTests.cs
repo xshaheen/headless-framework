@@ -71,7 +71,7 @@ public sealed class JobsRetentionRunnerJobTests : TestBase
         registration.CronExpression.Should().Be(JobsRetentionOptions.DefaultScheduleCron);
         registration.OnOverlap.Should().Be(CronOverlapPolicy.Skip);
         registration.MaxConcurrency.Should().Be(1);
-        registration.ClusterMaxConcurrency.Should().Be(1);
+        registration.ClusterMaxConcurrency.Should().Be(0);
         registration.FailurePolicy.Should().NotBeNull();
         registration.FailurePolicy!().Should().BeOfType<NoRetryFailurePolicy>();
 

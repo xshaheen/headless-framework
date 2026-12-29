@@ -1398,6 +1398,22 @@ internal sealed class JobsCommands(
 
         CommandRules.ThrowOnUnknownFilterFields(scope.UnknownFields);
 
+        if (scope.Kind is { } kind && !Enum.IsDefined(kind))
+        {
+            throw new ArgumentException("The filter names an unknown run kind.", nameof(filter));
+        }
+
+        if (scope.Statuses is { } statuses)
+        {
+            foreach (var status in statuses)
+            {
+                if (!Enum.IsDefined(status))
+                {
+                    throw new ArgumentException("The filter names an unknown run status.", nameof(filter));
+                }
+            }
+        }
+
         return scope;
     }
 

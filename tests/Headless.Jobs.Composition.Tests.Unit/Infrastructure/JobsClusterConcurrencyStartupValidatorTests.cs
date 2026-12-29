@@ -80,6 +80,54 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
+    public async Task should_pass_on_portable_claims_when_a_retention_target_enables_the_builtin_retention_job()
+    {
+        // given: default JobsRetentionOptions.EnableRetentionJob = true with a registered IRetentionTarget
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<INodeMembership>());
+        services.AddRetentionTarget<NoOpRetentionTarget>();
+        services.AddHeadlessJobs(jobs =>
+        {
+            jobs.AddModule<BillingJobsModule>();
+            jobs.UseEntityFramework(ef =>
+            {
+                ef.UseJobsDbContext<PlainJobsDbContext>(db => db.UseNpgsql("Host=localhost;Database=model_only"));
+                ef.UsePortableClaims(PostgreSqlDialect.Instance);
+            });
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () =>
+            provider
+                .GetServices<IHeadlessStartupValidator>()
+                .Single(x =>
+                    x.GetType().Name.StartsWith("JobsClusterConcurrencyStartupValidator", StringComparison.Ordinal)
+                )
+                .ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    private sealed class NoOpRetentionTarget : IRetentionTarget
+    {
+        public string Name => "noop.target";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(
+                new RetentionTargetResult
+                {
+                    DeletedCount = 0,
+                    BatchesExecuted = 0,
+                    HasMore = false,
+                }
+            );
+    }
+
     private static async Task _ValidateAsync<TContext>(
         Action<JobsEfCoreOptionBuilder> configureClaims,
         bool clusterLimit = true,

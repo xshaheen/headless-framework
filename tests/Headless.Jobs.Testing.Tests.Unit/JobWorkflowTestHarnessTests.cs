@@ -2205,4 +2205,86 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         hook.OnExecutionFinished(slowId);
         slowTcs.SetResult();
     }
+
+    [Fact]
+    public async Task should_wait_for_finishing_or_handing_off_sibling_task_even_when_another_task_is_parked()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(now);
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var parkedRootId = Guid.NewGuid();
+        var finishingRootId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        var parkedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryDelay = TimeSpan.FromSeconds(10);
+
+        // Task A starts and parks on a future retry timer.
+        hook.BeginTrackExecution(parkedRootId);
+        hook.OnExecutionStarted(parkedRootId);
+        using (hook.BeginExecutionTimerScope(parkedRootId))
+        {
+            hook.OnRetryDelayStarted(parkedRootId, retryDelay);
+            hook.OnTimerCreated(retryDelay, now + retryDelay);
+        }
+
+        hook.AttachExecutionTask(parkedRootId, parkedTcs.Task);
+
+        // Task B runs in its own async execution context, calls OnExecutionFinished before either completing or
+        // starting its child task, while Task A remains parked.
+        var rootBFinishedParent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hook.BeginTrackExecution(finishingRootId);
+        var taskB = Task.Run(
+            async () =>
+            {
+                hook.OnExecutionStarted(finishingRootId);
+                hook.OnExecutionFinished(finishingRootId);
+                rootBFinishedParent.TrySetResult();
+
+                await childGate.Task.ConfigureAwait(false);
+                hook.OnExecutionStarted(childId);
+                using (hook.BeginExecutionTimerScope(childId))
+                {
+                    hook.OnRetryDelayStarted(childId, retryDelay);
+                    hook.OnTimerCreated(retryDelay, now + retryDelay);
+                }
+
+                await finishingTcs.Task.ConfigureAwait(false);
+                hook.OnExecutionFinished(childId);
+            },
+            AbortToken
+        );
+        hook.AttachExecutionTask(finishingRootId, taskB);
+
+        await rootBFinishedParent.Task;
+
+        // Task B is still active and has no parked job of its own yet, so settlement must wait.
+        var settleTask = hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken);
+        settleTask.IsCompleted.Should().BeFalse();
+
+        // Once Task B's child starts and parks on its retry timer, both active tasks are parked and settle completes.
+        childGate.TrySetResult();
+        await settleTask;
+
+        // When Task B's child finishes and Task B's task has not yet completed, settlement must wait again until
+        // Task B's tracked task actually completes.
+        var finishingRoot2Id = Guid.NewGuid();
+        var finishingRoot2Tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hook.BeginTrackExecution(finishingRoot2Id);
+        hook.OnExecutionStarted(finishingRoot2Id);
+        hook.AttachExecutionTask(finishingRoot2Id, finishingRoot2Tcs.Task);
+        hook.OnExecutionFinished(finishingRoot2Id);
+
+        var settleAfterFinish = hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken);
+        settleAfterFinish.IsCompleted.Should().BeFalse();
+
+        finishingRoot2Tcs.SetResult();
+        await settleAfterFinish;
+
+        finishingTcs.SetResult();
+        await taskB;
+        hook.OnExecutionFinished(parkedRootId);
+        parkedTcs.SetResult();
+    }
 }

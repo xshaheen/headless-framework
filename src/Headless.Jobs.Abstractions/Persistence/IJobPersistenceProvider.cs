@@ -1456,8 +1456,9 @@ public partial interface IJobPersistenceProvider
     /// This is the enqueue path for a job that runs now or after a delay;
     /// <see cref="AddTimeJobsAsync(TimeJobEntity[],CancellationToken)"/> remains the raw insert for jobs whose due times are
     /// already absolute. Read the store's clock once for the whole call, pass that instant to
-    /// <paramref name="seeder"/> for every root, and set the root's <c>ScheduledAt</c> to each non-null result before
-    /// inserting. Descendants are not seeded.
+    /// <paramref name="seeder"/> for every root and descendant, and set each row's <c>ScheduledAt</c> to every non-null
+    /// result before inserting (for example, a fan-out's branch and join descendants are seeded by
+    /// <c>TimeJobDueTimeSeeding.Apply</c>).
     /// <para>
     /// <b>The anchor must be the store's CURRENT STATEMENT clock</b> — PostgreSQL <c>clock_timestamp()</c>, SQL Server
     /// <c>SYSUTCDATETIME()</c> — read after any retry begins, never a transaction-start clock. A store with no such clock
@@ -2020,13 +2021,13 @@ public partial interface IJobPersistenceProvider
         CancellationToken cancellationToken = default
     )
     {
-        var startDay = startDate.Date;
-        var endDay = endDate.Date;
+        var start = _UtcDayStart(startDate);
+        DateTimeOffset? exclusiveEnd =
+            endDate.Date < DateTime.MaxValue.Date ? _UtcDayStart(endDate.Date.AddDays(1)) : null;
         var timeJobs = await GetTimeJobsAsync(
-                x =>
-                    (x.ScheduledAt != null)
-                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDay
-                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDay,
+                exclusiveEnd is { } end
+                    ? x => x.ScheduledAt != null && x.ScheduledAt >= start && x.ScheduledAt < end
+                    : x => x.ScheduledAt != null && x.ScheduledAt >= start,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2482,10 +2483,13 @@ public partial interface IJobPersistenceProvider
         CancellationToken cancellationToken = default
     )
     {
-        var startDay = startDate.Date;
-        var endDay = endDate.Date;
+        var start = _UtcDayStart(startDate);
+        DateTimeOffset? exclusiveEnd =
+            endDate.Date < DateTime.MaxValue.Date ? _UtcDayStart(endDate.Date.AddDays(1)) : null;
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.ScheduledAt.UtcDateTime.Date >= startDay && x.ScheduledAt.UtcDateTime.Date <= endDay,
+                exclusiveEnd is { } end
+                    ? x => x.ScheduledAt >= start && x.ScheduledAt < end
+                    : x => x.ScheduledAt >= start,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2520,13 +2524,13 @@ public partial interface IJobPersistenceProvider
         CancellationToken cancellationToken = default
     )
     {
-        var startDay = startDate.Date;
-        var endDay = endDate.Date;
+        var start = _UtcDayStart(startDate);
+        DateTimeOffset? exclusiveEnd =
+            endDate.Date < DateTime.MaxValue.Date ? _UtcDayStart(endDate.Date.AddDays(1)) : null;
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x =>
-                    x.CronJobId == cronJobId
-                    && x.ScheduledAt.UtcDateTime.Date >= startDay
-                    && x.ScheduledAt.UtcDateTime.Date <= endDay,
+                exclusiveEnd is { } end
+                    ? x => x.CronJobId == cronJobId && x.ScheduledAt >= start && x.ScheduledAt < end
+                    : x => x.CronJobId == cronJobId && x.ScheduledAt >= start,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2536,6 +2540,9 @@ public partial interface IJobPersistenceProvider
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
+
+    private static DateTimeOffset _UtcDayStart(DateTime date) =>
+        new(DateTime.SpecifyKind(date.Date, DateTimeKind.Utc), TimeSpan.Zero);
 
     /// <summary>
     /// Returns per-owner counts of cron occurrences that currently hold an active lease (<c>Lease.State == Active</c>),
