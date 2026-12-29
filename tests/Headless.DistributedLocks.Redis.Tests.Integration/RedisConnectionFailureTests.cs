@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Headless.DistributedLocks.Redis;
 using Headless.Redis;
@@ -74,18 +75,18 @@ public sealed class RedisConnectionFailureTests : TestBase
     {
         // given
         var marker = $"rw-cancel-fault-{operationName}-{Guid.NewGuid():N}";
-        var unobserved = new List<Exception>();
+        var control = new InvalidOperationException($"rw-cancel-control-{operationName}-{Guid.NewGuid():N}");
+        var unobserved = new ConcurrentQueue<Exception>();
 
         void onUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
         {
-            if (args.Exception.InnerExceptions.Any(ex => string.Equals(ex.Message, marker, StringComparison.Ordinal)))
+            foreach (var ex in args.Exception.Flatten().InnerExceptions)
             {
-                lock (unobserved)
+                if (ReferenceEquals(ex, control) || string.Equals(ex.Message, marker, StringComparison.Ordinal))
                 {
-                    unobserved.Add(args.Exception);
+                    unobserved.Enqueue(ex);
+                    args.SetObserved();
                 }
-
-                args.SetObserved();
             }
         }
 
@@ -93,21 +94,41 @@ public sealed class RedisConnectionFailureTests : TestBase
 
         try
         {
-            // when — run the cancelled read in an isolated frame without NSubstitute roots, then collect the task
-            var weakTask = await _CancelAndFaultRwReadAsync(operationName, marker);
-            _ = await Task.FromResult<WeakReference?>(null);
+            // when — await Task.Run directly so the inner state machine and using blocks exit before GC runs
+            var weakTask = await Task.Run(() => _CancelAndFaultRwReadAsync(operationName, marker), AbortToken);
 
-            for (var i = 0; i < 5 && weakTask.IsAlive; i++)
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            for (var i = 0; i < 20; i++)
             {
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+                if (unobserved.Contains(control) && !weakTask.IsAlive)
+                {
+                    break;
+                }
+
+                await Task.Yield();
             }
 
             weakTask.IsAlive.Should().BeFalse("the abandoned Redis task must be collected to trigger finalization");
 
             // then
-            unobserved.Should().BeEmpty("cancelling an in-flight read must observe late faults on the abandoned task");
+            unobserved.Should().Contain(control);
+            unobserved
+                .Should()
+                .NotContain(
+                    ex => string.Equals(ex.Message, marker, StringComparison.Ordinal),
+                    "cancelling an in-flight read must observe late faults on the abandoned task"
+                );
         }
         finally
         {
@@ -118,71 +139,62 @@ public sealed class RedisConnectionFailureTests : TestBase
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<WeakReference> _CancelAndFaultRwReadAsync(string operationName, string marker)
     {
-        var tcs = new TaskCompletionSource<WeakReference>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Run continuations inline on the pool thread so RedisTaskCancellation's ExecuteSynchronously fault
+        // observer runs and detaches before returning instead of staying queued on the ThreadPool during GC.
+        TaskCompletionSource<RedisValue>? stalledStringGet = new();
+        TaskCompletionSource<long>? stalledHashLength = new();
 
-        _ = Task.Run(async () =>
+        IDatabase? db = StallingDatabaseProxy.Create(stalledStringGet.Task, stalledHashLength.Task);
+        IConnectionMultiplexer? multiplexer = StallingMultiplexerProxy.Create(db);
+
+        using var scriptsLoader = new HeadlessRedisScriptsLoader(multiplexer);
+        RedisDistributedReadWriteLockStorage? storage = new(multiplexer, scriptsLoader);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        Task? pending;
+        WeakReference weak;
+        switch (operationName)
         {
-            try
-            {
-                var stalledStringGet = new TaskCompletionSource<RedisValue>(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
-                var stalledHashLength = new TaskCompletionSource<long>(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
+            case "ValidateWriteAsync":
+                pending = storage.ValidateWriteAsync("res", "lease1", cts.Token).AsTask();
+                weak = new WeakReference(stalledStringGet.Task, trackResurrection: true);
+                break;
+            case "IsReadLockedAsync":
+                pending = storage.IsReadLockedAsync("res", cts.Token).AsTask();
+                weak = new WeakReference(stalledHashLength.Task, trackResurrection: true);
+                break;
+            case "IsWriteLockedAsync":
+                pending = storage.IsWriteLockedAsync("res", cts.Token).AsTask();
+                weak = new WeakReference(stalledStringGet.Task, trackResurrection: true);
+                break;
+            case "GetReaderCountAsync":
+                pending = storage.GetReaderCountAsync("res", cts.Token).AsTask();
+                weak = new WeakReference(stalledHashLength.Task, trackResurrection: true);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operationName));
+        }
 
-                var db = StallingDatabaseProxy.Create(stalledStringGet.Task, stalledHashLength.Task);
-                var multiplexer = StallingMultiplexerProxy.Create(db);
+        await cts.CancelAsync();
+        await pending.Awaiting(static t => t).Should().ThrowAsync<OperationCanceledException>();
 
-                using var scriptsLoader = new HeadlessRedisScriptsLoader(multiplexer);
-                var storage = new RedisDistributedReadWriteLockStorage(multiplexer, scriptsLoader);
+        if (operationName is "ValidateWriteAsync" or "IsWriteLockedAsync")
+        {
+            stalledStringGet.TrySetException(new InvalidOperationException(marker));
+        }
+        else
+        {
+            stalledHashLength.TrySetException(new InvalidOperationException(marker));
+        }
 
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-                Task pending;
-                WeakReference weak;
-                switch (operationName)
-                {
-                    case "ValidateWriteAsync":
-                        pending = storage.ValidateWriteAsync("res", "lease1", cts.Token).AsTask();
-                        weak = new WeakReference(stalledStringGet.Task);
-                        break;
-                    case "IsReadLockedAsync":
-                        pending = storage.IsReadLockedAsync("res", cts.Token).AsTask();
-                        weak = new WeakReference(stalledHashLength.Task);
-                        break;
-                    case "IsWriteLockedAsync":
-                        pending = storage.IsWriteLockedAsync("res", cts.Token).AsTask();
-                        weak = new WeakReference(stalledStringGet.Task);
-                        break;
-                    case "GetReaderCountAsync":
-                        pending = storage.GetReaderCountAsync("res", cts.Token).AsTask();
-                        weak = new WeakReference(stalledHashLength.Task);
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException(nameof(operationName));
-                }
+        stalledStringGet = null;
+        stalledHashLength = null;
+        db = null;
+        multiplexer = null;
+        storage = null;
+        pending = null;
 
-                await cts.CancelAsync();
-                await pending.Awaiting(static t => t).Should().ThrowAsync<OperationCanceledException>();
-
-                if (operationName is "ValidateWriteAsync" or "IsWriteLockedAsync")
-                {
-                    stalledStringGet.TrySetException(new InvalidOperationException(marker));
-                }
-                else
-                {
-                    stalledHashLength.TrySetException(new InvalidOperationException(marker));
-                }
-
-                tcs.TrySetResult(weak);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
-
-        return await tcs.Task;
+        return weak;
     }
 
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type at runtime.
