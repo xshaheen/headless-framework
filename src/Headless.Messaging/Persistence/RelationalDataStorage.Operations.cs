@@ -586,7 +586,7 @@ internal sealed partial class RelationalDataStorage
                     _t.LifecycleId,
                     _t.LeaseState,
                 ],
-                $"{_t.IsInboxRecord} = {_t.True}"
+                $"{_t.IsInboxRecord} = {_t.True} AND {_t.GenerationIncarnationId} IS NOT NULL"
             )
         );
 

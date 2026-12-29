@@ -510,7 +510,7 @@ public sealed class FeatureManagerTests : TestBase
         await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then Feature2 is neither cleared nor announced: nothing changed for it
-        await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
+        await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync((string?)default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
                 FeatureTopics.Changed,
@@ -1059,6 +1059,29 @@ public sealed class FeatureManagerTests : TestBase
             Values.Clear();
 
             return Task.FromResult(removed);
+        }
+
+        public Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+            IReadOnlyCollection<string> providerKeys,
+            CancellationToken cancellationToken
+        )
+        {
+            IReadOnlyList<string> removed = [.. Values.Keys];
+            Values.Clear();
+
+            return Task.FromResult<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>>(
+                removed.Count == 0 ? [] : [new KeyValuePair<string?, IReadOnlyList<string>>(null, removed)]
+            );
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+            string providerKeyPrefix,
+            CancellationToken cancellationToken
+        )
+        {
+            return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+                new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            );
         }
     }
 

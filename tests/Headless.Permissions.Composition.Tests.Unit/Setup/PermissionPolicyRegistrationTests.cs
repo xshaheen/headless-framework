@@ -6,7 +6,6 @@ using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Setup;
@@ -21,7 +20,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         services.AddAuthorizationCore();
 
         // when
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then
         services
@@ -41,7 +40,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         services.AddAuthorizationCore();
 
         // then
@@ -62,7 +61,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         services.AddAuthorizationCore();
 
         // when
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then
         services
@@ -84,7 +83,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         services.AddHeadlessPermissions(setup =>
         {
             setup.DisablePermissionNamePolicies();
-            setup.UseEntityFramework<RegistrationTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         // then
@@ -101,10 +100,10 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // when
-        var act = () => services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        var act = () => services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then
         act.Should().Throw<InvalidOperationException>();
@@ -198,7 +197,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         services.AddLogging();
         services.AddSingleton(definitionManager);
         services.AddSingleton(permissionManager);
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         return services;
     }
@@ -225,7 +224,4 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
             return Task.FromResult<AuthorizationPolicy?>(null);
         }
     }
-
-    private sealed class RegistrationTestDbContext(DbContextOptions<RegistrationTestDbContext> options)
-        : DbContext(options);
 }

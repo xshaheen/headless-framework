@@ -13,7 +13,7 @@ public static class HeadlessUnitOfWorkPermissionsExtensions
 {
     private const string _NotRegisteredMessage =
         "No permissions storage is registered for this unit of work. Call AddHeadlessPermissions during startup with "
-        + "UseEntityFramework, UsePostgreSql, or UseSqlServer.";
+        + "UsePostgreSql, UseSqlServer, or UseSqlite.";
 
     extension(IUnitOfWork unitOfWork)
     {

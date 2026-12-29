@@ -3,7 +3,6 @@
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.Settings.PostgreSql;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -34,7 +33,7 @@ public sealed class SettingsStorageOptionsTests
                 options.SettingValuesTableName = valuesTable;
                 options.SettingDefinitionsTableName = definitionsTable;
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<SettingsStorageOptions>>();
@@ -59,7 +58,7 @@ public sealed class SettingsStorageOptionsTests
                 options.SettingValuesTableName = "tbl_setting_values";
                 options.SettingDefinitionsTableName = "tbl_setting_definitions";
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<SettingsStorageOptions>>();
@@ -79,7 +78,7 @@ public sealed class SettingsStorageOptionsTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<SettingsStorageOptions>>();
 
@@ -188,7 +187,7 @@ public sealed class SettingsStorageOptionsTests
         services.AddHeadlessSettings(setup =>
         {
             setup.ConfigureStorage(options => options.SettingValueScopesTableName = scopes);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -216,7 +215,7 @@ public sealed class SettingsStorageOptionsTests
                 options.SettingValuesTableName = values;
                 options.SettingDefinitionsTableName = definitions;
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services;
@@ -227,45 +226,13 @@ public sealed class SettingsStorageOptionsTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // when
-        var action = () => services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        var action = () => services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*exactly one storage provider*");
-    }
-
-    [Fact]
-    public void should_apply_setting_model_configuration_when_entities_are_already_discovered()
-    {
-        // given
-        var storageOptions = new SettingsStorageOptions
-        {
-            Schema = "custom_settings",
-            SettingValuesTableName = "custom_setting_values",
-            SettingDefinitionsTableName = "custom_setting_definitions",
-            SettingValueScopesTableName = "custom_setting_value_scopes",
-        };
-        using var context = new ExistingSettingsEntityDbContext(
-            new DbContextOptionsBuilder<ExistingSettingsEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // when
-        var settingValueEntity = context.Model.FindEntityType(typeof(SettingValueRecord));
-        var settingDefinitionEntity = context.Model.FindEntityType(typeof(SettingDefinitionRecord));
-
-        // then
-        settingValueEntity.Should().NotBeNull();
-        settingValueEntity!.GetSchema().Should().Be("custom_settings");
-        settingValueEntity.GetTableName().Should().Be("custom_setting_values");
-        settingDefinitionEntity.Should().NotBeNull();
-        settingDefinitionEntity!.GetTableName().Should().Be("custom_setting_definitions");
-        var scopeEntity = context.Model.FindEntityType(typeof(SettingValueScope));
-        scopeEntity.Should().NotBeNull();
-        scopeEntity!.GetSchema().Should().Be("custom_settings");
-        scopeEntity.GetTableName().Should().Be("custom_setting_value_scopes");
     }
 
     [Theory]
@@ -282,22 +249,5 @@ public sealed class SettingsStorageOptionsTests
 
         // then
         seconds.Should().Be(expectedSeconds);
-    }
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
-
-    private sealed class ExistingSettingsEntityDbContext(
-        DbContextOptions<ExistingSettingsEntityDbContext> options,
-        SettingsStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<SettingValueRecord> SettingValues => Set<SettingValueRecord>();
-
-        public DbSet<SettingDefinitionRecord> SettingDefinitions => Set<SettingDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessSettings(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

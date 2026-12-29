@@ -22,9 +22,9 @@
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.InMemory\Headless.Messaging.Storage.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.EntityFramework\Headless.Permissions.Storage.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.Sqlite\Headless.Permissions.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Settings\Headless.Settings.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Settings.Storage.EntityFramework\Headless.Settings.Storage.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Storage.Sqlite\Headless.Settings.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>

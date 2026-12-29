@@ -4,7 +4,6 @@ using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -163,7 +162,7 @@ public sealed class DeclaredPermissionKeysTests : TestBase
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.IsDynamicPermissionStoreEnabled = dynamicStore);
-            setup.UseEntityFramework<KeysTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         services.Replace(ServiceDescriptor.Singleton(_store));
         configure(services);
@@ -236,6 +235,4 @@ public sealed class DeclaredPermissionKeysTests : TestBase
             context.AddGroup("Billing").AddChild(Permission.FromRuntimeName("Billing.Refund"));
     }
 #pragma warning restore HA019
-
-    private sealed class KeysTestDbContext(DbContextOptions<KeysTestDbContext> options) : DbContext(options);
 }

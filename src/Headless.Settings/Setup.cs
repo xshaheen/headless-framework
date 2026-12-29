@@ -203,7 +203,7 @@ public static class SetupSettings
             setup.Extensions.Count,
             setup.Extensions.Count == 1 ? setup.Extensions.Single().GetType().FullName ?? "unknown" : "unknown",
             "Headless.Settings",
-            ["UseEntityFramework", "UsePostgreSql", "UseSqlServer"],
+            ["UsePostgreSql", "UseSqlServer", "UseSqlite"],
             static name => new SettingsStorageProviderRegistration(name)
         );
 

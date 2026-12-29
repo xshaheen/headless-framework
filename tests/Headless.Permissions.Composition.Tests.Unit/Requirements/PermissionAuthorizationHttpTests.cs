@@ -7,6 +7,7 @@ using System.Text.Encodings.Web;
 using Headless.Api;
 using Headless.Caching;
 using Headless.DistributedLocks;
+using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Security;
 using Headless.Testing.Tests;
@@ -18,11 +19,9 @@ using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Tests.Grants;
 
 namespace Tests.Requirements;
 
@@ -184,16 +183,11 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        builder.Services.AddDbContextFactory<EfPermissionGrantRepositoryUnitOfWorkTests.GrantsDbContext>(options =>
-            options.UseSqlite(_database.ConnectionString)
-        );
         builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
         // The dynamic definition store is off; its lock is never taken.
         builder.Services.AddSingleton(Substitute.For<IDistributedLock>());
         builder.Services.AddPermissionDefinitionProvider<OrdersDefinitionProvider>();
-        builder.Services.AddHeadlessPermissions(setup =>
-            setup.UseEntityFramework<EfPermissionGrantRepositoryUnitOfWorkTests.GrantsDbContext>()
-        );
+        builder.Services.AddHeadlessPermissions(setup => setup.UseSqlite(_database.ConnectionString));
         builder
             .Services.AddAuthentication(HeaderAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, HeaderAuthenticationHandler>(
@@ -228,11 +222,14 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
 
         try
         {
-            var databases = app.Services.GetRequiredService<
-                IDbContextFactory<EfPermissionGrantRepositoryUnitOfWorkTests.GrantsDbContext>
-            >();
-            await using var database = await databases.CreateDbContextAsync(AbortToken);
-            await database.Database.EnsureCreatedAsync(AbortToken);
+            foreach (var source in app.Services.GetServices<IResourceProvisionerSource>())
+            {
+                foreach (var provisioner in await source.GetProvisionersAsync(AbortToken))
+                {
+                    await provisioner.ProvisionAsync(AbortToken);
+                }
+            }
+
             await app.StartAsync(AbortToken);
         }
         catch

@@ -104,6 +104,18 @@ public interface ISqlDialect
     string LikeIgnoringCase(string expression, string patternParameter);
 
     /// <summary>
+    /// Returns a predicate that <paramref name="expression" /> starts with the literal text bound under
+    /// <c>@</c><paramref name="prefixParameter" />, compared ordinally (case-sensitively, without wildcard
+    /// interpretation).
+    /// </summary>
+    /// <remarks>
+    /// Bind the raw prefix string, never a <c>LIKE</c> pattern. PostgreSQL uses <c>starts_with</c>, SQL Server
+    /// escapes wildcards under <c>Latin1_General_100_BIN2</c> <c>LIKE</c>, and SQLite compares with <c>BINARY</c>
+    /// range and <c>substr</c> because SQLite's <c>LIKE</c> ignores ASCII case.
+    /// </remarks>
+    string StartsWithOrdinal(string expression, string prefixParameter);
+
+    /// <summary>
     /// Returns an expression that extracts the text value stored under the top-level JSON key bound at
     /// <c>@</c><paramref name="keyParameter" /> from <paramref name="jsonExpression" />, or <c>NULL</c> when the key
     /// or JSON document is absent.

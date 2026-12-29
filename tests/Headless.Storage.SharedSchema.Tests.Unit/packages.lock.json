@@ -796,6 +796,13 @@
           "Headless.Sql.PostgreSql": "[1.0.0, )"
         }
       },
+      "headless.features.storage.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Features": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )"
+        }
+      },
       "headless.features.storage.sqlserver": {
         "type": "Project",
         "dependencies": {
@@ -1126,6 +1133,13 @@
           "Headless.Sql.PostgreSql": "[1.0.0, )"
         }
       },
+      "headless.permissions.storage.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Permissions": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )"
+        }
+      },
       "headless.permissions.storage.sqlserver": {
         "type": "Project",
         "dependencies": {
@@ -1272,6 +1286,13 @@
         "dependencies": {
           "Headless.Settings": "[1.0.0, )",
           "Headless.Sql.PostgreSql": "[1.0.0, )"
+        }
+      },
+      "headless.settings.storage.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Settings": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )"
         }
       },
       "headless.settings.storage.sqlserver": {

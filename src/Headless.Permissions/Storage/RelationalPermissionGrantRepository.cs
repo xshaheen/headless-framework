@@ -416,8 +416,16 @@ internal sealed class RelationalPermissionGrantRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = options.CreateConnection(_dialect);
+                    if (connection.RequiresAutonomousThreadPoolDetach)
+                    {
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                    }
+
                     await RelationalSqlCancellation
-                        .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+                        .ObserveAsync(
+                            connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken),
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
@@ -576,8 +584,13 @@ internal sealed class RelationalPermissionGrantRepository(
         }
 
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var transaction = await RelationalSqlCancellation
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
@@ -780,17 +793,15 @@ internal sealed class RelationalPermissionGrantRepository(
         string? tenantId
     )
     {
-        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
-        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
         var sql =
             $"{_select} WHERE {tables.Column("ProviderName")} = @ProviderName"
-            + $" AND {tables.Column("ProviderKey")} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}'"
+            + $" AND {_dialect.StartsWithOrdinal(tables.Column("ProviderKey"), "ProviderKeyPrefix")}"
             + $" AND {_byTenant};";
 
         return (sql, command =>
         {
             _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
-            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, pattern);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, providerKeyPrefix);
             _AddTenant(command, tenantId);
         });
     }
@@ -863,8 +874,13 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);

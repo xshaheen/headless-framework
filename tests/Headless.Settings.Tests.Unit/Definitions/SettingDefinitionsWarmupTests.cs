@@ -3,7 +3,6 @@
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -114,16 +113,14 @@ public sealed class SettingDefinitionsWarmupTests : TestBase
         services.AddHeadlessSettings(setup =>
         {
             setup.ConfigureOptions(options => options.IsDynamicSettingStoreEnabled = dynamicStore);
-            setup.UseEntityFramework<WarmupTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         services.Replace(ServiceDescriptor.Singleton(_store));
 
-        // The warm-up is under test, not the storage wiring: the cache and the EF context factory the required-service
-        // check asks for would not be reached with the store replaced.
+        // The warm-up is under test, not the storage wiring: the cache that the required-service check asks for would
+        // not be reached with the store replaced.
         services.RemoveAll<IHeadlessStartupValidator>();
 
         return builder.Build();
     }
-
-    private sealed class WarmupTestDbContext(DbContextOptions<WarmupTestDbContext> options) : DbContext(options);
 }

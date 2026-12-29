@@ -4,7 +4,6 @@ using Headless.Hosting;
 using Headless.Settings;
 using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -163,7 +162,7 @@ public sealed class DeclaredSettingKeysTests : TestBase
         services.AddHeadlessSettings(setup =>
         {
             setup.ConfigureOptions(options => options.IsDynamicSettingStoreEnabled = dynamicStore);
-            setup.UseEntityFramework<KeysTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         services.Replace(ServiceDescriptor.Singleton(_store));
         configure(services);
@@ -234,6 +233,4 @@ public sealed class DeclaredSettingKeysTests : TestBase
             context.Add(Setting.FromRuntimeName<string?>("Billing.Refund"), null);
     }
 #pragma warning restore HA019
-
-    private sealed class KeysTestDbContext(DbContextOptions<KeysTestDbContext> options) : DbContext(options);
 }

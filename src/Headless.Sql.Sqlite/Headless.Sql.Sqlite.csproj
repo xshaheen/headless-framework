@@ -22,5 +22,8 @@
     <InternalsVisibleTo Include="Headless.Idempotency.Sqlite.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Sequences.Sqlite.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Sql.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Features.Storage.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Permissions.Storage.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Settings.Storage.Sqlite.Tests.Integration" />
   </ItemGroup>
 </Project>

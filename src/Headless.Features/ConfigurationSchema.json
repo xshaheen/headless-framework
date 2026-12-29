@@ -112,7 +112,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that stores feature definitions. Default: null, which uses the database's conventional name: feature_definitions on PostgreSQL, FeatureDefinitions elsewhere. A configured name is used verbatim."
+                  "description": "Gets or sets the name of the table that stores feature definitions. Default: null, which uses the database's conventional name: feature_definitions on PostgreSQL and SQLite, FeatureDefinitions on SQL Server. A configured name is used verbatim."
                 },
                 "FeatureGroupDefinitionsDisplayNameMaxLength": {
                   "type": "integer",
@@ -129,14 +129,14 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that stores feature group definitions. Default: null, which uses the database's conventional name: feature_group_definitions on PostgreSQL, FeatureGroupDefinitions elsewhere. A configured name is used verbatim."
+                  "description": "Gets or sets the name of the table that stores feature group definitions. Default: null, which uses the database's conventional name: feature_group_definitions on PostgreSQL and SQLite, FeatureGroupDefinitions on SQL Server. A configured name is used verbatim."
                 },
                 "FeatureValueScopesTableName": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that holds one lock row for each scope a feature value was written to. Default: null, which uses the database's conventional name: feature_value_scopes on PostgreSQL, FeatureValueScopes elsewhere. A configured name is used verbatim. Its key columns take the lengths of the values table's ProviderName and ProviderKey columns."
+                  "description": "Gets or sets the name of the table that holds one lock row for each scope a feature value was written to. Default: null, which uses the database's conventional name: feature_value_scopes on PostgreSQL and SQLite, FeatureValueScopes on SQL Server. A configured name is used verbatim. Its key columns take the lengths of the values table's ProviderName and ProviderKey columns."
                 },
                 "FeatureValuesNameMaxLength": {
                   "type": "integer",
@@ -158,7 +158,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that stores per-provider feature values. Default: null, which uses the database's conventional name: feature_values on PostgreSQL, FeatureValues elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                  "description": "Gets or sets the name of the table that stores per-provider feature values. Default: null, which uses the database's conventional name: feature_values on PostgreSQL and SQLite, FeatureValues on SQL Server. A configured name is used verbatim, and the table's key and index names derive from it."
                 },
                 "FeatureValuesValueMaxLength": {
                   "type": "integer",

@@ -9,7 +9,7 @@ namespace Headless.Permissions;
 /// <summary>
 /// Fluent builder passed to the <c>configure</c> callback of
 /// <see cref="SetupPermissions.AddHeadlessPermissions"/>. Use it to choose a storage provider
-/// (<c>UseEntityFramework</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>) and to tune storage
+/// (<c>UsePostgreSql</c>, <c>UseSqlServer</c>, or <c>UseSqlite</c>) and to tune storage
 /// and management options.
 /// </summary>
 public sealed class HeadlessPermissionsSetupBuilder
@@ -135,8 +135,8 @@ public sealed class HeadlessPermissionsSetupBuilder
     }
 
     /// <summary>
-    /// Registers a storage provider extension. Called by provider packages (e.g. <c>UseEntityFramework</c>);
-    /// do not call directly in application code.
+    /// Registers a storage provider extension. Called by provider packages (e.g. <c>UsePostgreSql</c>,
+    /// <c>UseSqlServer</c>, or <c>UseSqlite</c>); do not call directly in application code.
     /// </summary>
     public void RegisterExtension(IPermissionsStorageOptionsExtension extension)
     {

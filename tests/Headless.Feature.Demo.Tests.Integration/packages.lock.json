@@ -879,9 +879,9 @@
           "Headless.Messaging.Storage.InMemory": "[1.0.0, )",
           "Headless.MultiTenancy": "[1.0.0, )",
           "Headless.Permissions": "[1.0.0, )",
-          "Headless.Permissions.Storage.EntityFramework": "[1.0.0, )",
+          "Headless.Permissions.Storage.Sqlite": "[1.0.0, )",
           "Headless.Settings": "[1.0.0, )",
-          "Headless.Settings.Storage.EntityFramework": "[1.0.0, )",
+          "Headless.Settings.Storage.Sqlite": "[1.0.0, )",
           "Headless.Sql.Sqlite": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
           "Microsoft.AspNetCore.Authentication.JwtBearer": "[11.0.1, )",
@@ -900,9 +900,7 @@
           "Headless.Messaging.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
           "Headless.Permissions.Abstractions": "[1.0.0, )",
-          "Headless.Permissions.Storage.EntityFramework": "[1.0.0, )",
           "Headless.Settings.Abstractions": "[1.0.0, )",
-          "Headless.Settings.Storage.EntityFramework": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
         }
       },
@@ -1172,12 +1170,11 @@
           "Microsoft.AspNetCore.Authorization": "[11.0.1, )"
         }
       },
-      "headless.permissions.storage.entityframework": {
+      "headless.permissions.storage.sqlite": {
         "type": "Project",
         "dependencies": {
-          "Headless.EntityFramework": "[1.0.0, )",
           "Headless.Permissions": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
+          "Headless.Sql.Sqlite": "[1.0.0, )"
         }
       },
       "headless.permissions.testing": {
@@ -1185,8 +1182,7 @@
         "dependencies": {
           "AwesomeAssertions": "[9.6.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "Headless.Permissions": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
+          "Headless.Permissions": "[1.0.0, )"
         }
       },
       "headless.primitives": {
@@ -1241,12 +1237,11 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.settings.storage.entityframework": {
+      "headless.settings.storage.sqlite": {
         "type": "Project",
         "dependencies": {
-          "Headless.EntityFramework": "[1.0.0, )",
           "Headless.Settings": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
+          "Headless.Sql.Sqlite": "[1.0.0, )"
         }
       },
       "headless.sql": {

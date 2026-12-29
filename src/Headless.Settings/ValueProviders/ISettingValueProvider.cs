@@ -36,6 +36,34 @@ public interface ISettingValueProvider : ISettingValueReadProvider
     /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
     Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> as one operation.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ISettingManager"/> announces the deleted names this returns. A call that deletes some keys and then
+    /// throws leaves those deletes unannounced, so a peer keeps serving the values it cached. A keyless or
+    /// null-normalizing provider reports its deleted names under a <see langword="null"/> key.
+    /// </remarks>
+    /// <param name="providerKeys">The provider-specific scope keys to delete.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted names per normalized provider key; a key that stored nothing is absent.</returns>
+    Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Deletes every value this provider stores under a key that starts with <paramref name="providerKeyPrefix"/>,
+    /// matched literally and ordinally.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Stores or clears several values scoped to <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
     /// <c>ISettingManager</c> routes every write through this member. The default implementation calls

@@ -63,11 +63,14 @@ public sealed class DialectStatementTests : TestBase
         dialect
             .Render(_LockedRead(dialect))
             .Should()
-            .Contain("WITH (UPDLOCK, ROWLOCK)", "by default only a row that exists is locked");
+            .Contain(
+                "WITH (UPDLOCK, ROWLOCK, FORCESEEK)",
+                "by default only a row that exists is locked, and a seek keeps a nearly empty table from scanning"
+            );
         dialect
             .Render(_LockedRead(dialect) with { LockAbsentKey = true })
             .Should()
-            .Contain("UPDLOCK, HOLDLOCK, ROWLOCK");
+            .Contain("WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK)");
         dialect
             .Render(_Insert(dialect))
             .Should()

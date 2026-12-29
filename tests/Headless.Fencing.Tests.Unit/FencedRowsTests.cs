@@ -369,6 +369,9 @@ public sealed class FencedRowsTests : TestBase
         public string LikeIgnoringCase(string expression, string patternParameter) =>
             inner.LikeIgnoringCase(expression, patternParameter);
 
+        public string StartsWithOrdinal(string expression, string prefixParameter) =>
+            inner.StartsWithOrdinal(expression, prefixParameter);
+
         public string JsonText(string jsonExpression, string keyParameter) =>
             inner.JsonText(jsonExpression, keyParameter);
 

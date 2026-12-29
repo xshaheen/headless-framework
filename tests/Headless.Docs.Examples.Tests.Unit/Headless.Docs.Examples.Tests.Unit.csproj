@@ -72,10 +72,12 @@
     <ProjectReference Include="..\..\src\Headless.Notifications\Headless.Notifications.csproj" />
     <ProjectReference Include="..\..\src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.RateLimiting.Dashboard\Headless.RateLimiting.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Dashboard\Headless.Sequences.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Storage.PostgreSql\Headless.Settings.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />

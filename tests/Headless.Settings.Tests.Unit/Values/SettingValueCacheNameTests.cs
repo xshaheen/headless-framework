@@ -5,21 +5,20 @@ using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Values;
 
 /// <summary>
-/// <see cref="SettingManagementOptions.SettingValueCacheName"/> selects the cache the value store reads and writes and
-/// the EF repository updates; without it, both stay on the default cache.
+/// <see cref="SettingManagementOptions.SettingValueCacheName"/> selects the cache the value store reads and writes;
+/// without it, the store stays on the default cache.
 /// </summary>
 public sealed class SettingValueCacheNameTests : TestBase
 {
     private const string _CacheName = "settings";
 
-    // A file under the test output: EnsureCreated and the repository's own contexts must reach the same database.
+    // A file under the test output: schema provisioning and store calls must reach the same database.
     private readonly string _databasePath = Path.Combine(AppContext.BaseDirectory, $"settings-{Guid.NewGuid():N}.db");
 
     [Theory]
@@ -40,23 +39,19 @@ public sealed class SettingValueCacheNameTests : TestBase
             setup.UseInMemory();
             setup.AddNamed(_CacheName, instance => instance.UseInMemory());
         });
-        services.AddDbContextFactory<SettingsDbContext>(options =>
-            options.UseSqlite($"Data Source={_databasePath};Pooling=False")
-        );
         services.AddHeadlessSettings(setup =>
         {
             setup.ConfigureOptions(options => options.SettingValueCacheName = cacheName);
-            setup.UseEntityFramework<SettingsDbContext>();
+            setup.UseSqlite($"Data Source={_databasePath};Pooling=False");
         });
         await using var provider = services.BuildServiceProvider();
 
-        await using (
-            var db = await provider
-                .GetRequiredService<IDbContextFactory<SettingsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
+        foreach (var source in provider.GetServices<IResourceProvisionerSource>())
         {
-            await db.Database.EnsureCreatedAsync(AbortToken);
+            foreach (var provisioner in await source.GetProvisionersAsync(AbortToken))
+            {
+                await provisioner.ProvisionAsync(AbortToken);
+            }
         }
 
         var defaultCache = provider.GetRequiredService<ICache>();
@@ -65,7 +60,6 @@ public sealed class SettingValueCacheNameTests : TestBase
             ? (namedCache, defaultCache)
             : (defaultCache, namedCache);
         var store = provider.GetRequiredService<ISettingValueStore>();
-        var repository = provider.GetRequiredService<ISettingValueRecordRepository>();
         var key = SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1");
 
         async Task<string?> cachedAsync(ICache cache) =>
@@ -78,12 +72,10 @@ public sealed class SettingValueCacheNameTests : TestBase
         (await cachedAsync(selected)).Should().Be("dark");
         (await other.ExistsAsync(key, AbortToken)).Should().BeFalse();
 
-        // when - a direct repository write
-        var record = await repository.FindAsync("Theme", "Tenant", "t1", AbortToken);
-        record!.Value = "light";
-        await repository.UpdateAsync(record, AbortToken);
+        // when - the store updates
+        await store.SetAsync("Theme", "light", "Tenant", "t1", AbortToken);
 
-        // then - the store reads the value the repository put in the selected cache
+        // then
         (await cachedAsync(selected)).Should().Be("light");
         (await store.GetOrDefaultAsync("Theme", "Tenant", "t1", AbortToken)).Should().Be("light");
         (await other.ExistsAsync(key, AbortToken)).Should().BeFalse();
@@ -100,13 +92,5 @@ public sealed class SettingValueCacheNameTests : TestBase
     {
         File.Delete(_databasePath);
         await base.DisposeAsyncCore();
-    }
-
-    public sealed class SettingsDbContext(DbContextOptions<SettingsDbContext> options) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessSettings(new SettingsStorageOptions(), StorageNamingStyle.PascalCase);
-        }
     }
 }

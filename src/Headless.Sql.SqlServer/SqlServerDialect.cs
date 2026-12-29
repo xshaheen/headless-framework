@@ -114,6 +114,18 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string StartsWithOrdinal(string expression, string prefixParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(expression);
+        Argument.IsNotNullOrWhiteSpace(prefixParameter);
+
+        // COLLATE on the input expression ensures REPLACE runs with binary width-sensitive matching, so fullwidth
+        // Unicode wildcard lookalikes (e.g., U+FF05 '％', U+FF3F '＿', U+FF3B '［', U+FF3C '＼') are never folded into
+        // escaped ASCII wildcards on a width-insensitive default database collation.
+        return $"{expression} COLLATE {_KeyCollation} LIKE "
+            + $"REPLACE(REPLACE(REPLACE(REPLACE(CAST(@{prefixParameter} AS nvarchar(max)) COLLATE {_KeyCollation}, N'\\', N'\\\\'), N'%', N'\\%'), N'_', N'\\_'), N'[', N'\\[') + N'%' ESCAPE N'\\'";
+    }
+
     public string JsonText(string jsonExpression, string keyParameter)
     {
         Argument.IsNotNullOrWhiteSpace(jsonExpression);
@@ -299,7 +311,8 @@ public sealed class SqlServerDialect : ISqlDialect
     public string Render(SqlLockedRead statement)
     {
         // UPDLOCK alone already holds a found row to the end of the transaction; HOLDLOCK adds the absent key's range.
-        var hints = statement.LockAbsentKey ? "UPDLOCK, HOLDLOCK, ROWLOCK" : "UPDLOCK, ROWLOCK";
+        // FORCESEEK keeps a plan compiled on an almost empty table from scanning rows other transactions hold.
+        var hints = statement.LockAbsentKey ? "UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK" : "UPDLOCK, ROWLOCK, FORCESEEK";
 
         return $"""
             SELECT {string.Join(", ", statement.Columns)}

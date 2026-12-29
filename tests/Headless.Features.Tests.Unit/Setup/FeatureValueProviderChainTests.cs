@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Features;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -25,11 +24,11 @@ public sealed class FeatureValueProviderChainTests
         if (beforeAddHeadlessFeatures)
         {
             services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
-            services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+            services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         }
         else
         {
-            services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+            services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
             services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
         }
 
@@ -54,7 +53,7 @@ public sealed class FeatureValueProviderChainTests
 
         // when
         services.AddFeatureValueProvider<PlanFeatureValueProvider>();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -67,7 +66,7 @@ public sealed class FeatureValueProviderChainTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, UnregisteredFeatureValueProvider>();
 
         using var serviceProvider = services.BuildServiceProvider();
@@ -99,7 +98,7 @@ public sealed class FeatureValueProviderChainTests
         var services = new ServiceCollection();
         services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
         services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -122,7 +121,7 @@ public sealed class FeatureValueProviderChainTests
         var services = new ServiceCollection();
         services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
         services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TierFeatureValueProvider>();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -141,7 +140,7 @@ public sealed class FeatureValueProviderChainTests
         services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
         services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
         services.AddFeatureValueProviderBelow<UnregisteredFeatureValueProvider, PlanFeatureValueProvider>();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -213,6 +212,4 @@ public sealed class FeatureValueProviderChainTests
             return ValueTask.CompletedTask;
         }
     }
-
-    private sealed class ChainTestDbContext(DbContextOptions<ChainTestDbContext> options) : DbContext(options);
 }

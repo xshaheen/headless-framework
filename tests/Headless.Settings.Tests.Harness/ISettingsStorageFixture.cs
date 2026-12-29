@@ -5,8 +5,6 @@ using Headless.Caching;
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -14,8 +12,8 @@ namespace Tests;
 
 /// <summary>
 /// Provider-neutral contract for a raw-ADO settings storage fixture. Each leaf fixture owns its own
-/// Testcontainers instance (PostgreSQL or SQL Server) and implements these members; the shared host bootstrap lives
-/// in <see cref="SettingsStorageFixtureExtensions" />. The fixtures derive from the provider's container fixture,
+/// database instance (PostgreSQL, SQL Server, or SQLite) and implements these members; the shared host bootstrap lives
+/// in <see cref="SettingsStorageFixtureExtensions" />. The fixtures derive from the provider's database fixture,
 /// so the shared part is an interface rather than an abstract base class.
 /// </summary>
 public interface ISettingsStorageFixture
@@ -25,7 +23,7 @@ public interface ISettingsStorageFixture
 
     /// <summary>
     /// The exception type the provider's driver raises when the database rejects a write, such as a value longer
-    /// than its column (<c>PostgresException</c> or <c>SqlException</c>).
+    /// than its column (<c>PostgresException</c>, <c>SqlException</c>, or <c>SqliteException</c>).
     /// </summary>
     Type ProviderExceptionType { get; }
 
@@ -41,15 +39,14 @@ public interface ISettingsStorageFixture
     /// <summary>The naming style of the fixture's database, which decides the default object names.</summary>
     StorageNamingStyle NamingStyle { get; }
 
-    /// <summary>Points <paramref name="builder" /> at this backend's EF Core provider (no connection is opened).</summary>
-    void UseEntityFrameworkProvider(DbContextOptionsBuilder builder, string connectionString);
+    /// <summary>Qualifies a plain test table in <paramref name="schema" /> for this engine.</summary>
+    string QualifyTable(string schema, string tableName) => $"{schema}.{tableName}";
 
-    /// <summary>
-    /// Reads the objects the schema runner created for Settings in <paramref name="schema" />: every column as
-    /// <c>table.column</c> and every index, primary key included, as <c>table.index</c>. The runner's own
-    /// <c>headless_schema_history</c> table is left out, since no Settings EF model maps it.
-    /// </summary>
-    Task<SettingsStoreObjects> ReadStoreObjectsAsync(string schema, CancellationToken cancellationToken);
+    /// <summary>Whether the engine supports concurrent writers blocking on per-scope row locks.</summary>
+    bool SupportsConcurrentWriteBlocking => true;
+
+    /// <summary>Whether the engine exposes column lengths through <c>INFORMATION_SCHEMA.COLUMNS</c>.</summary>
+    bool SupportsInformationSchemaColumnLengths => true;
 
     /// <summary>A connection string to another database on the same server, for refusal tests.</summary>
     string OtherDatabaseConnectionString { get; }
@@ -95,12 +92,16 @@ public interface ISettingsStorageFixture
         CancellationToken cancellationToken
     );
 
+    /// <summary>Runs <paramref name="work"/> as one owned, replayable raw-ADO unit of work.</summary>
+    Task RunReplayableUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Enlists a caller-committed <paramref name="transaction"/> as an observed unit of work.</summary>
     IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction);
 }
-
-/// <summary>A schema's columns and indexes as <c>table.name</c> strings, compared between raw DDL and the EF model.</summary>
-public sealed record SettingsStoreObjects(IReadOnlySet<string> Columns, IReadOnlySet<string> Indexes);
 
 /// <summary>Shared host bootstrap for <see cref="ISettingsStorageFixture" /> implementations.</summary>
 public static class SettingsStorageFixtureExtensions

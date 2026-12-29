@@ -52,8 +52,13 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionDefinitionRecord>();
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectPermissions);
         await using var reader = await RelationalSqlCancellation
@@ -103,8 +108,13 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionGroupDefinitionRecord>();
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectGroups);
         await using var reader = await RelationalSqlCancellation
@@ -140,8 +150,13 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     )
     {
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var transaction = await RelationalSqlCancellation
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)

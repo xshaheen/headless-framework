@@ -30,8 +30,8 @@ public static class SetupPermissions
         /// </summary>
         /// <param name="configure">
         /// Callback that receives a <see cref="HeadlessPermissionsSetupBuilder"/>. Exactly one storage provider must
-        /// be registered (e.g. <c>setup.UseEntityFramework&lt;TContext&gt;()</c>); zero or more than one throws
-        /// <see cref="InvalidOperationException"/> when the host starts.
+        /// be registered (e.g. <c>setup.UsePostgreSql()</c>, <c>setup.UseSqlServer()</c>, or <c>setup.UseSqlite()</c>);
+        /// zero or more than one throws <see cref="InvalidOperationException"/> when the host starts.
         /// </param>
         /// <returns>
         /// A <see cref="HeadlessPermissionsBuilder"/> that exposes the underlying <see cref="IServiceCollection"/>
@@ -101,7 +101,7 @@ public static class SetupPermissions
             setup.Extensions.Count,
             setup.Extensions.Count == 1 ? setup.Extensions.Single().GetType().FullName ?? "unknown" : "unknown",
             "Headless.Permissions",
-            ["UseEntityFramework", "UsePostgreSql", "UseSqlServer"],
+            ["UsePostgreSql", "UseSqlServer", "UseSqlite"],
             static name => new PermissionsStorageProviderRegistration(name)
         );
 

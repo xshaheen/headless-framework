@@ -7,7 +7,6 @@ using Headless.Messaging;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
@@ -32,7 +31,7 @@ public sealed class FeatureManagerDeleteTests : TestBase
         services.AddSingleton(_store);
         services.AddSingleton(_providers);
         services.AddSingleton(_bus);
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<FeaturesDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         _services = services.BuildServiceProvider();
     }
 
@@ -149,6 +148,4 @@ public sealed class FeatureManagerDeleteTests : TestBase
                 Arg.Any<CancellationToken>()
             );
     }
-
-    private sealed class FeaturesDbContext(DbContextOptions<FeaturesDbContext> options) : DbContext(options);
 }

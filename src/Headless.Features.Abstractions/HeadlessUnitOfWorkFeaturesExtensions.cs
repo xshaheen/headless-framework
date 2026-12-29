@@ -13,7 +13,7 @@ public static class HeadlessUnitOfWorkFeaturesExtensions
 {
     private const string _NotRegisteredMessage =
         "No features storage is registered for this unit of work. Call AddHeadlessFeatures during startup with "
-        + "UseEntityFramework, UsePostgreSql, or UseSqlServer.";
+        + "UsePostgreSql, UseSqlServer, or UseSqlite.";
 
     extension(IUnitOfWork unitOfWork)
     {

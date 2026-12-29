@@ -13,7 +13,7 @@ public static class HeadlessUnitOfWorkSettingsExtensions
 {
     private const string _NotRegisteredMessage =
         "No settings storage is registered for this unit of work. Call AddHeadlessSettings during startup with "
-        + "UseEntityFramework, UsePostgreSql, or UseSqlServer.";
+        + "UsePostgreSql, UseSqlServer, or UseSqlite.";
 
     extension(IUnitOfWork unitOfWork)
     {

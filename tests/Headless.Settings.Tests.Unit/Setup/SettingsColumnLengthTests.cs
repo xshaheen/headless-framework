@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
-using Headless.Hosting;
 using Headless.Primitives;
 using Headless.Settings;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -35,41 +33,6 @@ public sealed class SettingsColumnLengthTests : TestBase
             .SettingDefinitionsDefaultValueMaxLength.Should()
             .Be(SettingDefinitionRecordConstants.DefaultValueMaxLength);
         options.SettingDefinitionsProvidersMaxLength.Should().Be(SettingDefinitionRecordConstants.ProvidersMaxLength);
-    }
-
-    [Fact]
-    public void should_size_every_ef_column_from_its_configured_length()
-    {
-        // given — a distinct length per option, so a column wired to the wrong option shows
-        var storageOptions = new SettingsStorageOptions
-        {
-            SettingValuesNameMaxLength = 200,
-            SettingValuesValueMaxLength = 201,
-            SettingValuesProviderNameMaxLength = 202,
-            SettingValuesProviderKeyMaxLength = 203,
-            SettingDefinitionsNameMaxLength = 204,
-            SettingDefinitionsDisplayNameMaxLength = 205,
-            SettingDefinitionsDescriptionMaxLength = 206,
-            SettingDefinitionsDefaultValueMaxLength = 207,
-            SettingDefinitionsProvidersMaxLength = 208,
-        };
-        using var context = new ConfiguredLengthsDbContext(
-            new DbContextOptionsBuilder<ConfiguredLengthsDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // then
-        _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.Name)).Should().Be(200);
-        _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.Value)).Should().Be(201);
-        _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.ProviderName)).Should().Be(202);
-        _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.ProviderKey)).Should().Be(203);
-        _MaxLength<SettingValueScope>(context, nameof(SettingValueScope.ProviderName)).Should().Be(202);
-        _MaxLength<SettingValueScope>(context, nameof(SettingValueScope.ProviderKey)).Should().Be(203);
-        _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.Name)).Should().Be(204);
-        _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.DisplayName)).Should().Be(205);
-        _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.Description)).Should().Be(206);
-        _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.DefaultValue)).Should().Be(207);
-        _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.Providers)).Should().Be(208);
     }
 
     [Fact]
@@ -192,32 +155,9 @@ public sealed class SettingsColumnLengthTests : TestBase
         services.AddHeadlessSettings(setup =>
         {
             setup.ConfigureStorage(configure);
-            setup.UseEntityFramework<RegistrationDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services.BuildServiceProvider();
-    }
-
-    private static int? _MaxLength<TEntity>(DbContext context, string property)
-    {
-        return context.Model.FindEntityType(typeof(TEntity))!.FindProperty(property)!.GetMaxLength();
-    }
-
-    private sealed class RegistrationDbContext(DbContextOptions<RegistrationDbContext> options) : DbContext(options);
-
-    // EF caches one model per context type, so the configured lengths need a context type of their own.
-    private sealed class ConfiguredLengthsDbContext(
-        DbContextOptions<ConfiguredLengthsDbContext> options,
-        SettingsStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<SettingValueRecord> SettingValueRecords => Set<SettingValueRecord>();
-
-        public DbSet<SettingDefinitionRecord> SettingDefinitionRecords => Set<SettingDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessSettings(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

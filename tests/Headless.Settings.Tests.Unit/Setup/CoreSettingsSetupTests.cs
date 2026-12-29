@@ -4,7 +4,6 @@ using Headless.Context;
 using Headless.Hosting;
 using Headless.Settings;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,7 +20,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         var builder = Host.CreateApplicationBuilder();
 
         // when - encryption is resolved only when an encrypted setting is read or written
-        builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        builder.Services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         using var serviceProvider = builder.Services.BuildServiceProvider();
 
@@ -44,7 +43,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton(definitions);
         services.AddSingleton(store);
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -71,7 +70,7 @@ public sealed class CoreSettingsSetupTests : TestBase
             services.AddSingleton(user);
         }
 
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         if (!userFirst)
         {
@@ -92,7 +91,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddSingleton(typeof(ISettingDefinitionProvider), definitionProvider);
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
         var validators = provider
             .GetServices<IHeadlessStartupValidator>()
@@ -125,7 +124,6 @@ public sealed class CoreSettingsSetupTests : TestBase
         var customManager = Substitute.For<ISettingManager>();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<OptionsTestDbContext>();
         services.AddSingleton(Substitute.For<Headless.Caching.ICache>());
         services.AddSingleton(Substitute.For<Headless.Caching.ICache<SettingValueCacheItem>>());
         services.AddSingleton(Substitute.For<Headless.DistributedLocks.IDistributedLock>());
@@ -134,7 +132,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         services.AddSingleton(customManager);
 
         // when
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
 
         // then
@@ -150,7 +148,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         var services = new ServiceCollection();
         services.AddSettingDefinitionProvider<ValidProvider>();
         services.AddSettingDefinitionProvider<ValidProvider>();
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // when
         using var provider = services.BuildServiceProvider();
@@ -171,6 +169,4 @@ public sealed class CoreSettingsSetupTests : TestBase
         public void Define(ISettingDefinitionContext context) => throw new InvalidOperationException("Broken catalog");
     }
 #pragma warning restore HA019
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

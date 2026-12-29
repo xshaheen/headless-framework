@@ -7,6 +7,7 @@ using Headless.Api;
 using Headless.Caching;
 using Headless.Context;
 using Headless.Features;
+using Headless.Hosting.Schema;
 using Headless.Permissions;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
@@ -14,7 +15,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -448,8 +448,8 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         // The real registration, so the handler under test is the one AddHeadlessFeatures installs. Only the value
         // source is replaced, keeping the host free of a database; the definitions seeder never runs because the
         // host does not opt in to seeding.
-        builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<FeaturesDbContext>());
-        builder.Services.AddDbContextFactory<FeaturesDbContext>(db => db.UseSqlite("Data Source=:memory:"));
+        builder.Services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
+        builder.Services.RemoveAll<SchemaContribution>();
         builder.Services.AddSingleton(Substitute.For<ICache>());
         builder.Services.Replace(ServiceDescriptor.Singleton(_CreateFeatureManager(options.EnabledFeatures)));
 
@@ -666,14 +666,6 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
             context.Fail(new AuthorizationFailureReason(this, _LockedReason));
 
             return Task.CompletedTask;
-        }
-    }
-
-    private sealed class FeaturesDbContext(DbContextOptions<FeaturesDbContext> options) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(this);
         }
     }
 

@@ -36,7 +36,7 @@ pass "a full run and the messaging workflow together run every integration suite
 projects "$scratch/no-base.txt" | diff "$scratch/selected.txt" - || fail "a pull request with no base must run every suite"
 pass "a pull request with no base to diff against runs every suite"
 
-features=tests/Headless.Features.Tests.Integration/Headless.Features.Tests.Integration.csproj
+features=tests/Headless.Features.Storage.PostgreSql.Tests.Integration/Headless.Features.Storage.PostgreSql.Tests.Integration.csproj
 kafka=tests/Headless.Messaging.Kafka.Tests.Integration/Headless.Messaging.Kafka.Tests.Integration.csproj
 printf '{"integration_tests": ["%s", "%s"]}\n' "$features" "$kafka" > "$scratch/affected.json"
 "${scope[@]}" --event pull_request --affected-report "$scratch/affected.json" > "$scratch/some.txt"

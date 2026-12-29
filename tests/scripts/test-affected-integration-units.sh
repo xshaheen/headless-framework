@@ -51,6 +51,14 @@ write_project tests/Headless.Settings.Tests.Integration/Headless.Settings.Tests.
 write_project tests/Headless.Host.Tests.Integration/Headless.Host.Tests.Integration.csproj ../../src/Headless.Settings/Headless.Settings.csproj
 write_project src/Headless.Testing.Containers/Headless.Testing.Containers.csproj
 write_project tests/Headless.Testing.Containers.Tests.Integration/Headless.Testing.Containers.Tests.Integration.csproj ../../src/Headless.Testing.Containers/Headless.Testing.Containers.csproj
+# A core package whose relational storage integration suites live under <Package>.Storage.<Provider>.Tests.Integration.
+write_project src/Headless.Features/Headless.Features.csproj
+write_project src/Headless.Features.Storage.PostgreSql/Headless.Features.Storage.PostgreSql.csproj ../Headless.Features/Headless.Features.csproj
+write_project src/Headless.Features.Storage.Sqlite/Headless.Features.Storage.Sqlite.csproj ../Headless.Features/Headless.Features.csproj
+write_project tests/Headless.Features.Tests.Harness/Headless.Features.Tests.Harness.csproj ../../src/Headless.Features/Headless.Features.csproj
+write_project tests/Headless.Features.Storage.PostgreSql.Tests.Integration/Headless.Features.Storage.PostgreSql.Tests.Integration.csproj ../../src/Headless.Features.Storage.PostgreSql/Headless.Features.Storage.PostgreSql.csproj ../Headless.Features.Tests.Harness/Headless.Features.Tests.Harness.csproj
+write_project tests/Headless.Features.Storage.Sqlite.Tests.Integration/Headless.Features.Storage.Sqlite.Tests.Integration.csproj ../../src/Headless.Features.Storage.Sqlite/Headless.Features.Storage.Sqlite.csproj ../Headless.Features.Tests.Harness/Headless.Features.Tests.Harness.csproj
+write_project tests/Headless.Features.Core.Tests.Unit/Headless.Features.Core.Tests.Unit.csproj ../../src/Headless.Features/Headless.Features.csproj
 git add -A
 git commit -qm 'Base'
 
@@ -110,4 +118,17 @@ echo 'PASS: --direct-suites changes nothing without a package to judge'
 graph_pattern=$(sed -n 's/^UNMEASURED_PACKAGE = //p' "$repo_root/scripts/project-graph.py")
 [ -n "$graph_pattern" ] && [ "$graph_pattern" = "$(sed -n 's/^UNMEASURED_ASSEMBLY = //p' "$repo_root/scripts/proof.py")" ] \
   || fail 'project-graph.py and proof.py disagree on which packages coverage leaves out'
+graph_providers=$(sed -n 's/^RELATIONAL_STORAGE_PROVIDERS = //p' "$repo_root/scripts/project-graph.py")
+[ -n "$graph_providers" ] && [ "$graph_providers" = "$(sed -n 's/^RELATIONAL_STORAGE_PROVIDERS = //p' "$repo_root/scripts/proof.py")" ] \
+  || fail 'project-graph.py and proof.py disagree on relational storage provider suites'
 echo 'PASS: a test-helper package selects its suites without coverage'
+
+# A core package whose integration suites live under <Package>.Storage.<Provider>.Tests.Integration is integration-covered.
+features=src/Headless.Features/Feature.cs
+[ "$(list $features integration_packages)" = 'src/Headless.Features/Headless.Features.csproj ' ] \
+  || fail "a package with Storage.<Provider>.Tests.Integration suites should be in integration_packages: $(list $features integration_packages)"
+[ "$(list $features integration_unit_tests)" = 'tests/Headless.Features.Core.Tests.Unit/Headless.Features.Core.Tests.Unit.csproj ' ] \
+  || fail "a package with Storage.<Provider>.Tests.Integration suites should select its direct unit suites: $(list $features integration_unit_tests)"
+[ "$(list $features integration_tests --direct-suites)" = "$(suites Headless.Features.Storage.PostgreSql.Tests.Integration Headless.Features.Storage.Sqlite.Tests.Integration)" ] \
+  || fail "--direct-suites should keep Storage.<Provider>.Tests.Integration suites: $(list $features integration_tests --direct-suites)"
+echo 'PASS: a package with per-engine Storage.<Provider>.Tests.Integration suites is covered by the integration gate'

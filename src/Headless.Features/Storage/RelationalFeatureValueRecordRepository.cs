@@ -229,6 +229,77 @@ internal sealed class RelationalFeatureValueRecordRepository(
     }
 
     /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<FeatureValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<FeatureValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task InsertAsync(FeatureValueRecord feature, CancellationToken cancellationToken = default)
     {
         return _SaveAsync([feature], [], [], cancellationToken);
@@ -283,8 +354,16 @@ internal sealed class RelationalFeatureValueRecordRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = options.CreateConnection(_dialect);
+                    if (connection.RequiresAutonomousThreadPoolDetach)
+                    {
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                    }
+
                     await RelationalSqlCancellation
-                        .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+                        .ObserveAsync(
+                            connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken),
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
@@ -481,8 +560,13 @@ internal sealed class RelationalFeatureValueRecordRepository(
         }
 
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var transaction = await RelationalSqlCancellation
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
@@ -760,6 +844,36 @@ internal sealed class RelationalFeatureValueRecordRepository(
         });
     }
 
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys
+    )
+    {
+        var keyList = SqlColumnType.LookupText(_lengths.FeatureValuesProviderKeyMaxLength, providerKeys);
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_dialect.InList(_providerKey, "ProviderKeys", keyList)};";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.FeatureValuesProviderNameMaxLength, providerName);
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(string providerName, string providerKeyPrefix)
+    {
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_dialect.StartsWithOrdinal(_providerKey, "ProviderKeyPrefix")};";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.FeatureValuesProviderNameMaxLength, providerName);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.FeatureValuesProviderKeyMaxLength, providerKeyPrefix);
+        });
+    }
+
     private static void _ValidateScope(string? providerName, string? providerKey) =>
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
@@ -779,8 +893,13 @@ internal sealed class RelationalFeatureValueRecordRepository(
     )
     {
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);

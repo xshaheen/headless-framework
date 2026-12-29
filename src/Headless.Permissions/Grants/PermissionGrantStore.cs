@@ -22,9 +22,7 @@ internal sealed class PermissionGrantStore(
     ILogger<PermissionGrantStore> logger
 ) : IPermissionGrantStore
 {
-    private readonly IPermissionGrantRepository _repository = (
-        repository as IPermissionGrantRepositoryForStore
-    )?.ForStore(cache) ?? repository;
+    private readonly IPermissionGrantRepository _repository = repository;
 
     private readonly TimeSpan _cacheExpiration = managementOptions.Value.GrantCacheExpiration;
 

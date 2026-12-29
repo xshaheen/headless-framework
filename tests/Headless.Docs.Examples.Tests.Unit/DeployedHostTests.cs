@@ -6,6 +6,9 @@ using Headless.DistributedLocks;
 using Headless.EntityFramework;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Permissions;
+using Headless.Settings;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
@@ -71,6 +74,9 @@ public sealed partial class DeployedHostTests : TestBase
                     options.UseNpgsql(services.GetRequiredService<IConfiguration>().GetConnectionString("Shop"))
             )
             .AddDomainEvents();
+        builder.Services.AddPostgreSqlSql(services =>
+            services.GetRequiredService<IConfiguration>().GetConnectionString("Shop") ?? "Host=localhost;Database=shop"
+        );
         builder.Services.AddDbContextMigrations<ShopDbContext>();
 
         // A real one connects as soon as the cache is resolved.
@@ -79,6 +85,8 @@ public sealed partial class DeployedHostTests : TestBase
             setup.AddMemoryTier().AddRedisTier(options => options.KeyPrefix = "shop:").UseHybrid().UseRedisBackplane()
         );
         builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
+        builder.Services.AddHeadlessPermissions(setup => setup.UsePostgreSql());
+        builder.Services.AddHeadlessSettings(setup => setup.UsePostgreSql());
 
         builder.Services.AddHeadlessJobs(jobs =>
             jobs.UsePostgreSql<ShopDbContext>(c => c.ConfigureOptions(o => o.ClusterName = "shop"))

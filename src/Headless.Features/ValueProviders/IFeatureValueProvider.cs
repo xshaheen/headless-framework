@@ -6,8 +6,8 @@ namespace Headless.Features;
 
 /// <summary>Read-write contract for a feature value provider; extends <see cref="IFeatureValueReadProvider"/> with mutation operations.</summary>
 /// <remarks>
-/// Core mutation members (<see cref="SetAsync"/>, <see cref="ClearAsync"/>, and <see cref="DeleteAllAsync"/>) are
-/// required. A provider whose writes can run inside a unit of work also implements
+/// The write and delete members are required, because <see cref="IFeatureManager"/> routes every one of them to the
+/// providers that own the name. A provider whose writes can run inside a unit of work also implements
 /// <see cref="IEnlistableFeatureValueProvider"/>.
 /// </remarks>
 public interface IFeatureValueProvider : IFeatureValueReadProvider
@@ -47,6 +47,34 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <see langword="null"/>, and no scope key is active.
     /// </exception>
     Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> as one operation.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="IFeatureManager"/> announces the deleted names this returns. A call that deletes some keys and then
+    /// throws leaves those deletes unannounced, so a peer keeps serving the values it cached. A keyless or
+    /// null-normalizing provider reports its deleted names under a <see langword="null"/> key.
+    /// </remarks>
+    /// <param name="providerKeys">The provider-specific scope keys to delete.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per normalized provider key; a key that stored nothing is absent.</returns>
+    Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Deletes every value this provider stores under a key that starts with <paramref name="providerKeyPrefix"/>,
+    /// matched literally and ordinally.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>

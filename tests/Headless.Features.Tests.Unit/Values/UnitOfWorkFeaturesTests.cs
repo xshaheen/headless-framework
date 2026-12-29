@@ -69,6 +69,8 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         );
         await features.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await features.DeleteAsync("Tenant", "t1", AbortToken);
+        await features.DeleteAsync("Workspace", ["ws:u1", "ws:u2"], AbortToken);
+        await features.DeleteByProviderKeyPrefixAsync("Workspace", "ws:", AbortToken);
 
         // then
         await _feature.Received(1).SetVersionedAsync(_unit, batch, "Tenant", "t1", "v1", AbortToken);
@@ -107,6 +109,15 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
                 cancellationToken: AbortToken
             );
         await _feature.Received(1).DeleteAsync(_unit, "Tenant", "t1", AbortToken);
+        await _feature
+            .Received(1)
+            .DeleteAsync(
+                _unit,
+                "Workspace",
+                Arg.Is<IReadOnlyCollection<string>>(keys => keys.SequenceEqual(new[] { "ws:u1", "ws:u2" })),
+                AbortToken
+            );
+        await _feature.Received(1).DeleteByProviderKeyPrefixAsync(_unit, "Workspace", "ws:", AbortToken);
     }
 
     [Fact]
@@ -213,7 +224,11 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         var act = () => _unit.Features;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessFeatures*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*AddHeadlessFeatures*UsePostgreSql, UseSqlServer, or UseSqlite.*")
+            .Which.Message.Should()
+            .NotContain("UseEntityFramework");
     }
 
     [Fact]
@@ -229,7 +244,9 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
             (() => features.GrantToTenantAsync(_Api, null!, AbortToken), "tenantId"),
             (() => features.RevokeFromTenantAsync(_Sso, null!, AbortToken), "tenantId"),
             (() => features.SetForEditionAsync(_Seats, "50", null!, AbortToken), "editionId"),
-            (() => features.DeleteAsync("Tenant", null!, AbortToken), "providerKey"),
+            (() => features.DeleteAsync("Tenant", (string)null!, AbortToken), "providerKey"),
+            (() => features.DeleteAsync("Workspace", (IReadOnlyCollection<string>)null!, AbortToken), "providerKeys"),
+            (() => features.DeleteByProviderKeyPrefixAsync("Workspace", null!, AbortToken), "providerKeyPrefix"),
         ];
 
         // when / then

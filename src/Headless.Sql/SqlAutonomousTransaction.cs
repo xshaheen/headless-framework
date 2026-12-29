@@ -220,8 +220,9 @@ public static class SqlAutonomousTransaction
     )
     {
         // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling
-        // thread; yielding first hands the caller a pending task instead of blocking it through that wait.
-        await Task.Yield();
+        // thread; ForceYielding (without ContinueOnCapturedContext) always detaches onto the ThreadPool instead of
+        // posting back onto a single-threaded SynchronizationContext, handing the caller a pending task.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         await using var connection = createConnection();
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         attempt.MarkConnectionOpened();

@@ -199,10 +199,10 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory`، `UseCache` |
 | Tabular formats & workbooks | `AddHeadlessTabular` | CSV و`.xlsx` وmulti-sheet workbooks وtemplates من غير database |
 | Tabular import pipeline | `AddHeadlessTabularImports` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` (+ `UseJobsConfirm` و`UseOutboxConfirm`) |
-| Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
+| Feature flags | `AddHeadlessFeatures` | `UsePostgreSql`، `UseSqlServer`، `UseSqlite` |
 | Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault`، `UseAzureKeyVaultAesKey` |
-| Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
-| Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
+| Dynamic settings | `AddHeadlessSettings` | `UsePostgreSql`، `UseSqlServer`، `UseSqlite` |
+| Permissions | `AddHeadlessPermissions` | `UsePostgreSql`، `UseSqlServer`، `UseSqlite` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`، `UseReCaptchaV3`، `UseTurnstile` |
 | Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
@@ -452,9 +452,9 @@ Feature flags وقت الـ runtime مدعومة بـ storage دائم. بدّل
 |---------|-------|
 | [Headless.Features.Abstractions](src/Headless.Features.Abstractions/README.md) | الـ interfaces بتاعة الـ feature flags |
 | [Headless.Features](src/Headless.Features/README.md) | الـ implementation بتاعة إدارة الـ features |
-| [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | Storage على EF Core |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | Storage خام في PostgreSQL |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | Storage خام في SQL Server |
+| [Headless.Features.Storage.Sqlite](src/Headless.Features.Storage.Sqlite/README.md) | Storage خام في SQLite |
 
 ### HTML Rendering
 
@@ -614,9 +614,9 @@ Permission system مدعوم بـ database. عرّف الـ permissions في ا�
 | [Headless.Permissions.Abstractions](src/Headless.Permissions.Abstractions/README.md) | الـ interfaces بتاعة الـ permission system |
 | [Headless.Permissions](src/Headless.Permissions/README.md) | الـ implementation بتاعة الـ permission system |
 | [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Doubles للـ tests بترجّع allow دايماً، و assertion بيتأكد إن كل endpoint عليه permission، و seeding للـ grants بالجملة |
-| [Headless.Permissions.Storage.EntityFramework](src/Headless.Permissions.Storage.EntityFramework/README.md) | تخزين الـ permissions على EF Core |
 | [Headless.Permissions.Storage.PostgreSql](src/Headless.Permissions.Storage.PostgreSql/README.md) | تخزين الـ permissions في PostgreSQL |
 | [Headless.Permissions.Storage.SqlServer](src/Headless.Permissions.Storage.SqlServer/README.md) | تخزين الـ permissions في SQL Server |
+| [Headless.Permissions.Storage.Sqlite](src/Headless.Permissions.Storage.Sqlite/README.md) | تخزين الـ permissions في SQLite |
 
 ### Push Notifications
 
@@ -776,9 +776,9 @@ Application settings ديناميكية متخزّنة في database. غيّر �
 |---------|-------|
 | [Headless.Settings.Abstractions](src/Headless.Settings.Abstractions/README.md) | الـ interfaces بتاعة الـ dynamic settings |
 | [Headless.Settings](src/Headless.Settings/README.md) | الـ implementation بتاعة إدارة الـ settings |
-| [Headless.Settings.Storage.EntityFramework](src/Headless.Settings.Storage.EntityFramework/README.md) | تخزين الـ settings على EF Core |
 | [Headless.Settings.Storage.PostgreSql](src/Headless.Settings.Storage.PostgreSql/README.md) | تخزين الـ settings في PostgreSQL |
 | [Headless.Settings.Storage.SqlServer](src/Headless.Settings.Storage.SqlServer/README.md) | تخزين الـ settings في SQL Server |
+| [Headless.Settings.Storage.Sqlite](src/Headless.Settings.Storage.Sqlite/README.md) | تخزين الـ settings في SQLite |
 | [Headless.Settings.Testing](src/Headless.Settings.Testing/README.md) | Settings snapshot في الـ memory للـ tests بس |
 
 ### SMS

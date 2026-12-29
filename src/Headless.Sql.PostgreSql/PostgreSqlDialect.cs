@@ -101,6 +101,14 @@ public sealed class PostgreSqlDialect : ISqlDialect
         return $"{expression} ILIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string StartsWithOrdinal(string expression, string prefixParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(expression);
+        Argument.IsNotNullOrWhiteSpace(prefixParameter);
+
+        return $"starts_with({expression}, @{prefixParameter})";
+    }
+
     public string JsonText(string jsonExpression, string keyParameter)
     {
         Argument.IsNotNullOrWhiteSpace(jsonExpression);

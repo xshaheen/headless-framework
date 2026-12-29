@@ -137,7 +137,7 @@ public static class SetupFeatures
             setup.Extensions.Count,
             setup.Extensions.Count == 1 ? setup.Extensions.Single().GetType().FullName ?? "unknown" : "unknown",
             "Headless.Features",
-            ["UseEntityFramework", "UsePostgreSql", "UseSqlServer"],
+            ["UsePostgreSql", "UseSqlServer", "UseSqlite"],
             static name => new FeaturesStorageProviderRegistration(name)
         );
 

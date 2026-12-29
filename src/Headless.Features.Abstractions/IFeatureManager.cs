@@ -235,4 +235,60 @@ public interface IFeatureManager
     /// NUL character or an unpaired UTF-16 surrogate.
     /// </exception>
     Task DeleteAndCommitAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes all feature values stored under each of <paramref name="providerKeys"/> for
+    /// <paramref name="providerName"/> in one operation, refreshing their cache entries and announcing each affected
+    /// key.
+    /// </summary>
+    /// <remarks>
+    /// Every writable provider registered under <paramref name="providerName"/> deletes its own values. A read-only
+    /// provider deletes nothing. For a name no provider is registered under, the values left in the feature store are
+    /// deleted, so an application can clean up after a provider it retired.
+    /// </remarks>
+    /// <param name="providerName">The provider whose values should be deleted.</param>
+    /// <param name="providerKeys">The provider-specific keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeys"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> is empty or white space, any key in <paramref name="providerKeys"/> is empty,
+    /// or a name or key starts or ends with white space, or contains a NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
+    Task DeleteAndCommitAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes all feature values whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>, refreshing their cache entries and announcing each affected key. Intended for
+    /// custom composite-key providers such as <c>"{tenantId}:{workspaceId}:{userId}"</c>.
+    /// </summary>
+    /// <remarks>
+    /// Feature value tables carry no separate tenant column, so prefix deletion is refused unconditionally for the
+    /// built-in single-identity providers (<c>"Global"</c>, <c>"Tenant"</c>, <c>"Edition"</c>, and <c>"User"</c>) to
+    /// prevent cross-scope prefix collisions. Custom composite-key providers deriving from
+    /// <c>StoreFeatureValueProvider</c> can enforce tenant-prefix boundaries through its prefix-validation hook.
+    /// </remarks>
+    /// <param name="providerName">The custom composite-key provider whose values should be deleted.</param>
+    /// <param name="providerKeyPrefix">
+    /// The literal provider-key prefix to match. SQL <c>LIKE</c> wildcard characters (<c>%</c>, <c>_</c>, <c>[</c>,
+    /// <c>\</c>) are matched literally. Must not be empty or white space.
+    /// </param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is empty or white space, starts or ends
+    /// with white space, or contains a NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// <paramref name="providerName"/> is a built-in single-identity provider (<c>"Global"</c>, <c>"Tenant"</c>,
+    /// <c>"Edition"</c>, or <c>"User"</c>), or the provider or configured storage does not support prefix deletion.
+    /// </exception>
+    Task DeleteByProviderKeyPrefixAndCommitAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    );
 }
