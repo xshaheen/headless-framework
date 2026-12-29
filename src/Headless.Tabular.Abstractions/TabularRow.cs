@@ -76,7 +76,10 @@ public sealed record TabularRowError
     /// <summary>1-based data row number where the error occurred.</summary>
     public required int RowNumber { get; init; }
 
-    /// <summary>Column header or logical field name, or <see langword="null" /> for a whole-row error.</summary>
+    /// <summary>
+    /// Column header or logical field name. <see langword="null" /> for a whole-row error, and for a cell error in a
+    /// column that has no header.
+    /// </summary>
     public string? Column { get; init; }
 
     /// <summary>Stable machine-readable error code (for example, <c>g:tabular_malformed_record</c> or a domain validation code).</summary>

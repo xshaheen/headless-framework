@@ -686,7 +686,17 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     // Excel stores a date as a serial number and only the cell's number format says that it is one.
     private static string _ReadNumericText(ExcelDataReader reader, int ordinal, CultureInfo culture)
     {
-        var format = reader.GetFormat(ordinal);
+        ExcelFormat? format;
+        try
+        {
+            format = reader.GetFormat(ordinal);
+        }
+        catch (IndexOutOfRangeException)
+        {
+            // Sylvan does not bounds-check a style index the workbook never declared; such a cell has no format.
+            format = null;
+        }
+
         var isDate = format?.Kind switch
         {
             FormatKind.Date => true,
@@ -728,8 +738,8 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             {
                 case '"':
                 case '[':
-                    var end = format.IndexOf(format[i] == '"' ? '"' : ']', i + 1);
-                    i = end < 0 ? format.Length : end;
+                    var length = format.AsSpan(i + 1).IndexOf(format[i] == '"' ? '"' : ']');
+                    i = length < 0 ? format.Length : i + 1 + length;
                     break;
                 // "\x" is a literal x, "_x" pads by the width of x, and "*x" repeats x.
                 case '\\':

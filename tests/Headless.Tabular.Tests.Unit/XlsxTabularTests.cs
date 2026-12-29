@@ -525,6 +525,8 @@ public sealed class XlsxTabularTests : TestBase
     [InlineData("h:mm d/m/yyyy", "0.5", "0.5")]
     [InlineData("h:mm", "32994.5", "32994.5")]
     [InlineData("h:mm \"day\"", "32994.5", "32994.5")]
+    [InlineData("h:mm yyyy", "32994.5", "1990-05-01T12:00:00.0000000")]
+    [InlineData("h:mm *d", "32994.5", "32994.5")]
     [InlineData("h:mm \\d", "32994.5", "32994.5")]
     [InlineData("h:mm _d", "32994.5", "32994.5")]
     [InlineData("[Red]h:mm", "32994.5", "32994.5")]
@@ -539,7 +541,11 @@ public sealed class XlsxTabularTests : TestBase
             numberFormat
         );
 
-        var (values, _) = await _ReadAsync(workbook, new TabularReadOptions { Culture = new CultureInfo("ar-SA") });
+        // A non-Gregorian calendar with invariant digits, so only the calendar differs between platforms.
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("ar-SA").Clone();
+        culture.NumberFormat = NumberFormatInfo.InvariantInfo;
+
+        var (values, _) = await _ReadAsync(workbook, new TabularReadOptions { Culture = culture });
 
         values.Should().ContainSingle().Which.Should().Equal(expected);
     }
@@ -562,6 +568,17 @@ public sealed class XlsxTabularTests : TestBase
         var (values, _) = await _ReadAsync(workbook);
 
         values.Should().ContainSingle().Which.Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task should_read_a_cell_with_an_undeclared_style_as_a_number()
+    {
+        var workbook = _BuildWorkbook(_Row(1, _Text("A1", "value")) + _Row(2, """<c r="A2" s="99"><v>32994</v></c>"""));
+
+        var (values, errors) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal("32994");
+        errors.Should().BeEmpty();
     }
 
     [Fact]
