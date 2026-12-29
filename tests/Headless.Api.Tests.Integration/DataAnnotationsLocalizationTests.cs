@@ -3,6 +3,8 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
+using System.Reflection.Emit;
 using Headless;
 using Headless.Api.ServiceDefaults;
 using Headless.Testing.Tests;
@@ -272,6 +274,26 @@ namespace Tests
 
         [Theory]
         [InlineData("ar")]
+        [InlineData("ar-EG")]
+        public async Task should_keep_the_message_of_a_shadowing_attribute_from_a_microsoft_named_assembly(
+            string language
+        )
+        {
+            // given - a library may name its assembly as though it were part of .NET
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.GetAsync("/emitted?value=x", AbortToken);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var (errors, _) = await _ReadProblemAsync(response);
+            errors["value"].Should().Equal("The value value is below the application's minimum.");
+        }
+
+        [Theory]
+        [InlineData("ar")]
         [InlineData("en")]
         public async Task should_leave_mvc_model_validation_in_english(string language)
         {
@@ -321,6 +343,7 @@ namespace Tests
                 TypedResults.Ok(value.Value)
             );
             app.MapPost("/address", ([ShadowedAttributes.Url] LocalizedAddress value) => TypedResults.Ok(value.Value));
+            app.MapGet("/emitted", ShadowedAttributes.MicrosoftNamedShadow.Handler);
             await app.StartAsync(AbortToken);
 
             return app;
@@ -453,6 +476,71 @@ namespace Tests
 
 namespace Tests.ShadowedAttributes
 {
+    /// <summary>
+    /// A <c>MinLengthAttribute</c> that does not derive from the built-in one, emitted into an assembly named like a
+    /// .NET one. The guard covers the whole process, so no other test here may expect Arabic <c>[MinLength]</c> text.
+    /// </summary>
+    internal static class MicrosoftNamedShadow
+    {
+        public static Delegate Handler { get; } = _Emit();
+
+        private static Func<string, string> _Emit()
+        {
+            var module = AssemblyBuilder
+                .DefineDynamicAssembly(
+                    new AssemblyName("Microsoft.Headless.Tests.Shadowing"),
+                    AssemblyBuilderAccess.Run
+                )
+                .DefineDynamicModule("Shadowing");
+            var attribute = _EmitAttribute(module);
+
+            // public static string Get([MinLength] string value) => value;
+            var handlers = module.DefineType("Shadowing.Handlers", TypeAttributes.Public);
+            var get = handlers.DefineMethod(
+                "Get",
+                MethodAttributes.Public | MethodAttributes.Static,
+                typeof(string),
+                [typeof(string)]
+            );
+            get.DefineParameter(1, ParameterAttributes.None, "value")
+                .SetCustomAttribute(new CustomAttributeBuilder(attribute.GetConstructor(Type.EmptyTypes)!, []));
+            var body = get.GetILGenerator();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ret);
+
+            return handlers.CreateType().GetMethod("Get")!.CreateDelegate<Func<string, string>>();
+        }
+
+        private static Type _EmitAttribute(ModuleBuilder module)
+        {
+            const BindingFlags protectedInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = module.DefineType(
+                "Shadowing.MinLengthAttribute",
+                TypeAttributes.Public | TypeAttributes.Sealed,
+                typeof(ValidationAttribute)
+            );
+
+            var constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []);
+            var body = constructor.GetILGenerator();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldstr, "The {0} value is below the application's minimum.");
+            body.Emit(OpCodes.Call, typeof(ValidationAttribute).GetConstructor(protectedInstance, [typeof(string)])!);
+            body.Emit(OpCodes.Ret);
+
+            var isValid = type.DefineMethod(
+                nameof(ValidationAttribute.IsValid),
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig,
+                typeof(bool),
+                [typeof(object)]
+            );
+            var rejected = isValid.GetILGenerator();
+            rejected.Emit(OpCodes.Ldc_I4_0);
+            rejected.Emit(OpCodes.Ret);
+
+            return type.CreateType();
+        }
+    }
+
     /// <summary>An application attribute that shares a built-in attribute's name without deriving from it.</summary>
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
     public sealed class LengthAttribute() : ValidationAttribute("The {0} value has the wrong size.")

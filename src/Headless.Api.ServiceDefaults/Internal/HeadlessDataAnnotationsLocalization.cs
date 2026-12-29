@@ -96,14 +96,10 @@ internal static class HeadlessDataAnnotationsLocalization
 
     private static FrozenSet<string> _FindShadowedKeys(Assembly assembly)
     {
-        var name = assembly.GetName().Name;
-
-        // .NET's own attributes with a built-in name, such as MVC's CompareAttribute, derive from the built-in one.
-        if (
-            name is null
-            || name.StartsWith("System.", StringComparison.Ordinal)
-            || name.StartsWith("Microsoft.", StringComparison.Ordinal)
-        )
+        // The assembly that declares the built-in attributes holds nothing that competes with them. Every other one is
+        // scanned whatever its name, because a library can be named like a .NET one. A .NET attribute with a built-in
+        // name, such as MVC's CompareAttribute, derives from the built-in one and so does not count.
+        if (assembly == typeof(ValidationAttribute).Assembly)
         {
             return [];
         }
