@@ -5,6 +5,7 @@ using Headless.Sql;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace Tests;
 
@@ -21,6 +22,32 @@ public sealed class SqlHealthCheckRegistrationTests
 
         // then
         _Registration(services).Name.Should().Be("sql-postgresql");
+    }
+
+    [Fact]
+    public async Task should_contribute_sql_postgresql_check_when_add_postgresql_sql_with_datasource()
+    {
+        // given
+        await using var dataSource = NpgsqlDataSource.Create(
+            "Host=localhost;Database=app;Username=app;Password=secret;Persist Security Info=false"
+        );
+        var services = new ServiceCollection();
+
+        // when
+        services.AddPostgreSqlSql(dataSource);
+        services.AddHeadlessHealthCheck(
+            "shared-db-probe",
+            HeadlessHealthCheckResource.Shared(static _ =>
+                HeadlessHealthCheckResource.DatabaseKey("postgresql", "Host=localhost;Database=app")
+            ),
+            static (_, _) => Task.CompletedTask,
+            "shared-probe-tag"
+        );
+
+        // then — forces DatabaseKey evaluation and proves the DataSource-backed check deduplicates with the shared probe.
+        var registration = _Registration(services);
+        registration.Name.Should().Be("sql-postgresql");
+        registration.Tags.Should().Contain("shared-probe-tag");
     }
 
     [Fact]

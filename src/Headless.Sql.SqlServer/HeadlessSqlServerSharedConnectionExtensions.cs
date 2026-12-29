@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 using Headless.Sql.SqlServer;
 using Microsoft.Extensions.Configuration;
@@ -56,6 +57,12 @@ public static class HeadlessSqlServerSharedConnectionExtensions
         /// <param name="sectionPath">The canonical configuration section path.</param>
         /// <param name="hasConnection">Returns <see langword="true"/> when <paramref name="options"/> already specifies a connection.</param>
         /// <param name="setConnectionString">Assigns the resolved shared connection string onto <paramref name="options"/>.</param>
+        [RequiresUnreferencedCode(
+            "Binding configuration reflects over the bound type, and trimming can remove the members it sets."
+        )]
+        [RequiresDynamicCode(
+            "Binding configuration to a generic or collection type can require code generated at runtime."
+        )]
         public void BindSectionOrSharedSqlServerConnection<TOptions>(
             TOptions options,
             string sectionPath,
@@ -77,16 +84,14 @@ public static class HeadlessSqlServerSharedConnectionExtensions
                 section!.Bind(options);
             }
 
-            if (hasConnection(options))
+            var hasConnectionStringKey = section?.GetSection("ConnectionString").Value is not null;
+
+            if (hasConnection(options) || hasConnectionStringKey)
             {
                 return;
             }
 
-            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
-            {
-                setConnectionString(options, factory.GetConnectionString());
-            }
-            else if (!hasSection)
+            if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
             {
                 setConnectionString(options, services.GetSqlServerConnectionString());
             }

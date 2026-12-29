@@ -81,7 +81,7 @@ internal sealed class RelationalNotificationsProviderExtension<TOptions, TOption
             return new RelationalNotificationsStorage(
                 provider.Dialect,
                 provider.PackageName,
-                options.ConnectionString,
+                () => options.CreateConnection(provider.Dialect),
                 options.CommandTimeoutSeconds,
                 new NotificationLedgerTable(provider.Dialect, schema)
             );

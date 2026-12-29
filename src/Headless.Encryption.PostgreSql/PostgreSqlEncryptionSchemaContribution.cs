@@ -54,7 +54,7 @@ internal static class PostgreSqlEncryptionSchemaContribution
                 (options.ScopesTableName, PostgreSqlEncryptionKeyStoreOptions.DefaultScopesTableName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: options.Schema,
             steps: [new SchemaStep(StepVersion, "Create the data-key and scopes tables.", sql)],
             hostStateTables: [options.TableName, options.ScopesTableName],

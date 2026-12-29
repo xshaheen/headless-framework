@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.AuditLog;
+using Headless.Caching;
 using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.Features;
@@ -355,5 +356,49 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
                 o => System.Text.Encoding.UTF8.GetByteCount(o.Name) >= _TruncatedIdentifierLength,
                 "PostgreSQL silently truncates identifiers to 63 bytes"
             );
+    }
+
+    [Fact]
+    public async Task should_provision_and_verify_all_raw_families_through_shared_password_stripped_datasource()
+    {
+        var connectionString = await CreateDatabaseAsync(AbortToken);
+        try
+        {
+            var csb = new NpgsqlConnectionStringBuilder(connectionString) { PersistSecurityInfo = false };
+            await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(TimeProvider.System);
+            services.AddHeadlessCaching(setup => setup.UseInMemory());
+            services.AddPostgreSqlSql(dataSource);
+            AddRawFamilies(services);
+            services.AddHeadlessMessaging(UseMessagingStorage);
+
+            await using (var provider = services.BuildServiceProvider())
+            {
+                var runner = provider.GetRequiredService<Headless.Hosting.Schema.SchemaRunner>();
+                await runner.ApplyAsync(AbortToken);
+                await runner.VerifyAsync(AbortToken);
+            }
+
+            // Disposing DI must not dispose the caller-owned NpgsqlDataSource.
+            await using var afterDispose = await dataSource.OpenConnectionAsync(AbortToken);
+            afterDispose.State.Should().Be(System.Data.ConnectionState.Open);
+
+            var catalog = await ReadCatalogAsync(connectionString, AbortToken);
+            var tables = catalog
+                .Where(o => string.Equals(o.Type, TableType, StringComparison.Ordinal))
+                .Select(o => o.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var expected in ExpectedRawTables.Values.SelectMany(static x => x))
+            {
+                tables.Should().Contain(expected);
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(connectionString, AbortToken);
+        }
     }
 }

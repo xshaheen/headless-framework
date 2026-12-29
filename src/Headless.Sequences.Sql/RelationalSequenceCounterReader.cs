@@ -154,7 +154,7 @@ internal sealed class RelationalSequenceCounterReader : ISequenceCounterReader
 
         return SqlAutonomousRead.RunAsync(
             "sequences.inspect.summary",
-            () => _dialect.CreateConnection(_options.ConnectionString),
+            () => _options.CreateConnection(_dialect),
             async (connection, ct) =>
             {
                 await using var command = _Command(connection, sql);
@@ -313,7 +313,7 @@ internal sealed class RelationalSequenceCounterReader : ISequenceCounterReader
     {
         return SqlAutonomousRead.RunAsync<IReadOnlyList<SequenceCounterRecord>>(
             operation,
-            () => _dialect.CreateConnection(_options.ConnectionString),
+            () => _options.CreateConnection(_dialect),
             async (connection, ct) =>
             {
                 await using var command = _Command(connection, sql);

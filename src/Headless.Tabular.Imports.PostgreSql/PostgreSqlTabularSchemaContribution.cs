@@ -151,7 +151,7 @@ internal static class PostgreSqlTabularSchemaContribution
         return new SchemaContribution(
             feature: "Tabular",
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: storageOptions.Schema,
             steps:
             [

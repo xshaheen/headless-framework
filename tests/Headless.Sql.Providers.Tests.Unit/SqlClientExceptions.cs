@@ -14,7 +14,9 @@ internal static class SqlClientExceptions
 {
     private const BindingFlags _NonPublicInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    public static SqlException Create(params int[] numbers)
+    public static SqlException Create(params int[] numbers) => CreateWithSeverity(16, numbers);
+
+    public static SqlException CreateWithSeverity(byte severity, params int[] numbers)
     {
         var errorConstructor = typeof(SqlError)
             .GetConstructors(_NonPublicInstance)
@@ -47,7 +49,7 @@ internal static class SqlClientExceptions
             var error = errorConstructor.Invoke([
                 number,
                 (byte)1,
-                (byte)16,
+                severity,
                 "headless-tests",
                 $"fake SQL Server error {number}",
                 string.Empty,

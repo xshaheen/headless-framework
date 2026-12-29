@@ -123,7 +123,7 @@ internal static class PostgreSqlNotificationsSchemaContribution
         return new SchemaContribution(
             feature: "Notifications",
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: storageOptions.Schema,
             steps:
             [

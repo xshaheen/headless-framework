@@ -41,8 +41,9 @@ public static class SetupFencingPostgreSql
                         services.BindSectionOrSharedPostgreSqlConnection(
                             options,
                             PostgreSqlFencingOptions.SectionPath,
-                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
-                            static (o, connectionString) => o.ConnectionString = connectionString
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString,
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource
                         ),
                     PostgreSqlFencingOptions.SectionPath
                 )

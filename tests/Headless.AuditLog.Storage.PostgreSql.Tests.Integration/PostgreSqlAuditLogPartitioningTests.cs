@@ -3,6 +3,7 @@
 using System.Transactions;
 using Headless.AuditLog;
 using Headless.Hosting;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -158,6 +159,49 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
             AbortToken
         );
         (await healthChecks.CheckHealthAsync(AbortToken)).Status.Should().Be(HealthStatus.Degraded);
+    }
+
+    [Fact]
+    public async Task should_provision_manage_partitions_and_check_health_via_password_stripped_shared_datasource()
+    {
+        var clock = new FakeTimeProvider(_Now);
+        await PostgreSqlTestDatabase.DropSchemaAsync(fixture.ConnectionString, _Schema, AbortToken);
+
+        var csb = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { PersistSecurityInfo = false };
+        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddPostgreSqlSql(dataSource);
+        builder.Services.AddHeadlessAuditLog(setup =>
+            setup
+                .ConfigureStorage(options =>
+                {
+                    options.Schema = _Schema;
+                    options.TableName = _Table;
+                    options.Partitioning = AuditLogPartitioning.Monthly;
+                    options.PartitionMonthsAhead = 1;
+                })
+                .UsePostgreSql()
+        );
+        builder.Services.AddHealthChecks().AddPostgreSqlAuditLogPartitions();
+
+        using var host = builder.Build();
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+        await host.StartAsync(AbortToken);
+        await host.Services.WaitForWarmupAsync(AbortToken);
+
+        var report = await host.Services.GetRequiredService<HealthCheckService>().CheckHealthAsync(AbortToken);
+        report.Status.Should().Be(HealthStatus.Healthy);
+        report
+            .Entries[AuditLogPostgreSqlHealthChecksExtensions.DefaultPartitionsCheckName]
+            .Status.Should()
+            .Be(HealthStatus.Healthy);
+        report.Entries["sql-postgresql"].Status.Should().Be(HealthStatus.Healthy);
+
+        clock.SetUtcNow(_Now.AddMonths(1));
+        var added = await host.Services.GetRequiredService<IAuditLogPartitions<object>>().EnsureAsync(AbortToken);
+        added.Should().Be(1);
     }
 
     [Fact]

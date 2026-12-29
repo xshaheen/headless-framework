@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Text;
 using FluentValidation;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Sql;
 
 namespace Headless.Authentication;
 
@@ -53,6 +55,10 @@ public abstract class RelationalAuthenticationOptions(
             (AuthenticatorsTableName, _defaultAuthenticatorsTableName),
             (RecoveryCodesTableName, _defaultRecoveryCodesTableName)
         );
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -65,7 +71,8 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
         RuleFor(x => x.ConnectionString)
             .NotEmpty()
             .Must(static value => !string.IsNullOrWhiteSpace(value))
-            .WithMessage($"A {displayName} connection string is required.");
+            .WithMessage($"A {displayName} connection string is required.")
+            .When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
         // Every provider measures derived constraint and index names against PostgreSQL's 63-byte limit, which is
         // stricter than SQL Server's 128-character limit, so a table name valid on one database stays valid on the other.

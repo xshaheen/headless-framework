@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using FluentValidation;
+using Headless.Sql;
 
 namespace Headless.Idempotency;
 
@@ -26,6 +28,10 @@ public abstract class RelationalIdempotencyOptions
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 internal abstract class RelationalIdempotencyOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -36,7 +42,8 @@ internal abstract class RelationalIdempotencyOptionsValidator<TOptions> : Abstra
         RuleFor(x => x.ConnectionString)
             .NotEmpty()
             .Must(static value => !string.IsNullOrWhiteSpace(value))
-            .WithMessage($"A {engine} connection string is required.");
+            .WithMessage($"A {engine} connection string is required.")
+            .When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
     }
 }

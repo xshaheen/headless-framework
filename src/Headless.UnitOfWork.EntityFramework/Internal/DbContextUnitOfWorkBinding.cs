@@ -53,8 +53,8 @@ internal static class DbContextUnitOfWorkBinding
     /// </summary>
     public static void Bind(DbContext db, IUnitOfWork unit)
     {
-        _Binding.Bind(db, unit);
         DbConnectionUnitOfWorkBinding.Bind(db.Database.GetDbConnection(), unit);
+        _Binding.Bind(db, unit);
         Interlocked.Increment(ref _bindGeneration);
     }
 

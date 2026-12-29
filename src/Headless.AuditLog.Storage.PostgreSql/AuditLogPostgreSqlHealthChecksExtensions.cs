@@ -69,7 +69,7 @@ internal sealed class PostgreSqlAuditLogPartitionsHealthCheck(
 
         try
         {
-            await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
+            await using var connection = table.Options.CreateConnection(table.Dialect);
 
             return await PostgreSqlAuditLogPartitionHorizon
                 .CheckHealthAsync(

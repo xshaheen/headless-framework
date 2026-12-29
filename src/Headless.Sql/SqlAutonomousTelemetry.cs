@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Reflection;
@@ -141,11 +142,18 @@ internal static class SqlAutonomousTelemetry
         }
 
         var number = _NumberProperties
-            .GetOrAdd(databaseException.GetType(), static type => type.GetProperty("Number", typeof(int)))
+            .GetOrAdd(databaseException.GetType(), _GetNumberProperty)
             ?.GetValue(databaseException);
 
         return number is int value ? value.ToString(CultureInfo.InvariantCulture) : null;
     }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "Provider-neutral telemetry inspects DbException.Number (e.g. SqlException.Number) rooted by the active database driver; if absent, the status_code tag is simply omitted."
+    )]
+    private static PropertyInfo? _GetNumberProperty(Type type) => type.GetProperty("Number", typeof(int));
 
     // Outer-first, the walk RelationalTransientFaults classifies with, so the reported fault is the one it judged.
     private static DbException? _FindDatabaseException(Exception fault)

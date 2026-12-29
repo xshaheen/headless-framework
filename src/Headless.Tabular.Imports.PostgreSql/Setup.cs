@@ -23,7 +23,19 @@ public static class SetupTabularImportsPostgreSql
         /// <summary>Configures PostgreSQL ledger storage using the connection registered by <c>AddPostgreSqlSql</c>.</summary>
         public HeadlessTabularImportsSetupBuilder UsePostgreSql() =>
             setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
+                (options, services) =>
+                {
+                    var shared = services.GetPostgreSqlDataSourceOrConnectionString();
+
+                    if (shared.DataSource is { } dataSource)
+                    {
+                        options.DataSource = dataSource;
+                    }
+                    else
+                    {
+                        options.ConnectionString = shared.ConnectionString!;
+                    }
+                }
             );
 
         /// <summary>Stores tabular import runs in the PostgreSQL database named by <paramref name="connectionString" />.</summary>

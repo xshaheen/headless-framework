@@ -694,7 +694,8 @@ builder.Services.AddHeadlessSettings(setup =>
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `ConnectionString` | `""` | PostgreSQL connection string. Required |
+| `ConnectionString` | `""` | PostgreSQL connection string. Required unless `DataSource` is set |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.

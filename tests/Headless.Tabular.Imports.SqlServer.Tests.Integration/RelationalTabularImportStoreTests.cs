@@ -28,7 +28,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         var storage = new RelationalTabularStorage(
             dialect,
             "Headless.Tabular.Imports.SqlServer",
-            "Server=fake;",
+            () => dialect.CreateConnection("Server=fake;"),
             commandTimeoutSeconds: 30,
             new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
         );
@@ -53,7 +53,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         var storage = new RelationalTabularStorage(
             dialect,
             "Headless.Tabular.Imports.SqlServer",
-            "Server=fake;",
+            () => dialect.CreateConnection("Server=fake;"),
             commandTimeoutSeconds: 30,
             new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
         );
@@ -102,7 +102,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         var storage = new RelationalTabularStorage(
             dialect,
             "Headless.Tabular.Imports.SqlServer",
-            "Server=fake;",
+            () => dialect.CreateConnection("Server=fake;"),
             commandTimeoutSeconds: 30,
             new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
         );
@@ -170,7 +170,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         var readStorage = new RelationalTabularStorage(
             readDialect,
             "Headless.Tabular.Imports.SqlServer",
-            "Server=fake;",
+            () => readDialect.CreateConnection("Server=fake;"),
             commandTimeoutSeconds: 30,
             new TabularImportRunTable(readDialect, HeadlessStorageDefaults.Schema)
         );
@@ -199,7 +199,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         var writeStorage = new RelationalTabularStorage(
             writeDialect,
             "Headless.Tabular.Imports.SqlServer",
-            "Server=fake;",
+            () => writeDialect.CreateConnection("Server=fake;"),
             commandTimeoutSeconds: 30,
             new TabularImportRunTable(writeDialect, HeadlessStorageDefaults.Schema)
         );

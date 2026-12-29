@@ -9,7 +9,7 @@ namespace Headless.Notifications;
 internal sealed class RelationalNotificationsStorage(
     ISqlDialect dialect,
     string packageName,
-    string connectionString,
+    Func<DbConnection> createConnection,
     int commandTimeoutSeconds,
     NotificationLedgerTable table
 )
@@ -18,11 +18,9 @@ internal sealed class RelationalNotificationsStorage(
 
     public string PackageName { get; } = packageName;
 
-    public string ConnectionString { get; } = connectionString;
-
     public int CommandTimeoutSeconds { get; } = commandTimeoutSeconds;
 
     public NotificationLedgerTable Table { get; } = table;
 
-    public DbConnection CreateConnection() => Dialect.CreateConnection(ConnectionString);
+    public DbConnection CreateConnection() => createConnection();
 }

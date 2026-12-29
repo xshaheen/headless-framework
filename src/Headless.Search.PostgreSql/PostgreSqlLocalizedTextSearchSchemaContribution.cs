@@ -16,7 +16,7 @@ internal static class PostgreSqlLocalizedTextSearchSchemaContribution
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(Feature),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(),
             schema: options.Schema,
             steps:
             [

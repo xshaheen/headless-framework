@@ -124,7 +124,9 @@ internal sealed class UnitOfWorkBinding<TKey>
 
         if (state == UnitOfWorkState.Active)
         {
-            if (bound.Resource is not { IsOwned: true, IsTransactionCompleted: true })
+            var leaseExpired = bound.Resource is IConnectionBindingResource { IsCurrentLease: false };
+
+            if (!leaseExpired && bound.Resource is not { IsOwned: true, IsTransactionCompleted: true })
             {
                 unit = bound;
 

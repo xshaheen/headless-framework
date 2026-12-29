@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
@@ -225,7 +226,16 @@ public sealed class SqlServerDialect : ISqlDialect
         Argument.IsNotNull(values);
         _ListElementType(elementType);
 
-        return new SqlParameter(parameter, SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(values) };
+        return new SqlParameter(parameter, SqlDbType.NVarChar, -1)
+        {
+            Value = _Json(writer =>
+            {
+                foreach (var value in values)
+                {
+                    _WriteElement(writer, value);
+                }
+            }),
+        };
     }
 
     public string InTuples(
@@ -261,7 +271,26 @@ public sealed class SqlServerDialect : ISqlDialect
         _ValidateTupleRows(elementTypes, rows, static type => _ListElementType(type));
 
         // Each row is a JSON array, read back by position.
-        return [new SqlParameter(parameter, SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(rows) }];
+        return
+        [
+            new SqlParameter(parameter, SqlDbType.NVarChar, -1)
+            {
+                Value = _Json(writer =>
+                {
+                    foreach (var row in rows)
+                    {
+                        writer.WriteStartArray();
+
+                        foreach (var value in row)
+                        {
+                            _WriteElement(writer, value);
+                        }
+
+                        writer.WriteEndArray();
+                    }
+                }),
+            },
+        ];
     }
 
     public string Render(SqlLockedRead statement)
@@ -612,5 +641,82 @@ public sealed class SqlServerDialect : ISqlDialect
         var prefix = alias is null ? "" : alias + ".";
 
         return string.Join(" AND ", key.Select(k => $"{prefix}{k.Column} = @{k.Parameter}"));
+    }
+
+    private static string _Json(Action<Utf8JsonWriter> writeElements)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            writeElements(writer);
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void _WriteElement(Utf8JsonWriter writer, object? value)
+    {
+        switch (value)
+        {
+            case null:
+                writer.WriteNullValue();
+                break;
+            case string text:
+                writer.WriteStringValue(text);
+                break;
+            case Guid id:
+                writer.WriteStringValue(id);
+                break;
+            case DateTimeOffset instant:
+                writer.WriteStringValue(instant);
+                break;
+            case DateTime instant:
+                writer.WriteStringValue(instant);
+                break;
+            case bool flag:
+                writer.WriteBooleanValue(flag);
+                break;
+            case short number:
+                writer.WriteNumberValue(number);
+                break;
+            case int number:
+                writer.WriteNumberValue(number);
+                break;
+            case long number:
+                writer.WriteNumberValue(number);
+                break;
+            case byte number:
+                writer.WriteNumberValue(number);
+                break;
+            case sbyte number:
+                writer.WriteNumberValue(number);
+                break;
+            case ushort number:
+                writer.WriteNumberValue(number);
+                break;
+            case uint number:
+                writer.WriteNumberValue(number);
+                break;
+            case ulong number:
+                writer.WriteNumberValue(number);
+                break;
+            case decimal number:
+                writer.WriteNumberValue(number);
+                break;
+            case double number:
+                writer.WriteNumberValue(number);
+                break;
+            case float number:
+                writer.WriteNumberValue(number);
+                break;
+            default:
+                throw new ArgumentException(
+                    $"A list parameter cannot hold a {value.GetType().Name} value.",
+                    nameof(value)
+                );
+        }
     }
 }

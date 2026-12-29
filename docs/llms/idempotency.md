@@ -404,7 +404,8 @@ The parameterless overloads and the shared `headless` schema are described in [s
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `ConnectionString` | required | The database that holds the records; an enlisted call is accepted only on a unit whose connection reaches it |
+| `ConnectionString` | required unless `DataSource` is set | The database that holds the records; an enlisted call is accepted only on a unit whose connection reaches it |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Also bounds how long a concurrent admission of the same key waits behind an open enlisted admission, fence, or completion |
 
 ### Design and runtime behavior

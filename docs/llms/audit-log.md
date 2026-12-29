@@ -845,7 +845,8 @@ Then run `dotnet app.dll resources provision` (or `deploy`) in the deployment. S
 
 | Option | Default | Description |
 |---|---|---|
-| `ConnectionString` | (required) | Npgsql connection string. |
+| `ConnectionString` | `""` | Npgsql connection string. Required unless `DataSource` is set. |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; populated automatically by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source. |
 | `CommandTimeout` | 30 seconds | Applies to every write and read. |
 
 ### Runtime behavior

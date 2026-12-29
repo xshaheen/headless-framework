@@ -43,7 +43,8 @@ public static class SetupCoordinationPostgreSql
                             options,
                             PostgreSqlCoordinationOptions.SectionPath,
                             static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
-                            static (o, connectionString) => o.ConnectionString = connectionString
+                            static (o, connectionString) => o.ConnectionString = connectionString,
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource
                         ),
                     PostgreSqlCoordinationOptions.SectionPath
                 )

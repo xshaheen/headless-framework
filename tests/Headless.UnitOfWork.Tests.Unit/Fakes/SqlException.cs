@@ -9,15 +9,29 @@ namespace Microsoft.Data.SqlClient;
 /// no public constructor, and the unit-of-work core references no driver. Like the real one, it reports the first
 /// error as <see cref="Number" /> and <see cref="Class" />, and every error through <see cref="Errors" />.
 /// </summary>
-internal sealed class SqlException(int number, byte severity = 16, Exception? inner = null, params int[] furtherNumbers)
-    : DbException($"fake SqlClient failure {number}", inner)
+internal sealed class SqlException : DbException
 {
-    public int Number { get; } = number;
+    public SqlException(int number, byte severity = 16, Exception? inner = null, params int[] furtherNumbers)
+        : base($"fake SqlClient failure {number}", inner)
+    {
+        Number = number;
+        Class = severity;
+        Errors = [new SqlError(number, severity), .. furtherNumbers.Select(n => new SqlError(n))];
+    }
 
-    public byte Class { get; } = severity;
+    public SqlException(int? number = null, byte? severity = null)
+        : base("fake trimmed SqlClient failure")
+    {
+        Number = number;
+        Class = severity;
+        Errors = [];
+    }
 
-    public IReadOnlyList<SqlError> Errors { get; } =
-    [new SqlError(number, severity), .. furtherNumbers.Select(n => new SqlError(n))];
+    public int? Number { get; }
+
+    public byte? Class { get; }
+
+    public IReadOnlyList<SqlError> Errors { get; }
 }
 
 /// <summary>One error of a fake <see cref="SqlException" />; the classifier reads its number and severity.</summary>

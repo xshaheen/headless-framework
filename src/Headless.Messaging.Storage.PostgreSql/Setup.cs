@@ -59,7 +59,16 @@ public static class SetupMessagingPostgreSql
                         {
                             if (options.DataSource is null && options.ConnectionString is null)
                             {
-                                options.ConnectionString = serviceProvider.GetPostgreSqlConnectionString();
+                                var shared = serviceProvider.GetPostgreSqlDataSourceOrConnectionString();
+
+                                if (shared.DataSource is { } dataSource)
+                                {
+                                    options.DataSource = dataSource;
+                                }
+                                else
+                                {
+                                    options.ConnectionString = shared.ConnectionString;
+                                }
                             }
                         }
                     )

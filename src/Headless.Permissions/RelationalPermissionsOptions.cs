@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using FluentValidation;
+using Headless.Sql;
 
 namespace Headless.Permissions;
 
@@ -14,6 +16,10 @@ public abstract class RelationalPermissionsOptions
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 internal abstract class RelationalPermissionsOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -21,7 +27,7 @@ internal abstract class RelationalPermissionsOptionsValidator<TOptions> : Abstra
 {
     protected RelationalPermissionsOptionsValidator()
     {
-        RuleFor(x => x.ConnectionString).NotEmpty();
+        RuleFor(x => x.ConnectionString).NotEmpty().When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromSeconds(int.MaxValue));
     }
 }

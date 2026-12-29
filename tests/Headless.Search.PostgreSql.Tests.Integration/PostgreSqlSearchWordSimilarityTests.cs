@@ -4,6 +4,7 @@ using Headless.EntityFramework;
 using Headless.Hosting;
 using Headless.Search;
 using Headless.Search.PostgreSql;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -510,6 +511,42 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             },
             AbortToken
         );
+    }
+
+    [Fact]
+    public async Task should_provision_and_report_healthy_when_inheriting_password_stripped_shared_datasource()
+    {
+        var dbConnectionString = await fixture.CreateDatabaseAsync(AbortToken);
+        await using (var setup = new NpgsqlConnection(dbConnectionString))
+        {
+            await setup.OpenAsync(AbortToken);
+            await _ExecuteAsync(setup, "CREATE EXTENSION pg_trgm");
+        }
+
+        var csb = new NpgsqlConnectionStringBuilder(dbConnectionString) { PersistSecurityInfo = false };
+        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+        var hostBuilder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
+        hostBuilder.Services.AddPostgreSqlSql(dataSource);
+        hostBuilder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql().AddArabicSearch());
+        hostBuilder.Services.AddHealthChecks().AddPostgreSqlSearch(configure: o => o.RequireArabicSearch());
+        using var host = hostBuilder.Build();
+
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+
+        var report = await host
+            .Services.GetRequiredService<HealthCheckService>()
+            .CheckHealthAsync(
+                static registration =>
+                    string.Equals(
+                        registration.Name,
+                        PostgreSqlSearchHealthChecksExtensions.DefaultName,
+                        StringComparison.Ordinal
+                    ),
+                AbortToken
+            );
+
+        report.Status.Should().Be(HealthStatus.Healthy);
     }
 
     private static async Task<HealthReport> _RunHealthCheckAsync(

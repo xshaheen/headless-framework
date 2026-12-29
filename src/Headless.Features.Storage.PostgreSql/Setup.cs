@@ -32,31 +32,13 @@ public static class SetupFeaturesPostgreSql
             setup.RegisterExtension(
                 new PostgreSqlFeaturesOptionsExtension(
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(PostgreSqlFeaturesOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        var hasConnectionStringKey =
-                            section?.GetSection(nameof(PostgreSqlFeaturesOptions.ConnectionString)).Value is not null;
-
-                        if (!hasConnectionStringKey && string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
-                            {
-                                options.ConnectionString = services.GetPostgreSqlConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlFeaturesOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString,
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource
+                        ),
                     PostgreSqlFeaturesOptions.SectionPath
                 )
             );

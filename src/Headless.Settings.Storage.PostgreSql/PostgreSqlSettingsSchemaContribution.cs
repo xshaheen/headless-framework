@@ -95,7 +95,7 @@ internal static class PostgreSqlSettingsSchemaContribution
                 (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(providerOptions.ConnectionString),
+            createConnection: () => providerOptions.CreateConnection(PostgreSqlDialect.Instance),
             schema: tables.Schema,
             steps:
             [

@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using FluentValidation;
 using Headless.Hosting;
+using Headless.Sql;
 
 namespace Headless.Encryption;
 
@@ -39,6 +41,10 @@ public abstract class RelationalEncryptionKeyStoreOptions(string defaultTableNam
     public string ScopesTableName { get; set; } = defaultScopesTableName;
 
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 internal abstract class RelationalEncryptionKeyStoreOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -49,7 +55,8 @@ internal abstract class RelationalEncryptionKeyStoreOptionsValidator<TOptions> :
         RuleFor(x => x.ConnectionString)
             .NotEmpty()
             .Must(static value => !string.IsNullOrWhiteSpace(value))
-            .WithMessage($"A {displayName} connection string is required.");
+            .WithMessage($"A {displayName} connection string is required.")
+            .When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
         RuleFor(x => x.Schema).IsValidIdentifierFor(provider);
         RuleFor(x => x.TableName).IsValidIdentifierFor(provider);

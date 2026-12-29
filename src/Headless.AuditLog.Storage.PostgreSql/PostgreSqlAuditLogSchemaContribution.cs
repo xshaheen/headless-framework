@@ -172,7 +172,7 @@ internal static class PostgreSqlAuditLogSchemaContribution
                 )
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(providerOptions.ConnectionString),
+            createConnection: () => providerOptions.CreateConnection(PostgreSqlDialect.Instance),
             schema: auditLogTable.Schema,
             steps: steps,
             objects: [SchemaObject.Table(tableName)]

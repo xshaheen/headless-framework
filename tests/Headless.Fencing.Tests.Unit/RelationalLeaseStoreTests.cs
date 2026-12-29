@@ -172,7 +172,7 @@ public sealed class RelationalLeaseStoreTests : TestBase
         var storage = new RelationalFencingStorage(
             dialect,
             "Headless.Fencing.Tests",
-            "Host=stub",
+            () => dialect.CreateConnection("Host=stub"),
             30,
             table,
             static (_, _, _) => throw new NotSupportedException(),

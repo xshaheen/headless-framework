@@ -58,7 +58,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     public async Task<List<FeatureDefinitionRecord>> GetFeaturesListAsync(CancellationToken cancellationToken = default)
     {
         var result = new List<FeatureDefinitionRecord>();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -115,7 +115,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     )
     {
         var result = new List<FeatureGroupDefinitionRecord>();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -149,7 +149,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);

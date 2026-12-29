@@ -265,7 +265,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 });
 ```
 
-`UsePostgreSql` also accepts a connection string, `IConfiguration`, `Action<PostgreSqlTabularOptions>`, or `Action<PostgreSqlTabularOptions, IServiceProvider>`. Override the schema with `tabular.ConfigureStorage(s => s.Schema = "custom")`.
+`UsePostgreSql` also accepts a connection string, `IConfiguration`, `Action<PostgreSqlTabularOptions>`, or `Action<PostgreSqlTabularOptions, IServiceProvider>`. `PostgreSqlTabularOptions` exposes `ConnectionString` (required unless `DataSource` is set), `DataSource` (caller-owned `NpgsqlDataSource?`, takes precedence over `ConnectionString`, inherited automatically by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source), and `CommandTimeout` (default 30 seconds). Override the schema with `tabular.ConfigureStorage(s => s.Schema = "custom")`.
 
 ---
 

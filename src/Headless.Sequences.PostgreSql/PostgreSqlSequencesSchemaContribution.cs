@@ -38,7 +38,7 @@ internal static class PostgreSqlSequencesSchemaContribution
                 (options.TableName, PostgreSqlSequencesOptions.DefaultTableName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: options.Schema,
             steps: [new SchemaStep(StepVersion, "Create the counter table.", sql)],
             objects: [SchemaObject.Table(options.TableName)]

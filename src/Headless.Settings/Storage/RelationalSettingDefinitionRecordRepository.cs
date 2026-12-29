@@ -53,7 +53,7 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
     public async Task<List<SettingDefinitionRecord>> GetListAsync(CancellationToken cancellationToken = default)
     {
         var result = new List<SettingDefinitionRecord>();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -112,7 +112,7 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);

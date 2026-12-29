@@ -57,8 +57,17 @@ internal static class InDoubtCommitFaults
 
         if (SqlServerTransientFaults.IsSqlClientException(databaseException))
         {
-            return SqlServerTransientFaults.GetErrorNumber(databaseException) == _SqlClientTimeoutNumber
-                || _GetSqlClientSeverity(databaseException) >= _SqlClientConnectionClosingSeverity;
+            var errorNumber = SqlServerTransientFaults.GetErrorNumber(databaseException);
+            var severity = SqlServerTransientFaults.GetSeverity(databaseException);
+
+            if (errorNumber == _SqlClientTimeoutNumber || severity >= _SqlClientConnectionClosingSeverity)
+            {
+                return true;
+            }
+
+            // Fail closed: if either error number or severity could not be read (for example in a partially trimmed
+            // build without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
+            return errorNumber is null || severity is null;
         }
 
         if (databaseException.SqlState is { } sqlState)
@@ -87,10 +96,5 @@ internal static class InDoubtCommitFaults
         }
 
         return false;
-    }
-
-    private static byte? _GetSqlClientSeverity(DbException exception)
-    {
-        return exception.GetType().GetProperty("Class")?.GetValue(exception) as byte?;
     }
 }

@@ -325,7 +325,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 });
 ```
 
-`UsePostgreSql` accepts no arguments (uses `AddPostgreSqlSql`), a connection string, `IConfiguration`, `Action<PostgreSqlNotificationsOptions>`, or `Action<PostgreSqlNotificationsOptions, IServiceProvider>`.
+`UsePostgreSql` accepts no arguments (uses `AddPostgreSqlSql`), a connection string, `IConfiguration`, `Action<PostgreSqlNotificationsOptions>`, or `Action<PostgreSqlNotificationsOptions, IServiceProvider>`. `PostgreSqlNotificationsOptions` exposes `ConnectionString` (required unless `DataSource` is set), `DataSource` (caller-owned `NpgsqlDataSource?`, takes precedence over `ConnectionString`, inherited automatically by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source), and `CommandTimeout` (default 30 seconds).
 
 **Verify:** `resources provision -k Schema` reports `Ok` for `PostgreSql/headless/Notifications`; a host started before provisioning fails its startup schema check naming that resource.
 

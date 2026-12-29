@@ -32,7 +32,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         var cutoff = timeProvider.GetUtcNow() - olderThan;
         var dialect = table.Dialect;
 
-        await using var connection = dialect.CreateConnection(table.Options.ConnectionString);
+        await using var connection = table.Options.CreateConnection(dialect);
         await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 

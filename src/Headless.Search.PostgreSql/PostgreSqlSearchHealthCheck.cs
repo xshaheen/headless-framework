@@ -49,15 +49,16 @@ internal sealed class PostgreSqlSearchHealthCheck(
             );
         }
 
-        if (string.IsNullOrWhiteSpace(settings.ConnectionString))
+        if (settings.DataSource is null && string.IsNullOrWhiteSpace(settings.ConnectionString))
         {
             return HealthCheckResult.Degraded(NotConfiguredDescription);
         }
 
         try
         {
+            await using var connection = settings.CreateConnection();
             var failure = await PostgreSqlSearch
-                .CheckReadinessAsync(settings.ConnectionString, plan, settings.Schema, cancellationToken)
+                .CheckReadinessAsync(connection, plan, settings.Schema, cancellationToken)
                 .ConfigureAwait(false);
 
             return failure is { } error

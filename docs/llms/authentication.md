@@ -529,6 +529,8 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 Overloads: `UsePostgreSql()`, `UsePostgreSql(string connectionString)`, `UsePostgreSql(IConfiguration)`, `UsePostgreSql(Action<PostgreSqlAuthenticationOptions>)`, `UsePostgreSql(Action<PostgreSqlAuthenticationOptions, IServiceProvider>)`.
 
+`PostgreSqlAuthenticationOptions` exposes `ConnectionString` (required unless `DataSource` is set), `DataSource` (caller-owned `NpgsqlDataSource?`, takes precedence over `ConnectionString`, inherited automatically by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source), and `CommandTimeout` (default 30 seconds).
+
 PostgreSQL truncates identifiers longer than 63 bytes, so every relational provider refuses a custom table name whose longest derived constraint or index name would exceed that: at most 44 characters for `ChallengesTableName`, 40 for `SessionsTableName`, 60 for `AuthenticatorsTableName`, and 46 for `RecoveryCodesTableName`. When multiple table names are customized together, their combined `Authentication:<challenges>:<sessions>:<authenticators>:<recoveryCodes>` schema history feature identifier must also stay within 200 characters (at most 182 characters across all four custom names).
 
 **Verify:** run `dotnet MyApp.dll resources provision`, then `dotnet MyApp.dll resources verify -k Schema` and confirm `Authentication` reports `Ok`.

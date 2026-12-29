@@ -7,6 +7,7 @@ using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Npgsql;
@@ -498,5 +499,125 @@ public sealed class DialectRuntimeTests : TestBase
         cmd.Parameters[0].Value.Should().Be("ar-EG");
         cmd.Parameters[1].Value.Should().Be("ar");
         cmd.Parameters[2].Value.Should().Be("en");
+    }
+
+    [Fact]
+    public void should_bind_list_and_tuple_parameters_across_all_listable_column_kinds()
+    {
+        var guid = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var instant = new DateTimeOffset(2026, 12, 29, 5, 30, 0, TimeSpan.FromHours(2));
+        const string escapedText = "a\"b\\c\nd";
+
+        SqlColumnType[] types =
+        [
+            SqlColumnType.KeyText(32),
+            SqlColumnType.Text(32),
+            SqlColumnType.Int16,
+            SqlColumnType.Int32,
+            SqlColumnType.Int64,
+            SqlColumnType.Timestamp,
+            SqlColumnType.Guid,
+            SqlColumnType.Boolean,
+        ];
+        IReadOnlyList<IReadOnlyList<object>> rows =
+        [
+            [escapedText, "v", (short)7, 42, 99L, instant, guid, true],
+        ];
+
+        // PostgreSQL typed arrays
+        var pgParams = PostgreSqlDialect.Instance.CreateTupleListParameters("p", types, rows);
+        pgParams.Should().HaveCount(8);
+        pgParams[0].Value.Should().BeOfType<string[]>().Which.Should().Equal(escapedText);
+        pgParams[1].Value.Should().BeOfType<string[]>().Which.Should().Equal("v");
+        pgParams[2].Value.Should().BeOfType<short[]>().Which.Should().Equal((short)7);
+        pgParams[3].Value.Should().BeOfType<int[]>().Which.Should().Equal(42);
+        pgParams[4].Value.Should().BeOfType<long[]>().Which.Should().Equal(99L);
+        pgParams[5].Value.Should().BeOfType<DateTimeOffset[]>().Which.Should().Equal(instant.ToUniversalTime());
+        ((DateTimeOffset[])pgParams[5].Value!)[0].Offset.Should().Be(TimeSpan.Zero);
+        pgParams[6].Value.Should().BeOfType<Guid[]>().Which.Should().Equal(guid);
+        pgParams[7].Value.Should().BeOfType<bool[]>().Which.Should().Equal(true);
+
+        // SQL Server Utf8JsonWriter output
+        var ssTuple = SqlServerDialect
+            .Instance.CreateTupleListParameters("p", types, rows)
+            .Should()
+            .ContainSingle()
+            .Subject;
+        using (var doc = System.Text.Json.JsonDocument.Parse((string)ssTuple.Value!))
+        {
+            var row = doc.RootElement.EnumerateArray().Should().ContainSingle().Subject;
+            row[0].GetString().Should().Be(escapedText);
+            row[1].GetString().Should().Be("v");
+            row[2].GetInt16().Should().Be(7);
+            row[3].GetInt32().Should().Be(42);
+            row[4].GetInt64().Should().Be(99L);
+            row[5].GetDateTimeOffset().Should().Be(instant);
+            row[6].GetGuid().Should().Be(guid);
+            row[7].GetBoolean().Should().BeTrue();
+        }
+
+        using (
+            var textDoc = System.Text.Json.JsonDocument.Parse(
+                (string)SqlServerDialect.Instance.CreateListParameter("s", SqlColumnType.Text(32), [escapedText]).Value!
+            )
+        )
+        {
+            textDoc.RootElement.EnumerateArray().Should().ContainSingle().Which.GetString().Should().Be(escapedText);
+        }
+        SqlServerDialect.Instance.CreateListParameter("i16", SqlColumnType.Int16, [(short)7]).Value.Should().Be("[7]");
+        SqlServerDialect.Instance.CreateListParameter("i32", SqlColumnType.Int32, [42]).Value.Should().Be("[42]");
+        SqlServerDialect
+            .Instance.CreateListParameter("b", SqlColumnType.Boolean, [true, false])
+            .Value.Should()
+            .Be("[true,false]");
+        using var tsDoc = System.Text.Json.JsonDocument.Parse(
+            (string)SqlServerDialect.Instance.CreateListParameter("ts", SqlColumnType.Timestamp, [instant]).Value!
+        );
+        tsDoc.RootElement[0].GetDateTimeOffset().Should().Be(instant);
+
+        // Null elements serialize as JSON null and unsupported CLR element types throw ArgumentException.
+        SqlServerDialect
+            .Instance.CreateListParameter("nullable", SqlColumnType.Text(32), new string?[] { "a", null, "b" })
+            .Value.Should()
+            .Be("[\"a\",null,\"b\"]");
+
+        FluentActions
+            .Invoking(() =>
+                SqlServerDialect.Instance.CreateListParameter("bad", SqlColumnType.Text(32), [new object()])
+            )
+            .Should()
+            .Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_classify_real_sql_server_and_sqlite_driver_exceptions_via_registered_aot_inspectors()
+    {
+        // Trigger both provider assemblies' module initializers and verify the reflection-free inspectors actually
+        // registered (rather than passing through the reflection fallback).
+        _ = SqlServerDialect.Instance;
+        _ = SqliteDialect.Instance;
+
+        SqlServerTransientFaults.HasRegisteredInspector.Should().BeTrue();
+        SqliteTransientFaults.HasRegisteredErrorCodeReader.Should().BeTrue();
+
+        var sqlBusy = new SqliteException("database is locked", 5);
+        var sqlLocked = new SqliteException("table is locked", 6);
+        var sqlConstraint = new SqliteException("constraint failed", 19);
+
+        RelationalTransientFaults.IsTransient(sqlBusy, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlLocked, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlConstraint, AbortToken).Should().BeFalse();
+
+        var sqlDeadlock = SqlClientExceptions.Create(1205);
+        var sqlUnique = SqlClientExceptions.Create(2627);
+        var sqlTimeout = SqlClientExceptions.CreateWithSeverity(11, -2);
+        var sqlConnectionClosing = SqlClientExceptions.CreateWithSeverity(20, 10054);
+
+        RelationalTransientFaults.IsTransient(sqlDeadlock, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlUnique, AbortToken).Should().BeFalse();
+
+        InDoubtCommitFaults.IsInDoubt(sqlTimeout, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlConnectionClosing, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlUnique, cancelledBeforeCommit: false).Should().BeFalse();
     }
 }

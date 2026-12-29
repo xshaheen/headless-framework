@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>PostgreSQL integration for Headless SQL data access.</Description>
     <PackageTags>headless;sql;postgresql;dotnet</PackageTags>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" />

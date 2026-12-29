@@ -3,6 +3,7 @@
     <Description>Scoped unit-of-work manager and in-process engine for Headless packages.</Description>
     <PackageTags>headless;unit-of-work;transactions;dotnet</PackageTags>
     <RootNamespace>Headless.UnitOfWork</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Authentication.InMemory" />
@@ -27,6 +28,8 @@
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Sql" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Sql.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Sql.SqlServer" />
     <InternalsVisibleTo Include="Headless.Sql.Sqlite" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory" />

@@ -36,8 +36,9 @@ public static class SetupSequencesPostgreSql
                         services.BindSectionOrSharedPostgreSqlConnection(
                             options,
                             PostgreSqlSequencesOptions.SectionPath,
-                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
-                            static (o, connectionString) => o.ConnectionString = connectionString
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString,
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource
                         ),
                     PostgreSqlSequencesOptions.SectionPath
                 )

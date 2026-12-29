@@ -454,7 +454,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         RelationalEnlistment.RequireSameDatabase(
             unitOfWork,
             this,
-            static store => store._dialect.CreateConnection(store._options.ConnectionString),
+            static store => store._options.CreateConnection(store._dialect),
             connection,
             _packageName,
             _Operation
@@ -879,13 +879,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
     )
     {
         return await SqlAutonomousRead
-            .RunAsync(
-                operation,
-                () => _dialect.CreateConnection(_options.ConnectionString),
-                body,
-                _timeProvider,
-                cancellationToken
-            )
+            .RunAsync(operation, () => _options.CreateConnection(_dialect), body, _timeProvider, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -896,13 +890,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
     )
     {
         return await SqlAutonomousTransaction
-            .RunAsync(
-                operation,
-                () => _dialect.CreateConnection(_options.ConnectionString),
-                body,
-                _timeProvider,
-                cancellationToken
-            )
+            .RunAsync(operation, () => _options.CreateConnection(_dialect), body, _timeProvider, cancellationToken)
             .ConfigureAwait(false);
     }
 

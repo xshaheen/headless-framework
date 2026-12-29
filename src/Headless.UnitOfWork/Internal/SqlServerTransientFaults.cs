@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 using System.Reflection;
 
@@ -227,7 +228,31 @@ internal static class SqlServerTransientFaults
     private const int _ClientConnectionErrorNumber = 0;
 
     // From severity 20 up, SQL Server and SqlClient close the connection: the error ended the session, not a statement.
-    private const byte _ConnectionClosingSeverity = 20;
+    internal const byte ConnectionClosingSeverity = 20;
+
+    internal delegate bool SqlClientExceptionInspector(DbException exception, out SqlClientFaultDetails details);
+
+    internal readonly record struct SqlClientFaultDetails(
+        int PrimaryNumber,
+        byte PrimarySeverity,
+        bool HasTransientNumber,
+        bool HasConnectionFailureError
+    );
+
+    private static SqlClientExceptionInspector? _sqlClientInspector;
+
+    /// <summary>Whether a reflection-free SqlClient inspector has been registered.</summary>
+    internal static bool HasRegisteredInspector => Volatile.Read(ref _sqlClientInspector) is not null;
+
+    /// <summary>
+    /// Registers a reflection-free <c>Microsoft.Data.SqlClient.SqlException</c> inspector (wired by
+    /// <c>Headless.Sql.SqlServer</c> via a module initializer) so Native AOT builds never depend on reflection
+    /// metadata for <c>SqlException</c> or <c>SqlError</c>.
+    /// </summary>
+    internal static void RegisterInspector(SqlClientExceptionInspector inspector)
+    {
+        Volatile.Write(ref _sqlClientInspector, inspector);
+    }
 
     // The operating system's codes for a server that cannot be reached or did not answer. ERROR_FILE_NOT_FOUND (2), a
     // missing named pipe, is left out because it does not tell a stopped server from a wrong instance name.
@@ -272,10 +297,11 @@ internal static class SqlServerTransientFaults
             }
         }
 
-        var exceptionSeverity = _ReadClass(exception);
+        var hasTypedInspection = _TryInspectSqlClient(exception, out var inspected);
+        var exceptionSeverity = hasTypedInspection ? inspected.PrimarySeverity : _ReadClass(exception);
 
         if (
-            exceptionSeverity >= _ConnectionClosingSeverity
+            exceptionSeverity >= ConnectionClosingSeverity
             && exception.InnerException is Win32Exception cause
             && (!nativeNetworkLayer || _UnreachableServerCodes.Contains(cause.NativeErrorCode))
         )
@@ -283,12 +309,15 @@ internal static class SqlServerTransientFaults
             return true;
         }
 
+        if (hasTypedInspection)
+        {
+            return inspected.HasConnectionFailureError;
+        }
+
         var any = false;
 
         if (
-            _ErrorsProperties
-                .GetOrAdd(exception.GetType(), static type => type.GetProperty("Errors"))
-                ?.GetValue(exception)
+            _ErrorsProperties.GetOrAdd(exception.GetType(), _GetErrorsProperty)?.GetValue(exception)
             is IEnumerable errors
         )
         {
@@ -303,7 +332,7 @@ internal static class SqlServerTransientFaults
 
                 if (
                     number == _ClientConnectionErrorNumber
-                    && (_ReadClass(error) ?? exceptionSeverity) >= _ConnectionClosingSeverity
+                    && (_ReadClass(error) ?? exceptionSeverity) >= ConnectionClosingSeverity
                 )
                 {
                     return true;
@@ -313,7 +342,7 @@ internal static class SqlServerTransientFaults
 
         return !any
             && _ReadNumber(exception) == _ClientConnectionErrorNumber
-            && exceptionSeverity >= _ConnectionClosingSeverity;
+            && exceptionSeverity >= ConnectionClosingSeverity;
     }
 
     /// <summary>Whether <paramref name="exception" /> is SqlClient's exception, matched by type name.</summary>
@@ -335,11 +364,21 @@ internal static class SqlServerTransientFaults
     /// </summary>
     public static bool HasTransientError(DbException exception)
     {
-        foreach (var number in RelationalFaults.GetSqlServerErrorNumbers(exception))
+        if (_TryInspectSqlClient(exception, out var inspected))
         {
-            if (_TransientNumbers.Contains(number))
+            if (inspected.HasTransientNumber)
             {
                 return true;
+            }
+        }
+        else
+        {
+            foreach (var number in RelationalFaults.GetSqlServerErrorNumbers(exception))
+            {
+                if (_TransientNumbers.Contains(number))
+                {
+                    return true;
+                }
             }
         }
 
@@ -356,31 +395,71 @@ internal static class SqlServerTransientFaults
     /// </summary>
     private static bool _IsFailedRecoveryOverTransientError(DbException exception)
     {
-        return _ReadNumber(exception) == _ClientConnectionErrorNumber
+        return GetErrorNumber(exception) == _ClientConnectionErrorNumber
             && exception.InnerException is DbException attempt
             && IsSqlClientException(attempt)
             && HasTransientError(attempt);
     }
 
     /// <summary>
-    /// The driver's error number, read from a public <c>Number</c> property; <see langword="null" /> when the
-    /// exception exposes none. On SqlClient this is the FIRST error only; classify with
-    /// <see cref="RelationalFaults.GetSqlServerErrorNumbers" /> when any error in the batch counts.
+    /// The driver's error number, read via the registered typed SqlClient inspector when available or from a public
+    /// <c>Number</c> property; <see langword="null" /> when the exception exposes none. On SqlClient this is the FIRST
+    /// error only; classify with <see cref="RelationalFaults.GetSqlServerErrorNumbers" /> when any error in the batch
+    /// counts.
     /// </summary>
     public static int? GetErrorNumber(DbException exception)
     {
-        return _ReadNumber(exception);
+        return _TryInspectSqlClient(exception, out var inspected) ? inspected.PrimaryNumber : _ReadNumber(exception);
+    }
+
+    /// <summary>
+    /// The driver's severity (<c>Class</c>), read via the registered typed SqlClient inspector when available or from a
+    /// public <c>Class</c> property; <see langword="null" /> when unavailable.
+    /// </summary>
+    public static byte? GetSeverity(DbException exception)
+    {
+        return _TryInspectSqlClient(exception, out var inspected) ? inspected.PrimarySeverity : _ReadClass(exception);
+    }
+
+    private static bool _TryInspectSqlClient(DbException exception, out SqlClientFaultDetails details)
+    {
+        if (Volatile.Read(ref _sqlClientInspector) is { } inspector && inspector(exception, out details))
+        {
+            return true;
+        }
+
+        details = default;
+        return false;
     }
 
     private static int? _ReadNumber(object source)
     {
-        return _NumberProperties.GetOrAdd(source.GetType(), static type => type.GetProperty("Number"))?.GetValue(source)
-            as int?;
+        return _NumberProperties.GetOrAdd(source.GetType(), _GetNumberProperty)?.GetValue(source) as int?;
     }
 
     private static byte? _ReadClass(object source)
     {
-        return _ClassProperties.GetOrAdd(source.GetType(), static type => type.GetProperty("Class"))?.GetValue(source)
-            as byte?;
+        return _ClassProperties.GetOrAdd(source.GetType(), _GetClassProperty)?.GetValue(source) as byte?;
     }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "Headless.Sql.SqlServer registers a reflection-free SqlException inspector via ModuleInitializer for Native AOT; this fallback runs only when that provider assembly is not loaded."
+    )]
+    private static PropertyInfo? _GetErrorsProperty(Type type) => type.GetProperty("Errors");
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "Headless.Sql.SqlServer registers a reflection-free SqlException inspector via ModuleInitializer for Native AOT; this fallback runs only when that provider assembly is not loaded and InDoubtCommitFaults fails closed if null."
+    )]
+    private static PropertyInfo? _GetNumberProperty(Type type) => type.GetProperty("Number");
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "Headless.Sql.SqlServer registers a reflection-free SqlException inspector via ModuleInitializer for Native AOT; this fallback runs only when that provider assembly is not loaded and InDoubtCommitFaults fails closed if null."
+    )]
+    private static PropertyInfo? _GetClassProperty(Type type) => type.GetProperty("Class");
 }

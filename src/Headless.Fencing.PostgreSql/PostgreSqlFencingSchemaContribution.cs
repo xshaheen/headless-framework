@@ -76,7 +76,7 @@ internal static class PostgreSqlFencingSchemaContribution
         return new SchemaContribution(
             feature: "Fencing",
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(PostgreSqlDialect.Instance),
             schema: schema,
             steps:
             [
