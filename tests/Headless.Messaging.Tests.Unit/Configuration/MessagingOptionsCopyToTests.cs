@@ -104,7 +104,12 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         var source = new MessagingOptions
         {
             CircuitBreaker = { FailureThreshold = 42, OpenDuration = TimeSpan.FromMinutes(7) },
-            RetryProcessor = { BaseInterval = TimeSpan.FromSeconds(13), CircuitOpenRateThreshold = 0.42 },
+            RetryProcessor =
+            {
+                BaseInterval = TimeSpan.FromSeconds(13),
+                CircuitOpenRateThreshold = 0.42,
+                StartupDelayOverride = TimeSpan.FromMinutes(10),
+            },
             RetryPolicy = { DispatchTimeout = TimeSpan.FromSeconds(23) },
             RequestReply =
             {
@@ -128,6 +133,7 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         target.CircuitBreaker.OpenDuration.Should().Be(TimeSpan.FromMinutes(7));
         target.RetryProcessor.BaseInterval.Should().Be(TimeSpan.FromSeconds(13));
         target.RetryProcessor.CircuitOpenRateThreshold.Should().Be(0.42);
+        target.RetryProcessor.StartupDelayOverride.Should().Be(TimeSpan.FromMinutes(10));
         target.RetryPolicy.DispatchTimeout.Should().Be(TimeSpan.FromSeconds(23));
         target.RequestReply.DefaultTimeout.Should().Be(TimeSpan.FromSeconds(11));
         target.RequestReply.IncludeExceptionDetailsInFaults.Should().BeTrue();

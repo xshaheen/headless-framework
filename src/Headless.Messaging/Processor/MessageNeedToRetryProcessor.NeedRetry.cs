@@ -26,6 +26,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     private readonly IDispatcher _dispatcher;
     private readonly TimeSpan _baseInterval;
     private readonly TimeSpan _maxInterval;
+    private readonly TimeSpan? _startupDelayOverride;
     private readonly IOptions<MessagingOptions> _options;
     private readonly TimeSpan _initialDispatchGrace;
     private readonly ICircuitBreakerMonitor? _circuitBreakerMonitor;
@@ -70,6 +71,18 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         _logger = logger;
         _dispatcher = dispatcher;
         _baseInterval = retryOptions.Value.BaseInterval;
+        _startupDelayOverride = retryOptions.Value.StartupDelayOverride;
+        if (
+            _startupDelayOverride < TimeSpan.Zero
+            || _startupDelayOverride > RetryProcessorOptions.MaxStartupDelayOverride
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(retryOptions),
+                _startupDelayOverride,
+                $"StartupDelayOverride must be between TimeSpan.Zero and {RetryProcessorOptions.MaxStartupDelayOverride}."
+            );
+        }
         LockProvider = lockProvider;
         _circuitBreakerMonitor = circuitBreakerMonitor;
         _circuitBreakerStateManager = circuitBreakerStateManager;
@@ -201,7 +214,8 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
     /// <summary>One-shot flag set after the startup jitter delay fires on the first poll.</summary>
     /// <remarks>
-    /// The first <see cref="ProcessAsync"/> call waits a random fraction of <see cref="_baseInterval"/>
+    /// Unless <see cref="RetryProcessorOptions.StartupDelayOverride"/> is set, the first
+    /// <see cref="ProcessAsync"/> call waits a random fraction of <see cref="_baseInterval"/>
     /// before performing any work, so that replicas booting simultaneously do not synchronize their
     /// poll ticks and overwhelm the storage layer (poll-tick storm). Subsequent polls use the
     /// configured interval. Mutated only by <see cref="ProcessAsync"/>, which is invoked sequentially
@@ -234,7 +248,8 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
         if (!StartupJitterApplied)
         {
-            var jitter = TimeSpan.FromTicks((long)(_baseInterval.Ticks * _GetRandomUnitDouble()));
+            var jitter = _startupDelayOverride
+                ?? TimeSpan.FromTicks((long)(_baseInterval.Ticks * _GetRandomUnitDouble()));
             await context.WaitAsync(jitter).ConfigureAwait(false);
             StartupJitterApplied = true;
         }
