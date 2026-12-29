@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -519,6 +520,30 @@ public sealed class SimulationKitTests : TestBase
                 AbortToken
             );
         ledger.Items.Should().ContainSingle().Which.OutboxName.Should().Be("billing");
+    }
+
+    [Fact]
+    public async Task should_keep_retry_pickup_parked_until_quiet_interval_elapses()
+    {
+        // given: a host configured with QuietRetryPickup
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, PipelineHosts.QuietRetryPickup);
+        var quietInterval = TimeSpan.FromMinutes(10);
+        var retry = host.GetRequiredService<MessageNeedToRetryProcessor>();
+
+        // when: retry pickup arms its startup wait and the clock advances just short of the quiet interval
+        await host.WhenWaitArmedAsync(mark: 0, due => due == quietInterval, AbortToken);
+        host.Advance(quietInterval - TimeSpan.FromMilliseconds(1));
+
+        // then: retry pickup stays parked and has not polled storage
+        retry.StartupJitterApplied.Should().BeFalse();
+        host.Storage.CallsFinished(StorageOperation.GetReceivedMessagesOfNeedRetry).Should().Be(0);
+        host.Storage.CallsFinished(StorageOperation.GetPublishedMessagesOfNeedRetry).Should().Be(0);
+
+        // and: advancing the final millisecond triggers the first pickup
+        host.Advance(TimeSpan.FromMilliseconds(1));
+        await host.WaitForCallsAsync(StorageOperation.GetReceivedMessagesOfNeedRetry, 1, AbortToken);
+        retry.StartupJitterApplied.Should().BeTrue();
     }
 
     private static async Task<SimulationHost> _StartConsumerHostAsync()

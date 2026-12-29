@@ -306,8 +306,12 @@ internal static class PipelineHosts
     private static readonly TimeSpan _ShortOfLossDeadline = TimeSpan.FromMilliseconds(1);
 
     /// <summary>Sets retry pickup to poll far less often than <see cref="ShortWait"/>, for a test that steps short waits.</summary>
-    public static void QuietRetryPickup(MessagingSetupBuilder setup) =>
-        setup.Options.RetryProcessor.BaseInterval = TimeSpan.FromMinutes(10);
+    public static void QuietRetryPickup(MessagingSetupBuilder setup)
+    {
+        var quietInterval = TimeSpan.FromMinutes(10);
+        setup.Options.RetryProcessor.BaseInterval = quietInterval;
+        setup.Options.RetryProcessor.StartupDelayOverride = quietInterval;
+    }
 
     public static Task<SimulationHost> StartAsync(
         PipelineProbe probe,
