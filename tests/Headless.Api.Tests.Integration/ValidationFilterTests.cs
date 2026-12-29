@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Validation;
+using Tests.Helpers;
 
 namespace Tests;
 
@@ -68,11 +69,11 @@ public sealed class ValidationFilterTests : TestBase
     public async Task should_check_the_members_of_a_type_when_the_application_adds_validation(bool beforeHeadless)
     {
         // given
-        var builder = beforeHeadless ? _CreateBuilder(_AddValidation) : _CreateBuilder();
+        var builder = beforeHeadless ? _CreateBuilder(TestValidationRegistration.AddTestValidation) : _CreateBuilder();
 
         if (!beforeHeadless)
         {
-            _AddValidation(builder.Services);
+            builder.Services.AddTestValidation();
         }
 
         await using var app = await _StartAsync(builder);
@@ -98,9 +99,6 @@ public sealed class ValidationFilterTests : TestBase
 
         return builder;
     }
-
-    // One call site for the whole project: ASP.NET Core's generator stops on a second one.
-    private static void _AddValidation(IServiceCollection services) => services.AddValidation();
 
     private async Task<WebApplication> _StartAsync(WebApplicationBuilder builder)
     {

@@ -1,0 +1,25 @@
+{
+  "name": "DataAnnotations",
+  "namespace": "Headless.Api.ServiceDefaults.Internal",
+  "visibility": "internal",
+  "text": {
+    "allowed_values": "The {{0}} field does not equal any of the allowed values.",
+    "base64_string": "The {{0}} field is not a valid Base64 encoding.",
+    "compare": "'{{0}}' and '{{1}}' do not match.",
+    "credit_card": "The {{0}} field is not a valid credit card number.",
+    "data_type": "The field {{0}} is invalid.",
+    "denied_values": "The {{0}} field equals one of the denied values.",
+    "email_address": "The {{0}} field is not a valid e-mail address.",
+    "enum_data_type": "The field {{0}} is invalid.",
+    "file_extensions": "The {{0}} field only accepts files with the following extensions: {{1}}",
+    "length": "The field {{0}} must have a length between {{1}} and {{2}}.",
+    "max_length": "The field {{0}} must have a maximum length of {{1}}.",
+    "min_length": "The field {{0}} must have a minimum length of {{1}}.",
+    "phone": "The {{0}} field is not a valid phone number.",
+    "range": "The field {{0}} must be between {{1}} and {{2}}.",
+    "regular_expression": "The field {{0}} must match the regular expression '{{1}}'.",
+    "required": "The {{0}} field is required.",
+    "string_length": "The field {{0}} must be a string with a length between {{2}} and {{1}}.",
+    "url": "The {{0}} field is not a valid fully-qualified http, https, or ftp URL."
+  }
+}
