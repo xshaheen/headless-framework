@@ -835,9 +835,10 @@ var clock = await PostgreSqlTestClock.CreateAsync(
 var appClocked = PostgreSqlTestClock.WithSearchPath(appConnectionString);
 ```
 
+- PostgreSQL roles belong to the server, not the database. A fixture that creates a fixed role such as `app_reader` must override `ShareContainer` to `false` (see [Shared containers](#shared-containers)), or create a role with a unique name per run and drop it with `DROP OWNED BY ...; DROP ROLE ...` at teardown.
 - The role must already exist. Spell it as PostgreSQL stores it: the name is quoted, so `App_Reader` and `app_reader` differ. A blank name, `public`, or one longer than 63 UTF-8 bytes throws `ArgumentException`, and a missing role throws `PostgresException` and installs nothing.
 - The role gets `USAGE` on the `headless_test_clock` schema, `SELECT` on its sequence, and `EXECUTE` on the three clock functions. It reads every advance, and `setval` or `nextval` fails with SQLSTATE `42501`. Grant it access to your own tables yourself.
-- Give the application `appClocked`, not `clock.ConnectionString`, which keeps the owner's credentials. `WithSearchPath` puts `headless_test_clock` and `pg_catalog` first and keeps the connection string's `Search Path` entries after them, or `public` when it has none. A search path set on the role or database (`ALTER ROLE ... SET search_path`) is replaced, so list its schemas in the connection string.
+- Give the application `appClocked`, not `clock.ConnectionString`, which keeps the owner's credentials. `WithSearchPath` puts `headless_test_clock` and `pg_catalog` first and keeps the connection string's `Search Path` entries after them, or `public` when it has none. A search path set on the role or database (`ALTER ROLE ... SET search_path`) or through the connection string's `Options` is replaced, so list its schemas in `Search Path`.
 - Advance through `clock.AdvanceAsync`, which writes with the owner login.
 
 ### Template databases

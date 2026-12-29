@@ -179,17 +179,13 @@ public sealed class PostgreSqlTestClock
         Argument.IsNotNullOrWhiteSpace(readerRole);
 
         // PostgreSQL reads even a quoted "public" as PUBLIC, which would grant every role.
-        if (
+        Argument.IsFalse(
             readerRole.Contains('\0', StringComparison.Ordinal)
-            || string.Equals(readerRole, "public", StringComparison.Ordinal)
-            || Encoding.UTF8.GetByteCount(readerRole) > _MaxIdentifierBytes
-        )
-        {
-            throw new ArgumentException(
-                "The reader role must name one role: no NUL character, not \"public\", at most 63 UTF-8 bytes.",
-                nameof(readerRole)
-            );
-        }
+                || string.Equals(readerRole, "public", StringComparison.Ordinal)
+                || Encoding.UTF8.GetByteCount(readerRole) > _MaxIdentifierBytes,
+            "The reader role must name one role: no NUL character, not \"public\", at most 63 UTF-8 bytes.",
+            nameof(readerRole)
+        );
 
         var role = $"\"{TestDatabaseOwner.EscapePostgreSqlIdentifier(readerRole)}\"";
 
@@ -233,8 +229,9 @@ public sealed class PostgreSqlTestClock
     // PostgreSQL folds an unquoted name to lower case and takes a quoted one as written.
     private static bool _Names(string entry, string schema)
     {
+        // Strip exactly one pair: """pg_catalog""" names a schema whose own name holds quotes.
         return entry[0] == '"'
-            ? string.Equals(entry.Trim('"'), schema, StringComparison.Ordinal)
+            ? string.Equals(entry, $"\"{schema}\"", StringComparison.Ordinal)
             : string.Equals(entry, schema, StringComparison.OrdinalIgnoreCase);
     }
 }

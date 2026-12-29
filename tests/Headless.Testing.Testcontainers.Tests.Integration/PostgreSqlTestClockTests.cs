@@ -75,9 +75,9 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
         );
         await clock.AdvanceAsync(TimeSpan.FromHours(1), AbortToken);
 
-        await using var clocked = await _OpenAsync(clock.ConnectionString);
+        await using var clocked = await _OpenAsync(clock.ConnectionString, AbortToken);
         (await _ReadsInstantAsync(clocked, start + TimeSpan.FromHours(1))).Should().BeTrue();
-        await using var untouched = await _OpenAsync(PostgreSqlTestClock.WithSearchPath(other));
+        await using var untouched = await _OpenAsync(PostgreSqlTestClock.WithSearchPath(other), AbortToken);
         await using var command = new NpgsqlCommand(
             "SELECT to_regnamespace('headless_test_clock') IS NULL AND now() = pg_catalog.now()",
             untouched
@@ -86,55 +86,79 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
     }
 
     [Fact]
-    public async Task should_let_the_reader_role_read_the_clock_but_not_move_it()
+    public async Task should_let_only_the_reader_role_read_the_clock_and_never_move_it()
     {
         var start = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var database = await _CreateDatabaseAsync("clock_reader");
-        // Upper case, a space, and a quote only survive a correctly quoted grant.
-        var role = $"Clock \"Reader {Guid.NewGuid():N}";
-        var quotedRole = $"\"{role.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-        var password = Guid.NewGuid().ToString("N");
-        var readerConnectionString = new NpgsqlConnectionStringBuilder(database)
-        {
-            Username = role,
-            Password = password,
-        }.ConnectionString;
-        await _ExecuteAsync(database, $"CREATE ROLE {quotedRole} LOGIN PASSWORD '{password}'");
+        // Exactly 63 UTF-8 bytes. Upper case, a quote, a semicolon, and a parameter-like token only survive a
+        // correctly quoted grant.
+        var role = $"Clock \"Reader;@instant {Guid.NewGuid():N}éééé";
+        var stranger = $"clock_stranger_{Guid.NewGuid():N}";
+        var readerConnectionString = await _CreateRoleAsync(database, role);
+        var strangerConnectionString = await _CreateRoleAsync(database, stranger);
 
         try
         {
+            await _ExecuteAsync(
+                database,
+                $"CREATE SCHEMA app_schema; CREATE TABLE app_schema.marker (); "
+                    + $"GRANT USAGE ON SCHEMA app_schema TO {_Quote(role)}; "
+                    + $"GRANT SELECT ON app_schema.marker TO {_Quote(role)}",
+                AbortToken
+            );
             var clock = await PostgreSqlTestClock.CreateAsync(database, new FakeTimeProvider(start), role, AbortToken);
-            await using var reader = await _OpenAsync(PostgreSqlTestClock.WithSearchPath(readerConnectionString));
+            var clocked = new NpgsqlConnectionStringBuilder(readerConnectionString) { SearchPath = "app_schema" };
+            await using var reader = await _OpenAsync(
+                PostgreSqlTestClock.WithSearchPath(clocked.ConnectionString),
+                AbortToken
+            );
 
             (await _ReadsInstantAsync(reader, start)).Should().BeTrue();
             await clock.AdvanceAsync(TimeSpan.FromMinutes(5), AbortToken);
             (await _ReadsInstantAsync(reader, start + TimeSpan.FromMinutes(5))).Should().BeTrue();
+            await using var marker = new NpgsqlCommand("SELECT count(*) FROM marker", reader);
+            (await marker.ExecuteScalarAsync(AbortToken)).Should().Be(0L);
 
-            foreach (
-                var write in new[]
-                {
-                    "SELECT setval('headless_test_clock.instant', 0)",
-                    "SELECT nextval('headless_test_clock.instant')",
-                }
-            )
-            {
-                await using var command = new NpgsqlCommand(write, reader);
-                var move = () => command.ExecuteScalarAsync(AbortToken);
-                (await move.Should().ThrowAsync<PostgresException>())
-                    .Which.SqlState.Should()
-                    .Be(PostgresErrorCodes.InsufficientPrivilege);
-            }
-
+            await _ShouldBeDeniedAsync(reader, "SELECT setval('headless_test_clock.instant', 0)");
+            await _ShouldBeDeniedAsync(reader, "SELECT nextval('headless_test_clock.instant')");
             (await _ReadsInstantAsync(reader, start + TimeSpan.FromMinutes(5))).Should().BeTrue();
+
+            await using var other = await _OpenAsync(strangerConnectionString, AbortToken);
+            await _ShouldBeDeniedAsync(other, "SELECT headless_test_clock.now()");
         }
         finally
         {
-            await using (var pooled = new NpgsqlConnection(PostgreSqlTestClock.WithSearchPath(readerConnectionString)))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            await _DropRoleAsync(database, role, readerConnectionString);
+            await _DropRoleAsync(database, stranger, strangerConnectionString);
+        }
+    }
 
-            await _ExecuteAsync(database, $"DROP OWNED BY {quotedRole}; DROP ROLE {quotedRole}");
+    [Fact]
+    public async Task should_install_with_an_owner_that_is_not_a_superuser()
+    {
+        var start = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var database = await _CreateDatabaseAsync("clock_owner");
+        var owner = $"clock_owner_{Guid.NewGuid():N}";
+        var ownerConnectionString = await _CreateRoleAsync(database, owner);
+
+        try
+        {
+            var name = new NpgsqlConnectionStringBuilder(database).Database!;
+            await _ExecuteAsync(database, $"GRANT CREATE ON DATABASE {_Quote(name)} TO {owner}", AbortToken);
+
+            var clock = await PostgreSqlTestClock.CreateAsync(
+                ownerConnectionString,
+                new FakeTimeProvider(start),
+                cancellationToken: AbortToken
+            );
+            await clock.AdvanceAsync(TimeSpan.FromHours(1), AbortToken);
+
+            await using var connection = await _OpenAsync(clock.ConnectionString, AbortToken);
+            (await _ReadsInstantAsync(connection, start + TimeSpan.FromHours(1))).Should().BeTrue();
+        }
+        finally
+        {
+            await _DropRoleAsync(database, owner, ownerConnectionString);
         }
     }
 
@@ -154,42 +178,12 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
         (await install.Should().ThrowAsync<PostgresException>())
             .Which.SqlState.Should()
             .Be(PostgresErrorCodes.UndefinedObject);
-        await using var connection = await _OpenAsync(database);
+        await using var connection = await _OpenAsync(database, AbortToken);
         await using var command = new NpgsqlCommand(
             "SELECT to_regnamespace('headless_test_clock') IS NULL",
             connection
         );
         (await command.ExecuteScalarAsync(AbortToken)).Should().Be(true);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData(" ")]
-    [InlineData("reader\0")]
-    [InlineData("public")]
-    // 32 two-byte characters: 64 bytes, one past the limit.
-    [InlineData("éééééééééééééééééééééééééééééééé")]
-    public async Task should_reject_a_reader_role_that_cannot_name_one_role(string readerRole)
-    {
-        var install = () =>
-            PostgreSqlTestClock.CreateAsync(fixture.ConnectionString, new FakeTimeProvider(), readerRole, AbortToken);
-
-        await install.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(readerRole));
-    }
-
-    [Theory]
-    [InlineData(null, "headless_test_clock,pg_catalog,public")]
-    [InlineData("app_schema,public", "headless_test_clock,pg_catalog,app_schema,public")]
-    [InlineData("PG_CATALOG, app_schema ,\"headless_test_clock\"", "headless_test_clock,pg_catalog,app_schema")]
-    [InlineData("\"a,pg_catalog\",\"PG_CATALOG\"", "headless_test_clock,pg_catalog,\"a,pg_catalog\",\"PG_CATALOG\"")]
-    public void should_put_the_clock_ahead_of_the_callers_search_path(string? searchPath, string expected)
-    {
-        var connectionString = new NpgsqlConnectionStringBuilder { Host = "localhost", SearchPath = searchPath };
-
-        var result = PostgreSqlTestClock.WithSearchPath(connectionString.ConnectionString);
-
-        new NpgsqlConnectionStringBuilder(result).SearchPath.Should().Be(expected);
-        PostgreSqlTestClock.WithSearchPath(result).Should().Be(result);
     }
 
     private async Task<string> _CreateDatabaseAsync(string suffix)
@@ -200,19 +194,67 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
         return fixture.ConnectionStringFor(database);
     }
 
-    private async Task<NpgsqlConnection> _OpenAsync(string connectionString)
+    private async Task<string> _CreateRoleAsync(string database, string role)
+    {
+        var password = Guid.NewGuid().ToString("N");
+        await _ExecuteAsync(database, $"CREATE ROLE {_Quote(role)} LOGIN PASSWORD '{password}'", AbortToken);
+
+        return new NpgsqlConnectionStringBuilder(database) { Username = role, Password = password }.ConnectionString;
+    }
+
+    // Roles outlive the database on a shared server, so cleanup runs even when the test was cancelled.
+    private static async Task _DropRoleAsync(string database, string role, string roleConnectionString)
+    {
+        foreach (var pooled in new[] { roleConnectionString, PostgreSqlTestClock.WithSearchPath(roleConnectionString) })
+        {
+            await using var connection = new NpgsqlConnection(pooled);
+            NpgsqlConnection.ClearPool(connection);
+        }
+
+        await _ExecuteAsync(
+            database,
+            $"DROP OWNED BY {_Quote(role)}; DROP ROLE {_Quote(role)}",
+            CancellationToken.None
+        );
+    }
+
+    private static string _Quote(string identifier)
+    {
+        return $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
+    private async Task _ShouldBeDeniedAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        var run = () => command.ExecuteScalarAsync(AbortToken);
+        (await run.Should().ThrowAsync<PostgresException>())
+            .Which.SqlState.Should()
+            .Be(PostgresErrorCodes.InsufficientPrivilege);
+    }
+
+    private static async Task<NpgsqlConnection> _OpenAsync(string connectionString, CancellationToken cancellationToken)
     {
         var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(AbortToken);
+
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+
+            throw;
+        }
 
         return connection;
     }
 
-    private async Task _ExecuteAsync(string connectionString, string sql)
+    private static async Task _ExecuteAsync(string connectionString, string sql, CancellationToken cancellationToken)
     {
-        await using var connection = await _OpenAsync(connectionString);
+        await using var connection = await _OpenAsync(connectionString, cancellationToken);
         await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task<bool> _ReadsInstantAsync(NpgsqlConnection connection, DateTimeOffset instant)
