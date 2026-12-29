@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Jobs.Infrastructure;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
@@ -252,6 +254,91 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
 
         swept.ExpiredUnmatchedReplies.Should().ContainSingle();
         (await host.Persistence.SweepExpiredSignalKeysAsync(10, ct)).ExpiredUnmatchedReplies.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(RunCondition.OnSuccess)]
+    [InlineData(RunCondition.InProgress)]
+    public async Task stranded_child_sweep_skips_a_child_another_transaction_has_locked(RunCondition runCondition)
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("sweep-stranded", ct);
+        var parentId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(parentId, "sweep", (int)JobStatus.Succeeded, null, ct);
+        var lockedId = await _SeedStrandedChildAsync(host, parentId, runCondition, ct);
+        var freeId = await _SeedStrandedChildAsync(host, parentId, runCondition, ct);
+
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)host.Persistence;
+
+        // Only this step of the reclaim: the steps around it read the table too, and are not under test here.
+        async Task<bool> settleStrandedAsync()
+        {
+            await using var db = await _CreateDbContextAsync(host, ct);
+
+            return await db
+                .Database.CreateExecutionStrategy()
+                .ExecuteAsync(async () =>
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(
+                        IsolationLevel.ReadCommitted,
+                        ct
+                    );
+                    await provider.SettleStrandedUntimedChildrenAsync(db, []);
+                    await transaction.CommitAsync(ct);
+
+                    return true;
+                });
+        }
+
+        await SweepWhileLockedAsync(
+            fixture.QualifiedTimeJobsTable,
+            lockedId,
+            lockRow: "[RetryCount] = [RetryCount]",
+            moveIndexEntry: "[Status] = 'Idle'",
+            settleStrandedAsync,
+            ct
+        );
+
+        (await isSettledAsync(freeId)).Should().BeTrue();
+        (await isSettledAsync(lockedId)).Should().BeFalse("the sweep leaves a locked child to the next one");
+
+        await settleStrandedAsync();
+        (await isSettledAsync(lockedId)).Should().BeTrue();
+
+        // A gated child is handed back with a schedule, and an in-progress one whose parent has ended is skipped.
+        async Task<bool> isSettledAsync(Guid id)
+        {
+            var child = (await host.Persistence.GetTimeJobByIdAsync(id, ct))!;
+
+            return runCondition == RunCondition.InProgress
+                ? child.Status == JobStatus.Skipped
+                : child.ScheduledAt != null;
+        }
+    }
+
+    // Untimed and idle under its parent, still carrying a lease nobody holds.
+    private async Task<Guid> _SeedStrandedChildAsync(
+        StartedJobsHost host,
+        Guid parentId,
+        RunCondition runCondition,
+        CancellationToken ct
+    )
+    {
+        var id = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(id, "sweep", (int)JobStatus.Idle, null, ct);
+        await using var db = await _CreateDbContextAsync(host, ct);
+        await db.Set<TimeJobEntity>()
+            .Where(x => x.Id == id)
+            .ExecuteUpdateAsync(
+                s =>
+                    s.SetProperty(x => x.ParentId, parentId)
+                        .SetProperty(x => x.RunCondition, runCondition)
+                        .SetProperty(x => x.Lease.State, RowLeaseState.Revoked)
+                        .SetProperty(x => x.Lease.Generation, 1L),
+                ct
+            );
+
+        return id;
     }
 
     [Fact]
