@@ -14,18 +14,12 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Features.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
     <InternalsVisibleTo Include="Headless.MultiTenancy.Storage.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Permissions.Storage.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Settings.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Harness" />
-    <InternalsVisibleTo Include="Headless.Settings.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Features.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Permissions.Composition.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql.Tests.Integration" />
   </ItemGroup>
 </Project>

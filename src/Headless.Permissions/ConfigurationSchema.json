@@ -58,7 +58,7 @@
             "GrantCacheExpiration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "How long a resolved grant status stays in the distributed grant cache before the next check reloads it from the store. Writes through IPermissionManager and the grant repository evict the affected entries immediately, so this bounds staleness only for writes that bypass both; a long-lived consumer that must observe those calls RefreshAsync. Default: 5 hours.",
+              "description": "How long a resolved grant status stays in the distributed grant cache before the next check reloads it from the store. Writes through IPermissionManager or unit.Permissions update the affected entries immediately, while direct IPermissionGrantRepository writes bypass the cache; this bounds staleness for writes that bypass both, and a long-lived consumer that must observe those calls RefreshAsync. Default: 5 hours.",
               "default": "05:00:00"
             },
             "IsDynamicPermissionStoreEnabled": {
@@ -93,7 +93,7 @@
             },
             "Storage": {
               "type": "object",
-              "description": "Shared storage configuration for the Headless Permissions system. Applied to whichever storage provider is registered (EF Core, PostgreSQL raw-DDL, or SQL Server raw-DDL).",
+              "description": "Shared storage configuration for the Headless Permissions system. Applied to whichever storage provider is registered (PostgreSQL, SQL Server, or SQLite).",
               "properties": {
                 "PermissionDefinitionsDisplayNameMaxLength": {
                   "type": "integer",
@@ -115,14 +115,14 @@
                     "string",
                     "null"
                   ],
-                  "description": "Table name for static permission definition records. Default: null, which uses the database's conventional name: permission_definitions on PostgreSQL, PermissionDefinitions elsewhere. A configured name is used verbatim."
+                  "description": "Table name for static permission definition records. Default: null, which uses the database's conventional name: permission_definitions on PostgreSQL and SQLite, PermissionDefinitions on SQL Server. A configured name is used verbatim."
                 },
                 "PermissionGrantScopesTableName": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Table name for the lock rows, one for each tenant and target a grant was written to. Default: null, which uses the database's conventional name: permission_grant_scopes on PostgreSQL, PermissionGrantScopes elsewhere. A configured name is used verbatim. Its key columns take the lengths of the grants table's TenantId, ProviderName, and ProviderKey columns."
+                  "description": "Table name for the lock rows, one for each tenant and target a grant was written to. Default: null, which uses the database's conventional name: permission_grant_scopes on PostgreSQL and SQLite, PermissionGrantScopes on SQL Server. A configured name is used verbatim. Its key columns take the lengths of the grants table's TenantId, ProviderName, and ProviderKey columns."
                 },
                 "PermissionGrantsNameMaxLength": {
                   "type": "integer",
@@ -144,7 +144,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Table name for permission grant records. Default: null, which uses the database's conventional name: permission_grants on PostgreSQL, PermissionGrants elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                  "description": "Table name for permission grant records. Default: null, which uses the database's conventional name: permission_grants on PostgreSQL and SQLite, PermissionGrants on SQL Server. A configured name is used verbatim, and the table's key and index names derive from it."
                 },
                 "PermissionGrantsTenantIdMaxLength": {
                   "type": "integer",
@@ -166,7 +166,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Table name for permission group definition records. Default: null, which uses the database's conventional name: permission_group_definitions on PostgreSQL, PermissionGroupDefinitions elsewhere. A configured name is used verbatim."
+                  "description": "Table name for permission group definition records. Default: null, which uses the database's conventional name: permission_group_definitions on PostgreSQL and SQLite, PermissionGroupDefinitions on SQL Server. A configured name is used verbatim."
                 },
                 "Schema": {
                   "type": "string",

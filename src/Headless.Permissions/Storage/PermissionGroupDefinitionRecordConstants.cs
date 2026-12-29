@@ -4,7 +4,7 @@ namespace Headless.Permissions;
 
 /// <summary>
 /// Default column lengths for <see cref="PermissionGroupDefinitionRecord"/>. <see cref="PermissionsStorageOptions"/> starts from them
-/// and is what the schema, the EF Core model, and the repositories read, so configure a length there.
+/// and is what the schema contributions and repositories read, so configure a length there.
 /// </summary>
 public static class PermissionGroupDefinitionRecordConstants
 {

@@ -1,8 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using Headless;
-using Headless.EntityFramework;
 using Headless.Primitives;
+using Headless.Serializer;
 using Headless.Settings;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
@@ -61,12 +62,16 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         definition["Kind"] = DayOfWeek.Monday;
         definition["Tags"] = new[] { "a", "b" };
         var record = _sut.Serialize(definition);
-        var converter = new ExtraPropertiesValueConverter();
         var stored = _sut.Serialize(definition);
-        var json = (string)converter.ConvertToProvider(record.ExtraProperties)!;
+        var json = JsonSerializer.Serialize(record.ExtraProperties, JsonConstants.DefaultStorageJsonOptions);
         stored.ExtraProperties.Clear();
 
-        foreach (var (key, value) in (ExtraProperties)converter.ConvertFromProvider(json)!)
+        foreach (
+            var (key, value) in JsonSerializer.Deserialize<ExtraProperties>(
+                json,
+                JsonConstants.DefaultStorageJsonOptions
+            ) ?? []
+        )
         {
             stored.ExtraProperties[key] = value;
         }

@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Features;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -17,7 +16,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = "custom:features_lock");
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -36,7 +35,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions((options, _) => options.CrossApplicationsCommonLockKey = "custom:features_lock_sp");
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -55,7 +54,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -76,7 +75,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.FeatureValueCacheName = cacheName);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -98,7 +97,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.FeatureValueCacheName = cacheName);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -120,7 +119,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = expiration);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -139,7 +138,7 @@ public sealed class ConfigureOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -149,6 +148,4 @@ public sealed class ConfigureOptionsTests
         // then
         options.DynamicDefinitionsMemoryCacheExpiration.Should().Be(TimeSpan.Zero);
     }
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.UnitOfWork;
 
 namespace Headless.Features;
@@ -101,6 +102,86 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         return await Store.DeleteAsync(Name, pk, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return [];
+        }
+
+        var (nonNullKeys, hasNullKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
+            .ConfigureAwait(false);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        if (hasNullKey)
+        {
+            var committedNullNames = new HashSet<string>(StringComparer.Ordinal);
+
+            try
+            {
+                using var committed = CommittedFeatureDeletes.CollectInto(committedNullNames);
+                var nullRemoved = await Store
+                    .DeleteAsync(Name, providerKey: null, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (nullRemoved.Count > 0)
+                {
+                    removedGroups.Add(providerKey: null, nullRemoved);
+                }
+            }
+            catch
+            {
+                if (committedNullNames.Count > 0)
+                {
+                    removedGroups.Add(providerKey: null, committedNullNames);
+                    CommittedFeatureDeletes.Report(removedGroups);
+                }
+
+                throw;
+            }
+        }
+
+        if (nonNullKeys.Count > 0)
+        {
+            try
+            {
+                var batchRemoved = await Store.DeleteAsync(Name, nonNullKeys, cancellationToken).ConfigureAwait(false);
+                removedGroups.AddRange(batchRemoved);
+            }
+            catch
+            {
+                if (!removedGroups.IsEmpty)
+                {
+                    CommittedFeatureDeletes.Report(removedGroups);
+                }
+
+                throw;
+            }
+        }
+
+        return removedGroups.ToResult();
+    }
+
+    /// <inheritdoc/>
+    public virtual Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+        FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(Name);
+        ValidateDeletePrefix(providerKeyPrefix);
+
+        return Store.DeleteByProviderKeyPrefixAsync(Name, providerKeyPrefix, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -211,6 +292,66 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     }
 
     /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
+
+            return [];
+        }
+
+        var (nonNullKeys, hasNullKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
+            .ConfigureAwait(false);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        if (hasNullKey)
+        {
+            var nullRemoved = await Store
+                .DeleteEnlistedAsync(unitOfWork, Name, providerKey: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (nullRemoved.Count > 0)
+            {
+                removedGroups.Add(providerKey: null, nullRemoved);
+            }
+        }
+
+        if (nonNullKeys.Count > 0)
+        {
+            var batchRemoved = await Store
+                .DeleteEnlistedAsync(unitOfWork, Name, nonNullKeys, cancellationToken)
+                .ConfigureAwait(false);
+            removedGroups.AddRange(batchRemoved);
+        }
+
+        return removedGroups.ToResult();
+    }
+
+    /// <inheritdoc/>
+    public virtual Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+        FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(Name);
+        ValidateDeletePrefix(providerKeyPrefix);
+
+        return Store.DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, Name, providerKeyPrefix, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public virtual async Task<VersionedFeatureValues> GetAllVersionedAsync(
         IReadOnlyList<FeatureDefinition> features,
         string? providerKey,
@@ -299,6 +440,34 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         return NormalizeProviderKeyAsync(providerKey, cancellationToken);
     }
 
+    private async ValueTask<(HashSet<string> NonNullKeys, bool HasNullKey)> _NormalizeProviderKeysAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var nonNullKeys = new HashSet<string>(providerKeys.Count, StringComparer.Ordinal);
+        var hasNullKey = false;
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+
+            var normalized = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+            if (normalized is null)
+            {
+                hasNullKey = true;
+            }
+            else
+            {
+                nonNullKeys.Add(normalized);
+            }
+        }
+
+        return (nonNullKeys, hasNullKey);
+    }
+
     /// <summary>Transforms the caller-supplied <paramref name="providerKey"/> before passing it to the store. Returns <paramref name="providerKey"/> unchanged by default.</summary>
     /// <param name="providerKey">The raw provider key supplied by the caller.</param>
     /// <returns>The normalized key to use in store operations, or <see langword="null"/>.</returns>
@@ -306,6 +475,14 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     {
         return providerKey;
     }
+
+    /// <summary>
+    /// Validates <paramref name="providerKeyPrefix"/> before a prefix delete reaches the store.
+    /// Override in a custom composite-key provider (for example, to require the prefix to start with the active
+    /// tenant scope delimiter) so unauthorized or cross-scope prefix deletes fail before any SQL runs.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The non-empty, portable literal prefix supplied by the caller.</param>
+    protected virtual void ValidateDeletePrefix(string providerKeyPrefix) { }
 
     /// <summary>
     /// Resolves the key every store operation uses. Calls <see cref="NormalizeProviderKey"/> by default; override it

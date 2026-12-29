@@ -1,22 +1,25 @@
-using Demo;
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
 using Demo.Models;
+using Headless.Caching;
 using Headless.Context;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.OpenApi;
 using Headless.Permissions;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // AddHeadlessPermissions registers the management core automatically; a storage provider must be
-// configured for the managers to resolve their repositories. This demo uses the EF Core provider
-// with a minimal DbContext against a local PostgreSQL instance.
+// configured for the managers to resolve their repositories. This demo uses the PostgreSQL provider
+// against a local PostgreSQL instance.
 const string connectionString = "Host=localhost;Database=Headless;Username=postgres;Password=postgres";
 
-builder.Services.AddDbContextFactory<PermissionsDemoDbContext>(options => options.UseNpgsql(connectionString));
-
-builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<PermissionsDemoDbContext>());
+builder.Services.AddHeadlessGuidGenerator();
+builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+builder.Services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+builder.Services.AddHeadlessPermissions(setup => setup.UsePostgreSql(connectionString));
 
 // Configure OpenAPI documentation
 builder.Services.AddHeadlessOpenApi();
@@ -33,8 +36,12 @@ builder
         )
     );
 
-// Nothing seeds on its own, so this demo seeds as it starts; a deployed app runs `dotnet <app>.dll seed` instead.
-builder.Services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None);
+// Nothing provisions or seeds on its own, so this demo runs both in development; a deployed app runs
+// `dotnet <app>.dll deploy` instead.
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddDeployStepsOnStartup();
+}
 
 var app = builder.Build();
 
@@ -220,4 +227,4 @@ app.MapDelete(
     .Produces(StatusCodes.Status401Unauthorized)
     .Produces(StatusCodes.Status403Forbidden);
 
-await app.RunAsync();
+return await app.RunHeadlessAsync(args);

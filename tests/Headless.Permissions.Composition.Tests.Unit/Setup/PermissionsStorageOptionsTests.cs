@@ -3,7 +3,6 @@
 using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Permissions.PostgreSql;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -38,7 +37,7 @@ public sealed class PermissionsStorageOptionsTests
                 options.PermissionDefinitionsTableName = definitionsTable;
                 options.PermissionGroupDefinitionsTableName = groupDefinitionsTable;
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<PermissionsStorageOptions>>();
@@ -64,7 +63,7 @@ public sealed class PermissionsStorageOptionsTests
                 options.PermissionDefinitionsTableName = "tbl_permission_definitions";
                 options.PermissionGroupDefinitionsTableName = "tbl_permission_group_definitions";
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<PermissionsStorageOptions>>();
@@ -85,7 +84,7 @@ public sealed class PermissionsStorageOptionsTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<PermissionsStorageOptions>>();
 
@@ -223,7 +222,7 @@ public sealed class PermissionsStorageOptionsTests
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureStorage(options => options.PermissionGrantScopesTableName = scopes);
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -252,7 +251,7 @@ public sealed class PermissionsStorageOptionsTests
                 options.PermissionDefinitionsTableName = definitions;
                 options.PermissionGroupDefinitionsTableName = groups;
             });
-            setup.UseEntityFramework<OptionsTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services;
@@ -263,49 +262,13 @@ public sealed class PermissionsStorageOptionsTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // when
-        var action = () => services.AddHeadlessPermissions(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        var action = () => services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
 
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*exactly one storage provider*");
-    }
-
-    [Fact]
-    public void should_apply_permission_model_configuration_when_entities_are_already_discovered()
-    {
-        // given
-        var storageOptions = new PermissionsStorageOptions
-        {
-            Schema = "custom_permissions",
-            PermissionGrantsTableName = "custom_permission_grants",
-            PermissionDefinitionsTableName = "custom_permission_definitions",
-            PermissionGroupDefinitionsTableName = "custom_permission_group_definitions",
-            PermissionGrantScopesTableName = "custom_permission_grant_scopes",
-        };
-        using var context = new ExistingPermissionsEntityDbContext(
-            new DbContextOptionsBuilder<ExistingPermissionsEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // when
-        var grantEntity = context.Model.FindEntityType(typeof(PermissionGrantRecord));
-        var definitionEntity = context.Model.FindEntityType(typeof(PermissionDefinitionRecord));
-        var groupEntity = context.Model.FindEntityType(typeof(PermissionGroupDefinitionRecord));
-
-        // then
-        grantEntity.Should().NotBeNull();
-        grantEntity!.GetSchema().Should().Be("custom_permissions");
-        grantEntity.GetTableName().Should().Be("custom_permission_grants");
-        definitionEntity.Should().NotBeNull();
-        definitionEntity!.GetTableName().Should().Be("custom_permission_definitions");
-        groupEntity.Should().NotBeNull();
-        groupEntity!.GetTableName().Should().Be("custom_permission_group_definitions");
-        var scopeEntity = context.Model.FindEntityType(typeof(PermissionGrantScope));
-        scopeEntity.Should().NotBeNull();
-        scopeEntity!.GetSchema().Should().Be("custom_permissions");
-        scopeEntity.GetTableName().Should().Be("custom_permission_grant_scopes");
     }
 
     [Theory]
@@ -322,25 +285,5 @@ public sealed class PermissionsStorageOptionsTests
 
         // then
         seconds.Should().Be(expectedSeconds);
-    }
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
-
-    private sealed class ExistingPermissionsEntityDbContext(
-        DbContextOptions<ExistingPermissionsEntityDbContext> options,
-        PermissionsStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<PermissionGrantRecord> PermissionGrants => Set<PermissionGrantRecord>();
-
-        public DbSet<PermissionDefinitionRecord> PermissionDefinitions => Set<PermissionDefinitionRecord>();
-
-        public DbSet<PermissionGroupDefinitionRecord> PermissionGroupDefinitions =>
-            Set<PermissionGroupDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessPermissions(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

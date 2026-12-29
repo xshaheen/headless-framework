@@ -251,7 +251,7 @@ expect "scope runs every leg without a base" 0 "${scope[@]}" select --event push
 pass "a push with no base to diff against runs every leg, without chaos or the quarantine check"
 
 kafka=tests/Headless.Messaging.Kafka.Tests.Integration/Headless.Messaging.Kafka.Tests.Integration.csproj
-printf '{"integration_tests": ["%s", "tests/Headless.Features.Tests.Integration/Headless.Features.Tests.Integration.csproj"]}\n' "$kafka" > "$scratch/affected.json"
+printf '{"integration_tests": ["%s", "tests/Headless.Features.Storage.PostgreSql.Tests.Integration/Headless.Features.Storage.PostgreSql.Tests.Integration.csproj"]}\n' "$kafka" > "$scratch/affected.json"
 for event in pull_request push; do
   expect "scope runs every leg when $event reaches one" 0 "${scope[@]}" select --event "$event" --base "$head_sha" --affected-report "$scratch/affected.json"
   [[ "$(value mode)" == "legs" && "$(legs_selected)" == "$leg_count" ]] || fail "scope: a $event reaching one suite does not run every leg: $(value legs)"
@@ -269,7 +269,7 @@ expect "scope runs every leg when only a combination suite is reached" 0 "${scop
 contains "scope names the combination's transport leg" "reason=affected since ${head_sha:0:12}: nats"
 pass "a change that reaches only a storage combination selects its transport's leg"
 
-printf '{"integration_tests": ["tests/Headless.Features.Tests.Integration/Headless.Features.Tests.Integration.csproj"]}\n' > "$scratch/affected.json"
+printf '{"integration_tests": ["tests/Headless.Features.Storage.PostgreSql.Tests.Integration/Headless.Features.Storage.PostgreSql.Tests.Integration.csproj"]}\n' > "$scratch/affected.json"
 expect "scope skips an unrelated pull request" 0 "${scope[@]}" select --event pull_request --base "$head_sha" --affected-report "$scratch/affected.json"
 [[ "$(value run_legs)" == "false" && "$(value run_chaos)" == "false" && "$(value legs)" == "[]" ]] || fail "scope: a pull request affecting no messaging suite still runs legs"
 pass "a pull request that affects no messaging suite runs nothing"

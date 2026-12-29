@@ -47,6 +47,36 @@ public interface IEnlistableSettingValueProvider : ISettingValueProvider
     );
 
     /// <summary>
+    /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> inside
+    /// <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerKeys">The provider-specific scope keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted names per normalized provider key; a key that stored nothing is absent.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Does what <see cref="ISettingValueProvider.DeleteByProviderKeyPrefixAsync"/> does inside
+    /// <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Persists <paramref name="values"/> like <see cref="SetAllEnlistedAsync"/>, but only while their group still has
     /// <paramref name="expectedVersion"/>.
     /// </summary>

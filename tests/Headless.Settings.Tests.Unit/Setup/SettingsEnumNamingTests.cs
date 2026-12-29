@@ -5,7 +5,6 @@ using Headless.Caching;
 using Headless.Serializer;
 using Headless.Settings;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Setup;
@@ -23,7 +22,7 @@ public sealed class SettingsEnumNamingTests : TestBase
         services.AddHeadlessCaching(setup => setup.UseInMemory());
         services.AddSingleton(Substitute.For<ISettingValueStore>());
         services.AddSingleton(Substitute.For<ISettingDefinitionManager>());
-        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        services.AddHeadlessSettings(setup => setup.UseSqlite("Data Source=:memory:"));
         services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.MemberName);
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -66,6 +65,4 @@ public sealed class SettingsEnumNamingTests : TestBase
         LightMode = 0,
         DarkMode = 1,
     }
-
-    private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

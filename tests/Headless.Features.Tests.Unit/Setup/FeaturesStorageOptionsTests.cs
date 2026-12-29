@@ -3,7 +3,6 @@
 using Headless.Features;
 using Headless.Features.PostgreSql;
 using Headless.Hosting;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -38,7 +37,7 @@ public sealed class FeaturesStorageOptionsTests
                 options.FeatureDefinitionsTableName = definitionsTable;
                 options.FeatureGroupDefinitionsTableName = groupDefinitionsTable;
             });
-            setup.UseEntityFramework<TestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<FeaturesStorageOptions>>();
@@ -64,7 +63,7 @@ public sealed class FeaturesStorageOptionsTests
                 options.FeatureDefinitionsTableName = "tbl_feature_definitions";
                 options.FeatureGroupDefinitionsTableName = "tbl_feature_group_definitions";
             });
-            setup.UseEntityFramework<TestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<FeaturesStorageOptions>>();
@@ -85,7 +84,7 @@ public sealed class FeaturesStorageOptionsTests
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<TestDbContext>());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite("Data Source=:memory:"));
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<FeaturesStorageOptions>>();
 
@@ -219,7 +218,7 @@ public sealed class FeaturesStorageOptionsTests
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureStorage(options => options.FeatureValueScopesTableName = scopes);
-            setup.UseEntityFramework<TestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         using var provider = services.BuildServiceProvider();
 
@@ -248,46 +247,10 @@ public sealed class FeaturesStorageOptionsTests
                 options.FeatureDefinitionsTableName = definitions;
                 options.FeatureGroupDefinitionsTableName = groups;
             });
-            setup.UseEntityFramework<TestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services;
-    }
-
-    [Fact]
-    public void should_apply_feature_model_configuration_when_entities_are_already_discovered()
-    {
-        // given
-        var storageOptions = new FeaturesStorageOptions
-        {
-            Schema = "custom_features",
-            FeatureValuesTableName = "custom_feature_values",
-            FeatureDefinitionsTableName = "custom_feature_definitions",
-            FeatureGroupDefinitionsTableName = "custom_feature_groups",
-            FeatureValueScopesTableName = "custom_feature_value_scopes",
-        };
-        using var context = new ExistingFeaturesEntityDbContext(
-            new DbContextOptionsBuilder<ExistingFeaturesEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // when
-        var featureValueEntity = context.Model.FindEntityType(typeof(FeatureValueRecord));
-        var featureDefinitionEntity = context.Model.FindEntityType(typeof(FeatureDefinitionRecord));
-        var groupDefinitionEntity = context.Model.FindEntityType(typeof(FeatureGroupDefinitionRecord));
-
-        // then
-        featureValueEntity.Should().NotBeNull();
-        featureValueEntity!.GetSchema().Should().Be("custom_features");
-        featureValueEntity.GetTableName().Should().Be("custom_feature_values");
-        featureDefinitionEntity.Should().NotBeNull();
-        featureDefinitionEntity!.GetTableName().Should().Be("custom_feature_definitions");
-        groupDefinitionEntity.Should().NotBeNull();
-        groupDefinitionEntity!.GetTableName().Should().Be("custom_feature_groups");
-        var scopeEntity = context.Model.FindEntityType(typeof(FeatureValueScope));
-        scopeEntity.Should().NotBeNull();
-        scopeEntity!.GetSchema().Should().Be("custom_features");
-        scopeEntity.GetTableName().Should().Be("custom_feature_value_scopes");
     }
 
     [Theory]
@@ -304,24 +267,5 @@ public sealed class FeaturesStorageOptionsTests
 
         // then
         seconds.Should().Be(expectedSeconds);
-    }
-
-    private sealed class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(options);
-
-    private sealed class ExistingFeaturesEntityDbContext(
-        DbContextOptions<ExistingFeaturesEntityDbContext> options,
-        FeaturesStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<FeatureValueRecord> FeatureValues => Set<FeatureValueRecord>();
-
-        public DbSet<FeatureDefinitionRecord> FeatureDefinitions => Set<FeatureDefinitionRecord>();
-
-        public DbSet<FeatureGroupDefinitionRecord> FeatureGroupDefinitions => Set<FeatureGroupDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

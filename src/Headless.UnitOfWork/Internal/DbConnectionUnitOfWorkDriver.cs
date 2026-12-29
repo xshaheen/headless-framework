@@ -206,7 +206,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
     {
         if (yieldBeforeBegin)
         {
-            await Task.Yield();
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
 
         var shouldClose = connection.State == ConnectionState.Closed;

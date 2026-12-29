@@ -170,10 +170,10 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, `UseCache` |
 | Tabular formats & workbooks | `AddHeadlessTabular` | Zero-DB CSV + `.xlsx` readers/writers, multi-sheet workbooks, templates |
 | Tabular import pipeline | `AddHeadlessTabularImports` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` (+ `UseJobsConfirm`, `UseOutboxConfirm`) |
-| Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
+| Feature flags | `AddHeadlessFeatures` | `UsePostgreSql`, `UseSqlServer`, `UseSqlite` |
 | Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault`, `UseAzureKeyVaultAesKey` |
-| Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
-| Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
+| Dynamic settings | `AddHeadlessSettings` | `UsePostgreSql`, `UseSqlServer`, `UseSqlite` |
+| Permissions | `AddHeadlessPermissions` | `UsePostgreSql`, `UseSqlServer`, `UseSqlite` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`, `UseSqlServerEntityFramework<TContext>`, `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`, `UseReCaptchaV3`, `UseTurnstile` |
 | Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
@@ -413,9 +413,9 @@ Runtime feature flags backed by persistent storage. Toggle features without a re
 |---------|-------------|
 | [Headless.Features.Abstractions](src/Headless.Features.Abstractions/README.md) | Feature flag interfaces |
 | [Headless.Features](src/Headless.Features/README.md) | Feature management implementation |
-| [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | EF Core feature storage |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL feature storage |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | SQL Server raw-DDL feature storage |
+| [Headless.Features.Storage.Sqlite](src/Headless.Features.Storage.Sqlite/README.md) | SQLite raw-DDL feature storage |
 
 ### HTML Rendering
 
@@ -575,9 +575,9 @@ Database-backed permission system. Define permissions as code, store assignments
 | [Headless.Permissions.Abstractions](src/Headless.Permissions.Abstractions/README.md) | Permission system interfaces |
 | [Headless.Permissions](src/Headless.Permissions/README.md) | Permission system implementation |
 | [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Test-only always-allow permission and authorization doubles, an assertion that every endpoint declares a permission, and bulk grant seeding |
-| [Headless.Permissions.Storage.EntityFramework](src/Headless.Permissions.Storage.EntityFramework/README.md) | EF Core permission storage |
 | [Headless.Permissions.Storage.PostgreSql](src/Headless.Permissions.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL permission storage |
 | [Headless.Permissions.Storage.SqlServer](src/Headless.Permissions.Storage.SqlServer/README.md) | SQL Server raw-DDL permission storage |
+| [Headless.Permissions.Storage.Sqlite](src/Headless.Permissions.Storage.Sqlite/README.md) | SQLite raw-DDL permission storage |
 
 ### Push Notifications
 
@@ -737,9 +737,9 @@ Dynamic application settings stored in a database. Change configuration at runti
 |---------|-------------|
 | [Headless.Settings.Abstractions](src/Headless.Settings.Abstractions/README.md) | Dynamic settings interfaces |
 | [Headless.Settings](src/Headless.Settings/README.md) | Settings management implementation |
-| [Headless.Settings.Storage.EntityFramework](src/Headless.Settings.Storage.EntityFramework/README.md) | EF Core settings storage |
 | [Headless.Settings.Storage.PostgreSql](src/Headless.Settings.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL settings storage |
 | [Headless.Settings.Storage.SqlServer](src/Headless.Settings.Storage.SqlServer/README.md) | SQL Server raw-DDL settings storage |
+| [Headless.Settings.Storage.Sqlite](src/Headless.Settings.Storage.Sqlite/README.md) | SQLite raw-DDL settings storage |
 | [Headless.Settings.Testing](src/Headless.Settings.Testing/README.md) | Test-only in-memory settings snapshot |
 
 ### SMS

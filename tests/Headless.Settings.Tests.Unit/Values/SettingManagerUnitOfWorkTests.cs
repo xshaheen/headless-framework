@@ -247,7 +247,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         await set.Should().ThrowAsync<NotSupportedException>();
         await delete.Should().ThrowAsync<NotSupportedException>();
         await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
-        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, (string?)default, AbortToken);
     }
 
     [Fact]
@@ -276,7 +276,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
-        await _writer.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllAsync((string?)default, AbortToken);
         _valueStore.ReceivedCalls().Should().BeEmpty();
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(SettingTopics.Changed, default, null, AbortToken);
         await _CommitAsync();

@@ -4,7 +4,7 @@ namespace Headless.Permissions;
 
 /// <summary>
 /// Storage contract for persisting and querying the DB-side representation of permission group and permission
-/// definitions. Implemented by the EF Core / PostgreSQL / SQL Server provider packages.
+/// definitions. Implemented by the PostgreSQL, SQL Server, and SQLite provider packages.
 /// </summary>
 public interface IPermissionDefinitionRecordRepository
 {

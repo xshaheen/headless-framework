@@ -2,10 +2,8 @@
 
 using Headless;
 using Headless.Features;
-using Headless.Hosting;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -40,49 +38,6 @@ public sealed class FeaturesColumnLengthTests : TestBase
         options
             .FeatureGroupDefinitionsDisplayNameMaxLength.Should()
             .Be(FeatureGroupDefinitionRecordConstants.DisplayNameMaxLength);
-    }
-
-    [Fact]
-    public void should_size_every_ef_column_from_its_configured_length()
-    {
-        // given — a distinct length per option, so a column wired to the wrong option shows
-        var storageOptions = new FeaturesStorageOptions
-        {
-            FeatureValuesNameMaxLength = 200,
-            FeatureValuesValueMaxLength = 201,
-            FeatureValuesProviderNameMaxLength = 202,
-            FeatureValuesProviderKeyMaxLength = 203,
-            FeatureDefinitionsNameMaxLength = 204,
-            FeatureDefinitionsDisplayNameMaxLength = 205,
-            FeatureDefinitionsDescriptionMaxLength = 206,
-            FeatureDefinitionsDefaultValueMaxLength = 207,
-            FeatureDefinitionsProvidersMaxLength = 208,
-            FeatureGroupDefinitionsNameMaxLength = 209,
-            FeatureGroupDefinitionsDisplayNameMaxLength = 210,
-        };
-        using var context = new ConfiguredLengthsDbContext(
-            new DbContextOptionsBuilder<ConfiguredLengthsDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // then
-        _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.Name)).Should().Be(200);
-        _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.Value)).Should().Be(201);
-        _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.ProviderName)).Should().Be(202);
-        _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.ProviderKey)).Should().Be(203);
-        _MaxLength<FeatureValueScope>(context, nameof(FeatureValueScope.ProviderName)).Should().Be(202);
-        _MaxLength<FeatureValueScope>(context, nameof(FeatureValueScope.ProviderKey)).Should().Be(203);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.Name)).Should().Be(204);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.ParentName)).Should().Be(204);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.DisplayName)).Should().Be(205);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.Description)).Should().Be(206);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.DefaultValue)).Should().Be(207);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.Providers)).Should().Be(208);
-        _MaxLength<FeatureGroupDefinitionRecord>(context, nameof(FeatureGroupDefinitionRecord.Name)).Should().Be(209);
-        _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.GroupName)).Should().Be(209);
-        _MaxLength<FeatureGroupDefinitionRecord>(context, nameof(FeatureGroupDefinitionRecord.DisplayName))
-            .Should()
-            .Be(210);
     }
 
     [Fact]
@@ -218,7 +173,7 @@ public sealed class FeaturesColumnLengthTests : TestBase
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureStorage(configuration.GetSection("Features:Storage"));
-            setup.UseEntityFramework<RegistrationDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         using var provider = services.BuildServiceProvider();
@@ -236,34 +191,9 @@ public sealed class FeaturesColumnLengthTests : TestBase
         services.AddHeadlessFeatures(setup =>
         {
             setup.ConfigureStorage(configure);
-            setup.UseEntityFramework<RegistrationDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services.BuildServiceProvider();
-    }
-
-    private static int? _MaxLength<TEntity>(DbContext context, string property)
-    {
-        return context.Model.FindEntityType(typeof(TEntity))!.FindProperty(property)!.GetMaxLength();
-    }
-
-    private sealed class RegistrationDbContext(DbContextOptions<RegistrationDbContext> options) : DbContext(options);
-
-    // EF caches one model per context type, so the configured lengths need a context type of their own.
-    private sealed class ConfiguredLengthsDbContext(
-        DbContextOptions<ConfiguredLengthsDbContext> options,
-        FeaturesStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<FeatureValueRecord> FeatureValueRecords => Set<FeatureValueRecord>();
-
-        public DbSet<FeatureDefinitionRecord> FeatureDefinitionRecords => Set<FeatureDefinitionRecord>();
-
-        public DbSet<FeatureGroupDefinitionRecord> FeatureGroupDefinitionRecords => Set<FeatureGroupDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

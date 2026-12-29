@@ -6,12 +6,11 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
-    <InternalsVisibleTo Include="Headless.Features.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Features.Storage.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Features.Storage.Sqlite" />
     <InternalsVisibleTo Include="Headless.Features.Storage.SqlServer" />
     <InternalsVisibleTo Include="Headless.Features.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Features.Tests.Harness" />
-    <InternalsVisibleTo Include="Headless.Features.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <!-- The host-agnostic authorization package, not the ASP.NET Core shared framework: feature gates are

@@ -4,32 +4,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Headless.EntityFramework.Migrations.Startup;
 
-internal sealed class SettingsMigrationDbContext(DbContextOptions<SettingsMigrationDbContext> options)
+internal sealed class AuditLogMigrationDbContext(DbContextOptions<AuditLogMigrationDbContext> options)
     : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        modelBuilder.ConfigureHeadlessSettings(this);
-    }
-}
-
-internal sealed class PermissionsMigrationDbContext(DbContextOptions<PermissionsMigrationDbContext> options)
-    : DbContext(options)
-{
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating(modelBuilder);
-        modelBuilder.ConfigureHeadlessPermissions(this);
-    }
-}
-
-internal sealed class FeaturesMigrationDbContext(DbContextOptions<FeaturesMigrationDbContext> options)
-    : DbContext(options)
-{
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating(modelBuilder);
-        modelBuilder.ConfigureHeadlessFeatures(this);
+        modelBuilder.ConfigureHeadlessAuditLog(this);
     }
 }

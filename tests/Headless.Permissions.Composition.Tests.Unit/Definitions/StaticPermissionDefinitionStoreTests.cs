@@ -3,7 +3,6 @@
 using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Definitions;
@@ -304,7 +303,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddPermissionDefinitionProvider<IndirectCyclePermissionProvider>();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<StartupValidatorDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         var validator = provider
@@ -324,7 +323,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddPermissionDefinitionProvider<DiamondDagPermissionProvider>();
-        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<StartupValidatorDbContext>());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite("Data Source=:memory:"));
         await using var provider = services.BuildServiceProvider();
 
         var validator = provider
@@ -446,9 +445,6 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         }
     }
 #pragma warning restore HA019
-
-    private sealed class StartupValidatorDbContext(DbContextOptions<StartupValidatorDbContext> options)
-        : DbContext(options);
 
     #endregion
 }

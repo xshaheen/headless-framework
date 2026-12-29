@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
-using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -37,50 +35,6 @@ public sealed class PermissionsColumnLengthTests : TestBase
         options
             .PermissionGroupDefinitionsDisplayNameMaxLength.Should()
             .Be(PermissionGroupDefinitionRecordConstants.DisplayNameMaxLength);
-    }
-
-    [Fact]
-    public void should_size_every_ef_column_from_its_configured_length()
-    {
-        // given — a distinct length per option, so a column wired to the wrong option shows
-        var storageOptions = new PermissionsStorageOptions
-        {
-            PermissionGrantsNameMaxLength = 200,
-            PermissionGrantsProviderNameMaxLength = 201,
-            PermissionGrantsTenantIdMaxLength = 202,
-            PermissionGrantsProviderKeyMaxLength = 203,
-            PermissionDefinitionsNameMaxLength = 204,
-            PermissionDefinitionsDisplayNameMaxLength = 205,
-            PermissionDefinitionsProvidersMaxLength = 206,
-            PermissionGroupDefinitionsNameMaxLength = 207,
-            PermissionGroupDefinitionsDisplayNameMaxLength = 208,
-        };
-        using var context = new ConfiguredLengthsDbContext(
-            new DbContextOptionsBuilder<ConfiguredLengthsDbContext>().UseSqlite("DataSource=:memory:").Options,
-            storageOptions
-        );
-
-        // then
-        _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.Name)).Should().Be(200);
-        _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.ProviderName)).Should().Be(201);
-        _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.TenantId)).Should().Be(202);
-        _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.ProviderKey)).Should().Be(203);
-        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.TenantId)).Should().Be(202);
-        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.ProviderName)).Should().Be(201);
-        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.ProviderKey)).Should().Be(203);
-        _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.Name)).Should().Be(204);
-        _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.ParentName)).Should().Be(204);
-        _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.DisplayName))
-            .Should()
-            .Be(205);
-        _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.Providers)).Should().Be(206);
-        _MaxLength<PermissionGroupDefinitionRecord>(context, nameof(PermissionGroupDefinitionRecord.Name))
-            .Should()
-            .Be(207);
-        _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.GroupName)).Should().Be(207);
-        _MaxLength<PermissionGroupDefinitionRecord>(context, nameof(PermissionGroupDefinitionRecord.DisplayName))
-            .Should()
-            .Be(208);
     }
 
     [Fact]
@@ -213,35 +167,9 @@ public sealed class PermissionsColumnLengthTests : TestBase
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureStorage(configure);
-            setup.UseEntityFramework<RegistrationDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
 
         return services.BuildServiceProvider();
-    }
-
-    private static int? _MaxLength<TEntity>(DbContext context, string property)
-    {
-        return context.Model.FindEntityType(typeof(TEntity))!.FindProperty(property)!.GetMaxLength();
-    }
-
-    private sealed class RegistrationDbContext(DbContextOptions<RegistrationDbContext> options) : DbContext(options);
-
-    // EF caches one model per context type, so the configured lengths need a context type of their own.
-    private sealed class ConfiguredLengthsDbContext(
-        DbContextOptions<ConfiguredLengthsDbContext> options,
-        PermissionsStorageOptions storageOptions
-    ) : DbContext(options)
-    {
-        public DbSet<PermissionGrantRecord> PermissionGrantRecords => Set<PermissionGrantRecord>();
-
-        public DbSet<PermissionDefinitionRecord> PermissionDefinitionRecords => Set<PermissionDefinitionRecord>();
-
-        public DbSet<PermissionGroupDefinitionRecord> PermissionGroupDefinitionRecords =>
-            Set<PermissionGroupDefinitionRecord>();
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessPermissions(storageOptions, StorageNamingStyle.PascalCase);
-        }
     }
 }

@@ -288,6 +288,9 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         public string LikeIgnoringCase(string expression, string patternParameter) =>
             _inner.LikeIgnoringCase(expression, patternParameter);
 
+        public string StartsWithOrdinal(string expression, string prefixParameter) =>
+            _inner.StartsWithOrdinal(expression, prefixParameter);
+
         public string JsonText(string jsonExpression, string keyParameter) =>
             _inner.JsonText(jsonExpression, keyParameter);
 
@@ -377,7 +380,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         [AllowNull]
         public override string ConnectionString
         {
-            get => field;
+            get;
             set => field = value ?? string.Empty;
         } = "Server=fake;";
         public override string Database => "fake";
@@ -427,7 +430,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         [AllowNull]
         public override string CommandText
         {
-            get => field;
+            get;
             set => field = value ?? string.Empty;
         } = string.Empty;
         public override int CommandTimeout { get; set; }
@@ -556,7 +559,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         [AllowNull]
         public override string ParameterName
         {
-            get => field;
+            get;
             set => field = value ?? string.Empty;
         } = string.Empty;
         public override int Size { get; set; }
@@ -564,7 +567,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         [AllowNull]
         public override string SourceColumn
         {
-            get => field;
+            get;
             set => field = value ?? string.Empty;
         } = string.Empty;
         public override bool SourceColumnNullMapping { get; set; }

@@ -54,8 +54,13 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
     {
         var result = new List<SettingDefinitionRecord>();
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _select);
         await using var reader = await RelationalSqlCancellation
@@ -113,8 +118,13 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
     )
     {
         await using var connection = options.CreateConnection(_dialect);
+        if (connection.RequiresAutonomousThreadPoolDetach)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         await RelationalSqlCancellation
-            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ObserveAsync(connection.OpenAutonomousOnCurrentThreadAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
         await using var transaction = await RelationalSqlCancellation
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)

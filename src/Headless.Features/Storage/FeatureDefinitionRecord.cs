@@ -9,7 +9,7 @@ namespace Headless.Features;
 /// <summary>Persistence record for a single feature definition stored in the dynamic feature definition store.</summary>
 public sealed class FeatureDefinitionRecord : AggregateRoot<Guid>, IHasExtraProperties
 {
-    /// <summary>Parameterless constructor required by EF Core and other ORM/serializer conventions.</summary>
+    /// <summary>Parameterless constructor for serializer and reflection-based materialization.</summary>
     public FeatureDefinitionRecord()
     {
         GroupName = null!;

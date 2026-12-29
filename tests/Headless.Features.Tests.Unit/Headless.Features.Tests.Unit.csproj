@@ -8,7 +8,6 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
@@ -19,14 +18,13 @@
     <ProjectReference Include="..\..\src\Headless.Caching.Hybrid\Headless.Caching.Hybrid.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features\Headless.Features.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Features.Storage.EntityFramework\Headless.Features.Storage.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Storage.PostgreSql\Headless.Features.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features.Storage.Sqlite\Headless.Features.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Storage.SqlServer\Headless.Features.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Testing\Headless.Messaging.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\Headless.Caching.Hybrid.Tests.Harness\Headless.Caching.Hybrid.Tests.Harness.csproj" />
-    <ProjectReference Include="..\Headless.UnitOfWork.Tests.Harness\Headless.UnitOfWork.Tests.Harness.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None
@@ -36,6 +34,10 @@
     <None
       Include="..\..\src\Headless.Features.Storage.PostgreSql\ConfigurationSchema.json"
       Link="Schemas\Headless.Features.Storage.PostgreSql.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Features.Storage.Sqlite\ConfigurationSchema.json"
+      Link="Schemas\Headless.Features.Storage.Sqlite.ConfigurationSchema.json"
     />
     <None
       Include="..\..\src\Headless.Features.Storage.SqlServer\ConfigurationSchema.json"

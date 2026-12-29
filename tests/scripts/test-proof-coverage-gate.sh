@@ -258,3 +258,38 @@ expect_unreadable "a changed_projects that is not a list" "{\"base\": \"$base\",
 expect_unreadable "an affected.json with no base" "{\"changed_projects\": [$tests]}"
 expect_unreadable "an empty base" "{\"base\": \"\", \"changed_projects\": [$tests]}"
 expect_unreadable "a base git cannot resolve" "{\"base\": \"0000000000000000000000000000000000000001\", \"changed_projects\": [$tests]}"
+
+# A core package whose integration suites live under tests/<Package>.Storage.<Provider>.Tests.Integration is deferred
+# from the unit gate and held to changed-line coverage by the integration gate.
+mkdir -p src/Headless.StorageCore tests/Headless.StorageCore.Storage.Sqlite.Tests.Integration
+printf 'line 1\nline 2\n' > src/Headless.StorageCore/Repo.cs
+touch tests/Headless.StorageCore.Storage.Sqlite.Tests.Integration/.keep
+git add src/Headless.StorageCore/Repo.cs tests/Headless.StorageCore.Storage.Sqlite.Tests.Integration/.keep
+git commit -qm 'Storage core package'
+base=$(git rev-parse HEAD)
+printf 'line 1\nchanged 2\n' > src/Headless.StorageCore/Repo.cs
+rm -rf bundle
+mkdir -p bundle/coverage
+cat > bundle/affected.json <<JSON
+{"base": "$base", "changed_projects": ["src/Headless.StorageCore/Headless.StorageCore.csproj"]}
+JSON
+printf '{"name": "unit-tests", "command": [], "exit_code": 0, "seconds": 1.0, "log": "", "note": ""}\n' > bundle/stages.jsonl
+cat > bundle/coverage/merged.cobertura.xml <<XML
+<?xml version="1.0"?>
+<coverage line-rate="0.5" branch-rate="1">
+  <packages>
+    <package name="Headless.StorageCore" line-rate="0.2" branch-rate="1">
+      <classes>
+        <class name="Headless.StorageCore.Repo" filename="$scratch/src/Headless.StorageCore/Repo.cs">
+          <lines>
+            <line number="2" hits="0" branch="False"/>
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
+XML
+# shellcheck disable=SC2016 # The backticks are literal Markdown in summary.md, not a command substitution.
+expect "unit gate defers a package with Storage.<Provider>.Tests.Integration suites" 0 unit 'Held to the changed-line floor by `make test-affected-integration`, not here: `Headless.StorageCore`'
+expect "integration gate holds a package with Storage.<Provider>.Tests.Integration suites to its changed lines" 0 integration "uncovered: src/Headless.StorageCore/Repo.cs: 2"

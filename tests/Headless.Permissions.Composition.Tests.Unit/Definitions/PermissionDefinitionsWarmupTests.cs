@@ -3,7 +3,6 @@
 using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -114,12 +113,12 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
         services.AddHeadlessPermissions(setup =>
         {
             setup.ConfigureOptions(options => options.IsDynamicPermissionStoreEnabled = dynamicStore);
-            setup.UseEntityFramework<WarmupTestDbContext>();
+            setup.UseSqlite("Data Source=:memory:");
         });
         services.Replace(ServiceDescriptor.Singleton(_store));
 
-        // The warm-up is under test, not the storage wiring: the cache and the EF context factory the required-service
-        // check asks for would not be reached with the store replaced.
+        // The warm-up is under test, not the storage wiring: the cache that the required-service check asks for would
+        // not be reached with the store replaced.
         services.RemoveAll<IHeadlessStartupValidator>();
 
         return new LifecycleHost(services.BuildServiceProvider());
@@ -173,6 +172,4 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
 
         public ValueTask DisposeAsync() => services.DisposeAsync();
     }
-
-    private sealed class WarmupTestDbContext(DbContextOptions<WarmupTestDbContext> options) : DbContext(options);
 }

@@ -73,6 +73,34 @@ public interface IFeatureValueRecordRepository
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Returns all feature value records for all specified <paramref name="providerKeys"/> of
+    /// <paramref name="providerName"/> in a single query.
+    /// </summary>
+    /// <param name="providerName">The value provider name to filter by.</param>
+    /// <param name="providerKeys">The provider-specific scope keys.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>All matching <see cref="FeatureValueRecord"/> instances.</returns>
+    Task<List<FeatureValueRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Returns all feature value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>. SQL <c>LIKE</c> wildcard characters in the prefix are matched literally.
+    /// </summary>
+    /// <param name="providerName">The value provider name to filter by.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>All matching <see cref="FeatureValueRecord"/> instances.</returns>
+    Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Inserts a new <see cref="FeatureValueRecord"/> into the store.</summary>
     /// <param name="featureValue">The record to insert.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
@@ -144,8 +172,8 @@ public interface IFeatureValueRecordRepository
     )
     {
         throw new NotSupportedException(
-            "The configured feature value repository cannot write a versioned group. Use the EF Core, PostgreSQL, or "
-                + "SQL Server features storage, or implement SaveIfVersionAsync."
+            "The configured feature value repository cannot write a versioned group. Use the PostgreSQL, SQL Server, or "
+                + "SQLite features storage, or implement SaveIfVersionAsync."
         );
     }
 
@@ -189,6 +217,38 @@ public interface IFeatureValueRecordRepository
     {
         throw _NotEnlistable();
     }
+
+    /// <summary>
+    /// Returns all value records for all specified <paramref name="providerKeys"/> of <paramref name="providerName"/>,
+    /// read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The name of the value provider.</param>
+    /// <param name="providerKeys">The provider-specific scope keys.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    Task<List<FeatureValueRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Returns all value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>, read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The name of the value provider.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Inserts, updates, and deletes the given records inside <paramref name="unitOfWork" />'s transaction, with the
@@ -251,8 +311,8 @@ public interface IFeatureValueRecordRepository
     private static NotSupportedException _NotEnlistable()
     {
         return new NotSupportedException(
-            "The configured feature value repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, or "
-                + "SQL Server features storage, or write through the injected IFeatureManager."
+            "The configured feature value repository cannot run inside a unit of work. Use the PostgreSQL, SQL Server, "
+                + "or SQLite features storage, or write through the injected IFeatureManager."
         );
     }
 }

@@ -159,9 +159,12 @@ public sealed class ReleasedSchemaStepChecksumTests : TestBase
     {
         services.AddSqliteSql("Data Source=pins.db");
         services.AddHeadlessCoordination(setup => setup.UseSqlite());
+        services.AddHeadlessFeatures(setup => setup.UseSqlite());
         services.AddHeadlessFencing(setup => setup.UseSqlite());
         services.AddHeadlessIdempotency(setup => setup.UseSqlite());
+        services.AddHeadlessPermissions(setup => setup.UseSqlite());
         services.AddHeadlessSequences(setup => setup.UseSqlite());
+        services.AddHeadlessSettings(setup => setup.UseSqlite());
     }
 
     private static readonly Dictionary<string, string> _Pinned = new(StringComparer.Ordinal)
@@ -248,10 +251,13 @@ public sealed class ReleasedSchemaStepChecksumTests : TestBase
         ["SqlServer/Messaging/7"] = "74FB050B56BE87E05DF55A4F606822C95474B8A4EDE5A1E9B721AC40F100E828",
         ["Sqlite/Coordination/1"] = "D8ADF9CC00E86D787048FDF1FDA1952DC0C19E2F2EAEEC23D091DC94BF7B5200",
         ["Sqlite/Coordination/2"] = "E8B187D22471CD55B1BD1FCA9367CF8D991A7D0488CEA9A36A51A99400A0A0E2",
+        ["Sqlite/Features/1"] = "F71BF8A4617A7E0C1498137E6984D44A74DC9797AB6C32B4B52537EE0586B974",
         ["Sqlite/Fencing/1"] = "6599A1F3D3572BA64A4962703F941A146F41CF1204B130A22E12BF012ADE5A9B",
         ["Sqlite/Idempotency/1"] = "E52DBF24F8284701356192F1D1F43048FC5ECCCD99828517B8C6248F5510C662",
         ["Sqlite/Idempotency/2"] = "8286F2B2D3995C5A168EE305AAE9271911CACA5DC8A7F9EBF55C93DFD882A2BF",
+        ["Sqlite/Permissions/1"] = "349F8AF3114F4207BED01C9194AFBB3A16EB3909936224F4CC6B5AD693BB2655",
         ["Sqlite/Sequences/1"] = "59F420574C7EC5BC92F7242143EE1D7FE949EA91CAE210DE72B5809133AEF115",
+        ["Sqlite/Settings/1"] = "4D440C361B883D9085D0F7F8EEBD17A703F2ABA1FA743DBC8A7CB0A89C6CD711",
     };
 
     private static readonly Dictionary<string, string> _PinnedSuperseded = new(StringComparer.Ordinal)

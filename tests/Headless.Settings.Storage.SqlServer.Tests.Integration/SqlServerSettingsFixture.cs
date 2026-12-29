@@ -7,7 +7,6 @@ using Headless.Settings;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
@@ -65,57 +64,6 @@ public sealed class SqlServerSettingsFixture
     }
 
     public StorageNamingStyle NamingStyle => StorageNamingStyle.PascalCase;
-
-    public void UseEntityFrameworkProvider(DbContextOptionsBuilder builder, string connectionString)
-    {
-        builder.UseSqlServer(connectionString);
-    }
-
-    public async Task<SettingsStoreObjects> ReadStoreObjectsAsync(string schema, CancellationToken cancellationToken)
-    {
-        await using var connection = new SqlConnection(ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        var columns = await _ReadPairsAsync(
-            connection,
-            "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME <> 'headless_schema_history'",
-            schema,
-            cancellationToken
-        );
-        var indexes = await _ReadPairsAsync(
-            connection,
-            """
-            SELECT t.name, i.name
-            FROM sys.indexes i
-            JOIN sys.tables t ON t.object_id = i.object_id
-            JOIN sys.schemas s ON s.schema_id = t.schema_id
-            WHERE s.name = @schema AND i.name IS NOT NULL AND t.name <> 'headless_schema_history'
-            """,
-            schema,
-            cancellationToken
-        );
-
-        return new SettingsStoreObjects(columns, indexes);
-    }
-
-    private static async Task<HashSet<string>> _ReadPairsAsync(
-        SqlConnection connection,
-        string sql,
-        string schema,
-        CancellationToken cancellationToken
-    )
-    {
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@schema", schema);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var pairs = new HashSet<string>(StringComparer.Ordinal);
-
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            pairs.Add($"{reader.GetString(0)}.{reader.GetString(1)}");
-        }
-
-        return pairs;
-    }
 
     public string OtherDatabaseConnectionString =>
         new SqlConnectionStringBuilder(ConnectionString) { InitialCatalog = "tempdb" }.ConnectionString;
@@ -177,6 +125,19 @@ public sealed class SqlServerSettingsFixture
     )
     {
         return factory.RunAsync((SqlConnection)connection, work, cancellationToken);
+    }
+
+    public Task RunReplayableUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync(
+            _ => ValueTask.FromResult(new SqlConnection(ConnectionString)),
+            (unit, _, ct) => work(unit, ct),
+            cancellationToken
+        );
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

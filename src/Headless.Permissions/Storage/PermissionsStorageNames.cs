@@ -3,8 +3,9 @@
 namespace Headless.Permissions;
 
 /// <summary>
-/// The PascalCase parts, after the table name, of every index the permissions tables carry. The EF mapping builds its
-/// index names from them, and the option validators measure the names they derive from a configured table name.
+/// The PascalCase parts, after the table name, of every index the permissions tables carry. The schema contributions
+/// build their index names from them, and the option validators measure the names they derive from a configured table
+/// name.
 /// </summary>
 internal static class PermissionsStorageNames
 {

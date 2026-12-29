@@ -95,6 +95,93 @@ internal sealed class FakeFeatureValueStore : IFeatureValueStore
         return Task.FromResult<IReadOnlyList<string>>(removedNames);
     }
 
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var keySet = providerKeys.ToHashSet(StringComparer.Ordinal);
+        var keysToRemove = _values
+            .Keys.Where(k =>
+                string.Equals(k.ProviderName, providerName, StringComparison.Ordinal)
+                && k.ProviderKey is not null
+                && keySet.Contains(k.ProviderKey)
+            )
+            .ToList();
+        var grouped = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var key in keysToRemove)
+        {
+            _values.Remove(key);
+
+            if (!grouped.TryGetValue(key.ProviderKey!, out var names))
+            {
+                names = [];
+                grouped[key.ProviderKey!] = names;
+            }
+
+            names.Add(key.Name);
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+            grouped.ToDictionary(static x => x.Key, static x => (IReadOnlyList<string>)x.Value, StringComparer.Ordinal)
+        );
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        var keysToRemove = _values
+            .Keys.Where(k =>
+                string.Equals(k.ProviderName, providerName, StringComparison.Ordinal)
+                && k.ProviderKey is not null
+                && k.ProviderKey.StartsWith(providerKeyPrefix, StringComparison.Ordinal)
+            )
+            .ToList();
+        var grouped = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var key in keysToRemove)
+        {
+            _values.Remove(key);
+
+            if (!grouped.TryGetValue(key.ProviderKey!, out var names))
+            {
+                names = [];
+                grouped[key.ProviderKey!] = names;
+            }
+
+            names.Add(key.Name);
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+            grouped.ToDictionary(static x => x.Key, static x => (IReadOnlyList<string>)x.Value, StringComparer.Ordinal)
+        );
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("The fake cannot run inside a unit of work.");
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("The fake cannot run inside a unit of work.");
+    }
+
     public Task SetAllAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,

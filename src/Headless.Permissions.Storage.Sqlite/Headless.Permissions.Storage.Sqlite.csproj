@@ -1,0 +1,11 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>SQLite storage provider for Headless permissions.</Description>
+    <PackageTags>headless;permissions;storage;sqlite;dotnet</PackageTags>
+    <RootNamespace>Headless.Permissions.Sqlite</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Permissions\Headless.Permissions.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
+  </ItemGroup>
+</Project>

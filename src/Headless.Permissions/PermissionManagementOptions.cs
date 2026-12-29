@@ -80,9 +80,10 @@ public sealed class PermissionManagementOptions
 
     /// <summary>
     /// How long a resolved grant status stays in the distributed grant cache before the next check reloads it from
-    /// the store. Writes through <see cref="IPermissionManager"/> and the grant repository evict the affected
-    /// entries immediately, so this bounds staleness only for writes that bypass both; a long-lived consumer that
-    /// must observe those calls <see cref="IPermissionGrantStore.RefreshAsync"/>. Default: 5 hours.
+    /// the store. Writes through <see cref="IPermissionManager"/> or <c>unit.Permissions</c> update the affected
+    /// entries immediately, while direct <see cref="IPermissionGrantRepository"/> writes bypass the cache; this bounds
+    /// staleness for writes that bypass both, and a long-lived consumer that must observe those calls
+    /// <see cref="IPermissionGrantStore.RefreshAsync"/>. Default: 5 hours.
     /// </summary>
     public TimeSpan GrantCacheExpiration { get; set; } = TimeSpan.FromHours(5);
 

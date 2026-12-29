@@ -98,9 +98,9 @@ Headless.EntityFramework.Testing
 Headless.Extensions
 Headless.Features
 Headless.Features.Abstractions
-Headless.Features.Storage.EntityFramework
 Headless.Features.Storage.PostgreSql
 Headless.Features.Storage.SqlServer
+Headless.Features.Storage.Sqlite
 Headless.Fencing
 Headless.Fencing.Abstractions
 Headless.Fencing.EntityFramework
@@ -185,9 +185,9 @@ Headless.Payments.Paymob.CashIn
 Headless.Payments.Paymob.CashOut
 Headless.Permissions
 Headless.Permissions.Abstractions
-Headless.Permissions.Storage.EntityFramework
 Headless.Permissions.Storage.PostgreSql
 Headless.Permissions.Storage.SqlServer
+Headless.Permissions.Storage.Sqlite
 Headless.Permissions.Testing
 Headless.PhoneNumbers
 Headless.Primitives
@@ -219,9 +219,9 @@ Headless.Serializer.Json
 Headless.Serializer.MessagePack
 Headless.Settings
 Headless.Settings.Abstractions
-Headless.Settings.Storage.EntityFramework
 Headless.Settings.Storage.PostgreSql
 Headless.Settings.Storage.SqlServer
+Headless.Settings.Storage.Sqlite
 Headless.Settings.Testing
 Headless.Sitemaps
 Headless.Slugs

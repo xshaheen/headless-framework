@@ -1,9 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using Headless;
-using Headless.EntityFramework;
 using Headless.Permissions;
 using Headless.Primitives;
+using Headless.Serializer;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
 
@@ -124,11 +125,15 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
 
     private static void _ReplaceWithStoredBag(IHasExtraProperties record)
     {
-        var converter = new ExtraPropertiesValueConverter();
-        var json = (string)converter.ConvertToProvider(record.ExtraProperties)!;
+        var json = JsonSerializer.Serialize(record.ExtraProperties, JsonConstants.DefaultStorageJsonOptions);
         record.ExtraProperties.Clear();
 
-        foreach (var (key, value) in (ExtraProperties)converter.ConvertFromProvider(json)!)
+        foreach (
+            var (key, value) in JsonSerializer.Deserialize<ExtraProperties>(
+                json,
+                JsonConstants.DefaultStorageJsonOptions
+            ) ?? []
+        )
         {
             record.ExtraProperties[key] = value;
         }

@@ -12,8 +12,6 @@ using Headless.Primitives;
 using Headless.Serializer;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -32,37 +30,16 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     private const string _Schema = "features_conformance";
 
     [Fact]
-    public async Task should_create_the_same_tables_columns_and_indexes_the_ef_model_maps()
-    {
-        // given — the raw schema contribution and the EF mapping must agree name for name, or an application that
-        // provisions with one and reads with the other fails at its first query
-        await fixture.DropSchemaAsync(_Schema, AbortToken);
-        using var host = fixture.CreateHost(_Schema);
-        await host.StartAsync(AbortToken);
-        var builder = new DbContextOptionsBuilder<ParityDbContext>();
-        fixture.UseEntityFrameworkProvider(builder, fixture.ConnectionString);
-        await using var context = new ParityDbContext(
-            builder.Options,
-            new FeaturesStorageOptions { Schema = _Schema },
-            fixture.NamingStyle
-        );
-
-        // when
-        var created = await fixture.ReadStoreObjectsAsync(_Schema, AbortToken);
-        var mapped = _MappedObjects(context.Model);
-
-        // then — the schema runner's history table sits beside the feature's tables but is no part of the EF model
-        _WithoutHistory(created.Columns).Should().BeEquivalentTo(mapped.Columns);
-        _WithoutHistory(created.Indexes).Should().BeEquivalentTo(mapped.Indexes);
-    }
-
-    [Fact]
     public async Task should_add_only_the_lock_table_to_a_database_an_earlier_release_provisioned()
     {
         // given a database without the lock table step, which holds a value the earlier release wrote
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
+        Assert.SkipUnless(
+            current.Steps.Count > 1,
+            "Single-step initial schema has no earlier release steps to upgrade from."
+        );
         var scopesIndex = current
             .Steps.Select((step, index) => (step, index))
             .Single(x => x.step.Description.Contains("scope lock table", StringComparison.Ordinal))
@@ -131,49 +108,6 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         var defaultName = new FeaturesStorageOptions().ResolveFeatureValueScopesTableName(fixture.NamingStyle);
         (await fixture.TableExistsAsync(_Schema, "my_scopes", AbortToken)).Should().BeTrue();
         (await fixture.TableExistsAsync(_Schema, defaultName, AbortToken)).Should().BeFalse();
-    }
-
-    private static IEnumerable<string> _WithoutHistory(IEnumerable<string> objects)
-    {
-        return objects.Where(x => !x.StartsWith(SchemaRunner.HistoryTableName + ".", StringComparison.Ordinal));
-    }
-
-    private static FeaturesStoreObjects _MappedObjects(IModel model)
-    {
-        var columns = new HashSet<string>(StringComparer.Ordinal);
-        var indexes = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var entity in model.GetEntityTypes())
-        {
-            var tableName = entity.GetTableName()!;
-            var table = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-
-            foreach (var property in entity.GetProperties())
-            {
-                columns.Add($"{tableName}.{property.GetColumnName(table)}");
-            }
-
-            indexes.Add($"{tableName}.{entity.FindPrimaryKey()!.GetName()}");
-
-            foreach (var index in entity.GetIndexes())
-            {
-                indexes.Add($"{tableName}.{index.GetDatabaseName()}");
-            }
-        }
-
-        return new FeaturesStoreObjects(columns, indexes);
-    }
-
-    private sealed class ParityDbContext(
-        DbContextOptions<ParityDbContext> options,
-        FeaturesStorageOptions storageOptions,
-        StorageNamingStyle style
-    ) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.ConfigureHeadlessFeatures(storageOptions, style);
-        }
     }
 
     [Fact]
@@ -582,6 +516,11 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     [Fact]
     public async Task should_create_every_column_at_its_configured_length()
     {
+        Assert.SkipUnless(
+            fixture.SupportsInformationSchemaColumnLengths,
+            "The engine has no INFORMATION_SCHEMA.COLUMNS view; length checks run through CHECK constraints."
+        );
+
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
         using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>

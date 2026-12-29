@@ -60,6 +60,61 @@ public sealed class FakeSettingValueProvider : ISettingValueProvider
         return Task.FromResult<IReadOnlyList<string>>(removed.ConvertAll(x => x.Name));
     }
 
+    public Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var results = new List<KeyValuePair<string?, IReadOnlyList<string>>>();
+
+        foreach (var providerKey in providerKeys.Distinct(StringComparer.Ordinal))
+        {
+            var removed = _values.Keys.Where(x => string.Equals(x.Key, providerKey, StringComparison.Ordinal)).ToList();
+
+            foreach (var key in removed)
+            {
+                _values.Remove(key);
+            }
+
+            if (removed.Count > 0)
+            {
+                results.Add(
+                    new KeyValuePair<string?, IReadOnlyList<string>>(providerKey, removed.ConvertAll(x => x.Name))
+                );
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>>(results);
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        var removed = _values
+            .Keys.Where(x => x.Key is not null && x.Key.StartsWith(providerKeyPrefix, StringComparison.Ordinal))
+            .ToList();
+        var grouped = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var key in removed)
+        {
+            _values.Remove(key);
+
+            if (!grouped.TryGetValue(key.Key!, out var names))
+            {
+                names = [];
+                grouped[key.Key!] = names;
+            }
+
+            names.Add(key.Name);
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+            grouped.ToDictionary(static x => x.Key, static x => (IReadOnlyList<string>)x.Value, StringComparer.Ordinal)
+        );
+    }
+
     public Task<List<SettingValue>> GetAllAsync(
         SettingDefinition[] settings,
         string? providerKey = null,

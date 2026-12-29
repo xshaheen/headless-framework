@@ -729,6 +729,88 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
+    public async Task DeleteAndCommitAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return;
+        }
+
+        var providers = _ProvidersNamed(providerName);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        try
+        {
+            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedGroups);
+
+            if (providers.Count == 0)
+            {
+                removedGroups.AddRange(
+                    await valueStore.DeleteAsync(providerName, providerKeys, cancellationToken).ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<IFeatureValueProvider>())
+            {
+                removedGroups.AddRange(
+                    await provider.DeleteAllAsync(providerKeys, cancellationToken).ConfigureAwait(false)
+                );
+            }
+        }
+        finally
+        {
+            await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteByProviderKeyPrefixAndCommitAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var providers = _ProvidersNamed(providerName);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        try
+        {
+            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedGroups);
+
+            if (providers.Count == 0)
+            {
+                removedGroups.AddRange(
+                    await valueStore
+                        .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<IFeatureValueProvider>())
+            {
+                removedGroups.AddRange(
+                    await provider
+                        .DeleteByProviderKeyPrefixAsync(providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+        finally
+        {
+            await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
     public async Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,
@@ -767,6 +849,148 @@ internal sealed class FeatureManager(
         }
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
+
+            return;
+        }
+
+        var providers = _ProvidersNamed(providerName);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        if (providers.Count == 0)
+        {
+            removedGroups.AddRange(
+                await valueStore
+                    .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
+        else
+        {
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
+
+            if (enlistable.Count == 0)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
+            }
+
+            foreach (var provider in enlistable)
+            {
+                removedGroups.AddRange(
+                    await provider
+                        .DeleteAllEnlistedAsync(unitOfWork, providerKeys, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedGroups, providerName);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteByProviderKeyPrefixAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var providers = _ProvidersNamed(providerName);
+        var removedGroups = new CommittedFeatureDeleteGroups();
+
+        if (providers.Count == 0)
+        {
+            removedGroups.AddRange(
+                await valueStore
+                    .DeleteByProviderKeyPrefixEnlistedAsync(
+                        unitOfWork,
+                        providerName,
+                        providerKeyPrefix,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            );
+        }
+        else
+        {
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
+
+            if (enlistable.Count == 0)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
+            }
+
+            foreach (var provider in enlistable)
+            {
+                removedGroups.AddRange(
+                    await provider
+                        .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedGroups, providerName);
+    }
+
+    private async Task _PublishChangedBatchAsync(CommittedFeatureDeleteGroups removedGroups, string providerName)
+    {
+        if (bus is null || removedGroups.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var (providerKey, removedNames) in removedGroups.Snapshot())
+        {
+            if (removedNames.Length > 0)
+            {
+                await _PublishChangedAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void _PublishChangedBatchAfterCommit(
+        IUnitOfWork unitOfWork,
+        CommittedFeatureDeleteGroups removedGroups,
+        string providerName
+    )
+    {
+        if (bus is null || removedGroups.IsEmpty)
+        {
+            return;
+        }
+
+        var tenantId = currentTenant.Id;
+        var tenantName = currentTenant.Name;
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            using (currentTenant.Change(tenantId, tenantName))
+            {
+                await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
+            }
+        });
     }
 
     private List<IFeatureValueReadProvider> _ProvidersNamed(string providerName)

@@ -4,7 +4,7 @@ using Headless.Checks;
 
 namespace Headless.Permissions;
 
-/// <summary>Shared scope and record key checks for relational and EF Core permission grant repositories.</summary>
+/// <summary>Shared scope and record key checks for relational permission grant repositories.</summary>
 internal static class PermissionGrantScopeValidation
 {
     public static void ValidateName(string name)

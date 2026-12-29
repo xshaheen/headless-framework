@@ -14,6 +14,7 @@ using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Security;
 using Headless.Settings;
+using Headless.Sql;
 using Headless.Sql.Sqlite;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
@@ -33,20 +34,16 @@ builder
         (services, options) =>
             options.UseSqlite(services.GetRequiredService<IConfiguration>().GetConnectionString("Shop"))
     )
-    .AddDomainEvents(); // the rows of permissions and settings raise events too
+    .AddDomainEvents();
 builder.Services.AddEntityFrameworkUnitOfWork();
+builder.Services.AddSqliteSql(services => services.GetRequiredService<IConfiguration>().GetConnectionString("Shop")!);
 
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
-builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<ShopDbContext>());
-builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<ShopDbContext>());
+builder.Services.AddHeadlessPermissions(setup => setup.UseSqlite());
+builder.Services.AddHeadlessSettings(setup => setup.UseSqlite());
 
-builder.Services.AddHeadlessCoordination(setup =>
-    setup.UseSqlite(
-        (options, services) =>
-            options.ConnectionString = services.GetRequiredService<IConfiguration>().GetConnectionString("Shop")!
-    )
-);
+builder.Services.AddHeadlessCoordination(setup => setup.UseSqlite());
 builder.Services.AddHeadlessJobs(jobs =>
     jobs.UseEntityFramework(ef =>
         ef.UsePortableClaims(SqliteDialect.Instance)
