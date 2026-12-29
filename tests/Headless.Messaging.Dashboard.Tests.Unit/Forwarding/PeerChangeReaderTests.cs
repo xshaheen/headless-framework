@@ -203,13 +203,111 @@ public sealed class PeerChangeReaderTests : TestBase
                 : null
         );
         _time.Advance(PeerChangeReader.PollInterval);
-        await reset.WaitAsync(_WaitTimeout, AbortToken);
-        _time.Advance(PeerChangeReader.PollInterval);
-        await restarted.WaitAsync(_WaitTimeout, AbortToken);
+        await Task.WhenAll(restarted, reset).WaitAsync(_WaitTimeout, AbortToken);
 
         // then
         (await reset).Node.Should().Be("node-b");
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_acquire_new_start_cursor_before_publishing_node_reset_on_gone_so_circuit_changes_are_not_dropped()
+    {
+        // given: node A follows node B's feed
+        await using var nodeB = await _StartPeerAsync("node-b");
+        await using var nodeA = await _StartAAsync();
+        using var reader = _Reader(nodeA);
+        var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Watch("node-b");
+        await started.WaitAsync(_WaitTimeout, AbortToken);
+        var firstRead = _network.NextCallAsync(_IsChangesRead);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await firstRead.WaitAsync(_WaitTimeout, AbortToken);
+
+        var startCalls = 0;
+        var goneReturned = false;
+        _network.Answer("node-b", request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/peer/changes/start", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref startCalls);
+                return null;
+            }
+
+            if (!goneReturned && request.RequestUri.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal))
+            {
+                goneReturned = true;
+                return new HttpResponseMessage(HttpStatusCode.Gone);
+            }
+
+            return null;
+        });
+
+        var reset = _publisher.NextAsync(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
+
+        // when: node B answers 410 Gone on the next tick
+        _time.Advance(PeerChangeReader.PollInterval);
+        await reset.WaitAsync(_WaitTimeout, AbortToken);
+
+        // then: the new start cursor was already acquired before node.reset was published
+        Volatile.Read(ref startCalls).Should().Be(1);
+
+        // when: a circuit change occurs immediately after node.reset (during the browser's reset refetch)
+        var circuitChange = _publisher.NextAsync(e =>
+            string.Equals(e.Kind, "change", StringComparison.Ordinal)
+            && string.Equals(e.Change!.Target.Kind, MessagingViews.CircuitKind, StringComparison.Ordinal)
+        );
+        await nodeB
+            .Services.GetRequiredService<ICircuitBreakerStateManager>()
+            .ReportFailureAsync("1:orders", 0, new TimeoutException("transient"), AbortToken);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await circuitChange.WaitAsync(_WaitTimeout, AbortToken);
+
+        // then: the circuit change is relayed instead of dropped in a poll gap
+        (await circuitChange).Change!.Target.Id.Should().Be("node-b~1:orders");
+    }
+
+    [Fact]
+    public async Task should_not_publish_node_reset_on_gone_until_start_cursor_is_acquired_when_start_fails()
+    {
+        // given: node A follows node B's feed
+        await using var nodeB = await _StartPeerAsync("node-b");
+        await using var nodeA = await _StartAAsync();
+        using var reader = _Reader(nodeA);
+        var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Watch("node-b");
+        await started.WaitAsync(_WaitTimeout, AbortToken);
+        var firstRead = _network.NextCallAsync(_IsChangesRead);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await firstRead.WaitAsync(_WaitTimeout, AbortToken);
+
+        // when: node B answers 410 Gone and then fails /peer/changes/start with 503
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.Gone)
+            : request.RequestUri.AbsolutePath.EndsWith("/peer/changes/start", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            : null
+        );
+        var stale = _publisher.NextAsync(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+        _time.Advance(PeerChangeReader.PollInterval);
+        await stale.WaitAsync(_WaitTimeout, AbortToken);
+
+        // then: node is marked stale and node.reset is deferred until a new cursor is acquired
+        _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
+
+        // when: node B recovers and serves /peer/changes/start again
+        var recovered = _publisher.NextAsync(e => string.Equals(e.Kind, "fresh", StringComparison.Ordinal));
+        _network.Answer("node-b", null);
+        await _AdvanceUntilAsync(recovered, "the reader should recover after /start succeeds");
+
+        // then: node.reset is published once the new start cursor is acquired
+        _publisher
+            .Events.Should()
+            .Contain(e =>
+                string.Equals(e.Kind, "reset", StringComparison.Ordinal)
+                && string.Equals(e.Node, "node-b", StringComparison.Ordinal)
+            );
     }
 
     [Fact]

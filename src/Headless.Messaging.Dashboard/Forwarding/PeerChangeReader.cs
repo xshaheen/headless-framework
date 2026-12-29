@@ -326,29 +326,9 @@ internal sealed class PeerChangeReader(
 
         if (cursor is null)
         {
-            var start = await forwarding
-                .Client.SendAsync(
-                    peer,
-                    MessagingDashboardOptions.ModuleId,
-                    forwarding.NodeName,
-                    HttpMethod.Get,
-                    "/peer/changes/start",
-                    user: null,
-                    operate: false,
-                    payload: false,
-                    json: null,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var started = await _StartCursorAsync(peer, cancellationToken).ConfigureAwait(false);
 
-            if (!start.IsSuccess)
-            {
-                return (null, false, false);
-            }
-
-            var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
-
-            return !string.IsNullOrEmpty(started?.Cursor) ? (started.Cursor, true, false) : (null, false, false);
+            return started is not null ? (started, true, false) : (null, false, false);
         }
 
         // One page per interval falls further behind on every interval once the node's writes outpace a page, so a
@@ -375,8 +355,9 @@ internal sealed class PeerChangeReader(
             if (response.Answered && response.Status == (int)HttpStatusCode.Gone)
             {
                 logger.PeerCursorUnknown(node);
+                var restarted = await _StartCursorAsync(peer, cancellationToken).ConfigureAwait(false);
 
-                return (null, true, true);
+                return restarted is not null ? (restarted, true, true) : (null, false, false);
             }
 
             if (!response.IsSuccess)
@@ -432,6 +413,33 @@ internal sealed class PeerChangeReader(
                 return (cursor, !hasUnavailable, false);
             }
         }
+    }
+
+    private async Task<string?> _StartCursorAsync(DiscoveredPeer peer, CancellationToken cancellationToken)
+    {
+        var start = await forwarding
+            .Client.SendAsync(
+                peer,
+                MessagingDashboardOptions.ModuleId,
+                forwarding.NodeName,
+                HttpMethod.Get,
+                "/peer/changes/start",
+                user: null,
+                operate: false,
+                payload: false,
+                json: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!start.IsSuccess)
+        {
+            return null;
+        }
+
+        var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
+
+        return !string.IsNullOrEmpty(started?.Cursor) ? started.Cursor : null;
     }
 
     private sealed class PeerWatch(long generation)
