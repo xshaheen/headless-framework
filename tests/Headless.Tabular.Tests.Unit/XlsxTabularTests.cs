@@ -499,6 +499,319 @@ public sealed class XlsxTabularTests : TestBase
         readBack[0].GetString(4).Should().Be("_x0041_");
     }
 
+    [Theory]
+    [InlineData(false, "1990-05-01")]
+    [InlineData(true, "1994-05-02")]
+    public async Task should_read_a_date_formatted_cell_as_iso8601_in_the_workbook_date_system(
+        bool date1904,
+        string expected
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "date")) + _Row(2, """<c r="A2" s="1"><v>32994</v></c>"""),
+            date1904: date1904
+        );
+
+        var (values, errors) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal(expected);
+        errors.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("dd/mm/yyyy hh:mm", "32994.5", "1990-05-01T12:00:00.0000000")]
+    [InlineData("h:mm d/m/yyyy", "32994.5", "1990-05-01T12:00:00.0000000")]
+    [InlineData("h:mm d/m/yyyy", "32994", "1990-05-01")]
+    [InlineData("h:mm d/m/yyyy", "0.5", "0.5")]
+    [InlineData("h:mm", "32994.5", "32994.5")]
+    [InlineData("h:mm \"day\"", "32994.5", "32994.5")]
+    [InlineData("h:mm yyyy", "32994.5", "1990-05-01T12:00:00.0000000")]
+    [InlineData("h:mm *d", "32994.5", "32994.5")]
+    [InlineData("0.00 _d", "32994.5", "32994.5")]
+    [InlineData("#,##0.00_m", "32994.5", "32994.5")]
+    [InlineData("0.00 *d", "32994.5", "32994.5")]
+    [InlineData("MM:SS", "32994.5", "32994.5")]
+    [InlineData("[mm]:ss", "32994.5", "32994.5")]
+    [InlineData("#,##0;[Red]d", "32994.5", "32994.5")]
+    [InlineData("#,##0 AED", "32994", "32994")]
+    [InlineData("mmmm", "32994", "1990-05-01")]
+    [InlineData("[$-409]yyyy-mm-dd;[Red]\"N/A\"", "32994", "1990-05-01")]
+    [InlineData("h:mm \\d", "32994.5", "32994.5")]
+    [InlineData("h:mm _d", "32994.5", "32994.5")]
+    [InlineData("[Red]h:mm", "32994.5", "32994.5")]
+    public async Task should_treat_a_custom_format_as_a_date_only_when_it_shows_a_day_or_year(
+        string numberFormat,
+        string serial,
+        string expected
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "value")) + _Row(2, $"""<c r="A2" s="2"><v>{serial}</v></c>"""),
+            numberFormat
+        );
+
+        // A non-Gregorian calendar with invariant digits, so only the calendar differs between platforms.
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("ar-SA").Clone();
+        culture.NumberFormat = NumberFormatInfo.InvariantInfo;
+
+        var (values, _) = await _ReadAsync(workbook, new TabularReadOptions { Culture = culture });
+
+        values.Should().ContainSingle().Which.Should().Equal(expected);
+    }
+
+    [Theory]
+    [InlineData("0", "0")]
+    [InlineData("0.5", "0.5")]
+    [InlineData("60", "60")]
+    [InlineData("-1", "-1")]
+    [InlineData("99999999", "99999999")]
+    [InlineData("NaN", "NaN")]
+    public async Task should_keep_a_date_formatted_serial_outside_the_calendar_as_a_number(
+        string serial,
+        string expected
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "date")) + _Row(2, $"""<c r="A2" s="1"><v>{serial}</v></c>""")
+        );
+
+        var (values, _) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task should_read_a_cell_with_an_undeclared_style_as_a_number()
+    {
+        var workbook = _BuildWorkbook(_Row(1, _Text("A1", "value")) + _Row(2, """<c r="A2" s="99"><v>32994</v></c>"""));
+
+        var (values, errors) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal("32994");
+        errors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_read_date_typed_cells_as_iso8601()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "date"), _Text("B1", "instant"))
+                + _Row(
+                    2,
+                    """<c r="A2" t="d"><v>2026-01-15T00:00:00</v></c>""",
+                    """<c r="B2" t="d"><v>2026-01-15T08:30:00</v></c>"""
+                )
+        );
+
+        var (values, _) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal("2026-01-15", "2026-01-15T08:30:00.0000000");
+    }
+
+    [Fact]
+    public async Task should_reject_a_date_typed_cell_that_overflows_the_calendar()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "instant")) + _Row(2, """<c r="A2" t="d"><v>9999-12-31T23:59:59.9999999</v></c>""")
+        );
+
+        var act = async () => await _ReadAsync(workbook);
+
+        await act.Should().ThrowAsync<TabularException>();
+    }
+
+    [Fact]
+    public async Task should_keep_the_utc_marker_of_a_date_typed_cell_at_midnight()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "instant")) + _Row(2, """<c r="A2" t="d"><v>2026-01-15T00:00:00Z</v></c>""")
+        );
+
+        var (values, _) = await _ReadAsync(workbook);
+
+        values.Should().ContainSingle().Which.Should().Equal("2026-01-15T00:00:00.0000000Z");
+    }
+
+    [Theory]
+    [InlineData("#NULL!", "#NULL!")]
+    [InlineData("#DIV/0!", "#DIV/0!")]
+    [InlineData("#VALUE!", "#VALUE!")]
+    [InlineData("#REF!", "#REF!")]
+    [InlineData("#NAME?", "#NAME?")]
+    [InlineData("#NUM!", "#NUM!")]
+    [InlineData("#N/A", "#N/A")]
+    [InlineData("#SPILL!", null)]
+    [InlineData("#GETTING_DATA", null)]
+    public async Task should_report_a_formula_error_cell_as_a_cell_error_with_no_value(
+        string token,
+        string? expectedRawValue
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "name"), _Text("B1", "total")) + _Row(2, _Text("A2", "#N/A"), _Error("B2", token))
+        );
+
+        var (values, errors) = await _ReadAsync(workbook, new TabularReadOptions { IncludeCellValues = true });
+        var (_, withheld) = await _ReadAsync(workbook);
+
+        // The text "#N/A" that a user typed is a value; only a formula error is an error.
+        values.Should().ContainSingle().Which.Should().Equal("#N/A", null);
+        var error = errors.Should().ContainSingle().Which;
+        error.RowNumber.Should().Be(2);
+        error.Column.Should().Be("total");
+        error.Code.Should().Be(TabularErrors.Codes.TabularFormulaError);
+        error.Message.Should().Be(TabularErrors.TabularFormulaError(2).Message).And.Contain("2");
+        error.RawValue.Should().Be(expectedRawValue);
+        withheld.Should().ContainSingle().Which.RawValue.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(100, new[] { "A2", "B2", "A3", "B3", "A4", "B4" })]
+    // The budget is checked when a row starts, so the row that crosses it still lists all of its cells.
+    [InlineData(1, new[] { "A2", "B2", "A3", "A4" })]
+    [InlineData(2, new[] { "A2", "B2", "A3", "A4" })]
+    public async Task should_list_only_the_first_error_cell_of_a_row_once_the_budget_is_spent(
+        int budget,
+        string[] expectedCells
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "a"), _Text("B1", "b"))
+                + _Row(2, _Error("A2", "#N/A"), _Error("B2", "#N/A"))
+                + _Row(3, _Error("A3", "#N/A"), _Error("B3", "#N/A"))
+                + _Row(4, _Error("A4", "#N/A"), _Error("B4", "#N/A"))
+        );
+        var (reader, _) = _CreateServices();
+        // The documented default, which every other case here overrides.
+        ((TabularReader)reader).DetailedFormulaErrorBudget.Should().Be(100_000);
+        ((TabularReader)reader).DetailedFormulaErrorBudget = budget;
+        await using var stream = new MemoryStream(workbook);
+        await using var rows = await reader.OpenAsync(stream, TabularFormat.Xlsx, cancellationToken: AbortToken);
+
+        var values = new List<IReadOnlyList<string?>>();
+        await foreach (var row in rows.ReadRowsAsync(AbortToken))
+        {
+            values.Add(row.Values);
+        }
+
+        rows.Errors.Select(static e => $"{e.Column!.ToUpperInvariant()}{e.RowNumber}").Should().Equal(expectedCells);
+        values.Should().HaveCount(3).And.OnlyContain(static v => v[0] == null && v[1] == null);
+    }
+
+    [Fact]
+    public async Task should_keep_rows_that_hold_only_errors_and_name_synthetic_columns_from_the_first_row()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Error("A1", "#REF!"), _Error("B1", "#N/A")) + _Row(2, _Error("B2", "#N/A"))
+        );
+
+        var (values, errors) = await _ReadAsync(
+            workbook,
+            new TabularReadOptions { HasHeaderRow = false, SkipEmptyRows = true }
+        );
+
+        values.Should().HaveCount(2);
+        errors
+            .Select(static e => (e.RowNumber, e.Column))
+            .Should()
+            .Equal((1, "Column1"), (1, "Column2"), (2, "Column2"));
+    }
+
+    [Fact]
+    public async Task should_read_a_header_error_cell_as_an_empty_header_and_name_no_column_under_it()
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Error("A1", "#REF!"), _Text("B1", "total")) + _Row(2, _Error("A2", "#N/A"), _Text("B2", "1"))
+        );
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(workbook);
+        await using var rows = await reader.OpenAsync(stream, TabularFormat.Xlsx, cancellationToken: AbortToken);
+
+        await foreach (var _ in rows.ReadRowsAsync(AbortToken)) { }
+
+        rows.Headers.Should().Equal("", "total");
+        rows.Errors.Should().ContainSingle().Which.Column.Should().BeNull();
+    }
+
+    private async Task<(List<IReadOnlyList<string?>> Values, IReadOnlyList<TabularRowError> Errors)> _ReadAsync(
+        byte[] workbook,
+        TabularReadOptions? options = null
+    )
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(workbook);
+        await using var rows = await reader.OpenAsync(stream, TabularFormat.Xlsx, options, AbortToken);
+
+        var values = new List<IReadOnlyList<string?>>();
+        await foreach (var row in rows.ReadRowsAsync(AbortToken))
+        {
+            values.Add(row.Values);
+        }
+
+        return (values, rows.Errors);
+    }
+
+    private static string _Row(int number, params string[] cells) =>
+        $"""<row r="{number}">{string.Concat(cells)}</row>""";
+
+    private static string _Text(string reference, string value) =>
+        $"""<c r="{reference}" t="inlineStr"><is><t>{value}</t></is></c>""";
+
+    private static string _Error(string reference, string token) =>
+        $"""<c r="{reference}" t="e"><f>A99</f><v>{token}</v></c>""";
+
+    // Hand-written parts: the framework writer emits neither formula errors nor the 1904 date system. Style 1 is the
+    // built-in date format 14, and style 2 is the custom format.
+    private static byte[] _BuildWorkbook(string sheetData, string numberFormat = "General", bool date1904 = false)
+    {
+        const string main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const string relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const string package = "http://schemas.openxmlformats.org/package/2006";
+        const string officeDocument = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+        var escapedFormat = numberFormat.Replace("\"", "&quot;", StringComparison.Ordinal);
+        var workbookProperties = date1904 ? """<workbookPr date1904="1"/>""" : "";
+
+        (string Name, string Content)[] parts =
+        [
+            (
+                "[Content_Types].xml",
+                $"""<Types xmlns="{package}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{officeDocument}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{officeDocument}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="{officeDocument}.styles+xml"/></Types>"""
+            ),
+            (
+                "_rels/.rels",
+                $"""<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>"""
+            ),
+            (
+                "xl/workbook.xml",
+                $"""<workbook xmlns="{main}" xmlns:r="{relationships}">{workbookProperties}<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"""
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                $"""<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{relationships}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{relationships}/styles" Target="styles.xml"/></Relationships>"""
+            ),
+            (
+                "xl/styles.xml",
+                $"""<styleSheet xmlns="{main}"><numFmts count="1"><numFmt numFmtId="164" formatCode="{escapedFormat}"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs></styleSheet>"""
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                $"""<worksheet xmlns="{main}"><sheetData>{sheetData}</sheetData></worksheet>"""
+            ),
+        ];
+
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in parts)
+            {
+                using var entry = zip.CreateEntry(name).Open();
+                entry.Write(Encoding.UTF8.GetBytes(content));
+            }
+        }
+
+        return buffer.ToArray();
+    }
+
     private static byte[] _ReplaceZipEntry(byte[] sourceZip, string entryName, string newContent)
     {
         using var input = new MemoryStream(sourceZip);

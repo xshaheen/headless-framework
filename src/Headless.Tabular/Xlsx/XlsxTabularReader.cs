@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Xml;
 using Headless.Checks;
@@ -20,11 +21,12 @@ internal sealed class XlsxTabularReader : ITabularRowReader
     private readonly ExcelDataReader _reader;
     private readonly TabularLimitsOptions _limits;
     private readonly TabularReadOptions _options;
-    private readonly List<TabularRowError> _errors = [];
+    private readonly List<TabularRowError> _errors;
     private readonly string[] _headers;
     private readonly Dictionary<string, int> _headerIndex;
     private readonly int _startRow;
     private readonly bool _ownsWorkbookSession;
+    private readonly int _detailedErrorBudget;
     private TabularRow? _preReadFirstDataRow;
     private bool _disposed;
 
@@ -37,9 +39,12 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         Dictionary<string, int> headerIndex,
         int startRow,
         TabularRow? preReadFirstDataRow,
-        bool ownsWorkbookSession
+        List<TabularRowError> errors,
+        bool ownsWorkbookSession,
+        int detailedErrorBudget
     )
     {
+        _detailedErrorBudget = detailedErrorBudget;
         _workbookSession = workbookSession;
         _reader = reader;
         _limits = limits;
@@ -48,6 +53,7 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         _headerIndex = headerIndex;
         _startRow = startRow;
         _preReadFirstDataRow = preReadFirstDataRow;
+        _errors = errors;
         _ownsWorkbookSession = ownsWorkbookSession;
     }
 
@@ -61,11 +67,12 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         Stream stream,
         TabularReadOptions options,
         TabularLimitsOptions limits,
+        int detailedErrorBudget,
         CancellationToken cancellationToken
     )
     {
         var session = await XlsxTabularWorkbookSession
-            .OpenAsync(stream, options, limits, cancellationToken)
+            .OpenAsync(stream, options, limits, detailedErrorBudget, cancellationToken)
             .ConfigureAwait(false);
 
         try
@@ -120,7 +127,7 @@ internal sealed class XlsxTabularReader : ITabularRowReader
                 );
             }
 
-            var (values, isEmpty) = await XlsxTabularWorkbookSession
+            var (values, isEmpty, formulaErrors) = await XlsxTabularWorkbookSession
                 .ReadRowValuesAsync(_reader, rowFieldCount, excelRowNumber, _limits, _options, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -134,6 +141,16 @@ internal sealed class XlsxTabularReader : ITabularRowReader
             {
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
+
+            // Listed before the row is yielded, so a consumer that reads Errors per row finds this row's cells.
+            XlsxTabularWorkbookSession.AddFormulaErrors(
+                _errors,
+                excelRowNumber,
+                _headers,
+                formulaErrors,
+                _options,
+                _detailedErrorBudget
+            );
 
             yield return new TabularRow(excelRowNumber, _headers, values, _headerIndex);
         }
@@ -174,7 +191,13 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
         var limits = effectiveOptions.Limits ?? options.Value.Limits;
 
         return await XlsxTabularWorkbookSession
-            .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+            .OpenAsync(
+                stream,
+                effectiveOptions,
+                limits,
+                XlsxTabularWorkbookSession.DefaultDetailedFormulaErrorBudget,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 }
@@ -182,11 +205,18 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
 /// <summary>Active multi-sheet <c>.xlsx</c> workbook reading session over a single <see cref="ExcelDataReader" />.</summary>
 internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 {
+    // A small compressed sheet can hold millions of error cells, so the entry per cell stops here. The value matches
+    // the highest DefaultMaxPreviewErrors the import options accept.
+    internal const int DefaultDetailedFormulaErrorBudget = 100_000;
+
+    private static readonly SearchValues<char> _ElapsedTimeChars = SearchValues.Create("hHmMsS");
+
     private readonly ExcelDataReader _reader;
     private readonly TabularLimitsOptions _defaultLimits;
     private readonly TabularReadOptions _defaultOptions;
     private readonly string[] _rawWorksheetNames;
     private readonly string[] _worksheetNames;
+    private readonly int _detailedErrorBudget;
     private bool _disposed;
 
     private XlsxTabularWorkbookSession(
@@ -194,9 +224,11 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         TabularLimitsOptions defaultLimits,
         TabularReadOptions defaultOptions,
         string[] rawWorksheetNames,
-        string[] worksheetNames
+        string[] worksheetNames,
+        int detailedErrorBudget
     )
     {
+        _detailedErrorBudget = detailedErrorBudget;
         _reader = reader;
         _defaultLimits = defaultLimits;
         _defaultOptions = defaultOptions;
@@ -210,6 +242,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         Stream stream,
         TabularReadOptions options,
         TabularLimitsOptions limits,
+        int detailedErrorBudget,
         CancellationToken cancellationToken
     )
     {
@@ -241,7 +274,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 decodedNames[i] = XlsxTabularWriter.DecodeXstring(rawNames[i]);
             }
 
-            return new XlsxTabularWorkbookSession(reader, limits, options, rawNames, decodedNames);
+            return new XlsxTabularWorkbookSession(reader, limits, options, rawNames, decodedNames, detailedErrorBudget);
         }
         catch (Exception ex)
         {
@@ -401,6 +434,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
         string[] headers = [];
         TabularRow? preReadFirstDataRow = null;
+        List<TabularRowError> errors = [];
         var hasFoundHeaders = !options.HasHeaderRow;
 
         while (await ReadNextRowAsync(_reader, cancellationToken).ConfigureAwait(false))
@@ -441,7 +475,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 );
             }
 
-            var (values, isEmpty) = await ReadRowValuesAsync(
+            var (values, isEmpty, formulaErrors) = await ReadRowValuesAsync(
                     _reader,
                     Math.Max(headers.Length, fieldCount),
                     excelRowNumber,
@@ -461,6 +495,9 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 headers = _BuildSyntheticHeaders(values.Length);
             }
 
+            // After the synthetic headers exist, so the first row names its columns the same way later rows do.
+            AddFormulaErrors(errors, excelRowNumber, headers, formulaErrors, options, _detailedErrorBudget);
+
             preReadFirstDataRow = new TabularRow(excelRowNumber, headers, values, _BuildHeaderIndex(headers));
             break;
         }
@@ -475,7 +512,9 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             headerIndex,
             startRow,
             preReadFirstDataRow,
-            ownsWorkbookSession
+            errors,
+            ownsWorkbookSession,
+            _detailedErrorBudget
         );
     }
 
@@ -497,7 +536,10 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         long totalChars = 0;
         for (var i = 0; i < fieldCount; i++)
         {
-            if (await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false))
+            if (
+                await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false)
+                || reader.GetExcelDataType(i) == ExcelDataType.Error
+            )
             {
                 headers[i] = string.Empty;
             }
@@ -527,7 +569,11 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         return lastNonEmpty == headers.Length - 1 ? headers : headers[..(lastNonEmpty + 1)];
     }
 
-    internal static async ValueTask<(string?[] Values, bool IsEmpty)> ReadRowValuesAsync(
+    internal static async ValueTask<(
+        string?[] Values,
+        bool IsEmpty,
+        List<(int Ordinal, string? Token)>? FormulaErrors
+    )> ReadRowValuesAsync(
         ExcelDataReader reader,
         int width,
         int excelRowNumber,
@@ -539,6 +585,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         var values = new string?[width];
         long totalChars = 0;
         var isEmpty = true;
+        List<(int Ordinal, string? Token)>? formulaErrors = null;
 
         for (var i = 0; i < width; i++)
         {
@@ -546,6 +593,13 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             if (i >= reader.RowFieldCount || await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false))
             {
                 text = null;
+            }
+            else if (reader.GetExcelDataType(i) == ExcelDataType.Error)
+            {
+                // The row holds a cell the file's author has to fix, so it is not blank and SkipEmptyRows keeps it.
+                (formulaErrors ??= []).Add((i, _ReadErrorToken(reader, i)));
+                text = null;
+                isEmpty = false;
             }
             else
             {
@@ -576,7 +630,70 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             }
         }
 
-        return (values, isEmpty);
+        return (values, isEmpty, formulaErrors);
+    }
+
+    internal static void AddFormulaErrors(
+        List<TabularRowError> errors,
+        int excelRowNumber,
+        string[] headers,
+        List<(int Ordinal, string? Token)>? formulaErrors,
+        TabularReadOptions options,
+        int detailedErrorBudget
+    )
+    {
+        if (formulaErrors is null)
+        {
+            return;
+        }
+
+        // One string for the row: a broken formula filled down a sheet would otherwise allocate one per cell.
+        var message = TabularErrors.TabularFormulaError(excelRowNumber).Message;
+
+        // Past the budget a row still gets its first entry: a row with none would be imported as if its cells were blank.
+        var count = errors.Count < detailedErrorBudget ? formulaErrors.Count : 1;
+
+        for (var i = 0; i < count; i++)
+        {
+            var (ordinal, token) = formulaErrors[i];
+            errors.Add(
+                new TabularRowError
+                {
+                    RowNumber = excelRowNumber,
+                    Column = ordinal < headers.Length && headers[ordinal].Length > 0 ? headers[ordinal] : null,
+                    Code = TabularErrors.Codes.TabularFormulaError,
+                    Message = message,
+                    RawValue = options.IncludeCellValues ? token : null,
+                }
+            );
+        }
+    }
+
+    private static string? _ReadErrorToken(ExcelDataReader reader, int ordinal)
+    {
+        ExcelErrorCode code;
+        try
+        {
+            code = reader.GetFormulaError(ordinal);
+        }
+        catch (FormatException)
+        {
+            // Sylvan knows the seven classic errors only. A newer one, such as #SPILL!, is still a formula error and
+            // not a broken archive.
+            return null;
+        }
+
+        return code switch
+        {
+            ExcelErrorCode.Null => "#NULL!",
+            ExcelErrorCode.DivideByZero => "#DIV/0!",
+            ExcelErrorCode.Value => "#VALUE!",
+            ExcelErrorCode.Reference => "#REF!",
+            ExcelErrorCode.Name => "#NAME?",
+            ExcelErrorCode.Number => "#NUM!",
+            ExcelErrorCode.NotAvailable => "#N/A",
+            _ => null,
+        };
     }
 
     internal static string? ReadCellText(ExcelDataReader reader, int ordinal, CultureInfo culture)
@@ -589,16 +706,117 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 ExcelDataType.Null => null,
                 ExcelDataType.String => reader.GetString(ordinal),
                 ExcelDataType.Boolean => reader.GetBoolean(ordinal) ? "true" : "false",
-                ExcelDataType.DateTime => reader.GetDateTime(ordinal).ToString("O", culture),
-                ExcelDataType.Numeric => reader.GetDouble(ordinal).ToString("G", culture),
-                ExcelDataType.Error => reader.GetFormulaError(ordinal).ToString(),
+                ExcelDataType.DateTime => _FormatDate(reader.GetDateTime(ordinal)),
+                ExcelDataType.Numeric => _ReadNumericText(reader, ordinal, culture),
                 _ => reader.GetString(ordinal),
             };
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or XmlException)
+        // Sylvan overflows while rounding a typed date in the last instant of year 9999.
+        catch (Exception ex)
+            when (ex is InvalidDataException or FormatException or XmlException or ArgumentOutOfRangeException)
         {
             throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
         }
+    }
+
+    // Excel stores a date as a serial number and only the cell's number format says that it is one.
+    private static string _ReadNumericText(ExcelDataReader reader, int ordinal, CultureInfo culture)
+    {
+        ExcelFormat? format;
+        try
+        {
+            format = reader.GetFormat(ordinal);
+        }
+        catch (IndexOutOfRangeException)
+        {
+            // Sylvan does not bounds-check a style index the workbook never declared; such a cell has no format.
+            format = null;
+        }
+
+        // Sylvan turns a NaN serial into a real date on some processors, so only a finite one is converted.
+        if (format is not null && _IsDateFormat(format.Format) && double.IsFinite(reader.GetDouble(ordinal)))
+        {
+            try
+            {
+                var date = reader.GetDateTime(ordinal);
+
+                // A serial below 1 under a time kind comes back on 0001-01-01: it names no day.
+                if (date.Year > 1)
+                {
+                    return _FormatDate(date);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidCastException or ArgumentOutOfRangeException)
+            {
+                // A serial outside the calendar, such as -1, or 60 (the 1900-02-29 that did not exist), stays a number.
+            }
+        }
+
+        return reader.GetDouble(ordinal).ToString("G", culture);
+    }
+
+    // ISO-8601 whatever the read culture is: a culture with another calendar would write a different year.
+    private static string _FormatDate(DateTime date) =>
+        date.ToString(
+            // A UTC or offset value keeps its zone marker even at midnight.
+            date is { Kind: DateTimeKind.Unspecified, TimeOfDay.Ticks: 0 }
+                ? "yyyy-MM-dd"
+                : "O",
+            CultureInfo.InvariantCulture
+        );
+
+    // Sylvan's own classification reads "_d" or "*m" padding as a date, calls "h:mm d/m/yyyy" a time, and misses a date
+    // followed by a "[Red]" section, so the format string is read here.
+    private static bool _IsDateFormat(string format)
+    {
+        var hasMonth = false;
+        var hasTime = false;
+
+        for (var i = 0; i < format.Length; i++)
+        {
+            switch (format[i])
+            {
+                case '"':
+                case '[':
+                    var rest = format.AsSpan(i + 1);
+                    var length = rest.IndexOf(format[i] == '"' ? '"' : ']');
+
+                    // "[h]", "[mm]" and "[s]" are elapsed time; other brackets are colors, conditions or locales.
+                    if (format[i] == '[' && length > 0 && !rest[..length].ContainsAnyExcept(_ElapsedTimeChars))
+                    {
+                        hasTime = true;
+                    }
+
+                    i = length < 0 ? format.Length : i + 1 + length;
+                    break;
+                // "\x" is a literal x, "_x" pads by the width of x, and "*x" repeats x.
+                case '\\':
+                case '_':
+                case '*':
+                    i++;
+                    break;
+                // The sections after the first format negative numbers, zero and text, never a date serial.
+                case ';':
+                    i = format.Length;
+                    break;
+                // Digit placeholders that no date format uses, so "#,##0 AED" stays a number.
+                case '#' or '?':
+                    return false;
+                case 'd' or 'D' or 'y' or 'Y':
+                    return true;
+                case 'm' or 'M':
+                    hasMonth = true;
+                    break;
+                case 'h' or 'H' or 's' or 'S' or ':':
+                    hasTime = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        // "m" means minutes beside hours or seconds, and a month on its own.
+        return hasMonth && !hasTime;
     }
 
     private static string[] _BuildSyntheticHeaders(int count)

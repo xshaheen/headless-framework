@@ -121,15 +121,18 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             errorCount = 0;
 
         var pendingValid = new List<TabularImportRowMatch<TRow>>(chunkSize);
+        var readerErrorsTaken = 0;
+        var skippedRowErrors = new List<TabularRowError>();
+        var rowErrors = new List<TabularRowError>();
 
         // A handler sets RawValue itself, so the preview withholds it here and not only in the reader.
         TabularRowError withheld(TabularRowError error) =>
             includeCellValues || error.RawValue is null ? error : error with { RawValue = null };
 
-        void recordErrors(IReadOnlyList<TabularRowError> rowErrors)
+        void recordErrors(IReadOnlyList<TabularRowError> newErrors)
         {
-            errorCount += rowErrors.Count;
-            foreach (var err in rowErrors)
+            errorCount += newErrors.Count;
+            foreach (var err in newErrors)
             {
                 if (errors.Count < maxErrors)
                 {
@@ -191,7 +194,14 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         await foreach (var row in rowReader.ReadRowsAsync(cancellationToken).ConfigureAwait(false))
         {
             totalRows++;
-            var validation = await handler.ParseAndValidateAsync(row, culture, cancellationToken).ConfigureAwait(false);
+            rowErrors.Clear();
+            _TakeReaderErrors(rowReader, ref readerErrorsTaken, row.RowNumber, skippedRowErrors, rowErrors);
+
+            // A row the reader could not read in full is not handed to the handler, which would see the cell as blank.
+            var validation =
+                rowErrors.Count > 0
+                    ? TabularImportValidationResult<TRow>.Invalid([.. rowErrors])
+                    : await handler.ParseAndValidateAsync(row, culture, cancellationToken).ConfigureAwait(false);
 
             if (!validation.IsValid)
             {
@@ -232,11 +242,14 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         await flushBatchAsync().ConfigureAwait(false);
 
         // Include any malformed rows skipped by the format reader itself (for example broken CSV quotes).
-        if (rowReader.Errors.Count > 0)
+        rowErrors.Clear();
+        _TakeReaderErrors(rowReader, ref readerErrorsTaken, int.MaxValue, skippedRowErrors, rowErrors);
+        if (skippedRowErrors.Count > 0)
         {
-            invalidCount += rowReader.Errors.Count;
-            totalRows += rowReader.Errors.Count;
-            recordErrors(rowReader.Errors);
+            var skippedRows = skippedRowErrors.Select(static e => e.RowNumber).Distinct().Count();
+            invalidCount += skippedRows;
+            totalRows += skippedRows;
+            recordErrors(skippedRowErrors);
         }
 
         return new TabularPreviewExecutionResult(
@@ -271,13 +284,19 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         var chunkRowCount = 0;
         var lastRowInChunk = resumeAfterRow;
         var readerErrorsTaken = 0;
+        var skippedRowErrors = new List<TabularRowError>();
+        var rowErrors = new List<TabularRowError>();
 
-        // The reader skips a malformed record and only lists it in Errors, so its row is taken from there.
-        async ValueTask takeMalformedRowsAsync()
+        // The reader lists a record it skipped, and the bad cells of a row it yields, only in Errors. Adds the skipped
+        // rows before rowNumber and returns the code of rowNumber's first bad cell, if it has one.
+        async ValueTask<string?> takeReaderErrorsAsync(int rowNumber)
         {
-            for (; readerErrorsTaken < rowReader.Errors.Count; readerErrorsTaken++)
+            skippedRowErrors.Clear();
+            rowErrors.Clear();
+            _TakeReaderErrors(rowReader, ref readerErrorsTaken, rowNumber, skippedRowErrors, rowErrors);
+
+            foreach (var error in skippedRowErrors.DistinctBy(static e => e.RowNumber))
             {
-                var error = rowReader.Errors[readerErrorsTaken];
                 if (error.RowNumber > resumeAfterRow)
                 {
                     addInvalidRow(error.RowNumber, error.Code);
@@ -288,6 +307,8 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                     }
                 }
             }
+
+            return rowErrors.Count > 0 ? rowErrors[0].Code : null;
         }
 
         void addInvalidRow(int rowNumber, string code)
@@ -397,7 +418,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
 
         await foreach (var row in rowReader.ReadRowsAsync(cancellationToken).ConfigureAwait(false))
         {
-            await takeMalformedRowsAsync().ConfigureAwait(false);
+            var readerErrorCode = await takeReaderErrorsAsync(row.RowNumber).ConfigureAwait(false);
 
             // Skip rows already committed in an earlier attempt before a crash.
             if (row.RowNumber <= resumeAfterRow)
@@ -405,24 +426,33 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                 continue;
             }
 
-            var validation = await handler.ParseAndValidateAsync(row, culture, cancellationToken).ConfigureAwait(false);
-
-            if (!validation.IsValid)
+            if (readerErrorCode is not null)
             {
-                addInvalidRow(row.RowNumber, validation.Errors[0].Code);
+                addInvalidRow(row.RowNumber, readerErrorCode);
             }
             else
             {
-                lastRowInChunk = row.RowNumber;
-                chunkRowCount++;
-                pendingValid.Add(
-                    new TabularImportRowMatch<TRow>
-                    {
-                        RowNumber = row.RowNumber,
-                        MatchKey = validation.MatchKey!,
-                        Value = validation.Value!,
-                    }
-                );
+                var validation = await handler
+                    .ParseAndValidateAsync(row, culture, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!validation.IsValid)
+                {
+                    addInvalidRow(row.RowNumber, validation.Errors[0].Code);
+                }
+                else
+                {
+                    lastRowInChunk = row.RowNumber;
+                    chunkRowCount++;
+                    pendingValid.Add(
+                        new TabularImportRowMatch<TRow>
+                        {
+                            RowNumber = row.RowNumber,
+                            MatchKey = validation.MatchKey!,
+                            Value = validation.Value!,
+                        }
+                    );
+                }
             }
 
             if (chunkRowCount >= chunkSize)
@@ -431,7 +461,24 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             }
         }
 
-        await takeMalformedRowsAsync().ConfigureAwait(false);
+        await takeReaderErrorsAsync(int.MaxValue).ConfigureAwait(false);
         await commitCurrentChunkAsync().ConfigureAwait(false);
+    }
+
+    // Takes the errors listed up to rowNumber and leaves any later one for the row it belongs to, so a checkpoint
+    // never moves past a row that is not processed yet.
+    private static void _TakeReaderErrors(
+        ITabularRowReader rowReader,
+        ref int taken,
+        int rowNumber,
+        List<TabularRowError> skippedRowErrors,
+        List<TabularRowError> rowErrors
+    )
+    {
+        for (; taken < rowReader.Errors.Count && rowReader.Errors[taken].RowNumber <= rowNumber; taken++)
+        {
+            var error = rowReader.Errors[taken];
+            (error.RowNumber == rowNumber ? rowErrors : skippedRowErrors).Add(error);
+        }
     }
 }

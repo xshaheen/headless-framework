@@ -31,7 +31,16 @@ public interface ITabularRowReader : IAsyncDisposable
     /// <summary>Gets the resolved column headers in ordinal order (synthesized as <c>Column1</c>, ... when <see cref="TabularReadOptions.HasHeaderRow" /> is <see langword="false" />).</summary>
     IReadOnlyList<string> Headers { get; }
 
-    /// <summary>Gets row-level parse errors collected while reading malformed rows.</summary>
+    /// <summary>
+    /// Gets the parse errors collected so far, in row order: one for each malformed CSV record, which is skipped, and
+    /// one for each <c>.xlsx</c> formula error cell, whose row is still returned with a <see langword="null" /> value
+    /// at that column. A row's errors are listed before the row is returned.
+    /// </summary>
+    /// <remarks>
+    /// Once the list holds 100,000 formula errors, each later row lists only its first error cell, though every error
+    /// cell of the row still reads as <see langword="null" />. A row with an error cell always has at least one entry,
+    /// so treat a listed row as bad and do not take an unlisted column of it as blank.
+    /// </remarks>
     IReadOnlyList<TabularRowError> Errors { get; }
 
     /// <summary>Streams data rows forward-only, enforcing row, column, byte, and record-length limits.</summary>

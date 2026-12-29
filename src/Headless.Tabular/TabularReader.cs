@@ -10,6 +10,10 @@ namespace Headless.Tabular;
 /// <summary>Dispatches guarded streaming tabular reads to the CSV or <c>.xlsx</c> reader.</summary>
 internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabularReader
 {
+    // Settable so a test reaches the budget without a workbook of 100,000 error cells.
+    internal int DetailedFormulaErrorBudget { get; set; } =
+        XlsxTabularWorkbookSession.DefaultDetailedFormulaErrorBudget;
+
     public async ValueTask<ITabularRowReader> OpenAsync(
         Stream stream,
         TabularFormat format,
@@ -30,7 +34,7 @@ internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabular
                 .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
                 .ConfigureAwait(false),
             TabularFormat.Xlsx => await XlsxTabularReader
-                .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+                .OpenAsync(stream, effectiveOptions, limits, DetailedFormulaErrorBudget, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new TabularException(TabularErrors.TabularUnsupportedFormat(format.ToString())),
         };

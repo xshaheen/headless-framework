@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Tabular.Imports" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Tabular.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
