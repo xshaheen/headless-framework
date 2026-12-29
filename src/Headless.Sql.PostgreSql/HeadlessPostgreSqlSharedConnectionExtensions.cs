@@ -30,32 +30,20 @@ public static class HeadlessPostgreSqlSharedConnectionExtensions
         /// </exception>
         public string GetPostgreSqlConnectionString()
         {
-            Argument.IsNotNull(services);
+            var shared = services.GetPostgreSqlDataSourceOrConnectionString();
 
-            return services.GetService<ISqlConnectionFactory>() switch
+            if (shared.DataSource is not null)
             {
-                NpgsqlConnectionFactory { DataSource: not null } => throw new InvalidOperationException(
+                throw new InvalidOperationException(
                     $"The registered {nameof(NpgsqlConnectionFactory)} is backed by an {nameof(NpgsqlDataSource)} "
                         + "and does not expose a reusable raw connection string. Call "
                         + "GetPostgreSqlDataSourceOrConnectionString() or "
                         + $"{nameof(ISqlConnectionFactory)}.{nameof(ISqlConnectionFactory.CreateNewConnectionAsync)}() "
                         + "instead."
-                ),
-                NpgsqlConnectionFactory factory => factory.GetConnectionString(),
-                null => throw new InvalidOperationException(
-                    "No shared PostgreSQL connection is registered. Call "
-                        + "services.AddPostgreSqlSql(connectionString), services.AddPostgreSqlSql(dataSource), or "
-                        + "services.AddPostgreSqlSqlFromContainer() before using the parameterless "
-                        + "UsePostgreSql(), or pass the feature its own connection string."
-                ),
-                var other => throw new InvalidOperationException(
-                    $"The registered {nameof(ISqlConnectionFactory)} is {other.GetType().Name}, not PostgreSQL's "
-                        + $"{nameof(NpgsqlConnectionFactory)}. Call services.AddPostgreSqlSql(connectionString), "
-                        + "services.AddPostgreSqlSql(dataSource), or services.AddPostgreSqlSqlFromContainer() "
-                        + "before using the parameterless UsePostgreSql(), or pass the feature its own connection "
-                        + "string."
-                ),
-            };
+                );
+            }
+
+            return shared.ConnectionString!;
         }
 
         /// <summary>
