@@ -82,7 +82,7 @@ SequenceNumber receipt = await unit.Sequences.NextNumberAsync("receipt", ct); //
 - Read a counter's value through `ISequenceInspector`. Never call `NextAsync`, `NextNumberAsync`, or `ReserveAsync` to peek at a counter: each takes a number, and on a gap-free counter that number becomes a real gap. See [Inspecting counters](#inspecting-counters).
 - Put every `ISequenceInspector` call behind operator authorization. Inspection ignores `ICurrentTenant` and reads every tenant's counters unless the query sets `TenantId`.
 - To give operators a counter screen without writing one, add `dashboard.AddSequences()` from `Headless.Sequences.Dashboard`; see [Headless.Sequences.Dashboard](#headlesssequencesdashboard).
-- On SQL Server, the first call on a new counter takes a key-range lock on the gap in the primary key that holds the new key. In gap-free mode that lock is held until the unit commits, so first use of any other new counter whose key sorts into the same gap waits, for any tenant and from either mode. Two units that each first-use several new counters can deadlock on those ranges. Keep a unit that takes a counter's first number short. PostgreSQL locks only the conflicting key.
+- On SQL Server, first use of a new counter serializes on a per-key transaction-owned `sp_getapplock` rather than a `HOLDLOCK` key-range lock, so creating unrelated counters concurrently in open gap-free units does not block or deadlock across neighboring keys. PostgreSQL and SQL Server both lock only the conflicting key.
 
 ## Core Concepts
 
@@ -205,7 +205,7 @@ Limits and engine differences:
 | Provider | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
 | `Headless.Sequences.PostgreSql` | The application's units of work run on PostgreSQL | Units run on SQL Server | One `INSERT … ON CONFLICT DO UPDATE` per call, locking only the counter's key |
-| `Headless.Sequences.SqlServer` | The application's units of work run on SQL Server | Many new counters are first used concurrently in long gap-free units | First use of a key takes a key-range lock on its gap in the primary key |
+| `Headless.Sequences.SqlServer` | The application's units of work run on SQL Server | Units run on PostgreSQL | Existing counters take point `UPDLOCK`s; first use of a new key serializes through a per-key transaction-owned `sp_getapplock` without range locks |
 | `Headless.Sequences.Sqlite` | Embedded or single-host applications whose units run on a SQLite file | Many processes or threads number concurrently | Every call, fast or gap-free, holds the database write lock for its whole transaction, so all writers to the file serialize |
 
 The provider must sit on the database the gap-free units run on. The counters are rows in that database, written inside the unit's transaction.
@@ -424,8 +424,8 @@ Gap-free units begin over a SQL Server connection or an EF `DbContext` (`AddUnit
 
 ### Design and runtime behavior
 
-- Each call is one batch: `UPDATE … WITH (UPDLOCK, HOLDLOCK)`, then an `INSERT` in the same transaction when the key is new. A caller transaction running `SET XACT_ABORT ON` is safe: the batch never relies on catching a duplicate key.
-- Key columns use a binary (`_BIN2`) collation, so names compare ordinally, as on PostgreSQL. Inspection folds A-Z on both sides of a search (`TRANSLATE`, which needs SQL Server 2017 or later), so it still ignores ASCII case, and it reads with `READPAST`, so it skips a counter an open unit is writing. The clustered primary key is exactly `(TenantId, Name, Partition)`, and it is what makes the range lock above serialize first use.
+- Each call is one batch: a seeked `IF EXISTS (… WITH (UPDLOCK, ROWLOCK, FORCESEEK))` updates an existing counter in place, and an absent key serializes through a per-key transaction-owned `sp_getapplock` before re-checking and inserting (avoiding `HOLDLOCK` key-range locks that deadlock disjoint keys). A caller transaction running `SET XACT_ABORT ON` is safe: the batch never relies on catching a duplicate key.
+- Key columns use a binary (`_BIN2`) collation, so names compare ordinally, as on PostgreSQL. Inspection folds A-Z on both sides of a search (`TRANSLATE`, which needs SQL Server 2017 or later), so it still ignores ASCII case, and it reads with `READPAST`, so it skips a counter an open unit is writing. The clustered primary key is exactly `(TenantId, Name, Partition)`, serving the seeked upsert and enforcing uniqueness.
 - The fast path opens its own connection and sends the increment as one command that opens and commits its own READ COMMITTED transaction under `SET XACT_ABORT ON`, so a call costs one round trip and concurrent callers of one counter wait only for that command. Both settings stay on the fast path's own pooled connection, which the pool resets before reuse. It retries a transient fault (a deadlock, 1205, a snapshot update conflict, 3960, a lock timeout, 1222, or a connection fault EF Core's SQL Server retry set covers) on a fresh connection up to 3 attempts, waiting a jittered delay (`n × 10–50 ms` before retry `n`, on the registered `TimeProvider`) between them. A retried fault may come after the server committed the command; that value was never returned, so the retry leaves a gap, never a duplicate.
 - The gap-free path runs the plain batch on the unit's own connection and transaction with no retry, and leaves the session's `XACT_ABORT` setting as the caller set it. With `XACT_ABORT ON`, a timeout or cancellation rolls back the caller's transaction.
 - A call cancelled through its token throws `OperationCanceledException` on both paths, with the driver's `SqlException` as its `InnerException`, because SqlClient reports a command it cancelled as a `SqlException`. Catch `OperationCanceledException`, not `SqlException`.

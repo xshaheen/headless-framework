@@ -28,10 +28,9 @@ internal static class SqlServerEncryptionSchemaContribution
         var scopesPrimaryKey = dialect.Quote("PK_" + options.ScopesTableName);
         var c = new DataKeyColumns(dialect);
 
-        // The clustered unique (Scope, Kind, Version) index is load-bearing: the insert-if-absent's HOLDLOCK takes its
-        // key-range lock on it, which is what serializes racing creators of a scope's first key. The id key is
-        // nonclustered because version-7 UUIDs do not sort by time under uniqueidentifier ordering. The scope row is
-        // what an insert and a shred of one scope lock first.
+        // The clustered unique (Scope, Kind, Version) index serves the seeked insert-if-absent and enforces version
+        // uniqueness per scope. The id key is nonclustered because version-7 UUIDs do not sort by time under
+        // uniqueidentifier ordering. The scope row is what an insert and a shred of one scope lock first.
         var sql = $"""
             IF OBJECT_ID(N'{objectName}', N'U') IS NULL
                 CREATE TABLE {table} (

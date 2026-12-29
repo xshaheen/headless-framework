@@ -11,7 +11,7 @@ namespace Tests;
 /// <summary>
 /// An enlisted admission runs its batch on the caller's session, and a caller running with <c>XACT_ABORT ON</c> has
 /// its whole transaction doomed by any error, even one the batch caught. Concurrent first admissions of one key must
-/// therefore serialize on the key-range lock instead of racing an insert into a duplicate-key error.
+/// therefore serialize on the per-key lock instead of racing an insert into a duplicate-key error.
 /// </summary>
 [Collection<SqlServerIdempotencyFixture>]
 public sealed class SqlServerIdempotencyXactAbortTests(SqlServerIdempotencyFixture fixture) : TestBase
@@ -31,14 +31,14 @@ public sealed class SqlServerIdempotencyXactAbortTests(SqlServerIdempotencyFixtu
         var won = await winner.Unit.Idempotency.AdmitAsync(key, fingerprint, cancellationToken: AbortToken);
         won.IsAdmitted.Should().BeTrue();
 
-        // when - the second first-admission of the key waits on the key range the winner's insert holds
+        // when - the second first-admission of the key waits on the per-key lock the winner holds
         var pending = waiter.Unit.Idempotency.AdmitAsync(key, fingerprint, cancellationToken: AbortToken).AsTask();
         var first = await Task.WhenAny(
             pending,
             // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
-        first.Should().NotBeSameAs(pending, "the waiter blocks on the winner's key-range lock");
+        first.Should().NotBeSameAs(pending, "the waiter blocks on the winner's per-key lock");
 
         await winner.Unit.Idempotency.CompleteAsync(
             won,

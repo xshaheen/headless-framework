@@ -13,9 +13,9 @@ namespace Headless.Sequences;
 /// </summary>
 /// <remarks>
 /// Concurrent first calls on one new key need no retry: the upsert serializes them on the key (PostgreSQL's unique
-/// index, SQL Server's key-range lock), and the loser takes the update branch. The row lock is held until the
-/// transaction that wrote it ends: the caller's unit for a gap-free counter, which is what serializes its writers
-/// until commit, and the increment's own command for a fast counter whose provider renders one.
+/// index, SQL Server's per-key transaction-owned <c>sp_getapplock</c>), and the loser takes the update branch. The row
+/// lock is held until the transaction that wrote it ends: the caller's unit for a gap-free counter, which is what
+/// serializes its writers until commit, and the increment's own command for a fast counter whose provider renders one.
 /// </remarks>
 #pragma warning disable CA2100 // SQL text comes from the dialect over validated schema and table names.
 internal sealed class RelationalSequenceStore(

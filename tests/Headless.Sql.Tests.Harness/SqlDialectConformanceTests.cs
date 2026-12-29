@@ -107,6 +107,352 @@ public abstract class SqlDialectConformanceTests : TestBase
     }
 
     [Fact]
+    public virtual async Task should_upsert_disjoint_keys_concurrently_across_rollbacks_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        const int workers = 20;
+        const int rounds = 5;
+
+        for (var round = 0; round < rounds; round++)
+        {
+            var table = await _CreateTableAsync();
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = workers;
+
+            await Task.WhenAll(
+                Enumerable
+                    .Range(0, workers)
+                    .Select(index =>
+                        Task.Run(
+                            async () =>
+                            {
+                                var key = $"tenant-{index}";
+                                await using var connection = await _OpenAsync();
+
+                                if (Interlocked.Decrement(ref ready) == 0)
+                                {
+                                    start.TrySetResult();
+                                }
+
+                                await start.Task.WaitAsync(_RendezvousTimeout, AbortToken);
+
+                                await using (var attempt1 = await connection.BeginTransactionAsync(AbortToken))
+                                {
+                                    var first = await _UpsertInTransactionAsync(
+                                        connection,
+                                        attempt1,
+                                        table,
+                                        key,
+                                        increment: 1,
+                                        guardBelow: null
+                                    );
+                                    first.Outcome.Should().Be(SqlUpsertOutcome.Inserted);
+                                    await attempt1.RollbackAsync(AbortToken);
+                                }
+
+                                await using var attempt2 = await connection.BeginTransactionAsync(AbortToken);
+                                var second = await _UpsertInTransactionAsync(
+                                    connection,
+                                    attempt2,
+                                    table,
+                                    key,
+                                    increment: 1,
+                                    guardBelow: null
+                                );
+                                second.Outcome.Should().Be(SqlUpsertOutcome.Inserted);
+                                await attempt2.CommitAsync(AbortToken);
+                            },
+                            AbortToken
+                        )
+                    )
+            );
+
+            for (var index = 0; index < workers; index++)
+            {
+                (await _ReadValueAsync(table, $"tenant-{index}")).Should().Be(1);
+            }
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_insert_absent_disjoint_keys_concurrently_across_rollbacks_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        const int workers = 20;
+        const int rounds = 5;
+
+        for (var round = 0; round < rounds; round++)
+        {
+            var table = await _CreateTableAsync();
+            var sql = Dialect.Render(
+                new SqlInsertIfAbsent(
+                    table,
+                    [new SqlKeyColumn(_Column("Key"), "k")],
+                    [_Column("Value")],
+                    ["1"],
+                    [_Column("Value")]
+                )
+            );
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = workers;
+
+            await Task.WhenAll(
+                Enumerable
+                    .Range(0, workers)
+                    .Select(index =>
+                        Task.Run(
+                            async () =>
+                            {
+                                var key = $"tenant-{index}";
+                                await using var connection = await _OpenAsync();
+
+                                if (Interlocked.Decrement(ref ready) == 0)
+                                {
+                                    start.TrySetResult();
+                                }
+
+                                await start.Task.WaitAsync(_RendezvousTimeout, AbortToken);
+
+                                await using (var attempt1 = await connection.BeginTransactionAsync(AbortToken))
+                                {
+                                    (await _InsertKeyIfAbsentAsync(connection, attempt1, sql, key)).Should().BeTrue();
+                                    await attempt1.RollbackAsync(AbortToken);
+                                }
+
+                                await using var attempt2 = await connection.BeginTransactionAsync(AbortToken);
+                                (await _InsertKeyIfAbsentAsync(connection, attempt2, sql, key)).Should().BeTrue();
+                                await attempt2.CommitAsync(AbortToken);
+                            },
+                            AbortToken
+                        )
+                    )
+            );
+
+            for (var index = 0; index < workers; index++)
+            {
+                (await _ReadValueAsync(table, $"tenant-{index}")).Should().Be(1);
+            }
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_insert_disjoint_key_lists_concurrently_across_rollbacks_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        const int workers = 20;
+        const int rounds = 5;
+        var type = SqlColumnType.KeyText(64);
+
+        for (var round = 0; round < rounds; round++)
+        {
+            var table = await _CreateTableAsync();
+            var indexName = Dialect.Quote(Dialect.Name($"UxList{Guid.NewGuid():N}"));
+            await _ExecuteAsync(
+                $"CREATE UNIQUE INDEX {indexName} ON {table} ({_Column("Value")}, {_Column("Key")});",
+                _ => { }
+            );
+            var sql = Dialect.Render(
+                new SqlInsertListIfAbsent(
+                    table,
+                    [new SqlKeyColumn(_Column("Value"), "v")],
+                    new SqlKeyColumn(_Column("Key"), "keys"),
+                    type,
+                    new SqlKeyIndex(indexName, [_Column("Value"), _Column("Key")])
+                )
+            );
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = workers;
+
+            await Task.WhenAll(
+                Enumerable
+                    .Range(0, workers)
+                    .Select(index =>
+                        Task.Run(
+                            async () =>
+                            {
+                                string[] keys = [$"tenant-{index}-a", $"tenant-{index}-b"];
+                                await using var connection = await _OpenAsync();
+
+                                if (Interlocked.Decrement(ref ready) == 0)
+                                {
+                                    start.TrySetResult();
+                                }
+
+                                await start.Task.WaitAsync(_RendezvousTimeout, AbortToken);
+
+                                await using (var attempt1 = await connection.BeginTransactionAsync(AbortToken))
+                                {
+                                    (await _InsertKeyListAsync(connection, attempt1, sql, index, type, keys))
+                                        .Should()
+                                        .Be(2);
+                                    await attempt1.RollbackAsync(AbortToken);
+                                }
+
+                                await using var attempt2 = await connection.BeginTransactionAsync(AbortToken);
+                                (await _InsertKeyListAsync(connection, attempt2, sql, index, type, keys))
+                                    .Should()
+                                    .Be(2);
+                                await attempt2.CommitAsync(AbortToken);
+                            },
+                            AbortToken
+                        )
+                    )
+            );
+
+            (await _KeysAsync(table, "", _ => { })).Should().HaveCount(workers * 2);
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_upsert_crossed_gap_keys_in_two_transactions_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        // Deterministic crossed-gap shape: seed "m" and "zz" to create two B-tree gaps; T1 inserts "b" then "x"
+        // while T2 inserts "y" then "a". Key-range locks (HOLDLOCK) deadlock 100% of the time here.
+        var table = await _CreateTableAsync();
+        _ = await _UpsertAsync(table, "m", increment: 1, guardBelow: null);
+        _ = await _UpsertAsync(table, "zz", increment: 1, guardBelow: null);
+        var rendezvous = new AsyncCountdownEvent(2);
+
+        async Task runAsync(string firstKey, string secondKey)
+        {
+            await using var connection = await _OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+            (await _UpsertInTransactionAsync(connection, transaction, table, firstKey, 1, null))
+                .Outcome.Should()
+                .Be(SqlUpsertOutcome.Inserted);
+            rendezvous.Signal();
+            await rendezvous.WaitAsync(AbortToken).WaitAsync(_RendezvousTimeout, AbortToken);
+            (await _UpsertInTransactionAsync(connection, transaction, table, secondKey, 1, null))
+                .Outcome.Should()
+                .Be(SqlUpsertOutcome.Inserted);
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        await Task.WhenAll(
+            Task.Run(() => runAsync("b", "x"), AbortToken),
+            Task.Run(() => runAsync("y", "a"), AbortToken)
+        );
+
+        (await _ReadValueAsync(table, "a")).Should().Be(1);
+        (await _ReadValueAsync(table, "b")).Should().Be(1);
+        (await _ReadValueAsync(table, "x")).Should().Be(1);
+        (await _ReadValueAsync(table, "y")).Should().Be(1);
+    }
+
+    [Fact]
+    public virtual async Task should_insert_absent_crossed_gap_keys_in_two_transactions_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        var table = await _CreateTableAsync();
+        _ = await _UpsertAsync(table, "m", increment: 1, guardBelow: null);
+        _ = await _UpsertAsync(table, "zz", increment: 1, guardBelow: null);
+        var sql = Dialect.Render(
+            new SqlInsertIfAbsent(
+                table,
+                [new SqlKeyColumn(_Column("Key"), "k")],
+                [_Column("Value")],
+                ["1"],
+                [_Column("Value")]
+            )
+        );
+        var rendezvous = new AsyncCountdownEvent(2);
+
+        async Task runAsync(string firstKey, string secondKey)
+        {
+            await using var connection = await _OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+            (await _InsertKeyIfAbsentAsync(connection, transaction, sql, firstKey)).Should().BeTrue();
+            rendezvous.Signal();
+            await rendezvous.WaitAsync(AbortToken).WaitAsync(_RendezvousTimeout, AbortToken);
+            (await _InsertKeyIfAbsentAsync(connection, transaction, sql, secondKey)).Should().BeTrue();
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        await Task.WhenAll(
+            Task.Run(() => runAsync("b", "x"), AbortToken),
+            Task.Run(() => runAsync("y", "a"), AbortToken)
+        );
+
+        (await _ReadValueAsync(table, "a")).Should().Be(1);
+        (await _ReadValueAsync(table, "b")).Should().Be(1);
+        (await _ReadValueAsync(table, "x")).Should().Be(1);
+        (await _ReadValueAsync(table, "y")).Should().Be(1);
+    }
+
+    [Fact]
+    public virtual async Task should_insert_crossed_gap_key_lists_in_two_transactions_without_deadlocking()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        var table = await _CreateTableAsync();
+        var indexName = Dialect.Quote(Dialect.Name($"UxCross{Guid.NewGuid():N}"));
+        await _ExecuteAsync($"CREATE UNIQUE INDEX {indexName} ON {table} ({_Column("Value")}, {_Column("Key")});", _ =>
+        { });
+        var type = SqlColumnType.KeyText(64);
+        var sql = Dialect.Render(
+            new SqlInsertListIfAbsent(
+                table,
+                [new SqlKeyColumn(_Column("Value"), "v")],
+                new SqlKeyColumn(_Column("Key"), "keys"),
+                type,
+                new SqlKeyIndex(indexName, [_Column("Value"), _Column("Key")])
+            )
+        );
+
+        await using (var seed = await _OpenAsync())
+        await using (var tx = await seed.BeginTransactionAsync(AbortToken))
+        {
+            (await _InsertKeyListAsync(seed, tx, sql, 10, type, ["seed-m"])).Should().Be(1);
+            (await _InsertKeyListAsync(seed, tx, sql, 100, type, ["seed-zz"])).Should().Be(1);
+            await tx.CommitAsync(AbortToken);
+        }
+
+        var rendezvous = new AsyncCountdownEvent(2);
+
+        async Task runAsync(long firstParent, string firstKey, long secondParent, string secondKey)
+        {
+            await using var connection = await _OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+            (await _InsertKeyListAsync(connection, transaction, sql, firstParent, type, [firstKey])).Should().Be(1);
+            rendezvous.Signal();
+            await rendezvous.WaitAsync(AbortToken).WaitAsync(_RendezvousTimeout, AbortToken);
+            (await _InsertKeyListAsync(connection, transaction, sql, secondParent, type, [secondKey])).Should().Be(1);
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        await Task.WhenAll(
+            Task.Run(() => runAsync(2, "b", 40, "x"), AbortToken),
+            Task.Run(() => runAsync(50, "y", 1, "a"), AbortToken)
+        );
+
+        (await _KeysAsync(table, "", _ => { })).Should().BeEquivalentTo("a", "b", "seed-m", "seed-zz", "x", "y");
+    }
+
+    [Fact]
     public virtual async Task should_hold_a_scope_by_counting_its_revision_up()
     {
         var table = await _CreateTableAsync();
@@ -1146,6 +1492,23 @@ public abstract class SqlDialectConformanceTests : TestBase
 
     private async Task<SqlUpserted<long>> _UpsertAsync(string table, string key, long increment, long? guardBelow)
     {
+        await using var connection = await _OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        var result = await _UpsertInTransactionAsync(connection, transaction, table, key, increment, guardBelow);
+        await transaction.CommitAsync(AbortToken);
+
+        return result;
+    }
+
+    private async Task<SqlUpserted<long>> _UpsertInTransactionAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string table,
+        string key,
+        long increment,
+        long? guardBelow
+    )
+    {
         var value = _Column("Value");
         var statement = new SqlUpsert(
             table,
@@ -1157,8 +1520,6 @@ public abstract class SqlDialectConformanceTests : TestBase
             [value]
         );
 
-        await using var connection = await _OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = Dialect.Render(statement);
@@ -1170,14 +1531,45 @@ public abstract class SqlDialectConformanceTests : TestBase
             Dialect.AddParameter(command, "limit", SqlColumnType.Int64, guardBelow);
         }
 
-        var result = await SqlUpsertCommand.ExecuteAsync(
+        return await SqlUpsertCommand.ExecuteAsync(
             command,
             static (reader, _) => ValueTask.FromResult(reader.GetInt64(1)),
             AbortToken
         );
-        await transaction.CommitAsync(AbortToken);
+    }
 
-        return result;
+    private async Task<bool> _InsertKeyIfAbsentAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string sql,
+        string key
+    )
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        Dialect.AddParameter(command, "k", SqlColumnType.KeyText(64), key);
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+
+        return await reader.ReadAsync(AbortToken) && reader.GetBoolean(0);
+    }
+
+    private async Task<int> _InsertKeyListAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string sql,
+        long sharedValue,
+        SqlColumnType type,
+        IReadOnlyCollection<string> keys
+    )
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        Dialect.AddParameter(command, "v", SqlColumnType.Int64, sharedValue);
+        Dialect.AddListParameter(command, "keys", type, keys);
+
+        return await command.ExecuteNonQueryAsync(AbortToken);
     }
 
     private async Task<List<string>> _ClaimAsync(
@@ -1289,13 +1681,21 @@ public abstract class SqlDialectConformanceTests : TestBase
     private async Task<bool> _InsertIfAbsentAsync(string sql, string key, string owner)
     {
         await using var connection = await _OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         Dialect.AddParameter(command, "k", SqlColumnType.KeyText(64), key);
         Dialect.AddParameter(command, "o", SqlColumnType.Text(64), owner);
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        bool applied;
+        await using (var reader = await command.ExecuteReaderAsync(AbortToken))
+        {
+            applied = await reader.ReadAsync(AbortToken) && reader.GetBoolean(0);
+        }
 
-        return await reader.ReadAsync(AbortToken) && reader.GetBoolean(0);
+        await transaction.CommitAsync(AbortToken);
+
+        return applied;
     }
 
     private async Task<List<string>> _KeysAsync(string table, string limit, Action<DbCommand> bind)

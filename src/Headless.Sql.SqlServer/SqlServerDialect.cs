@@ -19,12 +19,15 @@ namespace Headless.Sql.SqlServer;
 /// after the locking read has waited out any other holder.
 /// </para>
 /// <para>
-/// Row locks are <c>UPDLOCK, HOLDLOCK, ROWLOCK</c>: <c>HOLDLOCK</c> keeps the lock to the end of the transaction and,
-/// when the row is absent, locks the key range on the clustered primary key, so two first writers of one key
-/// serialize and an insert never collides. A <see cref="SqlLockedRead" /> without <see cref="SqlLockedRead.LockAbsentKey" />
-/// drops <c>HOLDLOCK</c> and so locks only a row that exists. Claims and batch deletes skip locked rows with <c>READPAST</c>, plus
-/// <c>READCOMMITTEDLOCK</c> so they behave the same whether or not the database runs read committed snapshot isolation
-/// (<c>READPAST</c> is refused under a snapshot read, and the hint is the default otherwise).
+/// Row locks on existing rows use <c>UPDLOCK, ROWLOCK</c>, which keeps the lock to the end of the transaction without
+/// taking serializable key-range locks. <see cref="SqlLockedRead" /> adds <c>HOLDLOCK</c> only when
+/// <see cref="SqlLockedRead.LockAbsentKey" /> is set. Absent-key writes (<see cref="SqlUpsert" />,
+/// <see cref="SqlInsertIfAbsent" />, and <see cref="SqlInsertListIfAbsent" />) avoid <c>HOLDLOCK</c> range locks—which
+/// deadlock concurrent transactions writing disjoint keys across rollbacks—and instead serialize absent-key inserts
+/// through a transaction-owned <c>sp_getapplock</c> hashed from the table, key definition, and key values. Claims and
+/// batch deletes skip locked rows with <c>READPAST</c>, plus <c>READCOMMITTEDLOCK</c> so they behave the same whether
+/// or not the database runs read committed snapshot isolation (<c>READPAST</c> is refused under a snapshot read, and
+/// the hint is the default otherwise).
 /// </para>
 /// </remarks>
 public sealed class SqlServerDialect : ISqlDialect
@@ -334,23 +337,46 @@ public sealed class SqlServerDialect : ISqlDialect
     {
         var columns = statement.Key.Select(static k => k.Column).Concat(statement.Columns);
         var values = statement.Key.Select(static k => "@" + k.Parameter).Concat(statement.Values.Select(_Clocked));
+        var key = _Key(statement.Key, alias: null);
+        var predicate = _And(statement.KeyPredicate);
+        var returning =
+            statement.Returning.Count == 0
+                ? ""
+                : ", " + string.Join(", ", statement.Returning.Select(static c => "t." + c));
+        var lockResource = _KeyLockResource(
+            prefix: statement.KeyPredicate is null ? "hf:key:" : "hf:pkey:",
+            table: statement.Table,
+            keySignature: string.Join(',', statement.Key.Select(static k => k.Column)),
+            predicate: statement.KeyPredicate,
+            parameters: statement.Key.Select(static k => k.Parameter)
+        );
 
-        // The existence check takes the key-range lock, so a concurrent insert of the same key waits here instead of
-        // raising a duplicate-key error, which would doom a caller's transaction running with XACT_ABORT ON.
-        // Both reads are pinned to a seek: a plan compiled while the table was almost empty scans it and is kept as the
-        // table fills. A scanning check locks the ranges of unrelated keys, so concurrent inserts deadlock, and a scanning
-        // re-read waits on every row other transactions hold.
+        // Existing rows take only a point UPDLOCK with REPEATABLEREAD (never HOLDLOCK range locks, which deadlock
+        // concurrent disjoint-key writers across rollbacks; REPEATABLEREAD also keeps SNAPSHOT callers from aborting
+        // with 3960 when a row already exists and prevents SERIALIZABLE range locks). When the row is absent, a
+        // per-key transaction-owned sp_getapplock serializes first writers of that exact key without raising a
+        // duplicate-key error (which would doom a caller's transaction running with XACT_ABORT ON). Every read is
+        // pinned to a seek so a plan compiled on an almost empty table never scans rows other transactions hold.
         return $"""
-            {_Clock}
-            INSERT INTO {statement.Table} ({string.Join(", ", columns)})
-            SELECT {string.Join(", ", values)}
-            WHERE NOT EXISTS (
-                SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {_Key(
+            DECLARE @now datetimeoffset(7);
+            DECLARE @applied bit = 0;
+            IF NOT EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {key}{predicate})
+            BEGIN
+                {_AcquireAbsentKeyLock(lockResource)}
+                IF NOT EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {key}{predicate})
+                BEGIN
+                    SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+                    INSERT INTO {statement.Table} ({string.Join(", ", columns)})
+                    VALUES ({string.Join(", ", values)});
+                    SET @applied = 1;
+                END;
+            END;
+            SELECT @applied{returning}
+            FROM (SELECT 1 AS one) AS x
+            LEFT JOIN {statement.Table} AS t WITH (READCOMMITTEDLOCK, FORCESEEK) ON @applied = 1 AND {_Key(
                 statement.Key,
-                alias: null
-            )}{_And(statement.KeyPredicate)}
-            );
-            {_AppliedAndReturning($"{statement.Table} AS t WITH (FORCESEEK)", statement.Key, statement.Returning, statement.KeyPredicate)}
+                "t"
+            )}{predicate};
             """;
     }
 
@@ -368,11 +394,19 @@ public sealed class SqlServerDialect : ISqlDialect
         var collation = statement.ListType.Kind is SqlColumnKind.KeyText ? $" COLLATE {_KeyCollation}" : "";
 
         var keyIndex = $"{statement.KeyIndex.Name}({string.Join(", ", statement.KeyIndex.Columns)})";
+        var lockResource = _KeyLockResource(
+            prefix: "hf:list:",
+            table: statement.Table,
+            keySignature: keyIndex,
+            predicate: null,
+            parameters: statement.SharedKey.Select(static k => k.Parameter)
+        );
 
-        // The existence check locks each key's range as the single-row insert does. The hints make it seek the whole key
-        // once per element: another index, or a hash or merge join, would read, and so lock, keys outside the list, and
-        // inserts of unrelated keys would wait for each other.
+        // One per-(table, index, shared-key) sp_getapplock serializes concurrent list inserts for the same parent key
+        // without taking HOLDLOCK key-range locks that deadlock disjoint parent keys across rollbacks. REPEATABLEREAD
+        // keeps SNAPSHOT callers alive when an item already exists and prevents SERIALIZABLE range locks.
         return $"""
+            {_AcquireAbsentKeyLock(lockResource)}
             INSERT INTO {statement.Table} ({columns})
             SELECT {shared}item.[value]
             FROM (
@@ -380,7 +414,7 @@ public sealed class SqlServerDialect : ISqlDialect
                 FROM OPENJSON(@{statement.ListKey.Parameter}) WITH ([value] {_ListElementType(statement.ListType)} '$')
             ) AS item
             WHERE NOT EXISTS (
-                SELECT 1 FROM {statement.Table} AS t WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK({keyIndex}))
+                SELECT 1 FROM {statement.Table} AS t WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK({keyIndex}))
                 WHERE {sharedKey}t.{statement.ListKey.Column} = item.[value]
             )
             OPTION (LOOP JOIN);
@@ -422,38 +456,65 @@ public sealed class SqlServerDialect : ISqlDialect
         var columns = statement.Key.Select(static k => k.Column).Concat(statement.Columns);
         var values = statement.Key.Select(static k => "@" + k.Parameter).Concat(statement.Values.Select(_Clocked));
         var key = _Key(statement.Key, alias: null);
+        var storedKey = _Key(statement.Key, "stored");
         var guard = statement.Guard is null ? "" : $" AND ({_Stored(_Clocked(statement.Guard))})";
         var returning =
             statement.Returning.Count == 0
                 ? ""
                 : ", " + string.Join(", ", statement.Returning.Select(static c => "t." + c));
+        var lockResource = _KeyLockResource(
+            prefix: "hf:key:",
+            table: statement.Table,
+            keySignature: string.Join(',', statement.Key.Select(static k => k.Column)),
+            predicate: null,
+            parameters: statement.Key.Select(static k => k.Parameter)
+        );
 
-        // The existence check takes the key lock, or the key-range lock when the row is absent, so two first writers
-        // of one key serialize and the insert never collides. The clock is read after that wait.
-        // Every read is pinned to a seek for the reason SqlInsertIfAbsent gives: a scan kept from an almost empty table
-        // waits on the rows other transactions hold.
+        // Existing rows take only a point UPDLOCK with REPEATABLEREAD (never HOLDLOCK range locks, which deadlock
+        // concurrent disjoint-key writers across rollbacks; REPEATABLEREAD also avoids SERIALIZABLE range locks while
+        // the UPDATE still runs under the session's isolation so stale SNAPSHOT callers raise 3960 or Refused). When
+        // the row is absent, a per-key transaction-owned sp_getapplock serializes concurrent first writers of that
+        // exact key before re-checking, so the insert never collides under XACT_ABORT ON. The clock is read after the
+        // lock wait on both branches, and every read is pinned to a seek so a plan compiled on an almost empty table
+        // never scans rows other transactions hold.
         return $"""
             DECLARE @now datetimeoffset(7);
             DECLARE @outcome smallint = {(int)SqlUpsertOutcome.Refused};
-            IF EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {key})
+            IF EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {key})
             BEGIN
                 SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
                 UPDATE stored
                 SET {_Stored(_Clocked(statement.Set))}
                 FROM {statement.Table} AS stored WITH (FORCESEEK)
-                WHERE {_Key(statement.Key, "stored")}{guard};
+                WHERE {storedKey}{guard};
                 IF @@ROWCOUNT > 0 SET @outcome = {(int)SqlUpsertOutcome.Updated};
             END
             ELSE
             BEGIN
-                SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
-                INSERT INTO {statement.Table} ({string.Join(", ", columns)})
-                VALUES ({string.Join(", ", values)});
-                SET @outcome = {(int)SqlUpsertOutcome.Inserted};
+                {_AcquireAbsentKeyLock(lockResource)}
+                IF EXISTS (SELECT 1 FROM {statement.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {key})
+                BEGIN
+                    SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+                    UPDATE stored
+                    SET {_Stored(_Clocked(statement.Set))}
+                    FROM {statement.Table} AS stored WITH (FORCESEEK)
+                    WHERE {storedKey}{guard};
+                    IF @@ROWCOUNT > 0 SET @outcome = {(int)SqlUpsertOutcome.Updated};
+                END
+                ELSE
+                BEGIN
+                    SET @now = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+                    INSERT INTO {statement.Table} ({string.Join(", ", columns)})
+                    VALUES ({string.Join(", ", values)});
+                    SET @outcome = {(int)SqlUpsertOutcome.Inserted};
+                END;
             END;
             SELECT @outcome{returning}
             FROM (SELECT 1 AS one) AS x
-            LEFT JOIN {statement.Table} AS t WITH (FORCESEEK) ON @outcome > 0 AND {_Key(statement.Key, "t")};
+            LEFT JOIN {statement.Table} AS t WITH (READCOMMITTEDLOCK, FORCESEEK) ON @outcome > 0 AND {_Key(
+                statement.Key,
+                "t"
+            )};
             """;
     }
 
@@ -498,7 +559,7 @@ public sealed class SqlServerDialect : ISqlDialect
         // refusals, and THROW ends the batch so no later name is locked after a refused one.
         var locks = statement.ResourceParameters.Select(static parameter => $"""
             EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
-            IF @lockResult < 0 BEGIN SET @lockError = CASE @lockResult WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET @lockMessage = CASE @lockResult WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW @lockError, @lockMessage, 1; END;
+            {_ThrowOnAppLockRefusal("@lockResult", "@lockError", "@lockMessage")}
             """
         );
 
@@ -602,11 +663,58 @@ public sealed class SqlServerDialect : ISqlDialect
         };
     }
 
+    private static string _KeyLockResource(
+        string prefix,
+        string table,
+        string keySignature,
+        string? predicate,
+        IEnumerable<string> parameters
+    )
+    {
+        var header =
+            $"CONVERT(varbinary(max), N'{_EscapeSqlLiteral(table)}') + 0x00000000 + CONVERT(varbinary(max), N'{_EscapeSqlLiteral(keySignature)}') + 0x00000000";
+
+        if (predicate is not null)
+        {
+            header += $" + CONVERT(varbinary(max), N'{_EscapeSqlLiteral(predicate)}') + 0x00000000";
+        }
+
+        var payload = string.Concat(
+            parameters.Select(static parameter =>
+                $" + CONVERT(binary(4), ISNULL(DATALENGTH(@{parameter}), -1)) + ISNULL(CONVERT(varbinary(max), @{parameter}), 0x)"
+            )
+        );
+
+        return $"N'{prefix}' + CONVERT(nvarchar(64), HASHBYTES('SHA2_256', {header}{payload}), 2)";
+    }
+
+    // Transaction-owned sp_getapplock requires an active transaction (opening one inside the batch would leak it if
+    // cancelled under XACT_ABORT OFF). Omitting @LockTimeout honors the session's @@LOCK_TIMEOUT.
+    private static string _AcquireAbsentKeyLock(string resourceExpression)
+    {
+        return $"""
+            IF @@TRANCOUNT = 0 THROW 51004, N'This statement requires an active transaction on SQL Server.', 1;
+            DECLARE @hfLockResource nvarchar(255) = {resourceExpression};
+            DECLARE @hfLockResult int, @hfLockError int, @hfLockMessage nvarchar(2048);
+            EXEC @hfLockResult = sp_getapplock @Resource = @hfLockResource, @LockMode = N'Exclusive', @LockOwner = N'Transaction';
+            {_ThrowOnAppLockRefusal("@hfLockResult", "@hfLockError", "@hfLockMessage")}
+            """;
+    }
+
+    private static string _ThrowOnAppLockRefusal(string resultVariable, string errorVariable, string messageVariable)
+    {
+        return $"IF {resultVariable} < 0 BEGIN SET {errorVariable} = CASE {resultVariable} WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET {messageVariable} = CASE {resultVariable} WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW {errorVariable}, {messageVariable}, 1; END;";
+    }
+
+    private static string _EscapeSqlLiteral(string value)
+    {
+        return value.Replace("'", "''", StringComparison.Ordinal);
+    }
+
     private static string _AppliedAndReturning(
         string source,
         IReadOnlyList<SqlKeyColumn> key,
-        IReadOnlyList<string> returning,
-        string? keyPredicate = null
+        IReadOnlyList<string> returning
     )
     {
         // @@ROWCOUNT must be read by the very next statement. Inside a transaction the re-read runs under the
@@ -617,7 +725,7 @@ public sealed class SqlServerDialect : ISqlDialect
             DECLARE @applied bit = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
             SELECT @applied{columns}
             FROM (SELECT 1 AS one) AS x
-            LEFT JOIN {source} ON @applied = 1 AND {_Key(key, "t")}{_And(keyPredicate)};
+            LEFT JOIN {source} ON @applied = 1 AND {_Key(key, "t")};
             """;
     }
 

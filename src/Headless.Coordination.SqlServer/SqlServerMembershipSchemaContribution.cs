@@ -34,9 +34,8 @@ internal static class SqlServerMembershipSchemaContribution
         var endpointsDefault = constraint("DF", t.DescriptorTableName + "_Endpoints");
         var metadataDefault = constraint("DF", t.DescriptorTableName + "_Metadata");
 
-        // The clustered primary keys are load-bearing, not an index choice: the store's HOLDLOCK reads take their
-        // key-range locks on them, which is what serializes two first writers of one key. Every instant is a
-        // datetimeoffset(7), the type the dialect's clock and parameters carry.
+        // The clustered primary keys serve the seeked upserts, insert-if-absent, and locking reads and enforce
+        // uniqueness. Every instant is a datetimeoffset(7), the type the dialect's clock and parameters carry.
         var tablesSql = $"""
             IF OBJECT_ID(N'{objectName(t.GenerationTableName)}', N'U') IS NULL
                 CREATE TABLE {t.Generation} (

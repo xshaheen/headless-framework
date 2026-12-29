@@ -143,7 +143,9 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
         // when
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(AbortToken);
+        await using var insertTx = (SqlTransaction)await connection.BeginTransactionAsync(AbortToken);
         await using var insert = connection.CreateCommand();
+        insert.Transaction = insertTx;
         insert.CommandTimeout = 5;
         insert.CommandText = Dialect.Render(
             new SqlInsertIfAbsent(
@@ -157,13 +159,16 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
         );
         Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), "new");
         Dialect.AddParameter(insert, "o", SqlColumnType.Text(64), "owner");
-        await using var reader = await insert.ExecuteReaderAsync(AbortToken);
+        await using (var reader = await insert.ExecuteReaderAsync(AbortToken))
+        {
+            // then
+            (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+            reader.GetBoolean(0).Should().BeTrue();
+            reader.GetString(1).Should().Be("new");
+            reader.GetInt64(2).Should().Be(7);
+        }
 
-        // then
-        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
-        reader.GetBoolean(0).Should().BeTrue();
-        reader.GetString(1).Should().Be("new");
-        reader.GetInt64(2).Should().Be(7);
+        await insertTx.CommitAsync(AbortToken);
     }
 
     [Fact]
@@ -189,7 +194,9 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
         // when
         await using var second = new SqlConnection(ConnectionString);
         await second.OpenAsync(AbortToken);
-        var applied = await insertAsync(second, transaction: null, key: "second", owner: "z");
+        await using var secondTx = (SqlTransaction)await second.BeginTransactionAsync(AbortToken);
+        var applied = await insertAsync(second, secondTx, key: "second", owner: "z");
+        await secondTx.CommitAsync(AbortToken);
 
         // then
         applied.Should().BeTrue();
@@ -214,6 +221,122 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
 
             return (bool)(await insert.ExecuteScalarAsync(AbortToken))!;
         }
+    }
+
+    [Fact]
+    public async Task should_return_not_inserted_and_keep_transaction_alive_when_snapshot_insert_if_absent_meets_a_newer_row()
+    {
+        await _ExecuteAsync("IF DB_ID() > 4 ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON");
+        var name = $"SnapIns{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        var insertSql = Dialect.Render(
+            new SqlInsertIfAbsent(table, [new SqlKeyColumn("[Key]", "k")], ["[Value]"], ["@v"], ["[Value]"])
+        );
+
+        await using var stale = new SqlConnection(ConnectionString);
+        await stale.OpenAsync(AbortToken);
+        await using var staleTx = (SqlTransaction)
+            await stale.BeginTransactionAsync(IsolationLevel.Snapshot, AbortToken);
+        await using (var pin = new SqlCommand($"SELECT COUNT(*) FROM {table}", stale, staleTx))
+        {
+            _ = await pin.ExecuteScalarAsync(AbortToken);
+        }
+
+        // Another transaction commits the key after the snapshot began.
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value]) VALUES ('dup', 1)");
+
+        // REPEATABLEREAD on the existence check reports not-inserted without aborting the SNAPSHOT caller with 3960.
+        await using (var cmd = new SqlCommand(insertSql, stale, staleTx))
+        {
+            Dialect.AddParameter(cmd, "k", SqlColumnType.KeyText(64), "dup");
+            Dialect.AddParameter(cmd, "v", SqlColumnType.Int64, 9L);
+            await using var reader = await cmd.ExecuteReaderAsync(AbortToken);
+            (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+            reader.GetBoolean(0).Should().BeFalse();
+        }
+
+        await using (var state = new SqlCommand("SELECT XACT_STATE()", stale, staleTx))
+        {
+            Convert.ToInt32(await state.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture).Should().Be(1);
+        }
+
+        await staleTx.CommitAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_upsert_crossed_gap_keys_under_serializable_without_deadlocking()
+    {
+        var name = $"SerCross{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value]) VALUES ('m', 1), ('zz', 1)");
+
+        var sql = Dialect.Render(
+            new SqlUpsert(
+                table,
+                [new SqlKeyColumn("[Key]", "k")],
+                ["[Value]"],
+                ["1"],
+                "[Value] = {stored}.[Value] + 1",
+                Guard: null,
+                ["[Value]"]
+            )
+        );
+        var rendezvous = new Nito.AsyncEx.AsyncCountdownEvent(2);
+
+        async Task runAsync(string firstKey, string secondKey)
+        {
+            await using var conn = new SqlConnection(ConnectionString);
+            await conn.OpenAsync(AbortToken);
+            await using var tx = (SqlTransaction)
+                await conn.BeginTransactionAsync(IsolationLevel.Serializable, AbortToken);
+
+            await upsertAsync(conn, tx, firstKey);
+            rendezvous.Signal();
+            await rendezvous.WaitAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+            await upsertAsync(conn, tx, secondKey);
+            await tx.CommitAsync(AbortToken);
+        }
+
+        async Task upsertAsync(SqlConnection conn, SqlTransaction tx, string key)
+        {
+            await using var cmd = new SqlCommand(sql, conn, tx);
+            Dialect.AddParameter(cmd, "k", SqlColumnType.KeyText(64), key);
+            var outcome = await SqlUpsertCommand.ExecuteAsync(
+                cmd,
+                static (r, _) => ValueTask.FromResult(r.GetInt64(1)),
+                AbortToken
+            );
+            outcome.Outcome.Should().Be(SqlUpsertOutcome.Inserted);
+        }
+
+        await Task.WhenAll(
+            Task.Run(() => runAsync("b", "x"), AbortToken),
+            Task.Run(() => runAsync("y", "a"), AbortToken)
+        );
+    }
+
+    [Fact]
+    public async Task should_fail_fast_with_51004_without_leaking_a_transaction_when_absent_key_write_runs_outside_a_transaction()
+    {
+        var name = $"NoTran{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        var sql = Dialect.Render(
+            new SqlInsertIfAbsent(table, [new SqlKeyColumn("[Key]", "k")], ["[Value]"], ["1"], ["[Value]"])
+        );
+
+        await using var conn = new SqlConnection(ConnectionString);
+        await conn.OpenAsync(AbortToken);
+        await using var cmd = new SqlCommand(sql, conn);
+        Dialect.AddParameter(cmd, "k", SqlColumnType.KeyText(64), "absent");
+
+        var act = async () => await cmd.ExecuteScalarAsync(AbortToken);
+        (await act.Should().ThrowAsync<SqlException>()).Which.Number.Should().Be(51004);
+
+        await using var check = new SqlCommand("SELECT @@TRANCOUNT", conn);
+        Convert.ToInt32(await check.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture).Should().Be(0);
     }
 
     private async Task _ExecuteAsync(string sql)

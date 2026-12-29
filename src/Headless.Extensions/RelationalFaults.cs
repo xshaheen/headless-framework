@@ -484,6 +484,7 @@ public static class RelationalFaults
                 .Any(number =>
                     number
                         is SqlErrorCodes.SqlServer.DeadlockVictim
+                            or SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim
                             or SqlErrorCodes.SqlServer.SnapshotUpdateConflict
                             or SqlErrorCodes.SqlServer.SnapshotMetadataConflict
                 )
@@ -497,7 +498,7 @@ public static class RelationalFaults
 
     /// <summary>
     /// Returns whether <paramref name="exception" /> reports a lock another transaction holds: SQLSTATE <c>55P03</c> on
-    /// PostgreSQL, or error 1222 in any error of a SQL Server <c>SqlException</c>.
+    /// PostgreSQL, or error 1222 / 51001 (<c>sp_getapplock</c> timeout) in any error of a SQL Server <c>SqlException</c>.
     /// </summary>
     /// <remarks>
     /// A no-wait lock query fails this way at once, and any statement does after the session's lock timeout. On
@@ -513,7 +514,10 @@ public static class RelationalFaults
         return FindDatabaseException(exception) is { } fault
             && (
                 string.Equals(fault.SqlState, SqlErrorCodes.PostgreSql.LockTimeout, StringComparison.Ordinal)
-                || GetSqlServerErrorNumbers(fault).Contains(SqlErrorCodes.SqlServer.LockTimeout)
+                || GetSqlServerErrorNumbers(fault)
+                    .Any(number =>
+                        number is SqlErrorCodes.SqlServer.LockTimeout or SqlErrorCodes.SqlServer.ApplicationLockTimeout
+                    )
             );
     }
 

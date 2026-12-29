@@ -446,7 +446,7 @@ The parameterless overloads and the shared `headless` schema are described in [s
 
 ### Design and runtime behavior
 
-- The verbs are the shared relational store's (see [Headless.Idempotency](#headlessidempotency)). Two first admissions of one key serialize on a key-range lock and never raise a duplicate key, so a caller's `XACT_ABORT ON` transaction is never doomed by one.
+- The verbs are the shared relational store's (see [Headless.Idempotency](#headlessidempotency)). Two first admissions of one key serialize on a per-key transaction-owned `sp_getapplock` (without `HOLDLOCK` range locks) and never raise a duplicate key, so a caller's `XACT_ABORT ON` transaction is never doomed by one.
 - Peek and inspect read the record with no lock hint, so whether they wait depends on the database. With `READ_COMMITTED_SNAPSHOT` on, it reads the last committed row version and never waits. With it off, READ COMMITTED takes a shared lock on the row, so a peek waits behind any admission, fence, completion, or release that has written the row and not yet committed, up to `CommandTimeout`. An enlisted unit holds that lock until it ends, so turn on read committed snapshot isolation when `WaitAndReplay` polls keys that enlisted units hold.
 - Each decision reads `SYSUTCDATETIME()` after the lock wait, so a wait never makes a lease look live past its expiry.
 - The autonomous path runs in its own READ COMMITTED transaction. The enlisted path runs on the unit's own connection and transaction with no retry.

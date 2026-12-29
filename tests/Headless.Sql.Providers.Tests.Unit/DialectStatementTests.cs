@@ -60,12 +60,21 @@ public sealed class DialectStatementTests : TestBase
     {
         var dialect = SqlServerDialect.Instance;
 
-        dialect.Render(_LockedRead(dialect)).Should().Contain("UPDLOCK, HOLDLOCK, ROWLOCK");
         dialect
-            .Render(_LockedRead(dialect) with { LockAbsentKey = false })
+            .Render(_LockedRead(dialect))
             .Should()
-            .Contain("WITH (UPDLOCK, ROWLOCK)", "only a row that exists is locked");
-        dialect.Render(_Insert(dialect)).Should().Contain("UPDLOCK, HOLDLOCK");
+            .Contain("WITH (UPDLOCK, ROWLOCK)", "by default only a row that exists is locked");
+        dialect
+            .Render(_LockedRead(dialect) with { LockAbsentKey = true })
+            .Should()
+            .Contain("UPDLOCK, HOLDLOCK, ROWLOCK");
+        dialect
+            .Render(_Insert(dialect))
+            .Should()
+            .Contain("UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK")
+            .And.Contain("sp_getapplock")
+            .And.Contain("READCOMMITTEDLOCK, FORCESEEK")
+            .And.NotContain("HOLDLOCK", "absent-key inserts serialize per key via sp_getapplock without range locks");
         dialect.Render(_Claim(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");
         dialect.Render(_Delete(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");
     }
@@ -164,9 +173,15 @@ public sealed class DialectStatementTests : TestBase
         var dialect = SqlServerDialect.Instance;
         var sql = dialect.Render(_Upsert(dialect, guard: null));
 
+        sql.Should()
+            .NotContain("HOLDLOCK", "absent-key upserts serialize per key via sp_getapplock without range locks");
+        sql.Should().Contain("sp_getapplock");
         sql.IndexOf("SYSUTCDATETIME()", StringComparison.Ordinal)
             .Should()
-            .BeGreaterThan(sql.IndexOf("UPDLOCK, HOLDLOCK, ROWLOCK", StringComparison.Ordinal));
+            .BeGreaterThan(sql.IndexOf("UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK", StringComparison.Ordinal));
+        sql.LastIndexOf("SYSUTCDATETIME()", StringComparison.Ordinal)
+            .Should()
+            .BeGreaterThan(sql.IndexOf("sp_getapplock", StringComparison.Ordinal));
         dialect.Render(_Claim(dialect) with { BatchSizeParameter = "Batch" }).Should().Contain("TOP (@Batch)");
     }
 
@@ -238,7 +253,9 @@ public sealed class DialectStatementTests : TestBase
         dialect
             .Render(_InsertList(dialect, SqlColumnType.KeyText(64)))
             .Should()
-            .Contain("UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK([PK_t]([p], [k]))")
+            .Contain("UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK([PK_t]([p], [k]))")
+            .And.Contain("sp_getapplock")
+            .And.NotContain("HOLDLOCK", "list inserts serialize per shared key via sp_getapplock without range locks")
             .And.Contain("SELECT DISTINCT [value] COLLATE Latin1_General_100_BIN2");
         dialect
             .Render(_InsertList(dialect, SqlColumnType.Int64))

@@ -1172,6 +1172,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         await using var cmd = connection.CreateCommand();
         cmd.Transaction = transaction;
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+        var tableLiteral = bucket.Table.Replace("'", "''", StringComparison.Ordinal);
+        var keySignature = $"{bucket.ScopeKey},{bucket.SignalName}".Replace("'", "''", StringComparison.Ordinal);
         cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
             ? $"""
                 INSERT INTO {bucket.Table} ({bucket.ScopeKey}, {bucket.SignalName}, {bucket.Revision})
@@ -1180,13 +1182,32 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DO UPDATE SET {bucket.Revision} = {bucket.Table}.{bucket.Revision} + 1;
                 """
             : $"""
-                UPDATE {bucket.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-                SET {bucket.Revision} = {bucket.Revision} + 1
-                WHERE {bucket.ScopeKey} = @scopeKey AND {bucket.SignalName} = @signalName;
-                IF @@ROWCOUNT = 0
+                IF EXISTS (SELECT 1 FROM {bucket.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {bucket.ScopeKey} = @scopeKey AND {bucket.SignalName} = @signalName)
                 BEGIN
-                    INSERT INTO {bucket.Table} ({bucket.ScopeKey}, {bucket.SignalName}, {bucket.Revision})
-                    VALUES (@scopeKey, @signalName, 1);
+                    UPDATE stored
+                    SET {bucket.Revision} = stored.{bucket.Revision} + 1
+                    FROM {bucket.Table} AS stored WITH (FORCESEEK)
+                    WHERE stored.{bucket.ScopeKey} = @scopeKey AND stored.{bucket.SignalName} = @signalName;
+                END
+                ELSE
+                BEGIN
+                    IF @@TRANCOUNT = 0 THROW 51004, N'This statement requires an active transaction on SQL Server.', 1;
+                    DECLARE @hfLockResource nvarchar(255) = N'hf:key:' + CONVERT(nvarchar(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max), N'{tableLiteral}') + 0x00000000 + CONVERT(varbinary(max), N'{keySignature}') + 0x00000000 + CONVERT(binary(4), ISNULL(DATALENGTH(@scopeKey), -1)) + ISNULL(CONVERT(varbinary(max), @scopeKey), 0x) + CONVERT(binary(4), ISNULL(DATALENGTH(@signalName), -1)) + ISNULL(CONVERT(varbinary(max), @signalName), 0x)), 2);
+                    DECLARE @hfLockResult int, @hfLockError int, @hfLockMessage nvarchar(2048);
+                    EXEC @hfLockResult = sp_getapplock @Resource = @hfLockResource, @LockMode = N'Exclusive', @LockOwner = N'Transaction';
+                    IF @hfLockResult < 0 BEGIN SET @hfLockError = CASE @hfLockResult WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET @hfLockMessage = CASE @hfLockResult WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW @hfLockError, @hfLockMessage, 1; END;
+                    IF EXISTS (SELECT 1 FROM {bucket.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {bucket.ScopeKey} = @scopeKey AND {bucket.SignalName} = @signalName)
+                    BEGIN
+                        UPDATE stored
+                        SET {bucket.Revision} = stored.{bucket.Revision} + 1
+                        FROM {bucket.Table} AS stored WITH (FORCESEEK)
+                        WHERE stored.{bucket.ScopeKey} = @scopeKey AND stored.{bucket.SignalName} = @signalName;
+                    END
+                    ELSE
+                    BEGIN
+                        INSERT INTO {bucket.Table} ({bucket.ScopeKey}, {bucket.SignalName}, {bucket.Revision})
+                        VALUES (@scopeKey, @signalName, 1);
+                    END;
                 END;
                 """;
 #pragma warning restore CA2100
