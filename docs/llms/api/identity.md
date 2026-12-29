@@ -23,6 +23,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 
 ### Design constraints
 
+- `EmailConfirmationCodeProvider<TUser>` binds each code to the user's email address. For a user whose email is `null` or white space, such as a phone-only account, `ValidateAsync` returns `false`, so `ConfirmEmailAsync` fails with an invalid-token result, and `GenerateAsync` throws `InvalidOperationException`. Check the email before you generate a code.
 - Basic authentication validates the password through `SignInManager.CheckPasswordSignInAsync(..., lockoutOnFailure: true)`, so Identity lockout policies apply to failed Basic credentials.
 - **Credential cache.** `BasicAuthenticationOptions.CredentialCacheDuration` and `ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration` default to `null` (off). With a positive lifetime of at most one hour, the handler reads the user's version from a shared store on every attempt with a credential that host has cached. A matching local entry skips the credential lookup, the Basic password hash, the sign-in and lockout checks, and the claims and role queries. [Set up credential cache invalidation](../identity.md#invalidate-cached-credentials).
   - A Basic cache hit skips the reset of the user's failed-attempt count, so failures from elsewhere add up toward lockout until the next full check.
