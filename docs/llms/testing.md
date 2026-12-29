@@ -16,6 +16,7 @@ Pick the package by the kind of test you write:
 | `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `SwitchableOptions<TOptions>`, `AddSwitchableOptions()`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.Database` | Database reset between integration tests (PostgreSQL, SQL Server, SQLite) | `DatabaseReset`, `DatabaseResetOptions`, `DatabaseTable`, `DatabaseResetEngine`, `PostgreSqlResetStrategy` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `WebApplicationFactory.CreateClient(IPAddress)` |
+| `Headless.Testing.AspNetCore` | Unit tests of a host's composition, without Docker | `WebApplicationFactory.ValidateCompositionAsync()` |
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, the other fixtures, and `SqlServerQueryStore` |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
@@ -404,6 +405,7 @@ Every `HeadlessTestServer` has its own `IHostIdentityAccessor.HostName`, so two 
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables, then the host's in-memory caches and cached data keys. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
 | `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator and every error code an endpoint answers but does not declare. See [Endpoint checks](#endpoint-checks). |
+| `factory.ValidateCompositionAsync(scopedServiceTypes, validateScope, cancellationToken)`, `HeadlessWebApplicationFactoryExtensions.ValidateCompositionAsync<TProgram>(configure, ...)` | Checks that the application's host composes without starting it. See [Validating composition without starting](#validating-composition-without-starting). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -505,6 +507,33 @@ App.AdvanceTime(TimeSpan.FromMinutes(5)); // node B's clock stays where it was
 ```
 
 **Verify:** `nodeB.Services.GetRequiredService<IHostIdentityAccessor>().HostName` differs from the server's, and `nodeB.TimeProvider` is `nodeBClock`.
+
+### Validating composition without starting
+
+`ValidateCompositionAsync` checks that the application's host composes, in a unit test with no Docker: a missing provider, an unmet `RequireRegisteredService<T>`, an invalid `ValidateOnStart` option, or a skipped `UseHeadless()` call fails the test.
+
+```csharp
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+
+await using var factory = new WebApplicationFactory<Program>();
+await factory.ValidateCompositionAsync(cancellationToken: AbortToken);
+
+// The same from the entry point type alone, with changes to the host.
+await HeadlessWebApplicationFactoryExtensions.ValidateCompositionAsync<Program>(
+    web => web.UseSetting("Feature:Enabled", "true"),
+    cancellationToken: AbortToken
+);
+```
+
+**Verify:** remove a provider registration the application requires, and the call throws `MissingRequiredServiceException`.
+
+- **What runs.** The entry point up to the start of the host, so the code between `Build()` and `Run()` runs, including `UseHeadless()` and `MapHeadlessEndpoints()`. Then the `ValidateOnStart` options and every `IHeadlessStartupValidator` except the live resource check, with the exception behavior of [startup validators](utilities.md#startup-validators).
+- **What does not run.** No hosted service or background worker starts (an entry point that calls `RunHeadlessAsync` still constructs them before the validation, as it does on a real start), the server never listens, no resource is probed, and no deploy step runs. The start is aborted with `HostAbortedException`, so code after the start in the entry point or an overridden `CreateHost` cannot use the host. A catch-all around the run in `Program` should let `HostAbortedException` through, or it logs the abort as a crash.
+- **Your factory still applies.** The check runs on a host derived from the factory, so its `ConfigureWebHost` and `CreateHost` overrides apply, and the factory's own server is not touched. The factory keeps a reference to each derived factory until you dispose it, so a suite that runs many checks on a shared fixture factory should use the static overload.
+- **Pipeline checks.** A check that runs as an `IStartupFilter`, such as the one for `app.MapHeadlessDashboard()` or unmapped `app.MapEndpoints()` groups, does not run, because the pipeline is never built. Test those with a started host.
+- **Partly registered graphs.** To check only some roots, pass them: `factory.ValidateCompositionAsync([typeof(OrderReader)], cancellationToken: AbortToken)`, or resolve them in `validateScope`. Both resolve in one temporary scope that is disposed when the call ends, and both turn off `ValidateOnBuild` and remove the hosted services, so an incomplete handler or worker that no named root needs does not fail the test. Without them the application's own setting applies. `validateScope` receives the scope's provider and a `CancellationToken`.
+- **Without a web host.** Use `HostCompositionValidator` in `Headless.Hosting.Testing`: see [validating composition](utilities.md#validating-composition-without-starting).
 
 ### Host release with your own factory
 

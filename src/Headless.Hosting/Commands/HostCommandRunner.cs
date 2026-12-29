@@ -2,7 +2,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Hosting;
 
@@ -62,7 +61,11 @@ internal static class HostCommandRunner
 
         try
         {
-            await _ValidateStartupAsync(services, cancellationToken).ConfigureAwait(false);
+            // Without the resource check: these commands run before, or instead of, the deployment that creates the
+            // resources, so a missing table must not stop 'resources provision' from creating it.
+            await StartupValidationSequence
+                .ValidateAsync(services, includeResourceChecks: false, cancellationToken)
+                .ConfigureAwait(false);
 
             await using var scope = services.CreateAsyncScope();
 
@@ -95,22 +98,6 @@ internal static class HostCommandRunner
             return HostCommandExitCodes.Failure;
         }
 #pragma warning restore CA1031, EPC12
-    }
-
-    private static async Task _ValidateStartupAsync(IServiceProvider services, CancellationToken cancellationToken)
-    {
-        // The same order as a real start: the host validates ValidateOnStart options before any lifecycle service.
-        foreach (var validator in services.GetServices<IAsyncStartupValidator>())
-        {
-            await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        // Without the resource check: these commands run before, or instead of, the deployment that creates the
-        // resources, so a missing table must not stop 'resources provision' from creating it.
-        var runner = new StartupValidationRunner(
-            services.GetServices<IHeadlessStartupValidator>().Where(static v => v is not ResourceStartupValidator)
-        );
-        await runner.StartingAsync(cancellationToken).ConfigureAwait(false);
     }
 }
 
