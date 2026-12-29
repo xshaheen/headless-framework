@@ -476,7 +476,9 @@ public sealed class DialectRuntimeTests : TestBase
         SqlServerDialect
             .Instance.JsonText("[Name]", "k")
             .Should()
-            .Be("JSON_VALUE([Name], N'$.\"' + REPLACE(STRING_ESCAPE(@k, 'json'), N'\\/', N'/') + N'\"')");
+            .Be(
+                "JSON_VALUE([Name], N'$.\"' + REPLACE(STRING_ESCAPE(@k, 'json') COLLATE Latin1_General_100_BIN2, N'\\/', N'/') + N'\"')"
+            );
         SqliteDialect
             .Instance.JsonText("\"name\"", "k")
             .Should()

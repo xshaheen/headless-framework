@@ -91,24 +91,23 @@ public sealed class SqlServerSharedConnectionStringTests : TestBase
         SqlConnection? created = null;
         var disposed = false;
 
-        using var listenerSubscription = DiagnosticListener.AllListeners.Subscribe(
-            new ListenerObserver("SqlClientDiagnosticListener", payload =>
-            {
-                if (
-                    string.Equals(
-                        payload.Key,
-                        "Microsoft.Data.SqlClient.WriteConnectionOpenBefore",
-                        StringComparison.Ordinal
-                    )
-                    && payload.Value?.GetType().GetProperty("Connection")?.GetValue(payload.Value) is SqlConnection conn
-                    && conn.ConnectionString.Contains(marker, StringComparison.Ordinal)
+        using var observer = new ListenerObserver("SqlClientDiagnosticListener", payload =>
+        {
+            if (
+                string.Equals(
+                    payload.Key,
+                    "Microsoft.Data.SqlClient.WriteConnectionOpenBefore",
+                    StringComparison.Ordinal
                 )
-                {
-                    created = conn;
-                    conn.Disposed += (_, _) => disposed = true;
-                }
-            })
-        );
+                && payload.Value?.GetType().GetProperty("Connection")?.GetValue(payload.Value) is SqlConnection conn
+                && conn.ConnectionString.Contains(marker, StringComparison.Ordinal)
+            )
+            {
+                created = conn;
+                conn.Disposed += (_, _) => disposed = true;
+            }
+        });
+        using var listenerSubscription = DiagnosticListener.AllListeners.Subscribe(observer);
 
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
@@ -123,9 +122,12 @@ public sealed class SqlServerSharedConnectionStringTests : TestBase
     }
 
     private sealed class ListenerObserver(string targetListenerName, Action<KeyValuePair<string, object?>> onEvent)
-        : IObserver<DiagnosticListener>
+        : IObserver<DiagnosticListener>,
+            IDisposable
     {
+        private readonly Lock _gate = new();
         private readonly List<IDisposable> _subscriptions = [];
+        private bool _disposed;
 
         public void OnCompleted() { }
 
@@ -133,9 +135,44 @@ public sealed class SqlServerSharedConnectionStringTests : TestBase
 
         public void OnNext(DiagnosticListener value)
         {
-            if (string.Equals(value.Name, targetListenerName, StringComparison.Ordinal))
+            if (!string.Equals(value.Name, targetListenerName, StringComparison.Ordinal))
             {
-                _subscriptions.Add(value.Subscribe(new EventObserver(onEvent)));
+                return;
+            }
+
+            var subscription = value.Subscribe(new EventObserver(onEvent));
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    subscription.Dispose();
+                    return;
+                }
+
+                _subscriptions.Add(subscription);
+            }
+        }
+
+        public void Dispose()
+        {
+            List<IDisposable> toDispose;
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                toDispose = [.. _subscriptions];
+                _subscriptions.Clear();
+            }
+
+            foreach (var subscription in toDispose)
+            {
+                subscription.Dispose();
             }
         }
 

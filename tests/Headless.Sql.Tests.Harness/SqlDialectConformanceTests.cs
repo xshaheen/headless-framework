@@ -2110,6 +2110,8 @@ public abstract class SqlDialectConformanceTests : TestBase
             ("a\\b", "backslash"),
             ("a/b", "slash"),
             ("a\\/b", "backslash-slash"),
+            ("a\uFF3C\uFF0Fb", "fullwidth-backslash-slash"),
+            ("a\\\uFF0Fb", "backslash-fullwidth-slash"),
             ("a\u0001b", "soh"),
         };
 
