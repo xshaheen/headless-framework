@@ -110,6 +110,37 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
             .BeEquivalentTo(TimeJobEditGuard.RuntimeProperties.Concat(_Lineage).Concat(_StoreStamped));
     }
 
+    [Fact]
+    public async Task should_not_persist_transient_is_system_job_on_time_or_cron_jobs()
+    {
+        var provider = _CreateProvider();
+        var timeJob = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "fn",
+            Status = JobStatus.Idle,
+            ScheduledAt = _Now.AddMinutes(10),
+            UpdatedAt = _Now,
+            IsSystemJob = true,
+        };
+        var cronJob = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-fn",
+            Expression = "* * * * *",
+            IsSystemJob = true,
+        };
+
+        await provider.AddTimeJobsAsync([timeJob], AbortToken);
+        await provider.InsertCronJobsAsync([cronJob], AbortToken);
+
+        var loadedTimeJob = (await provider.GetTimeJobByIdAsync(timeJob.Id, AbortToken))!;
+        var loadedCronJob = (await provider.GetCronJobByIdAsync(cronJob.Id, AbortToken))!;
+
+        loadedTimeJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        loadedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+    }
+
     private static IEnumerable<PropertyInfo> _VariableProperties()
     {
         return typeof(TimeJobEntity)

@@ -4,6 +4,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Jobs.Provider;
 using Headless.MultiTenancy;
 using Headless.Reliability;
 using Headless.Testing.Tests;
@@ -11,6 +12,7 @@ using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.MultiTenancy;
 
@@ -456,6 +458,66 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         await manager.AddAsync(root, AbortToken);
 
         root.TenantId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task update_on_a_reread_in_memory_chain_with_a_system_job_child_succeeds_under_an_ambient_tenant()
+    {
+        var clock = new FakeTimeProvider(_NotDueAt.AddDays(-1));
+        var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
+        using var providerServices = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddSingleton<IGuidGenerator>(guidGenerator)
+            .AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" })
+            .BuildServiceProvider();
+        var persistence = new JobsInMemoryPersistenceProvider(providerServices);
+
+        string? currentAmbient = null;
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns(_ => currentAmbient);
+
+        var dispatcher = Substitute.For<IJobsDispatcher>();
+        dispatcher.IsEnabled.Returns(false);
+
+        var signals = new JobsPostCommitSignalService(
+            TestActivationBarrier.Opened(),
+            clock,
+            Substitute.For<ILogger<JobsPostCommitSignalService>>()
+        );
+        _workers.Add(signals);
+
+        ITimeJobManager manager = new JobsManagerFacade(
+            new JobsManager(
+                persistence,
+                Substitute.For<IJobsHostScheduler>(),
+                clock,
+                guidGenerator,
+                Substitute.For<IJobsNotificationHubSender>(),
+                new JobsExecutionContext(),
+                dispatcher,
+                new CronScheduleCache(TimeZoneInfo.Utc),
+                signals,
+                _Registry(),
+                Substitute.For<ILogger<JobsManager>>(),
+                currentTenant: tenant,
+                tenancyOptions: Options.Create(new JobsTenancyOptions())
+            )
+        );
+
+        var child = _Job(isSystemJob: true);
+        child.RunCondition = RunCondition.OnSuccess;
+        var root = _Job(tenantId: "t1", children: [child]);
+
+        var added = await manager.AddAsync(root, AbortToken);
+        var loaded = (await persistence.GetTimeJobByIdAsync(added.Id, AbortToken))!;
+        loaded.Children.Should().ContainSingle().Which.IsSystemJob.Should().BeFalse();
+
+        currentAmbient = "t1";
+        loaded.Description = "edited";
+
+        var updated = await manager.UpdateAsync(loaded, AbortToken);
+
+        updated.IsSucceeded.Should().BeTrue();
     }
 
     private static TimeJobEntity _Job(

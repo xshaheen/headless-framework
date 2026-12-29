@@ -235,6 +235,28 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
         }
     }
 
+    [Fact]
+    public void finalize_jobs_model_skips_cron_occurrence_configuration_when_only_time_jobs_are_mapped()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions { Schema = _CustomSchema })
+            .AddSingleton(new JobsSqlDialect(SqlServerDialect.Instance))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder<TimeJobOnlySqlServerDbContext>()
+            .UseSqlServer("Server=localhost;Database=model_only")
+            .UseApplicationServiceProvider(services)
+            .EnableServiceProviderCaching(false)
+            .Options;
+        using var context = new TimeJobOnlySqlServerDbContext(options);
+
+        var model = context.GetService<Microsoft.EntityFrameworkCore.Metadata.IDesignTimeModel>().Model;
+
+        model.FindEntityType(typeof(TimeJobEntity)).Should().NotBeNull();
+        model.FindEntityType(typeof(TimeJobAttemptEntity)).Should().NotBeNull();
+        model.FindEntityType(typeof(CronJobOccurrenceEntity)).Should().BeNull();
+        model.FindEntityType(typeof(CronJobOccurrenceAttemptEntity)).Should().BeNull();
+    }
+
     private sealed class ConsumerDbContext(DbContextOptions<ConsumerDbContext> options) : DbContext(options);
 
     private sealed class ManualSqlServerDbContext(DbContextOptions<ManualSqlServerDbContext> options)
@@ -247,6 +269,16 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
             modelBuilder.ApplyConfiguration(
                 new CronJobOccurrenceConfigurations(_CustomSchema, StorageNamingStyle.PascalCase)
             );
+            modelBuilder.FinalizeJobsModel(this);
+        }
+    }
+
+    private sealed class TimeJobOnlySqlServerDbContext(DbContextOptions<TimeJobOnlySqlServerDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new TimeJobConfigurations(_CustomSchema, StorageNamingStyle.PascalCase));
             modelBuilder.FinalizeJobsModel(this);
         }
     }

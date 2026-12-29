@@ -7360,7 +7360,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     private static CronJobEntity _CloneCronJob(CronJobEntity job)
     {
-        return job.Clone();
+        var cloned = job.Clone();
+        // Transient schedule-time flag; EF Core ignores it (CronJobConfigurations), so in-memory copies must not retain it.
+        cloned.IsSystemJob = false;
+        return cloned;
     }
 
     private static TimeJobEntity _CloneTicker(TimeJobEntity job)
@@ -7368,6 +7371,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         var cloned = job.Clone();
         cloned.Parent = null;
         cloned.Children = [];
+        // Transient schedule-time flag; EF Core ignores it (TimeJobConfigurations), so in-memory copies must not retain it.
+        cloned.IsSystemJob = false;
         return cloned;
     }
 

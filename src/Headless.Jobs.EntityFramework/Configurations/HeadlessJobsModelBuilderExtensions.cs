@@ -38,7 +38,8 @@ public static class HeadlessJobsModelBuilderExtensions
         var style = JobsStorageNaming.StyleOf(context);
 
         JobsKeyedModelConfiguration.Configure(builder, context);
-        var occurrenceType = typeof(CronJobOccurrenceEntity);
+        // Map occurrence indexes, leases, and attempt tables only when the consumer model mapped CronJobOccurrenceEntity.
+        var occurrenceType = builder.Model.FindEntityType(typeof(CronJobOccurrenceEntity))?.ClrType;
         JobsOccurrenceModelConfiguration.Configure(builder, occurrenceType, context);
         JobsLeaseModelConfiguration.Configure(builder, typeof(TimeJobEntity), occurrenceType, context);
         // The reservation table is not generic, so this is the one place a consumer-managed model maps it. It takes
