@@ -250,6 +250,124 @@ public static class JobsMaxLatenessScenarios
     }
 
     /// <summary>
+    /// What a reclaim does to a late run. <paramref name="services" /> must run no job background services and lease
+    /// rows for only a few seconds, so a claim below lapses on its own.
+    /// </summary>
+    public static async Task ReclaimScenariosAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+
+        Task<Guid> ScheduleLateAsync() =>
+            scheduler.ScheduleAsync(
+                new LatenessArgs(Guid.NewGuid().ToString("N")),
+                _Now().AddHours(-1),
+                new JobOptions { Retries = 1, MaxLateness = TimeSpan.FromMinutes(5) },
+                ct
+            );
+
+        // A Queued claim: the row a worker holds before admitting it. Null while the row is not claimable.
+        async Task<TimeJobEntity?> TryQueueAsync(Guid jobId)
+        {
+            TimeJobEntity? found = null;
+
+            await foreach (var claimed in store.QueueTimedOutTimeJobsAsync(ct))
+            {
+                if (claimed.Id == jobId)
+                {
+                    found = claimed;
+                }
+            }
+
+            return found;
+        }
+
+        async Task AssertSkippedUnchargedAsync(TimeJobEntity claimed)
+        {
+            var row = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
+
+            // Admission marks the Queued row InProgress; the renewal that judges lateness follows it.
+            var start = new JobExecutionState
+            {
+                FunctionName = claimed.Function,
+                JobId = claimed.Id,
+                Type = JobType.TimeJob,
+                ClaimOwner = claimed.Lease.Holder!,
+                ClaimGeneration = claimed.Lease.Generation,
+            }.SetProperty(x => x.Status, JobStatus.InProgress);
+            (await store.UpdateTimeJobAsync(start, ct)).Should().Be(1);
+
+            var renewal = await store.RenewTimeJobLeaseAsync(row, claimed.Lease.Holder!, cancellationToken: ct);
+
+            renewal.LatenessExpired.Should().BeTrue();
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeTrue();
+            var job = await _WaitForJobAsync(store, claimed.Id, JobStatus.Skipped, ct);
+            job.RetryCount.Should().Be(0);
+            (await store.GetTimeJobAttemptsAsync(claimed.Id, ct)).Should().BeEmpty();
+        }
+
+        // The owner of a Queued row dies before admitting it: released uncharged, still judged.
+        {
+            var jobId = await ScheduleLateAsync();
+            var first = await TryQueueAsync(jobId);
+            first.Should().NotBeNull();
+
+            await store.ReleaseDeadNodeTimeJobResourcesAsync(first!.Lease.Holder!, ct);
+
+            var second = await TryQueueAsync(jobId);
+            second.Should().NotBeNull();
+            second!.RetryCount.Should().Be(0);
+            await AssertSkippedUnchargedAsync(second);
+        }
+
+        // The lease of a Queued row lapses before admission: claimed again uncharged, still judged.
+        {
+            var jobId = await ScheduleLateAsync();
+            var first = await TryQueueAsync(jobId);
+            first.Should().NotBeNull();
+
+            var second = await Eventually.UntilAsync(
+                _ => TryQueueAsync(jobId),
+                claimed => claimed is not null,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(200),
+                cancellationToken: ct
+            );
+
+            second!.Lease.Generation.Should().BeGreaterThan(first!.Lease.Generation);
+            await AssertSkippedUnchargedAsync(second);
+        }
+
+        // Control: a run lost while InProgress is charged a retry, so it stays runnable however late it is.
+        {
+            var jobId = await ScheduleLateAsync();
+            (await store.AcquireImmediateTimeJobsAsync([jobId], ct)).Should().ContainSingle();
+
+            var released = await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    await store.ReclaimStalledTimeJobsAsync(probeCt);
+
+                    return await JobsScenarioReads.ReadAsync(store, jobId, probeCt);
+                },
+                job => job?.Status == JobStatus.Idle,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(200),
+                cancellationToken: ct
+            );
+            released!.RetryCount.Should().Be(1);
+
+            var claimed = (await store.AcquireImmediateTimeJobsAsync([jobId], ct)).Single();
+            var row = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
+
+            (await store.RenewTimeJobLeaseAsync(row, claimed.Lease.Holder!, cancellationToken: ct))
+                .LatenessExpired.Should()
+                .BeFalse();
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeFalse();
+        }
+    }
+
+    /// <summary>
     /// The store's clock decides lateness. <paramref name="services" /> must run on a clock one hour behind the store.
     /// </summary>
     public static async Task SlowWorkerClockScenarioAsync(IServiceProvider services, CancellationToken ct)

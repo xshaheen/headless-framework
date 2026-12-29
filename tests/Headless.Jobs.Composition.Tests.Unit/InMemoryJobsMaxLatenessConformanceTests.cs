@@ -62,4 +62,30 @@ public sealed class InMemoryJobsMaxLatenessConformanceTests : TestBase
             await host.StopAsync(CancellationToken.None);
         }
     }
+
+    [Fact]
+    public async Task max_lateness_reclaim()
+    {
+        using var host = new HostBuilder()
+            .UseEnvironment(EnvironmentNames.Test)
+            .ConfigureServices(services =>
+                services.AddHeadlessJobs(jobs =>
+                {
+                    jobs.AddModule<MaxLatenessTestModule>();
+                    jobs.ConfigureScheduler(static scheduler => scheduler.LeaseDuration = TimeSpan.FromSeconds(3));
+                    jobs.DisableBackgroundServices();
+                })
+            )
+            .Build();
+
+        await host.StartAsync(AbortToken);
+        try
+        {
+            await JobsMaxLatenessScenarios.ReclaimScenariosAsync(host.Services, AbortToken);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
 }

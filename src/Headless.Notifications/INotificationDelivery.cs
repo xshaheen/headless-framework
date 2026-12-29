@@ -92,7 +92,13 @@ internal sealed class JobsNotificationDelivery(
         CancellationToken cancellationToken
     )
     {
-        var options = new JobOptions { CorrelationId = correlationId, TenantId = message.TenantId };
+        var options = new JobOptions
+        {
+            CorrelationId = correlationId,
+            TenantId = message.TenantId,
+            // The ledger row is already committed, so an app-wide lateness default must not drop its only delivery.
+            DisableMaxLateness = true,
+        };
 
         if (message.TenantId is null)
         {

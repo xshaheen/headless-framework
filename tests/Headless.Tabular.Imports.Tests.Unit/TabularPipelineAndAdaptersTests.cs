@@ -720,6 +720,63 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
     }
 
     [Fact]
+    public async Task should_enqueue_the_confirm_job_without_the_application_wide_maximum_lateness()
+    {
+        // given a host that bounds the lateness of every job
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(new InMemoryTestBlobStorage());
+        services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+            jobs.ConfigureDefaults(static defaults => defaults.WithMaxLateness(TimeSpan.FromMinutes(5)));
+        });
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.UseJobsConfirm();
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
+
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nJ-1,10\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "jobs.csv",
+                Content = content,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        // when
+        var confirm = await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Job,
+            },
+            AbortToken
+        );
+        var control = await sp.GetRequiredService<IJobScheduler>()
+            .EnqueueAsync(new TabularImportConfirmArgs(staged.TenantId, staged.ImportId), AbortToken);
+
+        // then the confirm job opts out, while an ordinary enqueue of the same job takes the default
+        (await store.GetTimeJobByIdAsync(control, AbortToken))!
+            .MaxLatenessTicks.Should()
+            .Be(TimeSpan.FromMinutes(5).Ticks);
+        (await store.GetTimeJobByIdAsync(confirm.JobId!.Value, AbortToken))!.MaxLatenessTicks.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_redispatch_job_and_outbox_confirm_after_transient_dispatch_failure()
     {
         var blobs = new InMemoryTestBlobStorage();
