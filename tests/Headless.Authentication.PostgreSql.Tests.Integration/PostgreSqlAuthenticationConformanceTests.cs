@@ -48,6 +48,25 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
             .Throw<OptionsValidationException>()
             .WithMessage($"*63 bytes*ix_{tooLongSessions}_absolute_expires_at*");
 
+        var combinedOverflowServices = new ServiceCollection();
+        combinedOverflowServices.AddHeadlessAuthentication(auth =>
+            auth.UsePostgreSql(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = new string('c', 44);
+                options.SessionsTableName = new string('s', 40);
+                options.AuthenticatorsTableName = new string('a', 60);
+                options.RecoveryCodesTableName = new string('r', 46);
+            })
+        );
+        await using var combinedOverflowProvider = combinedOverflowServices.BuildServiceProvider();
+        combinedOverflowProvider
+            .GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>()
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage("*200-character*");
+
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var maxChallenges = $"c_{new string('x', 34)}{suffix}"; // 44 bytes -> ix_ + 44 + _purpose_subject = 63
         var maxSessions = $"s_{new string('x', 30)}{suffix}"; // 40 bytes -> ix_ + 40 + _absolute_expires_at = 63

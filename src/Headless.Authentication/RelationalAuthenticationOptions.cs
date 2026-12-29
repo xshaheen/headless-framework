@@ -3,6 +3,7 @@
 using System.Text;
 using FluentValidation;
 using Headless.Hosting;
+using Headless.Hosting.Schema;
 
 namespace Headless.Authentication;
 
@@ -37,12 +38,22 @@ public abstract class RelationalAuthenticationOptions(
     /// <summary>MFA recovery codes table name (<c>authentication_recovery_codes</c> on PostgreSQL, <c>AuthenticationRecoveryCodes</c> on SQL Server).</summary>
     public string RecoveryCodesTableName { get; set; } = defaultRecoveryCodesTableName;
 
+    internal string DefaultChallengesTableName { get; } = defaultChallengesTableName;
+
+    internal string DefaultSessionsTableName { get; } = defaultSessionsTableName;
+
+    internal string DefaultAuthenticatorsTableName { get; } = defaultAuthenticatorsTableName;
+
+    internal string DefaultRecoveryCodesTableName { get; } = defaultRecoveryCodesTableName;
+
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
 }
 
 internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : AbstractValidator<TOptions>
     where TOptions : RelationalAuthenticationOptions
 {
+    private const int _SchemaHistoryFeatureMaxLength = 200;
+
     protected RelationalAuthenticationOptionsValidator(StorageProvider provider, string displayName)
     {
         RuleFor(x => x.ConnectionString)
@@ -103,6 +114,23 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
             })
             .WithMessage(
                 "ChallengesTableName, SessionsTableName, AuthenticatorsTableName, and RecoveryCodesTableName must all be distinct."
+            );
+        // headless_schema_history stores SchemaContribution.FeatureId in a 200-character column on both PostgreSQL
+        // (varchar(200)) and SQL Server (nvarchar(200)); reject combinations that would overflow it during provisioning.
+        RuleFor(x => x)
+            .Must(static options =>
+                SchemaContribution
+                    .FeatureId(
+                        "Authentication",
+                        (options.ChallengesTableName, options.DefaultChallengesTableName),
+                        (options.SessionsTableName, options.DefaultSessionsTableName),
+                        (options.AuthenticatorsTableName, options.DefaultAuthenticatorsTableName),
+                        (options.RecoveryCodesTableName, options.DefaultRecoveryCodesTableName)
+                    )
+                    .Length <= _SchemaHistoryFeatureMaxLength
+            )
+            .WithMessage(
+                $"The combined length of customized authentication table names exceeds the {_SchemaHistoryFeatureMaxLength}-character schema history feature identifier limit."
             );
     }
 }

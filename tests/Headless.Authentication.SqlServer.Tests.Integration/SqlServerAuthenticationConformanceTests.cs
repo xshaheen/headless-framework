@@ -50,6 +50,25 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
             .Throw<OptionsValidationException>()
             .WithMessage($"*63 bytes*fk_{tooLongRecovery}_authenticator*");
 
+        var combinedOverflowServices = new ServiceCollection();
+        combinedOverflowServices.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = new string('C', 44);
+                options.SessionsTableName = new string('S', 40);
+                options.AuthenticatorsTableName = new string('A', 60);
+                options.RecoveryCodesTableName = new string('R', 46);
+            })
+        );
+        await using var combinedOverflowProvider = combinedOverflowServices.BuildServiceProvider();
+        combinedOverflowProvider
+            .GetRequiredService<IOptions<SqlServerAuthenticationOptions>>()
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage("*200-character*");
+
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var maxChallenges = $"C_{new string('x', 34)}{suffix}"; // 44 chars
         var maxSessions = $"S_{new string('x', 30)}{suffix}"; // 40 chars
@@ -68,6 +87,52 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
             authenticatorsTable: maxAuthenticators,
             recoveryCodesTable: maxRecoveryCodes
         );
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        var expectedObjects = new[]
+        {
+            $"IX_{maxChallenges}_ExpiredRetention",
+            $"IX_{maxSessions}_AbsoluteExpiresAt",
+            $"PK_{maxAuthenticators}",
+            $"FK_{maxRecoveryCodes}_Authenticator",
+        };
+        await using var cmd = new SqlCommand(
+            """
+            SELECT i.name
+            FROM sys.indexes i
+            JOIN sys.objects o ON o.object_id = i.object_id
+            JOIN sys.schemas s ON s.schema_id = o.schema_id
+            WHERE s.name = N'headless' AND i.name IN (@N0, @N1)
+            UNION ALL
+            SELECT kc.name
+            FROM sys.key_constraints kc
+            JOIN sys.schemas s ON s.schema_id = kc.schema_id
+            WHERE s.name = N'headless' AND kc.name = @N2
+            UNION ALL
+            SELECT fk.name
+            FROM sys.foreign_keys fk
+            JOIN sys.schemas s ON s.schema_id = fk.schema_id
+            WHERE s.name = N'headless' AND fk.name = @N3;
+            """,
+            connection
+        );
+        cmd.Parameters.AddWithValue("@N0", expectedObjects[0]);
+        cmd.Parameters.AddWithValue("@N1", expectedObjects[1]);
+        cmd.Parameters.AddWithValue("@N2", expectedObjects[2]);
+        cmd.Parameters.AddWithValue("@N3", expectedObjects[3]);
+
+        var foundObjects = new List<string>();
+        await using (var reader = await cmd.ExecuteReaderAsync(AbortToken))
+        {
+            while (await reader.ReadAsync(AbortToken))
+            {
+                foundObjects.Add(reader.GetString(0));
+            }
+        }
+
+        foundObjects.Should().BeEquivalentTo(expectedObjects);
     }
 
     private async Task _ProvisionAndVerifyAsync(
