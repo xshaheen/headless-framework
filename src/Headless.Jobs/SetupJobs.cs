@@ -274,9 +274,12 @@ public static class SetupJobs
         var maxDecompressedBytes = optionInstance.RequestGZipMaxDecompressedBytes;
         services.AddSingleton(sp => new JobsRequestSerializationOptions
         {
-            SerializerOptions = JobsRequestJson.WithEnumNaming(
-                requestJsonOptions ?? JobsRequestJson.DefaultOptions,
-                sp.GetService<EnumNaming>()
+            // Prepared here so options the app configured without a resolver are complete before the startup check.
+            SerializerOptions = JobsRequestJson.Prepare(
+                JobsRequestJson.WithEnumNaming(
+                    requestJsonOptions ?? JobsRequestJson.DefaultOptions,
+                    sp.GetService<EnumNaming>()
+                )
             ),
             UseGZipCompression = useGZipCompression,
             MaxDecompressedRequestBytes = maxDecompressedBytes,
@@ -345,6 +348,7 @@ public static class SetupJobs
         // Registered on every host, not only on one that seeds: the seed verb runs startup validators before seeders,
         // and a normal start should report a bad declaration rather than carry it to the next deploy.
         services.AddStartupValidator<JobsSeedDeclarationStartupValidator>();
+        services.AddStartupValidator<JobsSerializationStartupValidator>();
 
         // The activation gate itself — registered before every service that signals or waits on it. Registration order
         // of the hosted services below is a readability convention only; the barrier is the actual ordering guarantee,

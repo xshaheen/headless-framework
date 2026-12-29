@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.Metrics;
+using System.Text.Json.Serialization.Metadata;
 using Headless.Jobs;
 using Headless.Jobs.Testing;
 using Headless.Testing;
@@ -97,6 +98,47 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
 
         attempts.Should().Be(expectedAttempts);
+    }
+
+    [Fact]
+    public async Task should_pass_startup_validation_when_every_argument_type_has_json_metadata()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        await validate.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_name_every_argument_type_that_has_no_json_metadata()
+    {
+        // An empty resolver is what a trimmed or native AOT host has for a type no context declares.
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureJobs(jobs =>
+                jobs.ConfigureRequestJsonOptions(json => json.TypeInfoResolver = JsonTypeInfoResolver.Combine())
+            )
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        var error = (await validate.Should().ThrowExactlyAsync<InvalidOperationException>()).Which;
+        error
+            .Message.Should()
+            .ContainAll(
+                nameof(ReserveArgs),
+                "orders.reserve",
+                nameof(CaptureArgs),
+                "orders.capture",
+                "ConfigureRequestJsonOptions",
+                "JsonSerializerContext"
+            );
     }
 
     [Fact]
