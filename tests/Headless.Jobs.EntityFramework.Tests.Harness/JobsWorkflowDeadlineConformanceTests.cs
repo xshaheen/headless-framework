@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -325,33 +326,253 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             remainingBeforeTick2 = TimeSpan.FromSeconds(5);
         }
 
-        JobWorkflowRun? remoteRun;
+        var remoteRun = await UntilWorkflowAsync(
+            producerNode.Services,
+            remoteId,
+            r => r is not null && r.Status == JobWorkflowStatus.Failed,
+            timeout: remainingBeforeTick2,
+            sampleAfter: deadlineFromEnqueue,
+            describeContext: async token =>
+            {
+                var elapsed = workerClock.GetElapsedTime(workerReadyAt);
+                var peek = await workerStore.GetNextWorkflowDeadlineAsync(token);
+
+                return $"elapsed={elapsed.TotalSeconds:F2}s deadlineFromEnqueue={deadlineFromEnqueue.TotalSeconds:F2}s "
+                    + $"peek=(now={peek.StoreNow:O}, next={peek.NextWakeAt:O}, due={peek.HasDueExpired})";
+            },
+            ct
+        );
+
+        remoteRun.Should().NotBeNull();
+        remoteRun!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+    }
+
+    /// <summary>
+    /// Describes what the store is doing about a workflow whose wait is about to fail, or <see langword="null"/> when
+    /// the provider has nothing to add. It runs while the wait is still blocked and again after it times out, so it
+    /// must not take a lock the blocked wait could be holding up.
+    /// </summary>
+    protected virtual Task<string?> DiagnoseTimeoutAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<string?>(null);
+
+    /// <summary>
+    /// Waits for the workflow to satisfy <paramref name="condition"/>, and on a timeout reports the store's state both
+    /// during the wait and after it.
+    /// </summary>
+    protected async Task<JobWorkflowRun?> UntilWorkflowAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        Func<JobWorkflowRun?, bool> condition,
+        TimeSpan timeout,
+        TimeSpan sampleAfter,
+        Func<CancellationToken, Task<string?>>? describeContext,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        using var stopSampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // The wait cancels a hung read before it throws, which releases whatever the read was blocked on. Only a sample
+        // taken beside the wait can show the block.
+        var sampling = _SampleWhileWaitingAsync(services, workflowId, sampleAfter, stopSampling.Token);
+
         try
         {
-            remoteRun = await Eventually.UntilAsync(
-                probeCt => producerScheduler.GetWorkflowAsync(remoteId, probeCt),
-                r => r is not null && r.Status == JobWorkflowStatus.Failed,
-                timeout: remainingBeforeTick2,
+            return await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    try
+                    {
+                        return await scheduler.GetWorkflowAsync(workflowId, probeCt);
+                    }
+                    // A driver can report a cancelled command as its own error, which would end the wait without
+                    // reaching the timeout path below.
+                    catch (Exception e) when (e is not OperationCanceledException && probeCt.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException("The workflow read was cancelled.", e, probeCt);
+                    }
+                },
+                condition,
+                timeout: timeout,
                 interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: ct
             );
         }
         catch (TimeoutException ex)
         {
-            var diagPeek = await workerStore.GetNextWorkflowDeadlineAsync(ct);
-            var diagSteps = await JobsSignalScenarios.LoadWorkflowStepsAsync(workerStore, remoteId, ct);
-            var diagComp = diagSteps.FirstOrDefault(static s => JobContract.IsWorkflowCompletionFunction(s.Function));
-            var diagElapsed = workerClock.GetElapsedTime(workerReadyAt);
+            await stopSampling.CancelAsync();
+            using var bounded = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var token = bounded.Token;
+
+            // The provider's view goes first: it is the one that changes as locks are released.
+            var atTimeout = await _BestEffortAsync(() => DiagnoseTimeoutAsync(services, workflowId, token));
+            var liveSample = await sampling;
+            var rows = await _BestEffortAsync(() => _DescribeWorkflowRowsAsync(services, workflowId, token));
+            var context = describeContext is null ? null : await _BestEffortAsync(() => describeContext(token));
+
             throw new TimeoutException(
-                $"{ex.Message}\n[diag] elapsed={diagElapsed.TotalSeconds:F2}s deadlineFromEnqueue={deadlineFromEnqueue.TotalSeconds:F2}s "
-                    + $"peek=(now={diagPeek.StoreNow:O}, next={diagPeek.NextWakeAt:O}, due={diagPeek.HasDueExpired}) "
-                    + $"comp=(status={diagComp?.Status}, leaseState={diagComp?.Lease.State}, holder={diagComp?.Lease.Holder}, retries={diagComp?.RetryCount}, exec={diagComp?.ScheduledAt:O})",
+                $"{ex.Message}\n[diag] {context}\n[diag:at-timeout] {atTimeout}\n[diag:live-sample] {liveSample}\n[diag:rows] {rows}",
                 ex
             );
         }
+        finally
+        {
+            await stopSampling.CancelAsync();
+            await sampling;
+        }
+    }
 
-        remoteRun.Should().NotBeNull();
-        remoteRun!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+    /// <summary>Returns the last two non-empty descriptions read before <paramref name="stopToken"/> fired.</summary>
+    /// <remarks>
+    /// Two, because a sample can run in the moment after the hung read is cancelled and before the sampler is stopped.
+    /// It no longer shows the block, so it must not be the only one kept.
+    /// </remarks>
+    private async Task<string?> _SampleWhileWaitingAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        TimeSpan startAfter,
+        CancellationToken stopToken
+    )
+    {
+        var last = new Queue<string>(capacity: 2);
+
+        try
+        {
+            // real-wait: a diagnostic sampler has no signal to await; it observes a wait that may never complete.
+            await Task.Delay(startAfter, stopToken);
+
+            while (!stopToken.IsCancellationRequested)
+            {
+                using var bounded = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+                bounded.CancelAfter(TimeSpan.FromSeconds(5));
+                var sample = await _BestEffortAsync(() => DiagnoseTimeoutAsync(services, workflowId, bounded.Token));
+
+                // A sample cut off by the stop only reports the cancellation, so it must not replace a complete one.
+                if (!string.IsNullOrEmpty(sample) && !stopToken.IsCancellationRequested)
+                {
+                    if (last.Count == 2)
+                    {
+                        last.Dequeue();
+                    }
+
+                    last.Enqueue(sample);
+                }
+
+                // real-wait: the sampling cadence; the stop token ends it as soon as the wait ends.
+                await Task.Delay(TimeSpan.FromSeconds(1), stopToken);
+            }
+        }
+        catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { }
+
+        return string.Join("\n[earlier sample above, later below]", last);
+    }
+
+    private static async Task<string?> _BestEffortAsync(Func<Task<string?>> describe)
+    {
+        try
+        {
+            return await describe();
+        }
+#pragma warning disable CA1031 // A failed diagnostic must never replace the timeout it describes.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            return $"unavailable ({e})";
+        }
+    }
+
+    private static async Task<string?> _DescribeWorkflowRowsAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        CancellationToken ct
+    )
+    {
+        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+
+        return await db
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(async () =>
+            {
+                await db.Database.OpenConnectionAsync(ct);
+                try
+                {
+                    // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
+                    await using var transaction = await db.Database.BeginTransactionAsync(
+                        IsolationLevel.ReadUncommitted,
+                        ct
+                    );
+                    var instance = await db.Set<JobWorkflowInstanceEntity>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == workflowId)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            x.Revision,
+                            x.DeadlineAt,
+                        })
+                        .FirstOrDefaultAsync(ct);
+                    var completion = await db.Set<TimeJobEntity>()
+                        .AsNoTracking()
+                        .Where(x => x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            LeaseState = x.Lease.State,
+                            x.Lease.Holder,
+                            x.RetryCount,
+                            x.ScheduledAt,
+                            x.UpdatedAt,
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    return $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
+                        + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
+                        + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
+                }
+                finally
+                {
+                    // SQL Server keeps a session's isolation level when the pool reuses the connection, so put it back.
+                    // A failed or cancelled read must not skip this.
+                    await using var restore = await db.Database.BeginTransactionAsync(
+                        IsolationLevel.ReadCommitted,
+                        CancellationToken.None
+                    );
+                    await restore.CommitAsync(CancellationToken.None);
+                }
+            });
+    }
+
+    [Fact]
+    public virtual async Task timed_out_workflow_wait_reports_the_instance_and_completion_job_rows()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("dl-diag-rows", ct);
+        var scheduler = host.Services.GetRequiredService<IJobScheduler>();
+        var workflow = JobWorkflow
+            .Named("dl-diag-rows")
+            .Deadline(TimeSpan.FromMinutes(10))
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), _NoRetries);
+        var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
+
+        // No scheduler runs, so the workflow cannot fail and the wait must time out.
+        var wait = () =>
+            UntilWorkflowAsync(
+                host.Services,
+                workflowId,
+                static run => run is { Status: JobWorkflowStatus.Failed },
+                timeout: TimeSpan.FromMilliseconds(200),
+                sampleAfter: TimeSpan.Zero,
+                describeContext: null,
+                ct
+            );
+
+        var message = (await wait.Should().ThrowAsync<TimeoutException>()).Which.Message;
+
+        message.Should().Contain("instance=(status=Running").And.Contain("completion=(status=Idle");
+        message.Should().NotContain("unavailable (");
     }
 
     private static async Task _SetWorkflowDeadlineAtAsync(
