@@ -284,6 +284,10 @@ public sealed class TabularImportChunk<TRow>
 public interface ITabularImportHandler<TRow> : ITabularImportHandler
 {
     /// <summary>Parses and validates one row using the run's explicit <paramref name="culture" />, without mutating domain state.</summary>
+    /// <remarks>
+    /// Not called for a row the reader reported an error for, such as an <c>.xlsx</c> formula error cell: the import
+    /// counts that row as invalid by itself.
+    /// </remarks>
     ValueTask<TabularImportValidationResult<TRow>> ParseAndValidateAsync(
         TabularRow row,
         CultureInfo culture,

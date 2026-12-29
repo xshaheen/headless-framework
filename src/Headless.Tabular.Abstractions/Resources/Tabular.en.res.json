@@ -17,7 +17,8 @@
       "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio}.",
       "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",
       "tabular_sheet_not_found": "The worksheet '{@sheet}' was not found in the workbook.",
-      "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed."
+      "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed.",
+      "tabular_formula_error": "Row {@rowNumber} has a cell whose formula returned an error."
     }
   }
 }

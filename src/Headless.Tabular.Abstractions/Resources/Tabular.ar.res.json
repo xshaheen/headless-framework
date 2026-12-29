@@ -13,6 +13,7 @@
     "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio}.",
     "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",
     "tabular_sheet_not_found": "ورقة العمل '{@sheet}' غير موجودة في المصنف.",
-    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله."
+    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله.",
+    "tabular_formula_error": "تحتوي إحدى خلايا الصف {@rowNumber} على معادلة أرجعت خطأ."
   }
 }

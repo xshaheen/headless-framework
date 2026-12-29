@@ -37,7 +37,10 @@ public sealed class TabularRow
     /// <summary>Gets the column headers in ordinal order.</summary>
     public IReadOnlyList<string> Headers { get; }
 
-    /// <summary>Gets the raw cell values in ordinal order.</summary>
+    /// <summary>
+    /// Gets the raw cell values in ordinal order. An <c>.xlsx</c> date cell holds ISO 8601 text, and a formula error
+    /// cell holds <see langword="null" /> with an entry in <see cref="ITabularRowReader.Errors" />.
+    /// </summary>
     public IReadOnlyList<string?> Values { get; }
 
     /// <summary>Gets the raw string value at the zero-based column <paramref name="index" />, or <see langword="null" /> if out of range.</summary>

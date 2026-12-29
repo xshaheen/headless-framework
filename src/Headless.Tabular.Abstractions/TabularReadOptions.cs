@@ -74,8 +74,9 @@ public sealed class TabularReadOptions
     public bool TrimWhitespace { get; init; }
 
     /// <summary>
-    /// Whether <see cref="TabularRowError.RawValue" /> carries the raw text of a malformed record. The text is the whole
-    /// record, so it may hold personal data. Default: <see langword="false" />.
+    /// Whether <see cref="TabularRowError.RawValue" /> carries the raw text of a malformed record, or the Excel error
+    /// token of a formula error cell. A record's text is the whole record, so it may hold personal data. Default:
+    /// <see langword="false" />.
     /// </summary>
     public bool IncludeCellValues { get; init; }
 
