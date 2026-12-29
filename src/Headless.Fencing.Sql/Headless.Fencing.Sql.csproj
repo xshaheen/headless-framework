@@ -8,6 +8,7 @@
     <InternalsVisibleTo Include="Headless.Fencing.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Fencing.SqlServer" />
     <InternalsVisibleTo Include="Headless.Fencing.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Fencing.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

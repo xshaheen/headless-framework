@@ -4,6 +4,8 @@ using System.Data.Common;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Fencing;
@@ -12,14 +14,17 @@ namespace Headless.Fencing;
 /// Autonomous leases: each verb is one committed call on the provider's own connection, and the sweep runs each claim
 /// and its handler in an owned unit the store begins.
 /// </summary>
-internal sealed class FencedLeases(
+internal sealed partial class FencedLeases(
     LeaseRequestResolver resolver,
     ILeaseStore store,
     LeaseTakeoverAlerts alerts,
     IOptionsMonitor<FencingOptions>? options = null,
-    TimeProvider? timeProvider = null
+    TimeProvider? timeProvider = null,
+    ILogger<FencedLeases>? logger = null
 ) : IFencedLeases
 {
+    private readonly ILogger _logger = logger ?? NullLogger<FencedLeases>.Instance;
+
     public ValueTask<LeaseGrantResult> GrantAsync(
         string kind,
         string resource,
@@ -271,8 +276,23 @@ internal sealed class FencedLeases(
                 await handler(lease, unit, cancellationToken).ConfigureAwait(false);
 
                 // The claim and the handoff are the lease's final writes; once the handler has run, a late cancel
-                // must not discard them.
-                await unit.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+                // must not discard them. A fault from an OnCompleted callback after the transaction committed still
+                // leaves the abandonment durable, so log it and treat the lease as handled.
+                try
+                {
+                    await unit.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (unit.State == UnitOfWorkState.Completed)
+                {
+                    LogSweepPostCommitDrainFaulted(
+                        _logger,
+                        lease.Kind,
+                        lease.Resource,
+                        lease.TenantId,
+                        lease.Generation,
+                        ex
+                    );
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -293,4 +313,21 @@ internal sealed class FencedLeases(
             return (lease, null);
         }
     }
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "FencedLeaseSweepPostCommitDrainFaulted",
+        Level = LogLevel.Warning,
+        Message = "Fenced lease {Kind}/{Resource} (tenant {TenantId}, generation {Generation}) was abandoned and "
+            + "committed, but a post-commit completion callback faulted."
+    )]
+    // ReSharper disable once InconsistentNaming
+    private static partial void LogSweepPostCommitDrainFaulted(
+        ILogger logger,
+        string kind,
+        string resource,
+        string? tenantId,
+        long generation,
+        Exception exception
+    );
 }

@@ -13,7 +13,7 @@ public static class HeadlessUnitOfWorkLeasesExtensions
 {
     private const string _NotRegisteredMessage =
         "No fencing provider is registered for this unit of work. Configure AddHeadlessFencing with "
-        + "UseInMemory, UsePostgreSql, or UseSqlServer.";
+        + "UseInMemory, UsePostgreSql, UseSqlServer, or UseSqlite.";
 
     extension(IUnitOfWork unitOfWork)
     {

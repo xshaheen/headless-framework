@@ -394,6 +394,53 @@ public sealed class FencedRowModelTests : TestBase
         evaluate.Should().Throw<InvalidOperationException>().WithMessage("*UseFencingDatabaseClock*");
     }
 
+    [Fact]
+    public void should_store_sqlite_expires_at_as_fixed_width_utc_text_regardless_of_call_order()
+    {
+        // HasRowLease before UseFencingDatabaseClock (standard order in _Context)
+        using var afterClock = _Context("sqlite-after", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        );
+        // UseFencingDatabaseClock strictly once, before HasRowLease (no second call after build)
+        using var beforeClock = _Context(
+            "sqlite-before",
+            b =>
+            {
+                b.UseFencingDatabaseClock(_Dialect);
+                b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease);
+            },
+            registerClockAfter: false
+        );
+        // SQL Server keeps native datetimeoffset (no string value converter)
+        using var sqlServer = _Context(
+            "sqlserver-native",
+            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease),
+            SqlServerDialect.Instance
+        );
+
+        var instant = new DateTimeOffset(2026, 12, 25, 13, 0, 0, TimeSpan.FromHours(3));
+
+        foreach (var ctx in new[] { afterClock, beforeClock })
+        {
+            var expiresAt = ctx
+                .Model.FindEntityType(typeof(WorkItem))!
+                .FindComplexProperty(nameof(WorkItem.Lease))!
+                .ComplexType.FindProperty(nameof(RowLeaseSnapshot.ExpiresAt))!;
+            var converter = expiresAt.GetValueConverter();
+
+            converter.Should().NotBeNull();
+            converter!.ProviderClrType.Should().Be<string>();
+            converter.ConvertToProvider(instant).Should().Be("2026-12-25 10:00:00.000000+00:00");
+            converter.ConvertFromProvider("2026-12-25 10:00:00.000000+00:00").Should().Be(instant.ToUniversalTime());
+        }
+
+        var sqlServerExpiresAt = sqlServer
+            .Model.FindEntityType(typeof(WorkItem))!
+            .FindComplexProperty(nameof(WorkItem.Lease))!
+            .ComplexType.FindProperty(nameof(RowLeaseSnapshot.ExpiresAt))!;
+        sqlServerExpiresAt.GetValueConverter().Should().BeNull();
+    }
+
     private static ModelContext _CompositeContext()
     {
         return _Context("composite", b =>
@@ -428,7 +475,12 @@ public sealed class FencedRowModelTests : TestBase
         return table.Key.Parts[0];
     }
 
-    private static ModelContext _Context(string key, Action<ModelBuilder> build, ISqlDialect? dialect = null)
+    private static ModelContext _Context(
+        string key,
+        Action<ModelBuilder> build,
+        ISqlDialect? dialect = null,
+        bool registerClockAfter = true
+    )
     {
         dialect ??= _Dialect;
         var builder = new DbContextOptionsBuilder<ModelContext>();
@@ -441,14 +493,15 @@ public sealed class FencedRowModelTests : TestBase
 
         var options = builder.ReplaceService<IModelCacheKeyFactory, ModelKeyFactory>().Options;
 
-        return new ModelContext(options, key, build, dialect);
+        return new ModelContext(options, key, build, dialect, registerClockAfter);
     }
 
     private sealed class ModelContext(
         DbContextOptions options,
         string key,
         Action<ModelBuilder> build,
-        ISqlDialect dialect
+        ISqlDialect dialect,
+        bool registerClockAfter
     ) : DbContext(options)
     {
         public string Key { get; } = key;
@@ -456,7 +509,11 @@ public sealed class FencedRowModelTests : TestBase
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             build(modelBuilder);
-            modelBuilder.UseFencingDatabaseClock(dialect);
+
+            if (registerClockAfter)
+            {
+                modelBuilder.UseFencingDatabaseClock(dialect);
+            }
         }
     }
 

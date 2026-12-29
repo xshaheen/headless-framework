@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Hosting;
+using Headless.Sql;
 
 namespace Headless.Fencing;
 
@@ -17,15 +18,20 @@ public sealed class FencingOptions
     /// </summary>
     public const string SectionPath = "Headless:Fencing";
 
+    // Keeps now + duration well inside every supported database timestamp range (year 9999 on SQL Server, SQLite,
+    // and .NET DateTimeOffset readback from PostgreSQL).
+    internal static readonly TimeSpan MaxAllowedLeaseDuration = TimeSpan.FromDays(36_500);
+
     /// <summary>
     /// Gets or sets the shortest duration a grant or renewal accepts. A lease shorter than a database round trip
-    /// expires before its holder can use it. Default: 1 second.
+    /// expires before its holder can use it. Must be at least 1 microsecond. Default: 1 second.
     /// </summary>
     public TimeSpan MinimumLeaseDuration { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Gets or sets the longest duration a grant or renewal accepts. It bounds how long a crashed holder blocks the
-    /// resource before a takeover or sweep can recover it. Default: 1 day.
+    /// resource before a takeover or sweep can recover it. Must be at least <see cref="MinimumLeaseDuration" /> and at
+    /// most 36,500 days. Default: 1 day.
     /// </summary>
     public TimeSpan MaximumLeaseDuration { get; set; } = TimeSpan.FromDays(1);
 
@@ -90,8 +96,10 @@ internal sealed class FencingOptionsValidator : AbstractValidator<FencingOptions
 {
     public FencingOptionsValidator()
     {
-        RuleFor(x => x.MinimumLeaseDuration).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.MaximumLeaseDuration).GreaterThanOrEqualTo(x => x.MinimumLeaseDuration);
+        RuleFor(x => x.MinimumLeaseDuration).GreaterThanOrEqualTo(SqlPortable.TimestampPrecision);
+        RuleFor(x => x.MaximumLeaseDuration)
+            .GreaterThanOrEqualTo(x => x.MinimumLeaseDuration)
+            .LessThanOrEqualTo(FencingOptions.MaxAllowedLeaseDuration);
         RuleFor(x => x.TakeoverWarningThreshold).GreaterThan(0).When(x => x.TakeoverWarningThreshold.HasValue);
         RuleFor(x => x.Retention).NotNull().SetValidator(new FencingRetentionOptionsValidator());
     }

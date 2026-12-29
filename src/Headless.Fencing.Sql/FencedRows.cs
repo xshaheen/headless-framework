@@ -59,7 +59,7 @@ public static class FencedRows
     {
         Argument.IsNotNull(table);
         Argument.IsNotNull(key);
-        Argument.IsPositive(duration);
+        duration = ValidateDuration(duration);
         LeaseRequestResolver.ValidateGrantOptions(options, table.HolderMaxLength);
 
         return await _RunAsync(
@@ -102,7 +102,7 @@ public static class FencedRows
         }
 
         Argument.IsPositive(claim.BatchSize, paramName: nameof(claim));
-        Argument.IsPositive(claim.Duration, paramName: nameof(claim));
+        var duration = ValidateDuration(claim.Duration, nameof(claim));
         LeaseRequestResolver.ValidateGrantOptions(
             new LeaseGrantOptions { Holder = claim.Holder, Takeover = claim.Takeover },
             table.HolderMaxLength
@@ -131,7 +131,7 @@ public static class FencedRows
                 async (tx, ct) =>
                 {
                     await using var command = _Command(table, connection, tx, sql);
-                    table.Dialect.AddDuration(command, FencedRowTable<TKey>.DurationParameter, claim.Duration);
+                    table.Dialect.AddDuration(command, FencedRowTable<TKey>.DurationParameter, duration);
                     _AddHolder(table, command, claim.Holder);
                     table.Dialect.AddParameter(
                         command,
@@ -237,9 +237,17 @@ public static class FencedRows
         var holderMatches =
             options.Holder is not null && string.Equals(before.Holder, options.Holder, StringComparison.Ordinal);
 
-        if (!holderMatches && !afterSweep)
+        if (!afterSweep)
         {
-            return FencedRowGrantResult<TKey>.Held(before.Generation, expiresAt, before.TakeoverCount);
+            // The Allowed fence refused only a live attempt on its single clock snapshot, so no second clock read is
+            // needed: the caller's own live attempt is handed back unchanged, and any other caller gets Held.
+            return holderMatches
+                ? FencedRowGrantResult<TKey>.Granted(
+                    new FencedRow<TKey>(table.Name, key, before.Generation),
+                    expiresAt,
+                    before.TakeoverCount
+                )
+                : FencedRowGrantResult<TKey>.Held(before.Generation, expiresAt, before.TakeoverCount);
         }
 
         // The row is still locked by this transaction, so the clock read now judges the same row the fence refused.
@@ -247,9 +255,7 @@ public static class FencedRows
 
         if (!live)
         {
-            return afterSweep
-                ? FencedRowGrantResult<TKey>.Expired(before.Generation, expiresAt, before.TakeoverCount)
-                : FencedRowGrantResult<TKey>.Held(before.Generation, expiresAt, before.TakeoverCount);
+            return FencedRowGrantResult<TKey>.Expired(before.Generation, expiresAt, before.TakeoverCount);
         }
 
         // The live attempt is the caller's own: hand it back unchanged.
@@ -280,7 +286,7 @@ public static class FencedRows
     {
         Argument.IsNotNull(table);
         _RequireTable(table, row);
-        Argument.IsPositive(duration);
+        duration = ValidateDuration(duration);
 
         return await _RunAsync(
                 table,
@@ -434,6 +440,10 @@ public static class FencedRows
 
         if (rows.Count == 0)
         {
+            Argument.IsNotNull(connection);
+            _RequireCallerConnection(table, connection, transaction);
+            cancellationToken.ThrowIfCancellationRequested();
+
             return [];
         }
 
@@ -556,7 +566,7 @@ public static class FencedRows
         _RequireTable(table, row);
         Argument.IsNotNull(write);
         Argument.IsNotNullOrWhiteSpace(write.Set, paramName: nameof(write));
-        Argument.IsPositive(duration);
+        duration = ValidateDuration(duration);
         Argument.IsNotNull(readReturning);
 
         return await _WriteAsync(
@@ -941,6 +951,10 @@ public static class FencedRows
 
         if (keys.Count == 0)
         {
+            Argument.IsNotNull(connection);
+            _RequireCallerConnection(table, connection, transaction);
+            cancellationToken.ThrowIfCancellationRequested();
+
             return [];
         }
 
@@ -1159,6 +1173,16 @@ public static class FencedRows
                 throw new ArgumentException("A sweep's write needs assignments, a condition, or both.", nameof(write));
             }
 
+            if (write.Set is not null)
+            {
+                Argument.IsNotNullOrWhiteSpace(write.Set, paramName: nameof(write));
+            }
+
+            if (write.Condition is not null)
+            {
+                Argument.IsNotNullOrWhiteSpace(write.Condition, paramName: nameof(write));
+            }
+
             if (write.Returning is not null)
             {
                 throw new ArgumentException("A sweep reports the rows it abandoned, not columns.", nameof(write));
@@ -1203,7 +1227,7 @@ public static class FencedRows
     /// <param name="table">The rows' table.</param>
     /// <param name="connection">The caller's connection.</param>
     /// <param name="transaction">The caller's transaction, or <see langword="null" /> for the helper to run its own.</param>
-    /// <param name="holders">The holders whose active attempts to revoke; each is bound as its own parameter.</param>
+    /// <param name="holders">The holders whose active attempts to revoke, bound as a single list parameter.</param>
     /// <param name="batchSize">The most rows to revoke.</param>
     /// <param name="write">
     /// The consumer's part of the revocation, or <see langword="null" /> for the lease alone:
@@ -1247,6 +1271,16 @@ public static class FencedRows
                 );
             }
 
+            if (write.Set is not null)
+            {
+                Argument.IsNotNullOrWhiteSpace(write.Set, paramName: nameof(write));
+            }
+
+            if (write.Condition is not null)
+            {
+                Argument.IsNotNullOrWhiteSpace(write.Condition, paramName: nameof(write));
+            }
+
             if (write.Returning is not null)
             {
                 throw new ArgumentException("A revocation reports the rows it revoked, not columns.", nameof(write));
@@ -1255,10 +1289,14 @@ public static class FencedRows
 
         if (holders.Count == 0)
         {
+            Argument.IsNotNull(connection);
+            _RequireCallerConnection(table, connection, transaction);
+            cancellationToken.ThrowIfCancellationRequested();
+
             return [];
         }
 
-        var sql = table.RenderRevokeHeldBy(holders.Count, write?.Condition, write?.Set);
+        var sql = table.RenderRevokeHeldBy(write?.Condition, write?.Set);
 
         return await _RunAsync(
                 table,
@@ -1267,18 +1305,12 @@ public static class FencedRows
                 async (tx, ct) =>
                 {
                     await using var command = _Command(table, connection, tx, sql);
-                    var index = 0;
-
-                    foreach (var holder in holders)
-                    {
-                        table.Dialect.AddParameter(
-                            command,
-                            FencedRowTable<TKey>.HolderListParameter(index++),
-                            SqlColumnType.Text(table.HolderMaxLength),
-                            holder
-                        );
-                    }
-
+                    table.Dialect.AddListParameter(
+                        command,
+                        FencedRowTable<TKey>.HolderParameter,
+                        SqlColumnType.Text(table.HolderMaxLength),
+                        holders
+                    );
                     table.Dialect.AddParameter(
                         command,
                         FencedRowTable<TKey>.BatchSizeParameter,
@@ -1464,6 +1496,21 @@ public static class FencedRows
         );
     }
 
+    internal static TimeSpan ValidateDuration(TimeSpan duration, string paramName = "duration")
+    {
+        if (duration < SqlPortable.TimestampPrecision || duration > FencingOptions.MaxAllowedLeaseDuration)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                duration,
+                $"A row lease duration must be between {SqlPortable.TimestampPrecision} and "
+                    + $"{FencingOptions.MaxAllowedLeaseDuration}."
+            );
+        }
+
+        return SqlPortable.Truncate(duration);
+    }
+
     /// <summary>
     /// Runs the consumer's binder after the helper's own parameters, and refuses any parameter it adds under the
     /// reserved prefix or named as a dialect's own variable: a consumer <c>@LeaseGeneration</c> would shadow the fence's
@@ -1474,7 +1521,12 @@ public static class FencedRows
     {
         var order = Enumerable.Range(0, count).ToArray();
 
-        if (
+        if (typeof(TKey) == typeof(string))
+        {
+            // Ordinal order stays identical across cultures so concurrent batches lock rows in the same order.
+            order = [.. order.OrderBy(key, (IComparer<TKey>)StringComparer.Ordinal)];
+        }
+        else if (
             typeof(IComparable<TKey>).IsAssignableFrom(typeof(TKey))
             || typeof(IComparable).IsAssignableFrom(typeof(TKey))
         )

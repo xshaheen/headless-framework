@@ -241,7 +241,8 @@ export const queryKeys = {
   counts: ['leases', 'fenced', 'counts'],
   kinds: ['leases', 'fenced', 'kinds'],
   lease: (id: string) => ['leases', 'fenced', 'one', id],
-  lock: (resource: string) => ['leases', 'locks', 'one', resource],
+  lock: (resource: string, leaseId?: string) =>
+    leaseId ? ['leases', 'locks', 'one', resource, leaseId] : ['leases', 'locks', 'one', resource],
 } as const
 
 /** The query parameters a filter sends, shared by the list and its counts. `state` belongs to the list alone. */
@@ -299,6 +300,7 @@ export function useCounts(filter: FencedFilter, prefix: string, enabled: boolean
     queryKey: [...queryKeys.counts, query],
     queryFn: () => read(api, 'leases/fenced/counts', readCounts, query),
     enabled,
+    refetchOnMount: 'always',
   })
 }
 
@@ -312,6 +314,7 @@ export function useKinds(enabled: boolean) {
         list(record(value, 'kind list').items, 'kinds', (kind) => text(kind, 'kind')),
       ),
     enabled,
+    refetchOnMount: 'always',
   })
 }
 
@@ -333,16 +336,67 @@ export function useLease(id: string | undefined) {
       ),
     enabled: id !== undefined,
     retry: false,
+    refetchOnMount: 'always',
   })
 }
 
-export function useLock(resource: string | undefined) {
+const lockRowIdPrefix = '@1.'
+
+/** Decodes a server-minted `@1.<base64url>` lock row id into `{ resource, leaseId }`.
+ *  Any other string (such as a raw lock resource name from the command palette) is returned verbatim as `resource`. */
+export function parseLockId(id: string): { resource: string; leaseId?: string } {
+  if (id.startsWith(lockRowIdPrefix)) {
+    const token = id.slice(lockRowIdPrefix.length)
+
+    if (/^[A-Za-z0-9_-]+$/.test(token)) {
+      try {
+        const base64 = token.replaceAll('-', '+').replaceAll('_', '/')
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+        const binary = atob(padded)
+        const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        const parsed: unknown = JSON.parse(text)
+
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as Record<string, unknown>).resource === 'string' &&
+          ((parsed as Record<string, unknown>).resource as string).length > 0 &&
+          ((parsed as Record<string, unknown>).leaseId === undefined ||
+            (parsed as Record<string, unknown>).leaseId === null ||
+            typeof (parsed as Record<string, unknown>).leaseId === 'string') &&
+          typeof (parsed as Record<string, unknown>).occurrence === 'number' &&
+          Number.isInteger((parsed as Record<string, unknown>).occurrence) &&
+          ((parsed as Record<string, unknown>).occurrence as number) >= 0
+        ) {
+          const record = parsed as { resource: string; leaseId?: string | null }
+          const leaseId = typeof record.leaseId === 'string' && record.leaseId.length > 0 ? record.leaseId : undefined
+
+          return { resource: record.resource, leaseId }
+        }
+      } catch {
+        // Fall through for a raw resource name that happens to start with '@1.'.
+      }
+    }
+  }
+
+  return { resource: id }
+}
+
+export function useLock(resource: string | undefined, leaseId?: string) {
   const { api } = useDashboard()
 
   return useQuery({
-    queryKey: queryKeys.lock(resource ?? ''),
-    queryFn: () =>
-      read(
+    queryKey: queryKeys.lock(resource ?? '', leaseId),
+    queryFn: () => {
+      const query: Record<string, string> = { resource: resource ?? '' }
+
+      if (leaseId) {
+        query.leaseId = leaseId
+      }
+
+      return read(
         api,
         'leases/locks/lock',
         (value) => {
@@ -350,10 +404,12 @@ export function useLock(resource: string | undefined) {
 
           return { lock: readLock(item.lock), readAt: text(item.readAt, 'read time') }
         },
-        { resource: resource ?? '' },
-      ),
+        query,
+      )
+    },
     enabled: resource !== undefined,
     retry: false,
+    refetchOnMount: 'always',
   })
 }
 

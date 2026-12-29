@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Text;
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.DistributedLocks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -16,8 +17,9 @@ namespace Headless.Leases;
 /// releases a lock.
 /// </summary>
 /// <remarks>
-/// The provider returns its whole list in one call, so each page request reads it once, sorts it by resource, and
-/// returns the rows after the cursor. The cursor is the base64url of the last resource of the previous page.
+/// The provider returns its whole list in one call, so each page request reads it once, sorts it by resource and lease
+/// id, and returns the rows after the cursor. The cursor is the base64url JSON of the last resource and lease id of the
+/// previous page.
 /// </remarks>
 internal sealed class LockEndpoints(LeasesServices services, TimeProvider timeProvider)
 {
@@ -48,9 +50,9 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
             return NotRegistered();
         }
 
-        string? afterResource = null;
+        LockCursor? afterCursor = null;
 
-        if (!string.IsNullOrEmpty(after) && !TryDecodeCursor(after, out afterResource))
+        if (!string.IsNullOrEmpty(after) && !TryDecodeCursor(after, out afterCursor))
         {
             return DashboardValidation.Problem(
                 "after",
@@ -63,14 +65,50 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
         var all = await _services.Lock.ListActiveLocksAsync(cancellationToken).ConfigureAwait(false);
         var total = await _services.Lock.GetActiveLocksCountAsync(cancellationToken).ConfigureAwait(false);
 
-        var remaining = all.Where(info =>
-                afterResource is null || string.CompareOrdinal(info.Resource, afterResource) > 0
-            )
-            .OrderBy(static info => info.Resource, StringComparer.Ordinal)
-            .Take(PageSize + 1)
-            .ToList();
-        var page = remaining.Take(PageSize).Select(DistributedLockView.From).ToList();
-        var next = remaining.Count > PageSize ? EncodeCursor(page[^1].Resource) : null;
+        var sorted = all.Order(_LockOrder).ToList();
+        var remaining = new List<(DistributedLockInfo Info, int Occurrence)>(Math.Min(sorted.Count, PageSize + 1));
+        var occurrence = 0;
+
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            var info = sorted[i];
+            occurrence =
+                i > 0
+                && string.Equals(sorted[i - 1].Resource, info.Resource, StringComparison.Ordinal)
+                && string.Equals(sorted[i - 1].LeaseId, info.LeaseId, StringComparison.Ordinal)
+                    ? occurrence + 1
+                    : 0;
+
+            if (afterCursor is not null && _CompareCursor(info.Resource, info.LeaseId, occurrence, afterCursor) <= 0)
+            {
+                continue;
+            }
+
+            remaining.Add((info, occurrence));
+
+            if (remaining.Count > PageSize)
+            {
+                break;
+            }
+        }
+
+        var pageCount = Math.Min(remaining.Count, PageSize);
+        var page = new List<DistributedLockView>(pageCount);
+
+        for (var i = 0; i < pageCount; i++)
+        {
+            var (info, entryOccurrence) = remaining[i];
+            page.Add(DistributedLockView.From(info, FormatId(info.Resource, info.LeaseId, entryOccurrence)));
+        }
+
+        var next =
+            remaining.Count > PageSize
+                ? EncodeCursor(
+                    remaining[PageSize - 1].Info.Resource,
+                    remaining[PageSize - 1].Info.LeaseId,
+                    remaining[PageSize - 1].Occurrence
+                )
+                : null;
 
         return TypedResults.Json(
             new DistributedLockList(page, next, total, readAt),
@@ -80,7 +118,7 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
 
     private async Task<
         Results<JsonHttpResult<DistributedLockDetail>, NotFound, ValidationProblem, ProblemHttpResult>
-    > _GetAsync(string? resource, CancellationToken cancellationToken)
+    > _GetAsync(string? resource, string? leaseId, CancellationToken cancellationToken)
     {
         if (!_services.HasLocks)
         {
@@ -93,7 +131,20 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
         }
 
         var readAt = _timeProvider.GetUtcNow();
-        var info = await _services.Lock.GetLockInfoAsync(resource, cancellationToken).ConfigureAwait(false);
+        DistributedLockInfo? info;
+
+        if (!string.IsNullOrEmpty(leaseId))
+        {
+            var all = await _services.Lock.ListActiveLocksAsync(cancellationToken).ConfigureAwait(false);
+            info = all.FirstOrDefault(row =>
+                string.Equals(row.Resource, resource, StringComparison.Ordinal)
+                && string.Equals(row.LeaseId, leaseId, StringComparison.Ordinal)
+            );
+        }
+        else
+        {
+            info = await _services.Lock.GetLockInfoAsync(resource, cancellationToken).ConfigureAwait(false);
+        }
 
         if (info is null)
         {
@@ -101,27 +152,86 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
         }
 
         return TypedResults.Json(
-            new DistributedLockDetail(DistributedLockView.From(info), readAt),
+            new DistributedLockDetail(DistributedLockView.From(info, FormatId(info.Resource, info.LeaseId)), readAt),
             LeasesDashboardJsonContext.Default.DistributedLockDetail
         );
     }
 
-    internal static string EncodeCursor(string resource) => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(resource));
+    private static readonly Comparer<DistributedLockInfo> _LockOrder = Comparer<DistributedLockInfo>.Create(
+        static (left, right) => _CompareKey(left.Resource, left.LeaseId, right.Resource, right.LeaseId)
+    );
 
-    internal static bool TryDecodeCursor(string value, [NotNullWhen(true)] out string? resource)
+    private static int _CompareKey(string leftResource, string? leftLeaseId, string rightResource, string? rightLeaseId)
     {
-        resource = null;
+        var byResource = string.CompareOrdinal(leftResource, rightResource);
+
+        if (byResource != 0)
+        {
+            return byResource;
+        }
+
+        if (leftLeaseId is null)
+        {
+            return rightLeaseId is null ? 0 : -1;
+        }
+
+        return rightLeaseId is null ? 1 : string.CompareOrdinal(leftLeaseId, rightLeaseId);
+    }
+
+    private static int _CompareCursor(string resource, string? leaseId, int occurrence, LockCursor after)
+    {
+        var byKey = _CompareKey(resource, leaseId, after.Resource, after.LeaseId);
+
+        return byKey != 0 ? byKey : occurrence.CompareTo(after.Occurrence);
+    }
+
+    private const string _RowIdPrefix = "@1.";
+
+    /// <summary>
+    /// Formats a self-describing, injection-free row id for a held lock carrying its resource, lease id (distinguishing
+    /// <see langword="null" /> from <see cref="string.Empty" />), and duplicate occurrence index. The prefix keeps
+    /// server-minted row ids unambiguous against raw lock resource names from palette links, and every holder keeps the
+    /// same id across sibling releases and pages.
+    /// </summary>
+    internal static string FormatId(string resource, string? leaseId, int occurrence = 0) =>
+        _RowIdPrefix + EncodeCursor(resource, leaseId, occurrence);
+
+    internal static string EncodeCursor(string resource, string? leaseId = null, int occurrence = 0)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(
+            new LockCursor(resource, leaseId, occurrence),
+            LeasesDashboardJsonContext.Default.LockCursor
+        );
+
+        return Base64Url.EncodeToString(json);
+    }
+
+    internal static bool TryDecodeCursor(string value, [NotNullWhen(true)] out LockCursor? cursor)
+    {
+        cursor = null;
 
         try
         {
             var bytes = Base64Url.DecodeFromChars(value);
-            resource = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(
+            var json = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(
                 bytes
             );
+            var parsed = JsonSerializer.Deserialize(json, LeasesDashboardJsonContext.Default.LockCursor);
 
-            return resource.Length > 0;
+            if (parsed is not { Resource.Length: > 0 } || parsed.Occurrence < 0)
+            {
+                return false;
+            }
+
+            cursor = parsed;
+
+            return true;
         }
         catch (FormatException)
+        {
+            return false;
+        }
+        catch (JsonException)
         {
             return false;
         }

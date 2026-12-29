@@ -191,4 +191,64 @@ public sealed class SqliteFencedRowEntityFrameworkTests(SqliteWorkFixture fixtur
 
     protected override string ClockComparisonSql =>
         "\"w\".\"lease_expires_at\" > (strftime('%Y-%m-%d %H:%M:%f', 'now') || '000+00:00')";
+
+    [Fact]
+    public async Task should_compare_non_utc_expires_at_correctly_against_the_sqlite_database_clock()
+    {
+        // Derive an approximate database clock instant by granting a probe row for 5 minutes (no wall-clock read).
+        var probeId = Guid.NewGuid();
+        var expiredId = Guid.NewGuid();
+        var liveId = Guid.NewGuid();
+
+        await using var context = fixture.CreateContext();
+        context.WorkItems.Add(new WorkItem { Id = probeId });
+        await context.SaveChangesAsync(AbortToken);
+
+        var table = context.FencedRowTable<WorkItem, Guid>(w => w.Lease, context.Dialect);
+        await context.Database.OpenConnectionAsync(AbortToken);
+        var probe = await FencedRows.GrantAsync(
+            table,
+            context.Database.GetDbConnection(),
+            null,
+            probeId,
+            TimeSpan.FromMinutes(5),
+            new LeaseGrantOptions { Holder = "probe" },
+            AbortToken
+        );
+        var dbNow = probe!.ExpiresAt - TimeSpan.FromMinutes(5);
+
+        // Positive offset: expired 30m ago in UTC, but local clock reads 2h30m in the future.
+        var expiredPositiveOffset = (dbNow - TimeSpan.FromMinutes(30)).ToOffset(TimeSpan.FromHours(3));
+        // Negative offset: live for 30m in UTC, but local clock reads 2h30m in the past.
+        var liveNegativeOffset = (dbNow + TimeSpan.FromMinutes(30)).ToOffset(TimeSpan.FromHours(-3));
+
+        context.WorkItems.AddRange(
+            new WorkItem
+            {
+                Id = expiredId,
+                Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, expiredPositiveOffset, "h1", 0),
+            },
+            new WorkItem
+            {
+                Id = liveId,
+                Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, liveNegativeOffset, "h2", 0),
+            }
+        );
+        await context.SaveChangesAsync(AbortToken);
+
+        Guid[] ids = [expiredId, liveId];
+        var live = await context
+            .WorkItems.Where(w => ids.Contains(w.Id))
+            .WhereLeaseLive(w => w.Lease)
+            .Select(w => w.Id)
+            .ToListAsync(AbortToken);
+        var grantable = await context
+            .WorkItems.Where(w => ids.Contains(w.Id))
+            .WhereLeaseGrantable(w => w.Lease)
+            .Select(w => w.Id)
+            .ToListAsync(AbortToken);
+
+        live.Should().BeEquivalentTo([liveId]);
+        grantable.Should().BeEquivalentTo([expiredId]);
+    }
 }

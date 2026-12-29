@@ -29,8 +29,22 @@ export function lease(overrides: Partial<FencedLease> & Pick<FencedLease, 'resou
   }
 }
 
+export function lockRowId(resource: string, leaseId: string | null = null, occurrence = 0): string {
+  const payload = leaseId === null ? { resource, occurrence } : { resource, leaseId, occurrence }
+  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  let binary = ''
+
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+
+  return `@1.${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`
+}
+
 export function lock(overrides: Partial<HeldLock> & Pick<HeldLock, 'resource'>): HeldLock {
-  return { id: overrides.resource, leaseId: '9f1c2b', ttlMilliseconds: 60_000, ...overrides }
+  const leaseId = overrides.leaseId === undefined ? '9f1c2b' : overrides.leaseId
+
+  return { id: lockRowId(overrides.resource, leaseId), leaseId, ttlMilliseconds: 60_000, ...overrides }
 }
 
 export function summary(overrides: Partial<LeasesSummary> = {}): LeasesSummary {
@@ -135,7 +149,10 @@ export function server(fake: FakeServer) {
 
     if (request.path === 'leases/locks/lock') {
       const resource = String(query.resource)
-      const found = (fake.locks ?? []).find((item) => item.resource === resource)
+      const leaseId = query.leaseId ? String(query.leaseId) : undefined
+      const found = (fake.locks ?? []).find(
+        (item) => item.resource === resource && (leaseId === undefined || item.leaseId === leaseId),
+      )
 
       if (!found || fake.goneLocks?.includes(resource)) {
         throw new DashboardApiError(404, 'Not found')

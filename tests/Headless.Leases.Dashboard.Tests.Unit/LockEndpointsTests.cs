@@ -129,6 +129,187 @@ public sealed class LockEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_assign_unique_ids_and_page_without_skipping_when_shared_locks_share_a_resource()
+    {
+        // given — 99 locks before "doc:1", then 3 concurrent shared readers on "doc:1" straddling index 99..101
+        var rows = Enumerable
+            .Range(0, 99)
+            .Select(static i => _Row(string.Create(CultureInfo.InvariantCulture, $"a:{i:D3}"), $"lease-{i:D3}"))
+            .Concat([
+                _Row("doc:1", "reader-3"),
+                _Row("doc:1", "reader-1"),
+                _Row("doc:1", "reader-2"),
+                _Row("z:last", "lease-z"),
+            ])
+            .ToList();
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(_Listing(rows))
+        );
+
+        // when
+        var ids = new List<string>();
+        var pairs = new List<(string Resource, string? LeaseId)>();
+        string? cursor = null;
+
+        do
+        {
+            var page = await LeasesDashboardHost.GetJsonAsync(
+                app,
+                cursor is null ? _Locks : _Locks + "?after=" + Uri.EscapeDataString(cursor),
+                AbortToken
+            );
+
+            foreach (var item in page.GetProperty("items").EnumerateArray())
+            {
+                ids.Add(item.GetProperty("id").GetString()!);
+                pairs.Add((item.GetProperty("resource").GetString()!, item.GetProperty("leaseId").GetString()));
+            }
+
+            cursor = page.GetProperty("nextCursor").GetString();
+        } while (cursor is not null);
+
+        var secondReader = await LeasesDashboardHost.GetJsonAsync(
+            app,
+            _Locks + "/lock?resource=doc:1&leaseId=reader-2",
+            AbortToken
+        );
+
+        // then — every row across the boundary appears once with a unique id, ordered by (resource, leaseId)
+        ids.Should().OnlyHaveUniqueItems().And.HaveCount(103);
+        pairs
+            .Where(static p => string.Equals(p.Resource, "doc:1", StringComparison.Ordinal))
+            .Select(static p => p.LeaseId)
+            .Should()
+            .Equal("reader-1", "reader-2", "reader-3");
+        secondReader.GetProperty("lock").GetProperty("leaseId").GetString().Should().Be("reader-2");
+    }
+
+    [Fact]
+    public async Task should_keep_ids_stable_across_sibling_release_and_page_duplicate_null_or_slash_keys_without_collision()
+    {
+        // given — 99 locks before two duplicate ("doc:1", null) entries straddling the page-100 boundary, plus
+        // ("doc:1", "a/b") and ("doc:1/a", "b") that would collide under unescaped separators
+        var rows = new List<DistributedLockInfo>(
+            Enumerable
+                .Range(0, 99)
+                .Select(static i => _Row(string.Create(CultureInfo.InvariantCulture, $"a:{i:D3}"), $"lease-{i:D3}"))
+                .Concat([
+                    _Row("doc:1", leaseId: null),
+                    _Row("doc:1", leaseId: null),
+                    _Row("doc:1", leaseId: ""),
+                    _Row("doc:1", leaseId: ""),
+                    _Row("doc:1", "a/b"),
+                    _Row("doc:1/a", "b"),
+                ])
+        );
+        var locks = Substitute.For<IDistributedLock>();
+        locks.ListActiveLocksAsync(Arg.Any<CancellationToken>()).Returns(_ => rows.ToList());
+        locks.GetActiveLocksCountAsync(Arg.Any<CancellationToken>()).Returns(_ => rows.Count);
+        locks
+            .GetLockInfoAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                rows.FirstOrDefault(row => string.Equals(row.Resource, call.Arg<string>(), StringComparison.Ordinal))
+            );
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(locks)
+        );
+
+        // when — page through all 104 rows
+        var items = new List<(string Id, string Resource, string? LeaseId)>();
+        string? cursor = null;
+
+        do
+        {
+            var page = await LeasesDashboardHost.GetJsonAsync(
+                app,
+                cursor is null ? _Locks : _Locks + "?after=" + Uri.EscapeDataString(cursor),
+                AbortToken
+            );
+
+            foreach (var item in page.GetProperty("items").EnumerateArray())
+            {
+                items.Add(
+                    (
+                        item.GetProperty("id").GetString()!,
+                        item.GetProperty("resource").GetString()!,
+                        item.GetProperty("leaseId").GetString()
+                    )
+                );
+            }
+
+            cursor = page.GetProperty("nextCursor").GetString();
+        } while (cursor is not null);
+
+        var idBeforeRelease = items
+            .Single(static i =>
+                string.Equals(i.Resource, "doc:1", StringComparison.Ordinal)
+                && string.Equals(i.LeaseId, "a/b", StringComparison.Ordinal)
+            )
+            .Id;
+
+        // Remove every other "doc:1" sibling so ("doc:1", "a/b") is now the sole holder of "doc:1".
+        rows.RemoveAll(static r =>
+            string.Equals(r.Resource, "doc:1", StringComparison.Ordinal)
+            && !string.Equals(r.LeaseId, "a/b", StringComparison.Ordinal)
+        );
+        var afterRelease = await LeasesDashboardHost.GetJsonAsync(app, _Locks, AbortToken);
+        var idAfterRelease = afterRelease
+            .GetProperty("items")
+            .EnumerateArray()
+            .Single(static item =>
+                string.Equals(item.GetProperty("resource").GetString(), "doc:1", StringComparison.Ordinal)
+            )
+            .GetProperty("id")
+            .GetString();
+
+        // Unknown leaseId for a held resource returns 404; malformed / empty-resource / negative cursors return 400.
+        using var unknownLease = await LeasesDashboardHost.SendAsync(
+            app,
+            _Locks + "/lock?resource=doc:1&leaseId=unknown",
+            AbortToken
+        );
+        var badJsonCursor = Convert.ToBase64String("{not-json"u8).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var emptyResourceCursor = Convert
+            .ToBase64String("""{"resource":"","leaseId":null,"occurrence":0}"""u8)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+        var negativeOccurrenceCursor = Convert
+            .ToBase64String("""{"resource":"doc:1","leaseId":null,"occurrence":-1}"""u8)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+        using var badJsonResp = await LeasesDashboardHost.SendAsync(
+            app,
+            _Locks + "?after=" + badJsonCursor,
+            AbortToken
+        );
+        using var emptyResResp = await LeasesDashboardHost.SendAsync(
+            app,
+            _Locks + "?after=" + emptyResourceCursor,
+            AbortToken
+        );
+        using var negOccResp = await LeasesDashboardHost.SendAsync(
+            app,
+            _Locks + "?after=" + negativeOccurrenceCursor,
+            AbortToken
+        );
+
+        // then
+        items.Should().OnlyHaveUniqueItems(static i => i.Id).And.HaveCount(105);
+        items
+            .Where(static i => string.Equals(i.Resource, "doc:1", StringComparison.Ordinal))
+            .Select(static i => i.LeaseId)
+            .Should()
+            .Equal(null, null, "", "", "a/b");
+        idAfterRelease.Should().Be(idBeforeRelease);
+        unknownLease.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        badJsonResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        emptyResResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        negOccResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task should_look_up_one_held_lock_and_answer_not_found_or_bad_request_otherwise()
     {
         // given

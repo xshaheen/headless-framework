@@ -355,6 +355,46 @@ public sealed class FencedLeaseEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_expire_the_kinds_cache_on_monotonic_time_across_a_backward_wall_clock_step()
+    {
+        // given — wall clock steps backward by an hour (NTP adjustment) while monotonic time advances 31 seconds
+        var clock = new SplitClockTimeProvider(LeasesDashboardHost.Now);
+        var inspector = Substitute.For<IFencedLeaseInspector>();
+        inspector.ListKindsAsync(Arg.Any<CancellationToken>()).Returns(["cleanup"]);
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, clock, before: services =>
+            services.AddSingleton(inspector)
+        );
+
+        await LeasesDashboardHost.GetJsonAsync(app, _Fenced + "/kinds", AbortToken);
+        await inspector.Received(1).ListKindsAsync(Arg.Any<CancellationToken>());
+
+        clock.StepWallClock(TimeSpan.FromHours(-1));
+        clock.AdvanceMonotonic(TimeSpan.FromSeconds(31));
+
+        // when
+        await LeasesDashboardHost.GetJsonAsync(app, _Fenced + "/kinds", AbortToken);
+
+        // then — 31 monotonic seconds elapsed, so the cache expired despite the backward wall-clock jump
+        await inspector.Received(2).ListKindsAsync(Arg.Any<CancellationToken>());
+    }
+
+    private sealed class SplitClockTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = start;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void StepWallClock(TimeSpan delta) => _utcNow += delta;
+
+        public void AdvanceMonotonic(TimeSpan delta) => _timestamp += delta.Ticks;
+    }
+
+    [Fact]
     public async Task should_answer_a_failed_list_read_with_a_server_error_not_an_empty_page()
     {
         // given

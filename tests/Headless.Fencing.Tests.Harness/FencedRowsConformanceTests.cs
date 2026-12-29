@@ -1355,6 +1355,47 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(live)).Status.Should().Be("revoked");
     }
 
+    [Fact]
+    public virtual async Task should_revoke_held_by_with_many_holders_and_match_holders_ordinally()
+    {
+        var tag = Tag();
+        var lowerHolder = tag + "-node";
+        var upperHolder = tag.ToUpperInvariant() + "-NODE";
+        var lowerId = await InsertAsync(tag);
+        var upperId = await InsertAsync(tag);
+        await using var connection = Fixture.CreateConnection();
+        var lowerRow = (
+            await FencedRows.GrantAsync(
+                _table,
+                connection,
+                null,
+                lowerId,
+                LongDuration,
+                Holder(lowerHolder),
+                AbortToken
+            )
+        )!.Row!;
+        await FencedRows.GrantAsync(_table, connection, null, upperId, LongDuration, Holder(upperHolder), AbortToken);
+
+        // Exceeds SQL Server's 2,100-parameter limit when expanded per holder.
+        var holders = Enumerable.Range(0, 2_150).Select(i => $"{tag}-other-{i}").Append(lowerHolder).ToArray();
+
+        var revoked = await FencedRows.RevokeHeldByAsync(
+            _table,
+            connection,
+            null,
+            holders,
+            batchSize: 10,
+            cancellationToken: AbortToken
+        );
+
+        revoked.Should().ContainSingle().Which.Should().Be(lowerRow);
+        (await ReadAsync(lowerId)).Lease.State.Should().Be(RowLeaseState.Revoked);
+        (await ReadAsync(upperId))
+            .Lease.State.Should()
+            .Be(RowLeaseState.Active, "holder matching must be ordinal across every engine");
+    }
+
     #endregion
 
     #region Guards and generation source

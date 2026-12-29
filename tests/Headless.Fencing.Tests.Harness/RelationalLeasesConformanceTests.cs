@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
+using Headless.UnitOfWork;
+
 namespace Tests;
 
 /// <summary>
@@ -11,6 +14,38 @@ public abstract class RelationalLeasesConformanceTests<TFixture>(TFixture fixtur
     : LeasesConformanceTests<TFixture>(fixture)
     where TFixture : ILeasesFixture
 {
+    [Fact]
+    public virtual async Task should_not_cache_an_uncommitted_higher_generation_as_superseded_after_rollback()
+    {
+        SkipUnlessEnlistedGrant();
+
+        var (kind, resource) = (CreateKind(), CreateResource());
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var first = (await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken)).Lease!;
+
+        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            var relational = (IRelationalUnitOfWorkResource)unit.Unit.Resource!;
+            (await unit.Unit.Leases.ReleaseAsync(first, AbortToken)).Should().Be(LeaseSettlementStatus.Released);
+            var second = (await unit.Unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken)).Lease!;
+            second.Generation.Should().BeGreaterThan(first.Generation);
+
+            // Reading status on the unit's own transaction sees the uncommitted replacement as Stale.
+            (await host.Leases.GetStatusAsync(first, relational.Connection, relational.Transaction, AbortToken))
+                .Should()
+                .Be(LeaseFenceStatus.Stale);
+
+            await unit.Unit.RollbackAsync();
+        }
+
+        // After rollback, the first lease is still current; the process-wide superseded cache must not poison it.
+        (await host.Leases.GetStatusAsync(first, AbortToken)).Should().Be(LeaseFenceStatus.Current);
+        await using var connection = Fixture.CreateConnection();
+        (await host.Leases.GetStatusAsync(first, connection, cancellationToken: AbortToken))
+            .Should()
+            .Be(LeaseFenceStatus.Current);
+    }
+
     [Fact]
     public override Task should_mark_only_an_observed_unit_non_retryable_and_only_for_writes()
     {

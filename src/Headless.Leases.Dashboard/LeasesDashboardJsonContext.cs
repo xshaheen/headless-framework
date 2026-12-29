@@ -18,6 +18,7 @@ namespace Headless.Leases;
 [JsonSerializable(typeof(FencedLeaseDetail))]
 [JsonSerializable(typeof(DistributedLockList))]
 [JsonSerializable(typeof(DistributedLockDetail))]
+[JsonSerializable(typeof(LockCursor))]
 [JsonSerializable(typeof(string[]))]
 internal sealed partial class LeasesDashboardJsonContext : JsonSerializerContext;
 
@@ -139,14 +140,16 @@ internal sealed record DistributedLockView(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] long? TtlMilliseconds
 )
 {
-    public static DistributedLockView From(DistributedLockInfo info) =>
+    public static DistributedLockView From(DistributedLockInfo info, string id) =>
         new(
-            info.Resource,
+            id,
             info.Resource,
             info.LeaseId,
             info.TimeToLive is { } ttl ? (long)Math.Floor(ttl.TotalMilliseconds) : null
         );
 }
+
+internal sealed record LockCursor(string Resource, string? LeaseId, int Occurrence = 0);
 
 internal sealed record DistributedLockList(
     IReadOnlyList<DistributedLockView> Items,

@@ -8,6 +8,7 @@ import {
   Fields,
   FilterSelect,
   FilterToolbar,
+  LoadError,
   Mono,
   PageFrame,
   PageHeader,
@@ -21,12 +22,13 @@ import {
   usePageFrame,
   GridField,
 } from '@headless/dashboard-sdk/components'
-import { useDashboardKeysetList, type CappedCount } from '@headless/dashboard-sdk/data'
+import { listKey, useDashboardKeysetList, type CappedCount } from '@headless/dashboard-sdk/data'
 import { ListIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQueryClient } from '@headless/dashboard-sdk/query'
 import { Navigate, useSearchParams } from '@headless/dashboard-sdk/router'
 import { DataTable, SearchField } from '@headless/dashboard-sdk/table'
+import { useCallback, useEffect } from 'react'
 import {
   fencedTopic,
   fetchLeases,
@@ -113,14 +115,69 @@ export default function FencedLeasesView() {
     })
   }
 
-  function refresh() {
-    void leases.query.refetch()
-    void counts.refetch()
+  const refresh = useCallback(() => {
+    if (!hasFencing) {
+      return
+    }
+
+    void client.invalidateQueries({ queryKey: listKey(fencedTopic) })
+    void client.invalidateQueries({ queryKey: queryKeys.counts })
+    void client.invalidateQueries({ queryKey: queryKeys.kinds })
 
     if (openId) {
       void client.invalidateQueries({ queryKey: queryKeys.lease(openId) })
     }
-  }
+  }, [client, hasFencing, openId])
+
+  // Nothing publishes on the leases topic, so returning to the tab reads the list, counts, kinds, and open panel again.
+  useEffect(() => {
+    if (!hasFencing) {
+      return
+    }
+
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
+  }, [hasFencing, refresh])
+
+  // Within the stream grace window a remount reuses cached pages; invalidate once on mount when cached data exists.
+  useEffect(() => {
+    if (
+      hasFencing &&
+      client.getQueriesData({ queryKey: listKey(fencedTopic) }).some(([, data]) => data !== undefined)
+    ) {
+      void client.invalidateQueries({ queryKey: listKey(fencedTopic) })
+    }
+  }, [client, hasFencing])
+
+  const countsError = counts.isError ? counts.error : null
+  const kindsError = kinds.isError ? kinds.error : null
+  const secondaryError =
+    (countsError !== null || kindsError !== null) && !leases.query.isError
+      ? {
+          message:
+            countsError !== null && kindsError !== null
+              ? `The lease counts and kinds did not load: ${countsError.message}`
+              : countsError !== null
+                ? `The lease counts did not load: ${countsError.message}`
+                : `The lease kinds did not load: ${kindsError!.message}`,
+          kept:
+            countsError !== null && kindsError !== null
+              ? counts.data !== undefined || kinds.data !== undefined
+              : countsError !== null
+                ? counts.data !== undefined
+                : kinds.data !== undefined,
+          onRetry: () => {
+            if (countsError !== null) {
+              void counts.refetch()
+            }
+
+            if (kindsError !== null) {
+              void kinds.refetch()
+            }
+          },
+        }
+      : null
 
   if (summary.data && !summary.data.fencing) {
     // The sidebar entry lands here, so a lock-only host goes straight to the half it serves.
@@ -206,119 +263,124 @@ export default function FencedLeasesView() {
     >
       <QueryState query={summary} label="Loading leases" rows={6} shape="table">
         {() => (
-          <QueryState query={leases.query} label="Loading leases" rows={6} shape="table">
-            {() => (
-              <DataTable
-                label="Fenced leases"
-                frame={frame}
-                rows={leases.rows}
-                hasMore={leases.hasMore}
-                isLoadingMore={leases.isLoadingMore}
-                loadMoreError={leases.loadMoreError}
-                onLoadMore={leases.loadMore}
-                onRetryLoadMore={leases.retryLoadMore}
-                emptyIcon={ListIcon}
-                emptyTitle={isFiltered ? 'No leases match' : 'No fenced leases'}
-                emptyState={
-                  isFiltered
-                    ? 'No lease in the store matches these filters.'
-                    : 'A lease appears here once code calls IFencedLeases.GrantAsync.'
-                }
-                emptyAction={isFiltered ? <Button onPress={clearFilters}>Clear filters</Button> : undefined}
-                columns={[
-                  {
-                    id: 'resource',
-                    header: 'resource',
-                    cell: (row) => (
-                      <CellText title={row.resource}>
-                        <Mono>{row.resource}</Mono>
-                      </CellText>
-                    ),
-                    isRowHeader: true,
-                    kind: 'id',
-                    // Growing share so long resource names expand at 1440/1920 px while staying >= 240 px at 1024 px.
-                    width: '2.5fr',
-                  },
-                  {
-                    id: 'state',
-                    header: 'state',
-                    cell: (row) => (
-                      <CellText>
-                        <StatusMark {...leaseMark(row.status)} />
-                      </CellText>
-                    ),
-                    kind: 'status',
-                    width: 130,
-                  },
-                  {
-                    id: 'kind',
-                    header: 'kind',
-                    cell: (row) => (
-                      <CellText title={row.kind}>
-                        <Mono>{row.kind}</Mono>
-                      </CellText>
-                    ),
-                    width: 150,
-                  },
-                  {
-                    id: 'tenant',
-                    header: 'tenant',
-                    cell: (row) => <CellText title={tenantText(row)}>{tenantText(row)}</CellText>,
-                    priority: 2,
-                    width: 120,
-                  },
-                  {
-                    id: 'generation',
-                    header: 'generation',
-                    cell: (row) => <CellText>{format.number(row.generation)}</CellText>,
-                    kind: 'number',
-                    align: 'end',
-                    priority: 2,
-                    width: 110,
-                  },
-                  {
-                    id: 'granted',
-                    header: 'granted',
-                    cell: (row) => (
-                      <CellText>
-                        <Timestamp value={row.grantedAt} />
-                      </CellText>
-                    ),
-                    kind: 'time',
-                    priority: 2,
-                    width: 130,
-                  },
-                  {
-                    id: 'expires',
-                    header: 'expires',
-                    cell: (row) => (
-                      <CellText>
-                        <Timestamp value={row.expiresAt} />
-                      </CellText>
-                    ),
-                    kind: 'time',
-                    width: 130,
-                  },
-                  {
-                    id: 'takeovers',
-                    header: 'takeovers',
-                    cell: (row) => <CellText>{format.number(row.takeoverCount)}</CellText>,
-                    kind: 'number',
-                    align: 'end',
-                    priority: 2,
-                    width: 100,
-                  },
-                  {
-                    id: 'progress',
-                    header: 'progress',
-                    cell: (row) => <CellText>{progressText(row, format.size)}</CellText>,
-                    priority: 2,
-                    width: '1.5fr',
-                  },
-                ]}
-              />
-            )}
-          </QueryState>
+          <>
+            {secondaryError ? (
+              <LoadError message={secondaryError.message} kept={secondaryError.kept} onRetry={secondaryError.onRetry} />
+            ) : null}
+            <QueryState query={leases.query} label="Loading leases" rows={6} shape="table">
+              {() => (
+                <DataTable
+                  label="Fenced leases"
+                  frame={frame}
+                  rows={leases.rows}
+                  hasMore={leases.hasMore}
+                  isLoadingMore={leases.isLoadingMore}
+                  loadMoreError={leases.loadMoreError}
+                  onLoadMore={leases.loadMore}
+                  onRetryLoadMore={leases.retryLoadMore}
+                  emptyIcon={ListIcon}
+                  emptyTitle={isFiltered ? 'No leases match' : 'No fenced leases'}
+                  emptyState={
+                    isFiltered
+                      ? 'No lease in the store matches these filters.'
+                      : 'A lease appears here once code calls IFencedLeases.GrantAsync.'
+                  }
+                  emptyAction={isFiltered ? <Button onPress={clearFilters}>Clear filters</Button> : undefined}
+                  columns={[
+                    {
+                      id: 'resource',
+                      header: 'resource',
+                      cell: (row) => (
+                        <CellText title={row.resource}>
+                          <Mono>{row.resource}</Mono>
+                        </CellText>
+                      ),
+                      isRowHeader: true,
+                      kind: 'id',
+                      // Growing share so long resource names expand at 1440/1920 px while staying >= 240 px at 1024 px.
+                      width: '2.5fr',
+                    },
+                    {
+                      id: 'state',
+                      header: 'state',
+                      cell: (row) => (
+                        <CellText>
+                          <StatusMark {...leaseMark(row.status)} />
+                        </CellText>
+                      ),
+                      kind: 'status',
+                      width: 130,
+                    },
+                    {
+                      id: 'kind',
+                      header: 'kind',
+                      cell: (row) => (
+                        <CellText title={row.kind}>
+                          <Mono>{row.kind}</Mono>
+                        </CellText>
+                      ),
+                      width: 150,
+                    },
+                    {
+                      id: 'tenant',
+                      header: 'tenant',
+                      cell: (row) => <CellText title={tenantText(row)}>{tenantText(row)}</CellText>,
+                      priority: 2,
+                      width: 120,
+                    },
+                    {
+                      id: 'generation',
+                      header: 'generation',
+                      cell: (row) => <CellText>{format.number(row.generation)}</CellText>,
+                      kind: 'number',
+                      align: 'end',
+                      priority: 2,
+                      width: 110,
+                    },
+                    {
+                      id: 'granted',
+                      header: 'granted',
+                      cell: (row) => (
+                        <CellText>
+                          <Timestamp value={row.grantedAt} />
+                        </CellText>
+                      ),
+                      kind: 'time',
+                      priority: 2,
+                      width: 130,
+                    },
+                    {
+                      id: 'expires',
+                      header: 'expires',
+                      cell: (row) => (
+                        <CellText>
+                          <Timestamp value={row.expiresAt} />
+                        </CellText>
+                      ),
+                      kind: 'time',
+                      width: 130,
+                    },
+                    {
+                      id: 'takeovers',
+                      header: 'takeovers',
+                      cell: (row) => <CellText>{format.number(row.takeoverCount)}</CellText>,
+                      kind: 'number',
+                      align: 'end',
+                      priority: 2,
+                      width: 100,
+                    },
+                    {
+                      id: 'progress',
+                      header: 'progress',
+                      cell: (row) => <CellText>{progressText(row, format.size)}</CellText>,
+                      priority: 2,
+                      width: '1.5fr',
+                    },
+                  ]}
+                />
+              )}
+            </QueryState>
+          </>
         )}
       </QueryState>
     </PageFrame>

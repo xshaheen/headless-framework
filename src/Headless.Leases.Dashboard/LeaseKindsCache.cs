@@ -25,18 +25,16 @@ internal sealed class LeaseKindsCache(TimeProvider timeProvider)
     {
         Argument.IsNotNull(inspector);
 
-        var now = _timeProvider.GetUtcNow();
-
-        if (_entry is { } entry && now - entry.ReadAt < Lifetime)
+        if (_entry is { } entry && _timeProvider.GetElapsedTime(entry.ReadAt) < Lifetime)
         {
             return entry.Kinds;
         }
 
         var kinds = await inspector.ListKindsAsync(cancellationToken).ConfigureAwait(false);
-        _entry = new Entry(kinds, now);
+        _entry = new Entry(kinds, _timeProvider.GetTimestamp());
 
         return kinds;
     }
 
-    private sealed record Entry(IReadOnlyList<string> Kinds, DateTimeOffset ReadAt);
+    private sealed record Entry(IReadOnlyList<string> Kinds, long ReadAt);
 }
