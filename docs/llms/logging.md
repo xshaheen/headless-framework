@@ -206,7 +206,7 @@ public sealed record Customer(
 
 On a `TracerProviderBuilder`, for any host:
 
-- `tracing.AddHeadlessLogPathRedaction()` rewrites the same three tags on every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there. It also replaces every value in a `url.query` tag, for every path.
+- `tracing.AddHeadlessLogPathRedaction()` applies every registered `ILogPathRedactor` to the `url.path`, `http.target`, and `url.full` tags of every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there. It also replaces every value in a `url.query` tag, for every path.
 - `tracing.AddHeadlessTextRedaction()` redacts every span when it ends: each tag whose name is classified with `ClassifyProperty`, whatever its value's type, and the text of strings and `char[]` buffers (alone or inside a collection or dictionary), collections with a custom `ToString()`, and the status description through the app's text redactors. A numeric tag (alone or in a collection) keeps its type, and only the matching shape changes. It does nothing without a classified name or a text redactor. Building the tracer also filters classified keys out of OpenTelemetry's default propagator. `AddHeadless()` adds it after `AddHeadlessLogPathRedaction()`.
 - Add both processors before any exporter. Processors run in the order they are added, and an exporter added first exports the raw value.
 
