@@ -1,0 +1,348 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.ComponentModel.DataAnnotations;
+using System.Net;
+using System.Net.Http.Json;
+using Headless;
+using Headless.Api.ServiceDefaults;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Localization;
+using Tests.Helpers;
+using ValidationResult = System.ComponentModel.DataAnnotations.ValidationResult;
+
+namespace Tests
+{
+    /// <summary>Validation messages of an <c>AddHeadless</c> host, per request language.</summary>
+    public sealed class DataAnnotationsLocalizationTests : TestBase
+    {
+        private static readonly object _InvalidBasic = new
+        {
+            name = "",
+            code = "123456",
+            quantity = 1,
+            title = "123456",
+            nickname = "1",
+            email = "nope",
+        };
+
+        [Theory]
+        [InlineData(
+            "ar",
+            "الحقل Name مطلوب.",
+            "يجب ألا يزيد طول الحقل Code على 5.",
+            "يجب أن تقع قيمة الحقل Quantity ضمن النطاق من 1 إلى 10.",
+            "يجب أن يتراوح عدد أحرف الحقل Title بين 0 و5.",
+            "يجب أن يتراوح عدد أحرف الحقل Nickname بين 2 و5.",
+            "عنوان البريد الإلكتروني في الحقل Email غير صالح."
+        )]
+        [InlineData(
+            "ar-EG",
+            "لازم تملا الحقل Name.",
+            "لازم طول الحقل Code ميزيدش عن 5.",
+            "لازم قيمة الحقل Quantity تكون في النطاق من 1 لحد 10.",
+            "لازم عدد حروف الحقل Title يكون من 0 لحد 5.",
+            "لازم عدد حروف الحقل Nickname يكون من 2 لحد 5.",
+            "البريد الإلكتروني في الحقل Email مش صحيح."
+        )]
+        [InlineData(
+            "en",
+            "The Name field is required.",
+            "The field Code must be a string or array type with a maximum length of '5'.",
+            "The field Quantity must be between 1 exclusive and 10.",
+            "The field Title must be a string with a maximum length of 5.",
+            "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
+            "The Email field is not a valid e-mail address."
+        )]
+        [InlineData(
+            null,
+            "The Name field is required.",
+            "The field Code must be a string or array type with a maximum length of '5'.",
+            "The field Quantity must be between 1 exclusive and 10.",
+            "The field Title must be a string with a maximum length of 5.",
+            "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
+            "The Email field is not a valid e-mail address."
+        )]
+        public async Task should_word_member_messages_in_the_request_language(
+            string? language,
+            string name,
+            string code,
+            string quantity,
+            string title,
+            string nickname,
+            string email
+        )
+        {
+            // given
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.PostAsJsonAsync("/basic", _InvalidBasic, AbortToken);
+            var (errors, body) = await _ReadProblemAsync(response);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            errors["name"].Should().Equal(name);
+            errors["code"].Should().Equal(code);
+            errors["quantity"].Should().Equal(quantity);
+            errors["title"].Should().Equal(title);
+            errors["nickname"].Should().Equal(nickname);
+            errors["email"].Should().Equal(email);
+            body.TryGetProperty("error", out _).Should().BeFalse("native validation problems carry no error code");
+        }
+
+        [Theory]
+        [InlineData("ar", "يجب أن تقع قيمة الحقل size ضمن النطاق من 1 إلى 10.")]
+        [InlineData("en", "The field size must be between 1 and 10.")]
+        public async Task should_word_a_nullable_parameter_message(string language, string expected)
+        {
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            using var response = await client.GetAsync("/size?size=11", AbortToken);
+            var (errors, _) = await _ReadProblemAsync(response);
+
+            errors["size"].Should().Equal(expected);
+        }
+
+        [Theory]
+        [InlineData("ar", "الحقل Cursor مطلوب.")]
+        [InlineData("en", "The Cursor field is required.")]
+        public async Task should_word_a_generic_type_member_message(string language, string expected)
+        {
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            using var response = await client.PostAsJsonAsync("/page", new { cursor = "" }, AbortToken);
+            var (errors, _) = await _ReadProblemAsync(response);
+
+            errors["cursor"].Should().Equal(expected);
+        }
+
+        [Theory]
+        [InlineData("ar")]
+        [InlineData("en")]
+        public async Task should_keep_explicit_custom_and_shadowing_attribute_messages(string language)
+        {
+            // given
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.PostAsJsonAsync(
+                "/custom",
+                new
+                {
+                    literal = "",
+                    checkedValue = "x",
+                    sized = "x",
+                },
+                AbortToken
+            );
+            var (errors, _) = await _ReadProblemAsync(response);
+            using var parameter = await client.GetAsync("/shadowed?value=x", AbortToken);
+            var (parameterErrors, _) = await _ReadProblemAsync(parameter);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            errors["literal"].Should().Equal("Custom literal message");
+            errors["checkedValue"].Should().Equal("Rejected by the custom method");
+            errors["sized"].Should().Equal("The Sized value has the wrong size.");
+            parameter.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            parameterErrors["value"].Should().Equal("The value value has the wrong size.");
+        }
+
+        [Fact]
+        public async Task should_prefer_the_application_localizer()
+        {
+            // given
+            await using var app = await _StartAsync(services =>
+                services.AddSingleton<IStringLocalizerFactory>(
+                    new SingleEntryLocalizerFactory("RequiredAttribute_Error", "رسالة التطبيق للحقل {0}")
+                )
+            );
+            using var client = _CreateClient(app, "ar");
+
+            // when
+            using var response = await client.PostAsJsonAsync("/page", new { cursor = "" }, AbortToken);
+            var (errors, _) = await _ReadProblemAsync(response);
+
+            // then
+            errors["cursor"].Should().Equal("رسالة التطبيق للحقل Cursor");
+        }
+
+        [Theory]
+        [InlineData("ar")]
+        [InlineData("en")]
+        public async Task should_leave_mvc_model_validation_in_english(string language)
+        {
+            // MVC validates with its own pipeline, which does not read ValidationOptions.
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            using var response = await client.PostAsJsonAsync("/mvc-localized", new { name = "" }, AbortToken);
+            var (errors, _) = await _ReadProblemAsync(response);
+
+            response.StatusCode.Should().BeOneOf(HttpStatusCode.BadRequest, HttpStatusCode.UnprocessableEntity);
+            errors["name"].Should().Equal("The Name field is required.");
+        }
+
+        private async Task<WebApplication> _StartAsync(Action<IServiceCollection>? configureServices = null)
+        {
+            var builder = WebApplication.CreateBuilder(
+                new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+            );
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            configureServices?.Invoke(builder.Services);
+            builder.AddHeadless(options => options.OpenTelemetry.Enabled = false);
+            builder.Services.AddTestValidation();
+            builder.Services.AddControllers().AddApplicationPart(typeof(LocalizedMvcController).Assembly);
+
+            var app = builder.Build();
+            app.UseHeadless();
+            app.UseRequestLocalization(options =>
+                options
+                    .SetDefaultCulture("en")
+                    .AddSupportedCultures("en", "ar", "ar-EG")
+                    .AddSupportedUICultures("en", "ar", "ar-EG")
+            );
+            app.MapHeadlessEndpoints();
+            app.MapControllers();
+            app.MapPost("/basic", (LocalizedBasicRequest request) => TypedResults.Ok(request.Name));
+            app.MapGet("/size", ([Range(1, 10)] int? size) => TypedResults.Ok(size));
+            app.MapPost("/page", (LocalizedPage<string> page) => TypedResults.Ok(page.Cursor));
+            app.MapPost("/custom", (LocalizedCustomRequest request) => TypedResults.Ok(request.Literal));
+            app.MapGet("/shadowed", ([ShadowedAttributes.Length] string value) => TypedResults.Ok(value));
+            await app.StartAsync(AbortToken);
+
+            return app;
+        }
+
+        private static HttpClient _CreateClient(WebApplication app, string? language)
+        {
+            var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+            if (language is not null)
+            {
+                client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);
+            }
+
+            return client;
+        }
+
+        private async Task<(Dictionary<string, string[]> Errors, JsonElement Body)> _ReadProblemAsync(
+            HttpResponseMessage response
+        )
+        {
+            var content = await response.Content.ReadAsStringAsync(AbortToken);
+            using var document = JsonDocument.Parse(content);
+            var body = document.RootElement.Clone();
+            var errors = body.GetProperty("errors")
+                .EnumerateObject()
+                .ToDictionary(
+                    property => property.Name,
+                    property => property.Value.EnumerateArray().Select(_ReadMessage).ToArray(),
+                    StringComparer.OrdinalIgnoreCase
+                );
+
+            return (errors, body);
+        }
+
+        // MVC answers carry Headless's error objects and native Minimal API answers carry plain strings.
+        private static string _ReadMessage(JsonElement error)
+        {
+            return error.ValueKind is JsonValueKind.String
+                ? error.GetString()!
+                : error.GetProperty("message").GetString()!;
+        }
+
+        private sealed class SingleEntryLocalizerFactory(string key, string value)
+            : IStringLocalizerFactory,
+                IStringLocalizer
+        {
+            public IStringLocalizer Create(Type resourceSource) => this;
+
+            public IStringLocalizer Create(string baseName, string location) => this;
+
+            public LocalizedString this[string name] =>
+                string.Equals(name, key, StringComparison.Ordinal)
+                    ? new LocalizedString(name, value)
+                    : new LocalizedString(name, name, resourceNotFound: true);
+
+            public LocalizedString this[string name, params object[] arguments] => this[name];
+
+            public IEnumerable<LocalizedString> GetAllStrings(bool includeParentCultures) => [];
+        }
+    }
+
+    public sealed record LocalizedBasicRequest
+    {
+        [Required]
+        public string? Name { get; init; }
+
+        [MaxLength(5)]
+        public string? Code { get; init; }
+
+        [Range(1, 10, MinimumIsExclusive = true)]
+        public int Quantity { get; init; }
+
+        [StringLength(5)]
+        public string? Title { get; init; }
+
+        [StringLength(5, MinimumLength = 2)]
+        public string? Nickname { get; init; }
+
+        [EmailAddress]
+        public string? Email { get; init; }
+    }
+
+    public sealed class LocalizedPage<T>
+    {
+        [Required]
+        public T? Cursor { get; init; }
+    }
+
+    public sealed record LocalizedCustomRequest
+    {
+        [Required(ErrorMessage = "Custom literal message")]
+        public string? Literal { get; init; }
+
+        [CustomValidation(typeof(LocalizedCustomRequest), nameof(Reject))]
+        public string? CheckedValue { get; init; }
+
+        [ShadowedAttributes.Length]
+        public string? Sized { get; init; }
+
+#pragma warning disable IDE0060 // CustomValidationAttribute requires the value parameter in the method's signature
+        public static ValidationResult? Reject(string? value) => new("Rejected by the custom method");
+#pragma warning restore IDE0060
+    }
+
+    public sealed record LocalizedMvcRequest
+    {
+        [Required]
+        public string? Name { get; init; }
+    }
+
+    [ApiController]
+    public sealed class LocalizedMvcController : ControllerBase
+    {
+        [HttpPost("/mvc-localized")]
+        public IActionResult Post(LocalizedMvcRequest request) => Ok(request.Name);
+    }
+}
+
+namespace Tests.ShadowedAttributes
+{
+    /// <summary>An application attribute that shares a built-in attribute's name without deriving from it.</summary>
+    [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
+    public sealed class LengthAttribute() : ValidationAttribute("The {0} value has the wrong size.")
+    {
+        public override bool IsValid(object? value) => false;
+    }
+}

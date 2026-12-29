@@ -174,6 +174,10 @@ public static class SetupApi
 
             builder.Services.AddValidation();
             builder.Services.PostConfigure<ValidationOptions>(IdleValidationResolver.Wrap);
+            // With a localizer factory registered, ASP.NET Core asks ValidationOptions.LocalizerProvider for each
+            // DataAnnotations message, which is where the Arabic wording of the built-in messages is supplied.
+            builder.Services.AddLocalization();
+            builder.Services.PostConfigure<ValidationOptions>(HeadlessDataAnnotationsLocalization.Configure);
 
             if (options.EnumNaming is { } enumNaming)
             {

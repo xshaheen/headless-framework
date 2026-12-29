@@ -1,0 +1,189 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Frozen;
+using System.ComponentModel.DataAnnotations;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Validation;
+
+namespace Headless.Api.ServiceDefaults.Internal;
+
+/// <summary>
+/// Supplies Arabic text for the default messages of the built-in DataAnnotations attributes to ASP.NET Core's
+/// validation, behind whatever localizer the application configured.
+/// </summary>
+/// <remarks>
+/// <para>
+/// ASP.NET Core asks one localizer per failed attribute for, in order: the attribute's <c>ErrorMessage</c> when it has
+/// one, <c>{Type}_{Member}_{Attribute}_Error</c>, <c>{Type}_{Attribute}_Error</c>, and <c>{Attribute}_Error</c>. It
+/// passes no attribute instance. The application's localizer answers first; the fallback answers only the last key, so
+/// every application resource outranks it.
+/// </para>
+/// <para>Other languages get no fallback, so they keep .NET's own messages and their exact phrasing.</para>
+/// </remarks>
+internal static class HeadlessDataAnnotationsLocalization
+{
+    private const string _KeySuffix = "_Error";
+
+    private static readonly FrozenDictionary<string, (Type Attribute, Func<string> Text)> _Messages = new (
+        Type Attribute,
+        Func<string> Text
+    )[]
+    {
+        (typeof(AllowedValuesAttribute), static () => DataAnnotationsText.AllowedValues()),
+        (typeof(Base64StringAttribute), static () => DataAnnotationsText.Base64String()),
+        (typeof(CompareAttribute), static () => DataAnnotationsText.Compare()),
+        (typeof(CreditCardAttribute), static () => DataAnnotationsText.CreditCard()),
+        (typeof(DataTypeAttribute), static () => DataAnnotationsText.DataType()),
+        (typeof(DeniedValuesAttribute), static () => DataAnnotationsText.DeniedValues()),
+        (typeof(EmailAddressAttribute), static () => DataAnnotationsText.EmailAddress()),
+        (typeof(EnumDataTypeAttribute), static () => DataAnnotationsText.EnumDataType()),
+        (typeof(FileExtensionsAttribute), static () => DataAnnotationsText.FileExtensions()),
+        (typeof(LengthAttribute), static () => DataAnnotationsText.Length()),
+        (typeof(MaxLengthAttribute), static () => DataAnnotationsText.MaxLength()),
+        (typeof(MinLengthAttribute), static () => DataAnnotationsText.MinLength()),
+        (typeof(PhoneAttribute), static () => DataAnnotationsText.Phone()),
+        (typeof(RangeAttribute), static () => DataAnnotationsText.Range()),
+        (typeof(RegularExpressionAttribute), static () => DataAnnotationsText.RegularExpression()),
+        (typeof(RequiredAttribute), static () => DataAnnotationsText.Required()),
+        (typeof(StringLengthAttribute), static () => DataAnnotationsText.StringLength()),
+        (typeof(UrlAttribute), static () => DataAnnotationsText.Url()),
+    }.ToFrozenDictionary(message => message.Attribute.Name + _KeySuffix, StringComparer.Ordinal);
+
+    // These attributes report their default text through ErrorMessage, so ASP.NET Core looks it up as though the
+    // application had written it.
+    private static readonly FrozenSet<string> _DefaultErrorMessages = new ValidationAttribute[]
+    {
+        new AllowedValuesAttribute(),
+        new Base64StringAttribute(),
+        new CreditCardAttribute(),
+        new DeniedValuesAttribute(),
+        new EmailAddressAttribute(),
+        new FileExtensionsAttribute(),
+        new PhoneAttribute(),
+        new UrlAttribute(),
+    }
+        .Select(attribute => attribute.ErrorMessage!)
+        .ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly ConditionalWeakTable<Assembly, FrozenSet<string>> _ShadowedKeys = [];
+
+    public static void Configure(ValidationOptions options)
+    {
+        var provider = options.LocalizerProvider;
+        options.LocalizerProvider = (type, factory) => new FallbackStringLocalizer(provider(type, factory), type);
+    }
+
+    // An application or library attribute can share a built-in attribute's name without deriving from it. The keys
+    // carry only the simple name, so the built-in wording would replace that attribute's own message, or throw
+    // FormatException when it names arguments the other attribute does not pass.
+    private static bool _IsShadowed(string key)
+    {
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (_ShadowedKeys.GetValue(assembly, _FindShadowedKeys).Contains(key))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static FrozenSet<string> _FindShadowedKeys(Assembly assembly)
+    {
+        var name = assembly.GetName().Name;
+
+        // .NET's own attributes with a built-in name, such as MVC's CompareAttribute, derive from the built-in one.
+        if (
+            name is null
+            || name.StartsWith("System.", StringComparison.Ordinal)
+            || name.StartsWith("Microsoft.", StringComparison.Ordinal)
+        )
+        {
+            return [];
+        }
+
+        Type?[] types;
+
+        try
+        {
+            types = assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException exception)
+        {
+            types = exception.Types;
+        }
+
+        return types
+            .Where(type =>
+                type is not null
+                && type.IsSubclassOf(typeof(ValidationAttribute))
+                && _Messages.TryGetValue(type.Name + _KeySuffix, out var message)
+                && !message.Attribute.IsAssignableFrom(type)
+            )
+            .Select(type => type!.Name + _KeySuffix)
+            .ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    // ASP.NET Core creates one instance per failed attribute, so it can remember what the first lookup asked for.
+    private sealed class FallbackStringLocalizer(IStringLocalizer inner, Type declaringType) : IStringLocalizer
+    {
+        private bool _isFirstLookup = true;
+        private bool _hasExplicitErrorMessage;
+
+        public LocalizedString this[string name]
+        {
+            get
+            {
+                var result = inner[name];
+                var isFirstLookup = _isFirstLookup;
+                _isFirstLookup = false;
+
+                if (!result.ResourceNotFound)
+                {
+                    return result;
+                }
+
+                // An ErrorMessage the application wrote and did not translate is the message it wants.
+                if (isFirstLookup && !_IsConventionKey(name) && !_DefaultErrorMessages.Contains(name))
+                {
+                    _hasExplicitErrorMessage = true;
+                }
+
+                var language = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+
+                if (
+                    _hasExplicitErrorMessage
+                    || !string.Equals(language, "ar", StringComparison.Ordinal)
+                    || !_Messages.TryGetValue(name, out var message)
+                    || _IsShadowed(name)
+                )
+                {
+                    return result;
+                }
+
+                return new LocalizedString(name, message.Text(), resourceNotFound: false);
+            }
+        }
+
+        public LocalizedString this[string name, params object[] arguments] => inner[name, arguments];
+
+        public IEnumerable<LocalizedString> GetAllStrings(bool includeParentCultures)
+        {
+            return inner.GetAllStrings(includeParentCultures);
+        }
+
+        // The key segment ASP.NET Core builds: a nullable's underlying type, without the generic arity.
+        private bool _IsConventionKey(string key)
+        {
+            var typeName = (Nullable.GetUnderlyingType(declaringType) ?? declaringType).Name;
+            var arityIndex = typeName.IndexOf('`', StringComparison.Ordinal);
+            var segment = arityIndex < 0 ? typeName : typeName[..arityIndex];
+
+            return key.EndsWith(_KeySuffix, StringComparison.Ordinal)
+                && key.StartsWith(segment + "_", StringComparison.Ordinal);
+        }
+    }
+}

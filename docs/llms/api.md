@@ -507,6 +507,7 @@ The one-line bootstrap for Headless APIs. It composes the `Headless.Api` primiti
 - The Headless logging profile (`AddHeadlessLogging`, see [logging.md](logging.md#headlesslogging)), and request fields on every entry written during a request: `UserId`, `AccountId`, `CorrelationId`, and `ClientIp` from `IRequestContext`, read on each entry so the user set by authentication and the client address set by forwarded headers appear on later entries; and `UserAgent` and `XClientVersion`, read once per request. `CorrelationId` and the header values pass through `LogSanitizer` (see [extensions.md](extensions.md#design-and-runtime-behavior)), which strips control characters (line breaks, tab, and the ESC of an ANSI sequence), U+2028 and U+2029, bidi overrides, and surrogate code units, and are then cut to `options.Logging.MaxHeaderLength` characters (default 512) with no suffix. A field with no value is left out.
 - OpenTelemetry logging, metrics, and tracing. Traces and meters subscribe to `Headless.*`, the application name (`IHostEnvironment.ApplicationName`), and every source and meter under it (`{ApplicationName}.*`). Name your `ActivitySource` and `Meter` like `MyApp.Api.Orders` and you need no `AddSource` call. Metrics also include `Microsoft.Extensions.Caching.Memory.MemoryCache`, the meter of every `MemoryCache` created with `TrackStatistics = true`. Each request produces one server span (`Microsoft.AspNetCore.Hosting.HttpRequestIn`) that carries each semantic-convention attribute (`http.request.method`, `http.route`, `http.response.status_code`, `url.path`, `server.address`) once, so do not add a second ASP.NET Core instrumentation or a span processor that copies those tags.
 - OpenAPI document registration and mapping, service discovery, HttpClient resilience, and MVC and Minimal API JSON defaults.
+- Arabic (`ar`) and Egyptian Arabic (`ar-EG`) text for Minimal API DataAnnotations validation messages. See [DataAnnotations messages](#dataannotations-messages).
 
 ### Install
 
@@ -537,6 +538,32 @@ app.Run();
 **Verify:** `GET /alive` answers 200, and `GET /health` answers a JSON body with `status` and a `results` entry for `self`. A host that skips `UseHeadless()` or `MapHeadlessEndpoints()` fails at start with an `InvalidOperationException` naming each missing call. When the host runs through `RunHeadlessAsync(args)`, `dotnet MyApp.dll check` runs the health checks once and exits non-zero on an `Unhealthy` check. See [Health check command](utilities.md#health-check-command).
 
 The middleware-analysis listener logs only after `services.AddMiddlewareAnalyzerFilter()` is registered.
+
+### DataAnnotations messages
+
+`AddHeadless()` calls `AddLocalization()` and wraps `ValidationOptions.LocalizerProvider`, so ASP.NET Core's Minimal API validation answers in Arabic for the default messages of the built-in `System.ComponentModel.DataAnnotations` attributes. The 400 response keeps its shape and gets no error code. You still call `builder.Services.AddValidation()` in your own web project for attributes on the members of a type, and `UseRequestLocalization()` with the Arabic cultures:
+
+```csharp
+builder.AddHeadless();
+builder.Services.AddValidation();
+
+var app = builder.Build();
+app.UseHeadless();
+app.UseRequestLocalization(options =>
+    options.SetDefaultCulture("en").AddSupportedCultures("en", "ar", "ar-EG").AddSupportedUICultures("en", "ar", "ar-EG")
+);
+```
+
+Which text a failed attribute gets:
+
+- **English and other languages:** .NET's own message, unchanged.
+- **Your resources win.** ASP.NET Core looks up `{Type}_{Member}_{Attribute}_Error`, `{Type}_{Attribute}_Error`, and `{Attribute}_Error`, such as `RequiredAttribute_Error`, in the localizer your `LocalizerProvider` returns. The framework text applies only when none of them exists. To read them from one shared resource, set `options.LocalizerProvider = (_, factory) => factory.Create(typeof(SharedResource))` in `AddValidation(...)`. A `PostConfigure<ValidationOptions>` registered after `AddHeadless()` that replaces `LocalizerProvider` removes the framework text.
+- **`ErrorMessage` and `ErrorMessageResourceType` win**, and `[CustomValidation]` keeps the message its method returns.
+- **Your own attributes keep their messages.** An attribute that derives from a built-in one under another name gets .NET's behavior. If your application or a library defines an attribute with a built-in name, such as its own `LengthAttribute`, without deriving from the built-in one, the framework supplies no text for that name, for the built-in attribute either. Add `LengthAttribute_Error` to your resources only if it suits both.
+- **Field names** are the property or parameter name, or the `[Display]` name.
+- **Limits of the Arabic text:** `[Range]` does not say that a bound is exclusive, and `[StringLength]` without `MinimumLength` reads as between 0 and the maximum. Override the key when that matters.
+
+**MVC controllers are not covered.** MVC validates with its own pipeline, which does not read `ValidationOptions`, so `[Required]` on an action's model answers in English under `Accept-Language: ar`. To translate MVC messages, use MVC's `AddDataAnnotationsLocalization()` with your own resources.
 
 ### Configuration
 
@@ -645,6 +672,7 @@ app.MapHeadlessEndpoints();
 - Registers no JWT, Identity, or authentication-scheme services, and no field-encryption or blind-index service. It needs no `Headless:Encryption` configuration.
 - Registers antiforgery services only when `options.Antiforgery.Enabled` is `true`.
 - Configures the MVC and Minimal API JSON serializer defaults.
+- Registers `IStringLocalizerFactory` through `AddLocalization()` (a factory you registered is kept) and supplies the Arabic [DataAnnotations messages](#dataannotations-messages).
 - Checks a `System.ComponentModel.DataAnnotations` attribute on a Minimal API handler's own parameter, such as `[Range(1, 10)] int size`, but not one on a member of a parameter's type. ASP.NET Core generates the member checks in the project that calls `builder.Services.AddValidation()`, for the types that project can see, so call it in your own web project when you use such attributes. FluentValidation validators need no call: see `.ValidateArguments()`.
 - Registers OpenTelemetry when `OpenTelemetry.Enabled` is `true`, and OpenAPI when `OpenApi.Enabled` is `true`.
 - Configures HttpClient defaults: standard resilience, service discovery when `HttpClient.UseServiceDiscovery` is `true`, and the application `User-Agent`.
