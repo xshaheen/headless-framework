@@ -29,7 +29,6 @@ namespace Headless.DistributedLocks.SqlServer;
 /// variant for the places EF Core only exposes synchronously, such as a <c>SavingChanges</c> interceptor.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlServerDistributedLock
 {
     /// <summary>Default acquire timeout, matching <c>ConnectionScopedDistributedLockProvider.DefaultAcquireTimeout</c>.</summary>
@@ -283,7 +282,8 @@ public static class SqlServerDistributedLock
             transaction,
             SqlServerResourceName.Encode(keyPrefix + resource),
             acquireTimeout ?? _DefaultAcquireTimeout,
-            commandTimeout ?? _DefaultCommandTimeout
+            commandTimeout ?? _DefaultCommandTimeout,
+            logicalResource: resource
         );
     }
 

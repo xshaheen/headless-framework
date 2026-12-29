@@ -60,7 +60,18 @@ public interface ISettingsStorageFixture
     /// <summary>Creates an unopened provider connection.</summary>
     DbConnection CreateConnection(string connectionString);
 
-    /// <summary>Begins an owned raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    /// <summary>Runs <paramref name="operation"/> in a raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Begins an owned raw-ADO unit of work on <paramref name="connection"/>, for a test that holds two units open at
+    /// once.
+    /// </summary>
     ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
@@ -75,6 +86,14 @@ public interface ISettingsStorageFixture
     /// add one row to <paramref name="counterTable"/>, a table with one integer column.
     /// </summary>
     IEnumerable<string> CountValueWritesSql(string schema, string counterTable);
+
+    /// <summary>Runs <paramref name="work"/> as one owned raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>Enlists a caller-committed <paramref name="transaction"/> as an observed unit of work.</summary>
     IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction);

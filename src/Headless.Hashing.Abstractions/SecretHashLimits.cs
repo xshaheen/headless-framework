@@ -10,7 +10,6 @@ namespace Headless.Hashing;
 /// with. Verification rejects any encoding outside these bounds before deriving anything, so a planted value cannot
 /// force an unbounded allocation or CPU burn. The lower bounds are the minimums the underlying primitives accept.
 /// </remarks>
-[PublicAPI]
 public static class SecretHashLimits
 {
     /// <summary>The minimum salt or hash length, in bytes.</summary>

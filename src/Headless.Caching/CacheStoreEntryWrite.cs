@@ -4,7 +4,6 @@ namespace Headless.Caching;
 
 /// <summary>Represents a write descriptor passed to <see cref="IFactoryCacheStore.SetEntryAsync{T}"/>.</summary>
 /// <typeparam name="T">The cached value type.</typeparam>
-[PublicAPI]
 public readonly record struct CacheStoreEntryWrite<T>
 {
     /// <summary>Gets the cached value.</summary>

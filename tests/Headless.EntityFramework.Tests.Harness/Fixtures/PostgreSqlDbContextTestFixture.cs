@@ -41,7 +41,7 @@ public abstract class PostgreSqlDbContextTestFixture<TContext> : IDbContextTestF
 
     public TestCurrentTenant CurrentTenant { get; } = new() { Id = null };
 
-    public TestCurrentUser CurrentUser { get; } = new() { UserId = _UserId };
+    public TestCurrentUser CurrentUser { get; } = new() { IsAuthenticated = true, UserId = _UserId };
 
     public virtual async ValueTask InitializeAsync()
     {

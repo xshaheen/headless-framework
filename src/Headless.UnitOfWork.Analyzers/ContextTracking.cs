@@ -71,7 +71,7 @@ internal sealed class ContextTracking(
     /// <summary>Whether a call may begin a unit of work on a context, told from its name and the type it is called on.</summary>
     public bool IsRun(IInvocationOperation invocation) =>
         _RunMembers.Contains(invocation.TargetMethod.Name)
-        && SymbolEqualityComparer.Default.Equals(InvocationShape.ExtendedType(invocation.TargetMethod), factoryType);
+        && SymbolEqualityComparer.Default.Equals(ExtendedMember.TypeOf(invocation.TargetMethod), factoryType);
 
     /// <summary>The context a <see cref="IsRun"/> call begins its unit on, or <see langword="null"/> when it is not followed.</summary>
     public ISymbol? RunContext(IInvocationOperation run, ImmutableDictionary<CaptureId, IOperation> captures)
@@ -111,7 +111,7 @@ internal sealed class ContextTracking(
             return null;
         }
 
-        var receiver = InvocationShape.Receiver(invocation);
+        var receiver = ExtendedMember.Receiver(invocation);
 
         if (isRead)
         {
@@ -141,7 +141,7 @@ internal sealed class ContextTracking(
                 return null;
             }
 
-            current = _Unwrap(InvocationShape.Receiver(call), captures);
+            current = _Unwrap(ExtendedMember.Receiver(call), captures);
         }
 
         return element is not null && SymbolEqualityComparer.Default.Equals(element, _ElementType(current?.Type))

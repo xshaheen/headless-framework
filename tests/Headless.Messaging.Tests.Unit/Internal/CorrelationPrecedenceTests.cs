@@ -23,6 +23,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         const string traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
 
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage(null),
             new PublishOptions
             {
@@ -54,6 +55,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(accessor: accessor, requireTenant: true);
 
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage(null),
             new PublishOptions
             {
@@ -79,9 +81,17 @@ public sealed class CorrelationPrecedenceTests : TestBase
         tenant.Id.Returns("unrelated-tenant");
         var factory = _CreateFactory(tenant: tenant, requireTenant: true);
 
-        factory.Create(new TestMessage(null)).Message.Headers[Headers.TenantId].Should().Be("unrelated-tenant");
+        factory
+            .Create(TestMessage.Topic, new TestMessage(null))
+            .Message.Headers[Headers.TenantId]
+            .Should()
+            .Be("unrelated-tenant");
         var act = () =>
-            factory.Create(new TestMessage(null), new PublishOptions { SuppressAmbientBusinessContext = true });
+            factory.Create(
+                TestMessage.Topic,
+                new TestMessage(null),
+                new PublishOptions { SuppressAmbientBusinessContext = true }
+            );
 
         act.Should().Throw<MissingTenantContextException>();
     }
@@ -94,6 +104,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage("selector-correlation"),
             new PublishOptions { CorrelationId = "explicit-correlation" }
         );
@@ -109,7 +120,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(selector: static message => message.Correlation);
 
         // when
-        var prepared = factory.Create(new TestMessage("selector-correlation"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("selector-correlation"));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("selector-correlation");
@@ -118,22 +129,18 @@ public sealed class CorrelationPrecedenceTests : TestBase
     [Theory]
     [InlineData("explicit\r\ncorrelation", "explicit")]
     [InlineData("selector\r\ncorrelation", "selector")]
-    [InlineData("ambient\r\ncorrelation", "ambient")]
     public void should_reject_correlation_values_with_control_characters(string correlationId, string source)
     {
         // given
-        var accessor = string.Equals(source, "ambient", StringComparison.Ordinal)
-            ? new AsyncLocalConsumeContextAccessor { Current = _ConsumeContext(correlationId) }
-            : null;
         var factory = string.Equals(source, "selector", StringComparison.Ordinal)
             ? _CreateFactory(selector: _ => correlationId)
-            : _CreateFactory(accessor: accessor);
+            : _CreateFactory();
         var options = string.Equals(source, "explicit", StringComparison.Ordinal)
             ? new PublishOptions { CorrelationId = correlationId }
             : null;
 
         // when
-        var act = () => factory.Create(new TestMessage(null), options);
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage(null), options);
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*headless-corr-id*control characters*");
@@ -147,7 +154,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(selector: static message => message.Correlation, accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage("selector-value"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("selector-value"));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("selector-value");
@@ -161,7 +168,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("ambient-correlation");
@@ -174,7 +181,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory();
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
@@ -188,7 +195,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("root-correlation");
@@ -203,7 +210,11 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage(null), new PublishOptions { CausationId = "explicit-cause" });
+        var prepared = factory.Create(
+            TestMessage.Topic,
+            new TestMessage(null),
+            new PublishOptions { CausationId = "explicit-cause" }
+        );
 
         // then
         prepared.Message.Headers[Headers.CausationId].Should().Be("explicit-cause");
@@ -220,7 +231,8 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory();
 
         // when
-        var act = () => factory.Create(new TestMessage(null), new PublishOptions { ContractVersion = version });
+        var act = () =>
+            factory.Create(TestMessage.Topic, new TestMessage(null), new PublishOptions { ContractVersion = version });
 
         // then
         act.Should().Throw<ArgumentException>();
@@ -238,7 +250,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         });
 
         // when
-        var prepared = factory.Create<TestMessage>(null);
+        var prepared = factory.Create<TestMessage>(TestMessage.Topic, null);
 
         // then
         invoked.Should().BeFalse();
@@ -253,7 +265,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(selector: static _ => " ", accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage("ignored"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("ignored"));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("ambient-correlation");
@@ -268,6 +280,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage("selector-correlation"),
             new PublishOptions
             {
@@ -289,7 +302,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(selector: static _ => throw new InvalidOperationException("boom"));
 
         // when
-        var act = () => factory.Create(new TestMessage("ignored"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("ignored"));
 
         // then
         act.Should()
@@ -306,7 +319,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         using var scope = CausalScope.Begin("order-7", "run-1");
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("order-7");
@@ -321,7 +334,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         using var scope = CausalScope.Begin("order-7", "run-1");
 
         // when
-        var prepared = factory.Create(new TestMessage("selector-correlation"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("selector-correlation"));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("selector-correlation");
@@ -337,6 +350,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage(null),
             new PublishOptions { SuppressAmbientBusinessContext = true }
         );
@@ -355,6 +369,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage(null),
             new PublishOptions { CorrelationId = "explicit-correlation", CausationId = "explicit-cause" }
         );
@@ -373,7 +388,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         using var scope = CausalScope.Begin("root-correlation", "received-row");
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be("root-correlation");
@@ -391,11 +406,45 @@ public sealed class CorrelationPrecedenceTests : TestBase
         var factory = _CreateFactory(accessor: accessor);
 
         // when
-        var prepared = factory.Create(new TestMessage(null));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
 
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
         prepared.Message.Headers[Headers.CausationId].Should().Be("source-message");
+    }
+
+    [Theory]
+    [InlineData("order\r\n42")]
+    [InlineData("order\t42")]
+    public void should_start_its_own_correlation_when_the_consumed_correlation_holds_a_control_character(
+        string correlationId
+    )
+    {
+        // given a received foreign correlation id no header of an outgoing message can hold
+        var accessor = new AsyncLocalConsumeContextAccessor { Current = _ConsumeContext(correlationId) };
+        var factory = _CreateFactory(accessor: accessor);
+
+        // when
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
+
+        // then
+        prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
+        prepared.Message.Headers[Headers.CausationId].Should().Be("source-message");
+    }
+
+    [Fact]
+    public void should_start_its_own_correlation_when_the_causal_scope_correlation_holds_a_control_character()
+    {
+        // given a running job, whose store keeps a correlation id that no message header can hold
+        var factory = _CreateFactory();
+        using var scope = CausalScope.Begin("order\r\n42", "run-1");
+
+        // when
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage(null));
+
+        // then
+        prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
+        prepared.Message.Headers[Headers.CausationId].Should().Be("run-1");
     }
 
     [Theory]
@@ -417,7 +466,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
         };
 
         // when
-        var act = () => factory.Create(new TestMessage(null), options);
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage(null), options);
 
         // then
         act.Should().Throw<ArgumentOutOfRangeException>().WithMessage("*200 characters or fewer*");
@@ -430,8 +479,6 @@ public sealed class CorrelationPrecedenceTests : TestBase
         bool requireTenant = false
     )
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "test.message");
         var registrations = selector is null
             ? Array.Empty<MessageRegistration>()
             :
@@ -450,7 +497,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             Options.Create(new MessagingOptions { TenantContextRequired = requireTenant }),
-            registry,
+            new ConsumerRegistry(),
             tenant ?? new NullCurrentTenant(),
             new MessageMetadataRegistry(registrations),
             accessor
@@ -471,5 +518,8 @@ public sealed class CorrelationPrecedenceTests : TestBase
         };
     }
 
-    private sealed record TestMessage(string? Correlation);
+    private sealed record TestMessage(string? Correlation)
+    {
+        public static readonly CommittedTopic<TestMessage> Topic = new("test.message");
+    }
 }

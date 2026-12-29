@@ -34,9 +34,9 @@ public static class SetupMessagingInMemoryStorage
     {
         public void AddServices(IServiceCollection services)
         {
-            services.AddProductionGuardRule(
-                ProductionGuardRules.MessagingInMemoryStorage,
-                "The in-memory outbox and inbox lose every pending message when the process stops, and each replica deduplicates only its own messages. Use a database storage provider in Production."
+            services.AddDevelopmentOnlyRule(
+                DevelopmentOnlyRules.MessagingInMemoryStorage,
+                "The in-memory outbox and inbox lose every pending message when the process stops, and each replica deduplicates only its own messages. Use a database storage provider instead."
             );
             services.AddSingleton(new MessageStorageMarkerService("InMemory"));
             services.AddMessagingProviderCapabilities(

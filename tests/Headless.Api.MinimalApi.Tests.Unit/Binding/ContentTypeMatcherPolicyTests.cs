@@ -159,6 +159,7 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
     [InlineData("/hosts/shared", "shop.example:5001")]
     [InlineData("/hosts/open", "shop.example")]
     [InlineData("/hosts/nested", "eu.example")]
+    [InlineData("/hosts/case", "shop.example")]
     public async Task should_still_choose_by_content_type_between_endpoints_whose_hosts_overlap(string url, string host)
     {
         await using var app = await _StartAsync();
@@ -363,6 +364,7 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
         mapHosts("/hosts/shared", ["admin.example", "shop.example:5001"], ["shop.example:5001"]);
         mapHosts("/hosts/open", ["shop.example"], []);
         mapHosts("/hosts/nested", ["*.example"], ["*.shop.example"]);
+        mapHosts("/hosts/case", ["Shop.Example"], ["shop.example"]);
 
         app.MapPost("/items/archive", (NamedBody body) => TypedResults.Ok(body.Name)).RequireAuthorization();
         app.MapPost("/items/{id}", (string id) => TypedResults.Ok($"item {id}"));

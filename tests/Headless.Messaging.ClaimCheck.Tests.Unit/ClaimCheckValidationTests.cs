@@ -22,6 +22,16 @@ public sealed class ClaimCheckValidationTests : TestBase
 
     [Theory]
     [InlineData("", 1, null, "Container")]
+    [InlineData("my-bucket/claims", 1, null, "Container")]
+    [InlineData("my-bucket\\claims", 1, null, "Container")]
+    [InlineData(" claims", 1, null, "Container")]
+    [InlineData("claims ", 1, null, "Container")]
+    [InlineData(".", 1, null, "Container")]
+    [InlineData("..", 1, null, "Container")]
+    [InlineData("..claims", 1, null, "Container")]
+    [InlineData("claims..", 1, null, "Container")]
+    [InlineData("claims\0name", 1, null, "Container")]
+    [InlineData("claims\nname", 1, null, "Container")]
     [InlineData("claims", 0, null, "Retention")]
     [InlineData("claims", -1, null, "Retention")]
     [InlineData("claims", 1, " ", "StorageKey")]
@@ -48,11 +58,55 @@ public sealed class ClaimCheckValidationTests : TestBase
     }
 
     [Fact]
-    public void should_reject_a_cleanup_interval_that_is_not_positive()
+    public void should_reject_container_exceeding_cluster_duty_length_limit_or_unpaired_surrogate()
     {
-        _kit.Options.Cleanup.Interval = TimeSpan.Zero;
+        var maxContainer = new string('a', 200 - ClaimCheckCleanupService.DutyPrefix.Length);
+        var tooLongContainer = new string('a', 200 - ClaimCheckCleanupService.DutyPrefix.Length + 1);
 
-        new ClaimCheckOptionsValidator().Validate(_kit.Options).IsValid.Should().BeFalse();
+        var validOptions = new ClaimCheckOptions { Container = maxContainer, Retention = TimeSpan.FromDays(1) };
+        var tooLongOptions = new ClaimCheckOptions { Container = tooLongContainer, Retention = TimeSpan.FromDays(1) };
+        var unpairedSurrogateOptions = new ClaimCheckOptions
+        {
+            Container = "claims\uD800",
+            Retention = TimeSpan.FromDays(1),
+        };
+
+        var validator = new ClaimCheckOptionsValidator();
+
+        validator.Validate(validOptions).IsValid.Should().BeTrue();
+        validator
+            .Validate(tooLongOptions)
+            .Errors.Should()
+            .Contain(error => error.PropertyName == nameof(ClaimCheckOptions.Container));
+        validator
+            .Validate(unpairedSurrogateOptions)
+            .Errors.Should()
+            .Contain(error => error.PropertyName == nameof(ClaimCheckOptions.Container));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(1, true)]
+    [InlineData(4_294_967_294L, true)]
+    [InlineData(4_294_967_295L, false)]
+    public void should_validate_cleanup_interval_against_periodic_timer_bounds(long milliseconds, bool expectedValid)
+    {
+        _kit.Options.Cleanup.Interval = TimeSpan.FromMilliseconds(milliseconds);
+
+        var result = new ClaimCheckOptionsValidator().Validate(_kit.Options);
+
+        result.IsValid.Should().Be(expectedValid);
+    }
+
+    [Fact]
+    public void should_reject_sub_millisecond_cleanup_interval()
+    {
+        _kit.Options.Cleanup.Interval = TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - 1);
+
+        var result = new ClaimCheckOptionsValidator().Validate(_kit.Options);
+
+        result.IsValid.Should().BeFalse();
     }
 
     [Fact]

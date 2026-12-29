@@ -16,7 +16,6 @@ using Extension = Headless.Tabular.Storage.RelationalTabularProviderExtension<
 namespace Headless.Tabular;
 
 /// <summary>Chooses SQL Server as the tabular import-run ledger provider.</summary>
-[PublicAPI]
 public static class SetupTabularImportsSqlServer
 {
     extension(HeadlessTabularImportsSetupBuilder setup)

@@ -6,7 +6,6 @@ namespace Headless.Captcha;
 /// A Turnstile verification result. Extends the common result with Turnstile's provider-only fields — the
 /// <c>cdata</c> echoed back from the widget and, for Enterprise accounts, the <c>metadata</c> object when present.
 /// </summary>
-[PublicAPI]
 public sealed class TurnstileVerifyResult : CaptchaVerifyResult
 {
     /// <summary>The customer data (<c>cdata</c>) supplied to the widget and echoed back on verification.</summary>

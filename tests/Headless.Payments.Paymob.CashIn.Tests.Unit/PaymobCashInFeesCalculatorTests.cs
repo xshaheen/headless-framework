@@ -134,4 +134,31 @@ public sealed class PaymobCashInFeesCalculatorTests : TestBase
         FluentActions.Invoking(() => _Default.CalcFeesForNet(value)).Should().Throw<ArgumentOutOfRangeException>();
         FluentActions.Invoking(() => _Default.CalculateDeductFees(value)).Should().Throw<ArgumentOutOfRangeException>();
     }
+
+    [Theory]
+    [InlineData("-1", "0.025", "0.14")]
+    [InlineData("6", "-0.01", "0.14")]
+    [InlineData("6", "0.025", "-0.1")]
+    [InlineData("0", "1", "0")]
+    [InlineData("0", "0.9", "0.14")]
+    [InlineData("0", "2.5", "0.14")]
+    public void should_reject_invalid_fee_rates_in_constructor(string fixedFee, string percentageFee, string vatPercent)
+    {
+        var act = () =>
+            new PaymobCashInFeesCalculator(
+                decimal.Parse(fixedFee, CultureInfo.InvariantCulture),
+                decimal.Parse(percentageFee, CultureInfo.InvariantCulture),
+                decimal.Parse(vatPercent, CultureInfo.InvariantCulture)
+            );
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_reject_overflowing_vat_rate_even_when_percentage_fee_is_zero()
+    {
+        var act = () => new PaymobCashInFeesCalculator(6m, 0m, decimal.MaxValue);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
 }

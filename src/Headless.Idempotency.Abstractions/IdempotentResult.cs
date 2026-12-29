@@ -11,7 +11,6 @@ namespace Headless.Idempotency;
 /// The store never interprets the bytes. The contract tag (for example <c>"orders.receipt/v2"</c>) lets a replay
 /// refuse bytes written by a caller that encoded them differently, instead of misreading them.
 /// </remarks>
-[PublicAPI]
 public sealed class IdempotentResult
 {
     private readonly byte[] _payload;

@@ -418,7 +418,6 @@ internal sealed class TenantCatalogService(
 /// resolution seam and by <see cref="ICurrentTenantInfo"/>. Owns normalization, shape validation,
 /// ignored-identifier filtering, and read-through caching; stores never see raw caller input.
 /// </summary>
-[PublicAPI]
 public interface ITenantCatalogService
 {
     /// <summary>

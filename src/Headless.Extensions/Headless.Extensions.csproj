@@ -5,13 +5,22 @@
     <RootNamespace>Headless</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.Database" />
     <InternalsVisibleTo Include="Headless.Domain" />
     <InternalsVisibleTo Include="Headless.Emails.Dev" />
+    <InternalsVisibleTo Include="Headless.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Extensions.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Fencing.Sql" />
+    <InternalsVisibleTo Include="Headless.Idempotency" />
+    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.MultiTenancy.Abstractions" />
     <InternalsVisibleTo Include="Headless.Sms.Dev" />
+    <InternalsVisibleTo Include="Headless.Sql" />
     <InternalsVisibleTo Include="Headless.Tus" />
+    <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
   </ItemGroup>
   <ItemGroup>
     <!-- Exclude contentfiles to avoid parallel build race condition with .pp preprocessing.

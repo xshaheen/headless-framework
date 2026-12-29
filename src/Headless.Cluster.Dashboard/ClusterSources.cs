@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.Coordination;
 using Headless.Dashboard;
@@ -124,6 +125,8 @@ internal sealed class ClusterSources(string moduleId, ClusterServices services)
             return objects;
         }
 
+        ExceptionDispatchInfo? membershipFailure = null;
+
         if (_services.HasCoordination)
         {
             var exact = NodeIdentity.TryParse(query, out var identity);
@@ -156,9 +159,12 @@ internal sealed class ClusterSources(string moduleId, ClusterServices services)
                             })
                     );
                 }
-                catch (Exception exception) when (!_IsCancellation(exception, cancellationToken))
+                catch (Exception exception)
+                    when (_services.Monitor is not null && !_IsCancellation(exception, cancellationToken))
                 {
-                    // Health checks still resolve from memory while the membership store is unreachable.
+                    // Health checks still resolve from memory while the membership store is unreachable;
+                    // rethrow below if no check matches so a store outage never reads as "no match".
+                    membershipFailure = ExceptionDispatchInfo.Capture(exception);
                 }
             }
         }
@@ -173,6 +179,11 @@ internal sealed class ClusterSources(string moduleId, ClusterServices services)
                     Status = HealthEndpoints.Latest(check)?.Status.ToString(),
                 }
             );
+        }
+
+        if (objects.Count == 0 && membershipFailure is not null)
+        {
+            membershipFailure.Throw();
         }
 
         return objects;

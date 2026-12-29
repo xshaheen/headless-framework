@@ -2,11 +2,13 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless.Logging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
@@ -756,6 +758,462 @@ public sealed partial class LogTextRedactionTests : TestBase
         return services.BuildServiceProvider();
     }
 
+    [Fact]
+    public void should_contain_a_throwing_text_redactor_in_messages_scopes_and_exceptions()
+    {
+        // given: a throwing redactor followed by another redactor that must not be called once the first throws
+        using var sink = new CapturingProvider();
+        var secondCalls = 0;
+        using var provider = _Build(sink, setup =>
+            setup.MaskText(new ThrowingTextRedactor()).MaskText(new CountingTextRedactor(() => secondCalls++))
+        );
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var exception = new InvalidOperationException("raw secret");
+
+        // when
+        using (logger.BeginScope("raw scope secret"))
+        {
+            LogFailure(logger, exception, 7);
+        }
+
+        // then
+        const string expected = "System.String (redaction failed: InvalidOperationException)";
+        secondCalls.Should().Be(0);
+        sink.ScopeTexts.Should().ContainSingle().Which.Should().Be(expected);
+        var entry = sink.Entries.Should().ContainSingle().Subject;
+        entry.Text.Should().Be(expected);
+        entry.Exception!.Message.Should().Be(expected);
+        entry.Exception.Message.Should().NotContain("raw secret");
+    }
+
+    [Fact]
+    public void should_contain_a_throwing_formatter_and_a_throwing_hole_when_a_pattern_is_registered()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink);
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+
+        // when: a custom formatter throws, and a template has one throwing hole beside a pattern-matching value
+        logger.Log(LogLevel.Information, default, "plain state", exception: null, static (_, _) =>
+            throw new InvalidOperationException("formatter failed")
+        );
+#pragma warning disable CA1848, CA1873 // Exercise the formatted template path where one value throws during rendering.
+        logger.LogInformation("Value {A} and {B}", new ThrowingValue(), _NationalId);
+#pragma warning restore CA1848, CA1873
+
+        // then: neither call fails and raw matching values are still scrubbed
+        sink.Entries.Should().HaveCount(2);
+        sink.Entries[0].Text.Should().Be("System.String (redaction failed: InvalidOperationException)");
+        sink.Entries[1]
+            .Text.Should()
+            .Be("Microsoft.Extensions.Logging.FormattedLogValues (redaction failed: InvalidOperationException)");
+        sink.Entries[1]
+            .Properties.Should()
+            .Contain(
+                new KeyValuePair<string, object?>(
+                    "A",
+                    $"{typeof(ThrowingValue)} (redaction failed: InvalidOperationException)"
+                )
+            )
+            .And.Contain(new KeyValuePair<string, object?>("B", "***"));
+    }
+
+    [Fact]
+    public void should_mask_collections_buffers_and_dictionaries_in_properties_scopes_and_exception_data()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink);
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var cleanList = new List<string> { "safe" };
+        var enumerations = 0;
+
+        IEnumerable<string> lazy()
+        {
+            enumerations++;
+            yield return _NationalId;
+        }
+
+        var query = lazy();
+        var cyclic = new object?[1];
+        cyclic[0] = cyclic;
+        var dict = new Dictionary<string, object?>(StringComparer.Ordinal) { ["Citizen"] = _NationalId };
+        var ex = new InvalidOperationException("clean");
+        ex.Data["Ids"] = new[] { _NationalId, "ok" };
+        ex.Data["Numbers"] = new[] { 29001011234567L, 42L };
+        ex.Data["Chars"] = _NationalId.ToCharArray();
+        ex.Data["Dict"] = dict;
+        ex.Data["Clean"] = cleanList;
+
+        // when
+        using (
+            logger.BeginScope(
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["Ids"] = new List<string> { _NationalId, "ok" },
+                    ["Chars"] = _NationalId.ToCharArray(),
+                    ["Clean"] = cleanList,
+                }
+            )
+        )
+        {
+#pragma warning disable CA1848, CA1873 // Exercise structured properties with collections, buffers, dictionaries, and iterators.
+            logger.LogError(
+                ex,
+                "Batch {Ids} {Numbers} {Chars} {Dict} {Nested} {Cyclic} {Query} {Clean}",
+                new[] { _NationalId, "ok" },
+                new[] { 29001011234567L, 42L },
+                _NationalId.ToCharArray(),
+                dict,
+                new List<object?> { new List<string> { _NationalId } },
+                cyclic,
+                query,
+                cleanList
+            );
+#pragma warning restore CA1848, CA1873
+        }
+
+        // then: properties, scope values, and Exception.Data are all masked; clean collection stays same instance
+        var scope = sink.Scopes.Should().ContainSingle().Subject;
+        scope
+            .Single(p => string.Equals(p.Key, "Ids", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string?[]>()
+            .Which.Should()
+            .Equal("***", "ok");
+        scope.Single(p => string.Equals(p.Key, "Chars", StringComparison.Ordinal)).Value.Should().Be("***");
+        scope.Single(p => string.Equals(p.Key, "Clean", StringComparison.Ordinal)).Value.Should().BeSameAs(cleanList);
+
+        var entry = sink.Entries.Should().ContainSingle().Subject;
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Ids", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string?[]>()
+            .Which.Should()
+            .Equal("***", "ok");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Numbers", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<object?[]>()
+            .Which.Should()
+            .Equal("***", 42L);
+        entry.Properties.Single(p => string.Equals(p.Key, "Chars", StringComparison.Ordinal)).Value.Should().Be("***");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Dict", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string[]>()
+            .Which.Should()
+            .Equal("[Citizen, ***]");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Nested", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<object?[]>()
+            .Which.Single()
+            .Should()
+            .BeOfType<string?[]>()
+            .Which.Should()
+            .Equal("***");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Cyclic", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string?[]>()
+            .Which.Should()
+            .Equal(typeof(object?[]).ToString());
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Clean", StringComparison.Ordinal))
+            .Value.Should()
+            .BeSameAs(cleanList);
+
+        entry.Exception!.Data["Ids"].Should().BeOfType<string?[]>().Which.Should().Equal("***", "ok");
+        entry.Exception.Data["Numbers"].Should().BeOfType<object?[]>().Which.Should().Equal("***", 42L);
+        entry.Exception.Data["Chars"].Should().Be("***");
+        entry.Exception.Data["Dict"].Should().BeOfType<string[]>().Which.Should().Equal("[Citizen, ***]");
+        entry.Exception.Data["Clean"].Should().BeSameAs(cleanList);
+
+        // iterator property is not enumerated by ValueMasker (though FormattedLogValues.ToString enumerates it when rendering the message)
+        enumerations.Should().Be(1);
+    }
+
+    [Fact]
+    public void should_scrub_non_list_pair_states_objects_and_strings_even_when_the_message_did_not_match()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink);
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+
+        static IEnumerable<KeyValuePair<string, object?>> pairIterator()
+        {
+            yield return new("Citizen", _NationalId);
+        }
+
+        var cleanDict = new Dictionary<string, object?>(StringComparer.Ordinal) { ["Order"] = 42 };
+        var cleanObj = new Citizen("safe");
+
+        // when: dictionaries, iterator, struct enumerable, object, string state, and clean guards with clean messages
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["Citizen"] = _NationalId },
+            exception: null,
+            static (_, _) => "Order processed"
+        );
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Citizen"] = _NationalId },
+            exception: null,
+            static (_, _) => "Order processed"
+        );
+        logger.Log(LogLevel.Information, default, pairIterator(), exception: null, static (_, _) => "Order processed");
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new StructEnumerablePairs(_NationalId),
+            exception: null,
+            static (_, _) => "Order processed"
+        );
+        logger.Log(LogLevel.Information, default, new Citizen(_NationalId), exception: null, static (_, _) =>
+            "Order processed"
+        );
+        logger.Log(LogLevel.Information, default, $"raw {_NationalId}", exception: null, static (_, _) =>
+            "Order processed"
+        );
+        logger.Log(LogLevel.Information, default, cleanDict, exception: null, static (_, _) => "Order processed");
+        logger.Log(LogLevel.Information, default, cleanObj, exception: null, static (_, _) => "Order processed");
+
+        // then: every matching state is scrubbed even though the message was clean
+        sink.Entries.Should().HaveCount(8);
+        sink.Entries[0].Properties.Should().Contain(new KeyValuePair<string, object?>("Citizen", "***"));
+        sink.Entries[1].Properties.Should().Contain(new KeyValuePair<string, object?>("Citizen", "***"));
+        sink.Entries[2].Properties.Should().Contain(new KeyValuePair<string, object?>("Citizen", "***"));
+        sink.Entries[3].Properties.Should().Contain(new KeyValuePair<string, object?>("Citizen", "***"));
+        sink.Entries[4].State.Should().Be("id=***");
+        sink.Entries[5].State.Should().Be("raw ***");
+
+        // guards: clean dictionary and clean object reach the provider as the exact same instance
+        sink.Entries[6].State.Should().BeSameAs(cleanDict);
+        sink.Entries[7].State.Should().BeSameAs(cleanObj);
+    }
+
+    [Fact]
+    public void should_scrub_rendered_scope_text_when_no_individual_scope_property_matched()
+    {
+        // given: patterns that only match across template+hole text or combined holes
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink, static setup =>
+            setup.MaskText(@"Bearer\s+[A-Za-z0-9._-]+", "Bearer ***").MaskText(@"\b\d{16}\b")
+        );
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var customScope = new CustomTextScope("Bearer eyJhbGciOiJIUzI1NiJ9.secret", ("Kind", "auth"));
+        var throwingScope = new ThrowingTextScope(("Kind", "broken"));
+        var cleanScope = new CustomTextScope("clean scope", ("Kind", "clean"));
+
+        // when
+#pragma warning disable CA1848, CA1873 // Exercise formatted scopes and custom ToString scopes.
+        using (logger.BeginScope("Bearer {Token}", "eyJhbGciOiJIUzI1NiJ9.secret"))
+        using (logger.BeginScope("Card {Bin}{Last10}", "411111", "1111111111"))
+        using (logger.BeginScope(customScope))
+        using (logger.BeginScope(throwingScope))
+        using (logger.BeginScope(cleanScope))
+        {
+            LogRaw(logger, "inside");
+        }
+#pragma warning restore CA1848, CA1873
+
+        // then: rendered text is masked while values stay, throwing ToString becomes placeholder, clean stays same instance
+        sink.ScopeTexts.Should()
+            .Equal(
+                "Bearer ***",
+                "Card ***",
+                "Bearer ***",
+                $"{typeof(ThrowingTextScope)} (redaction failed: InvalidOperationException)",
+                "clean scope"
+            );
+        sink.Scopes.Should()
+            .Contain(scope =>
+                scope.Any(p => string.Equals(p.Key, "Kind", StringComparison.Ordinal) && Equals(p.Value, "auth"))
+            );
+        sink.ScopeObjects.Should().Contain(scope => ReferenceEquals(scope, cleanScope));
+    }
+
+    [Fact]
+    public void should_mask_a_collection_or_non_string_dictionary_used_directly_as_a_scope()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink, static setup => setup.MaskText(@"Bearer\s+[A-Za-z0-9._-]+", "Bearer ***"));
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var dirtyList = new List<string> { "Bearer abc", "ok" };
+        var cleanList = new List<string> { "safe", "ok" };
+        var dirtyArray = new[] { "Bearer def", "ok" };
+        var cleanArray = new[] { "safe", "ok" };
+        var dirtyDict = new Dictionary<int, string> { [1] = "Bearer ghi" };
+        var cleanDict = new Dictionary<int, string> { [1] = "safe" };
+
+        // when
+        using (logger.BeginScope(dirtyList))
+        using (logger.BeginScope(cleanList))
+        using (logger.BeginScope(dirtyArray))
+        using (logger.BeginScope(cleanArray))
+        using (logger.BeginScope(dirtyDict))
+        using (logger.BeginScope(cleanDict))
+        {
+            LogRaw(logger, "inside");
+        }
+
+        // then
+        sink.ScopeObjects.Should().HaveCount(6);
+        sink.ScopeObjects[0].Should().BeOfType<string?[]>().Which.Should().Equal("Bearer ***", "ok");
+        sink.ScopeObjects[1].Should().BeSameAs(cleanList);
+        sink.ScopeObjects[2].Should().BeOfType<string?[]>().Which.Should().Equal("Bearer ***", "ok");
+        sink.ScopeObjects[3].Should().BeSameAs(cleanArray);
+        sink.ScopeObjects[4].Should().BeOfType<string[]>().Which.Should().Equal("[1, Bearer ***]");
+        sink.ScopeObjects[5].Should().BeSameAs(cleanDict);
+    }
+
+    [Fact]
+    public void should_scan_collections_with_custom_to_string_as_text_first_in_properties_and_scopes()
+    {
+        // given: a pattern that matches across JSON key and value in JsonObject.ToString(), plus a Bearer pattern
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink, static setup =>
+            setup
+                .MaskText(@"""password""\s*:\s*""[^""]*""", "\"password\": \"***\"")
+                .MaskText(@"Bearer\s+[A-Za-z0-9._-]+", "Bearer ***")
+        );
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var jsonProp = new JsonObject { ["password"] = "s3cr3t", ["user"] = "alice" };
+        var jsonScope = new JsonObject { ["password"] = "scope-secret" };
+        var jsonList = new List<JsonObject> { new() { ["password"] = "list-secret" } };
+        var headerValues = new StringValues(["Bearer abc", "ok"]);
+        var cleanArray = new JsonArray("safe", "ok");
+
+        // when
+        using (logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { ["Payload"] = jsonScope }))
+        {
+#pragma warning disable CA1848, CA1873 // Exercise structured properties carrying JsonNode and StringValues collections.
+            logger.LogInformation(
+                "Received {Payload} {Batch} {Headers} {Clean}",
+                jsonProp,
+                jsonList,
+                headerValues,
+                cleanArray
+            );
+#pragma warning restore CA1848, CA1873
+        }
+
+        // then
+        var scope = sink.Scopes.Should().ContainSingle().Subject;
+        scope
+            .Single(p => string.Equals(p.Key, "Payload", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .Contain("\"password\": \"***\"")
+            .And.NotContain("scope-secret");
+
+        var entry = sink.Entries.Should().ContainSingle().Subject;
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Payload", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .Contain("\"password\": \"***\"")
+            .And.NotContain("s3cr3t");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Batch", StringComparison.Ordinal))
+            .Value.Should()
+            .BeOfType<string?[]>()
+            .Which.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("\"password\": \"***\"")
+            .And.NotContain("list-secret");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Headers", StringComparison.Ordinal))
+            .Value.Should()
+            .Be("Bearer ***,ok");
+        entry
+            .Properties.Single(p => string.Equals(p.Key, "Clean", StringComparison.Ordinal))
+            .Value.Should()
+            .BeSameAs(cleanArray);
+    }
+
+    private readonly struct StructEnumerablePairs(string citizen) : IEnumerable<KeyValuePair<string, object?>>
+    {
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            yield return new("Citizen", citizen);
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CustomTextScope(string text, params (string Key, object? Value)[] values)
+        : IReadOnlyList<KeyValuePair<string, object?>>
+    {
+        private readonly KeyValuePair<string, object?>[] _values =
+        [
+            .. values.Select(static v => new KeyValuePair<string, object?>(v.Key, v.Value)),
+        ];
+
+        public int Count => _values.Length;
+
+        public KeyValuePair<string, object?> this[int index] => _values[index];
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() =>
+            ((IEnumerable<KeyValuePair<string, object?>>)_values).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public override string ToString() => text;
+    }
+
+    private sealed class ThrowingTextScope(params (string Key, object? Value)[] values)
+        : IReadOnlyList<KeyValuePair<string, object?>>
+    {
+        private readonly KeyValuePair<string, object?>[] _values =
+        [
+            .. values.Select(static v => new KeyValuePair<string, object?>(v.Key, v.Value)),
+        ];
+
+        public int Count => _values.Length;
+
+        public KeyValuePair<string, object?> this[int index] => _values[index];
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() =>
+            ((IEnumerable<KeyValuePair<string, object?>>)_values).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+#pragma warning disable CA1065 // Fixture intentionally throws in ToString to verify scope text containment.
+        public override string ToString() => throw new InvalidOperationException("scope text failed");
+#pragma warning restore CA1065
+    }
+
+    private sealed class ThrowingTextRedactor : ILogTextRedactor
+    {
+        public string Redact(string text) => throw new InvalidOperationException("redactor failed");
+    }
+
+    private sealed class CountingTextRedactor(Action onCall) : ILogTextRedactor
+    {
+        public string Redact(string text)
+        {
+            onCall();
+            return text;
+        }
+    }
+
+    private sealed class ThrowingValue
+    {
+#pragma warning disable CA1065 // Fixture intentionally throws in ToString to verify log call containment.
+        public override string ToString() => throw new InvalidOperationException("value failed");
+#pragma warning restore CA1065
+    }
+
     private sealed class UpperCaseRedactor : ILogTextRedactor
     {
         public string Redact(string text) => text.ToUpperInvariant();
@@ -803,7 +1261,8 @@ public sealed partial class LogTextRedactionTests : TestBase
         string Text,
         IReadOnlyList<KeyValuePair<string, object?>> Properties,
         string StateType,
-        Exception? Exception
+        Exception? Exception,
+        object? State = null
     );
 
     private sealed class CapturingProvider : ILoggerProvider, ISupportExternalScope
@@ -815,6 +1274,8 @@ public sealed partial class LogTextRedactionTests : TestBase
         public List<IReadOnlyList<KeyValuePair<string, object?>>> Scopes { get; } = [];
 
         public List<string> ScopeTexts { get; } = [];
+
+        public List<object?> ScopeObjects { get; } = [];
 
         public ILogger CreateLogger(string categoryName) => new Logger(this);
 
@@ -845,11 +1306,14 @@ public sealed partial class LogTextRedactionTests : TestBase
                 owner._scopes?.ForEachScope(
                     static (scope, owner) =>
                     {
+                        owner.ScopeObjects.Add(scope);
+
                         if (scope is IEnumerable<KeyValuePair<string, object?>> values)
                         {
                             owner.Scopes.Add([.. values]);
                         }
-                        else if (scope?.ToString() is { } text)
+
+                        if (scope?.ToString() is { } text)
                         {
                             owner.ScopeTexts.Add(text);
                         }
@@ -858,7 +1322,13 @@ public sealed partial class LogTextRedactionTests : TestBase
                 );
 
                 owner.Entries.Add(
-                    new Entry(formatter(state, exception), properties, state?.GetType().Name ?? "null", exception)
+                    new Entry(
+                        formatter(state, exception),
+                        properties,
+                        state?.GetType().Name ?? "null",
+                        exception,
+                        state
+                    )
                 );
             }
         }

@@ -65,6 +65,7 @@ public sealed class MessagingDistributedLockReleaseSignalTests : TestBase
         // then - a lock released from host scope carries no tenant, so the signal is a system message
         await _bus.Received(1)
             .PublishAsync(
+                DistributedLockTopics.Released,
                 Arg.Is<DistributedLockReleased>(m => m.Resource == resource && m.LeaseId == leaseId),
                 Arg.Is<PublishOptions?>(o => o!.DeliveryMode == DeliveryMode.Direct && o.IsSystemMessage),
                 CancellationToken.None
@@ -75,7 +76,12 @@ public sealed class MessagingDistributedLockReleaseSignalTests : TestBase
     public void should_log_and_not_throw_when_the_publish_throws_synchronously()
     {
         // given - the bus dies when publishing; the wake-up is best-effort and waiters fall back to polling
-        _bus.PublishAsync(Arg.Any<DistributedLockReleased>(), Arg.Any<PublishOptions?>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                DistributedLockTopics.Released,
+                Arg.Any<DistributedLockReleased>(),
+                Arg.Any<PublishOptions?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns<PublishReceipt>(_ => throw new InvalidOperationException("bus down"));
 
         // when
@@ -90,7 +96,12 @@ public sealed class MessagingDistributedLockReleaseSignalTests : TestBase
     public void should_log_when_the_publish_completes_faulted()
     {
         // given - the bus returns an already-faulted publish instead of throwing
-        _bus.PublishAsync(Arg.Any<DistributedLockReleased>(), Arg.Any<PublishOptions?>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                DistributedLockTopics.Released,
+                Arg.Any<DistributedLockReleased>(),
+                Arg.Any<PublishOptions?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(Task.FromException<PublishReceipt>(new InvalidOperationException("bus down")));
 
         // when
@@ -106,7 +117,12 @@ public sealed class MessagingDistributedLockReleaseSignalTests : TestBase
     {
         // given - the broker has not acknowledged the wake-up yet
         var publishGate = new TaskCompletionSource<PublishReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _bus.PublishAsync(Arg.Any<DistributedLockReleased>(), Arg.Any<PublishOptions?>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                DistributedLockTopics.Released,
+                Arg.Any<DistributedLockReleased>(),
+                Arg.Any<PublishOptions?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(publishGate.Task);
 
         // when

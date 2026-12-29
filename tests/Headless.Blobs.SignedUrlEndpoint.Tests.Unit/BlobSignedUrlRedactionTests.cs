@@ -28,6 +28,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [InlineData(_DefaultBaseUrl, "/blobs", "", "/blobs/" + _Token + "/extra", "/blobs/***")]
     [InlineData("https://example.com/app/", "/files", "", "/app/files/" + _Token, "/app/files/***")]
     [InlineData("https://example.com/app/", "/files", "/app", "/files/" + _Token, "/files/***")]
+    [InlineData("https://example.com/my%20app/", "/blobs", "", "/my app/blobs/" + _Token, "/my app/blobs/***")]
+    [InlineData("https://example.com/caf%C3%A9/", "/blobs", "", "/café/blobs/" + _Token, "/café/blobs/***")]
     public async Task should_log_the_path_with_the_token_replaced_when_http_logging_sees_a_signed_url(
         string baseUrl,
         string routePrefix,
@@ -94,9 +96,53 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         await _RunPipelineAsync(provider, _HttpContext(pathBase: "", "/blobs/" + _Token, serverActivity));
 
         serverActivity.GetTagItem("url.path").Should().Be("/blobs/***");
-        serverActivity.GetTagItem("http.target").Should().Be("/blobs/***?download=1");
+        serverActivity.GetTagItem("http.target").Should().Be("/blobs/***");
         serverActivity.GetTagItem("url.full").Should().Be(_DefaultBaseUrl + "/blobs/***");
         serverActivity.GetTagItem("http.request.method").Should().Be("GET");
+    }
+
+    [Fact]
+    public async Task should_replace_the_token_in_activity_tags_and_hosting_logs_when_base_url_has_encoded_segment()
+    {
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = _BuildProvider("https://example.com/my%20app", "/blobs", logs);
+        using var serverActivity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
+        // ASP.NET Core sets url.path from (PathBase + Path).ToString(), which is percent-encoded, while
+        // HttpRequest.Path.Value is decoded ("/my app/blobs/...").
+        serverActivity.SetTag("url.path", "/my%20app/blobs/" + _Token);
+        serverActivity.SetTag("http.target", "/my%20app/blobs/" + _Token + "?download=1");
+        serverActivity.SetTag("url.full", "https://example.com/my%20app/blobs/" + _Token);
+
+        await _RunPipelineAsync(provider, _HttpContext(pathBase: "", "/my app/blobs/" + _Token, serverActivity));
+
+        serverActivity.GetTagItem("url.path").Should().Be("/my app/blobs/***");
+        serverActivity.GetTagItem("http.target").Should().Be("/my app/blobs/***");
+        serverActivity.GetTagItem("url.full").Should().Be("https://example.com/my app/blobs/***");
+
+        // Direct ILogPathRedactor callers (such as LogPathTags for outgoing url.full) preserve encoded paths without
+        // double-escaping '%' into '%25'.
+        var redactor = provider.GetRequiredService<BlobSignedUrlPathRedactor>();
+        ((ILogPathRedactor)redactor).TryRedact("/my%20app/blobs/" + _Token, out var encodedRedacted).Should().BeTrue();
+        encodedRedacted.Should().Be("/my%20app/blobs/***");
+
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
+
+        using (logger.BeginScope(new HostingState(("RequestPath", "/my%20app/blobs/" + _Token))))
+        {
+            logger.Log(
+                LogLevel.Information,
+                default,
+                new HostingState(("Path", "/my app/blobs/" + _Token)),
+                null,
+                static (state, _) => "Request starting " + state.Get("Path")
+            );
+        }
+
+        _Captured(logs)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(("Request starting /my app/blobs/***", "/my app/blobs/***", "/my%20app/blobs/***"));
     }
 
     [Fact]

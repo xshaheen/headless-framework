@@ -42,7 +42,9 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         await using var provider = await _StartHostAsync(
             messaging =>
             {
-                messaging.Message<RawProbe>(name, MessageLanes.Queue).OnQueue(queue => queue.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<RawProbe>(name), MessageLanes.Queue)
+                    .OnQueue(queue => queue.RawPayload());
                 messaging.AddModule<QueueProbeModule>();
             },
             message =>
@@ -103,7 +105,9 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         await using var provider = await _StartHostAsync(
             messaging =>
             {
-                messaging.Message<RawProbe>(name, MessageLanes.Bus).OnBus(bus => bus.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<RawProbe>(name), MessageLanes.Bus)
+                    .OnBus(bus => bus.RawPayload());
                 messaging.AddModule<BusProbeModule>();
             },
             onReceive: null

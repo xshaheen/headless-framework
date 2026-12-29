@@ -10,9 +10,9 @@ namespace Headless.Caching;
 /// controls logical freshness. When fail-safe is enabled, the factory coordinator keeps the entry
 /// physically resident for <c>max(Duration, FailSafeMaxDuration)</c> so <c>GetOrAddAsync</c> can serve
 /// the last-known-good value after a factory failure or timeout. When <see cref="SlidingExpiration"/> is set,
-/// <see cref="Duration"/> remains the absolute ceiling while successful value reads re-arm the idle deadline.
+/// <see cref="Duration"/> remains the absolute ceiling while successful single-key value reads re-arm the idle
+/// deadline (bulk reads such as <see cref="ICache.GetAllAsync{T}"/> and <see cref="ICache.GetByPrefixAsync{T}"/> do not).
 /// </remarks>
-[PublicAPI]
 public readonly record struct CacheEntryOptions
 {
     /// <summary>Default maximum duration that a fail-safe reserve can be served.</summary>
@@ -45,11 +45,13 @@ public readonly record struct CacheEntryOptions
     public required TimeSpan Duration { get; init; }
 
     /// <summary>
-    /// Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical
-    /// expiration to the earlier of <c>now + <see cref="SlidingExpiration"/></c> and
-    /// <c>createdAt + <see cref="Duration"/></c>; values greater than or equal to <see cref="Duration"/> therefore
-    /// behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version
-    /// and are rejected by the factory coordinator.
+    /// Gets the optional idle window for sliding expiration. When set, single-key value reads
+    /// (<see cref="ICache.GetAsync{T}"/> and <c>GetOrAddAsync</c>) push the logical expiration to the earlier of
+    /// <c>now + <see cref="SlidingExpiration"/></c> and <c>createdAt + <see cref="Duration"/></c>; values greater than
+    /// or equal to <see cref="Duration"/> therefore behave like a fixed duration. Bulk reads
+    /// (<see cref="ICache.GetAllAsync{T}"/>, <see cref="ICache.GetByPrefixAsync{T}"/>) and metadata reads do not
+    /// re-arm. Sliding expiration and fail-safe are not supported together in this version and are rejected by the
+    /// factory coordinator.
     /// </summary>
     public TimeSpan? SlidingExpiration { get; init; }
 

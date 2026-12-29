@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Transactions;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -109,6 +110,31 @@ public sealed class EfStoreStatementTests : TestBase
         attempts.Should().Be(2);
     }
 
+    [Fact]
+    public async Task should_run_an_autonomous_statement_outside_a_callers_transaction_scope()
+    {
+        // given
+        using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+        var callers = Transaction.Current;
+        var seen = callers;
+
+        // when
+        var result = await new ContextFactory().RunAutonomousStatementAsync(
+            (context, ct) =>
+            {
+                seen = Transaction.Current;
+
+                return _SelectAsync(context, ct);
+            },
+            AbortToken
+        );
+
+        // then
+        result.Should().Equal(1);
+        seen.Should().BeNull();
+        Transaction.Current.Should().BeSameAs(callers).And.NotBeNull();
+    }
+
     private static Task<List<int>> _SelectAsync(DbContext context, CancellationToken cancellationToken)
     {
         return context.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\"").ToListAsync(cancellationToken);
@@ -124,6 +150,11 @@ public sealed class EfStoreStatementTests : TestBase
                 .AddInterceptors(interceptors)
                 .Options
         );
+    }
+
+    private sealed class ContextFactory : IDbContextFactory<DbContext>
+    {
+        public DbContext CreateDbContext() => _CreateContext();
     }
 
     private sealed class RetryingStrategy(ExecutionStrategyDependencies dependencies)

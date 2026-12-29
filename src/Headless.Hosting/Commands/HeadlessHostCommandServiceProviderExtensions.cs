@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Hosting;
 
 /// <summary>Runs an <see cref="IHostCommand" /> without a host, the way <c>RunHeadlessAsync</c> runs a verb.</summary>
-[PublicAPI]
 public static class HeadlessHostCommandServiceProviderExtensions
 {
     extension(IServiceProvider services)

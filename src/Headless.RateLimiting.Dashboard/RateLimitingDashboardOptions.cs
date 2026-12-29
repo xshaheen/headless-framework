@@ -7,7 +7,6 @@ using Headless.Dashboard;
 namespace Headless.RateLimiting;
 
 /// <summary>Settings of the Rate limits dashboard module: the view and operate policies every module carries.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class RateLimitingDashboardOptions : DashboardModuleOptions
 {

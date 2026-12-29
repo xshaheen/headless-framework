@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// copy durable job identities. A job with arguments is addressed by its argument type, and a job without arguments
 /// by its class.
 /// </summary>
-[PublicAPI]
 public interface IJobScheduler
 {
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -360,7 +359,7 @@ public interface IJobScheduler
     /// existing manager add path. Returns the persisted root job identifier.
     /// </summary>
     /// <param name="chain">The immutable chain produced by <c>JobWorkflowBuilder.Build()</c>.</param>
-    /// <param name="cancellationToken">Cancels the enqueue operation.</param>
+    /// <param name="cancellationToken">Cancels the enqueue before the rows are stored; once stored, the call returns the root id even when immediate start fails or the token is cancelled, and the scheduler starts the job.</param>
     /// <returns>The persisted identifier of the chain's root job.</returns>
     /// <remarks>
     /// Every node is validated before any row is written: an unmapped payload or a descriptor/step mismatch fails
@@ -371,7 +370,7 @@ public interface IJobScheduler
     /// occurrence in the same scope before purge throws <see cref="InvalidOperationException"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The chain is deeper than the configured maximum chain depth.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled before the rows are stored.</exception>
     Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default);
 
     /// <summary>

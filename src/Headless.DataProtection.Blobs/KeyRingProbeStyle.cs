@@ -7,7 +7,6 @@ namespace Headless.DataProtection;
 /// enum (mirroring <see cref="BlobContainerProvisioning"/>) so opting into the writing probe is an explicit,
 /// self-documenting choice at the registration site rather than an implicit consequence of the wiring.
 /// </summary>
-[PublicAPI]
 public enum KeyRingProbeStyle
 {
     /// <summary>

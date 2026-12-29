@@ -11,7 +11,7 @@ internal sealed class CoordinationTables
 {
     public const int ClusterNameMaxLength = CoordinationOptions.ClusterNameMaxLength;
     public const int NodeIdMaxLength = Headless.Coordination.NodeId.MaxLength;
-    public const int RoleMaxLength = 200;
+    public const int RoleMaxLength = CoordinationOptions.RoleMaxLength;
 
     public CoordinationTables(ISqlDialect dialect, string schema)
     {

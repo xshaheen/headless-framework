@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "LongPrimitive"/></summary>
-public sealed class LongPrimitiveJsonConverter : JsonConverter<LongPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.LongPrimitive"/></summary>
+public sealed class LongPrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.LongPrimitive>
 {
     /// <inheritdoc/>
-    public override LongPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.LongPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (LongPrimitive)JsonInternalConverters.Int64Converter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.LongPrimitive)JsonInternalConverters.Int64Converter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class LongPrimitiveJsonConverter : JsonConverter<LongPrimitive>
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, LongPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.LongPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int64Converter.Write(writer, (long)value, options);
     }
 
     /// <inheritdoc/>
-    public override LongPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.LongPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (LongPrimitive)JsonInternalConverters.Int64Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.LongPrimitive)JsonInternalConverters.Int64Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class LongPrimitiveJsonConverter : JsonConverter<LongPrimitive>
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, LongPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.LongPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int64Converter.WriteAsPropertyName(writer, (long)value, options);
     }

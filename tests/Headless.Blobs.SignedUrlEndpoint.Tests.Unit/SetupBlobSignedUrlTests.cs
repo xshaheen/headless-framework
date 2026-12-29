@@ -90,6 +90,10 @@ public sealed class SetupBlobSignedUrlTests : TestBase
     [InlineData("https://example.com?x=1", "/blobs")]
     [InlineData("https://example.com", "blobs")]
     [InlineData("https://example.com", "/")]
+    [InlineData("https://example.com", "//")]
+    [InlineData("https://example.com", "///")]
+    [InlineData("https://example.com", "/blobs//files")]
+    [InlineData("https://example.com", "/blobs//")]
     [InlineData("https://example.com", "/blobs/{id}")]
     public void should_reject_invalid_options(string? baseUrl, string routePrefix)
     {

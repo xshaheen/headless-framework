@@ -21,7 +21,6 @@ namespace Headless.Blobs;
 /// The setters validate, so an instance never carries a value that could split or inject a response header.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record PresignedDownloadOptions
 {
     /// <summary>

@@ -3,7 +3,6 @@
 namespace Headless.Messaging.Kafka;
 
 /// <summary>Framework-defined header names used with the Apache Kafka transport.</summary>
-[PublicAPI]
 public static class KafkaMessagingHeaders
 {
     /// <summary>

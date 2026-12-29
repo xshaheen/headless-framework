@@ -14,7 +14,6 @@ namespace Tests;
 /// configures shares one cache instance, the way replicas share one Redis, and units are resource-less. Tests run
 /// serially so no scenario's clock-sensitive steps compete with another's load.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class CacheIdempotencyFixture
     : ICollectionFixture<CacheIdempotencyFixture>,
@@ -53,6 +52,16 @@ public sealed class CacheIdempotencyFixture
     }
 
     public DbConnection CreateConnection()
+    {
+        throw new NotSupportedException("The cache provider has no database; this scenario does not apply.");
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
     {
         throw new NotSupportedException("The cache provider has no database; this scenario does not apply.");
     }

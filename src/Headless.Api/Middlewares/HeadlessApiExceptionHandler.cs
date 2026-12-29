@@ -60,7 +60,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         CancellationToken cancellationToken
     )
     {
-        // The exception has unwound past any request localization, so the descriptors and the default detail
+        // The exception has unwound past any request localization, so the errors and the default detail
         // below would otherwise resolve under the server culture.
         using var cultureScope = RequestCultureScope.Enter(httpContext);
 
@@ -75,7 +75,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
             {
                 // Cancellation handled first, and only when RequestAborted signaled: the client is gone, so nothing is
                 // written. A cancellation the server caused keeps going: a dependency's timeout that a
-                // ServiceUnavailableException wraps answers 503, and a bare one reaches the default.
+                // UnavailableException wraps answers 503, and a bare one reaches the default.
                 case not null
                     when httpContext.RequestAborted.IsCancellationRequested && _IsCancellationException(exception):
                     if (httpContext.Response.HasStarted)
@@ -128,7 +128,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     break;
 
                 case ValidationException validation:
-                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToErrorDescriptors());
+                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToValidationErrors());
                     statusCode = StatusCodes.Status422UnprocessableEntity;
                     break;
 
@@ -154,7 +154,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         break;
                     }
 
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.ConcurrencyFailure());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -165,7 +165,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // value itself ("The duplicate key value is (...)"), which is often an email or phone number.
                 case not null when _IsUniqueConstraintViolation(exception, out var dbException):
                     _LogUniqueConstraintViolation(logger, dbException.GetType().Name, dbException.SqlState);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.UniqueViolation()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.UniqueViolation());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -240,7 +240,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // application's own, wrapping the driver's.
                 case not null when _IsTransactionConflict(exception):
                     _LogDbConcurrencyException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.ConcurrencyFailure());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -365,8 +365,8 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 _LogCrossTenantWriteException(logger, exception);
                 break;
             // The body says only that the service is busy or down, so the reason has to reach the log.
-            case not null when error is ServiceUnavailableError:
-                _LogServiceUnavailable(logger, exception);
+            case not null when error is UnavailableError:
+                _LogUnavailable(logger, exception);
                 break;
         }
     }
@@ -543,11 +543,11 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
     [LoggerMessage(
         EventId = 5016,
-        EventName = "ServiceUnavailableException",
+        EventName = "UnavailableException",
         Level = LogLevel.Warning,
         Message = "The request was answered with 503 because something it needs is busy or unavailable"
     )]
-    private static partial void _LogServiceUnavailable(ILogger logger, Exception exception);
+    private static partial void _LogUnavailable(ILogger logger, Exception exception);
 
     [LoggerMessage(
         EventId = 5004,

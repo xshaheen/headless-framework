@@ -9,9 +9,8 @@ namespace Headless.Coordination;
 /// <summary>
 /// Fluent builder passed to the <c>AddHeadlessCoordination</c> delegate. Used to bind
 /// <see cref="CoordinationOptions"/> and select exactly one backing store provider via a
-/// <c>Use*</c> extension (for example <c>UsePostgreSql</c>, <c>UseRedis</c>, <c>UseSqlServer</c>).
+/// <c>Use*</c> extension (for example <c>UsePostgreSql</c>, <c>UseRedis</c>, <c>UseSqlite</c>, <c>UseSqlServer</c>).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCoordinationSetupBuilder
 {
     internal HeadlessCoordinationSetupBuilder(IServiceCollection services)

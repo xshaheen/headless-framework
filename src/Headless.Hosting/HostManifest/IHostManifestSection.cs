@@ -28,7 +28,6 @@ namespace Headless.Hosting;
 /// printed and shared.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHostManifestSection
 {
     /// <summary>Gets the name of the section this section writes, such as <c>messaging</c>.</summary>

@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Ambient request details supplied to a credential verifier.</summary>
-[PublicAPI]
 public sealed record CredentialVerificationContext
 {
     /// <summary>Optional tenant identifier; <see langword="null"/> during pre-tenant sign-in.</summary>

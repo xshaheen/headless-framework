@@ -16,7 +16,10 @@ namespace Tests.Internal;
 /// </summary>
 public sealed class StrictTenancyPublishGuardTests : TestBase
 {
-    private sealed record TestMessage(string Value);
+    private sealed record TestMessage(string Value)
+    {
+        public static readonly CommittedTopic<TestMessage> Topic = new("test.messageName");
+    }
 
     [Fact]
     public void should_publish_with_null_tenant_when_strict_tenancy_disabled_by_default()
@@ -25,7 +28,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: false);
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), options: null);
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.TenantId);
@@ -38,7 +41,11 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: null);
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), new PublishOptions { TenantId = "acme" });
+        var prepared = factory.Create(
+            TestMessage.Topic,
+            new TestMessage("v"),
+            new PublishOptions { TenantId = "acme" }
+        );
 
         // then
         prepared.Message.Headers[Headers.TenantId].Should().Be("acme");
@@ -51,7 +58,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: "acme");
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), options: null);
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
 
         // then
         prepared.Message.Headers[Headers.TenantId].Should().Be("acme");
@@ -65,7 +72,11 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: "beta");
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), new PublishOptions { TenantId = "acme" });
+        var prepared = factory.Create(
+            TestMessage.Topic,
+            new TestMessage("v"),
+            new PublishOptions { TenantId = "acme" }
+        );
 
         // then
         prepared.Message.Headers[Headers.TenantId].Should().Be("acme");
@@ -79,7 +90,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: null);
 
         // when
-        var act = () => factory.Create(new TestMessage("v"), options: null);
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
 
         // then
         act.Should()
@@ -95,7 +106,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: null);
 
         // when
-        Action act = () => factory.Create(new TestMessage("v"), options: null);
+        Action act = () => factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
 
         // then
         var exception = act.Should().Throw<MissingTenantContextException>().Which;
@@ -110,7 +121,8 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.TenantId] = "injected" };
 
         // when
-        Action act = () => factory.Create(new TestMessage("v"), new PublishOptions { Headers = headers });
+        Action act = () =>
+            factory.Create(TestMessage.Topic, new TestMessage("v"), new PublishOptions { Headers = headers });
 
         // then
         var exception = act.Should().Throw<InvalidOperationException>().WithMessage("*reserved*").Which;
@@ -126,7 +138,11 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
 
         // when
         Action act = () =>
-            factory.Create(new TestMessage("v"), new PublishOptions { Headers = headers, TenantId = "explicit" });
+            factory.Create(
+                TestMessage.Topic,
+                new TestMessage("v"),
+                new PublishOptions { Headers = headers, TenantId = "explicit" }
+            );
 
         // then
         var exception = act.Should().Throw<InvalidOperationException>().WithMessage("*disagrees*").Which;
@@ -147,7 +163,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         using (currentTenant.Change("acme"))
         {
             // when
-            prepared = factory.Create(new TestMessage("v"), options: null);
+            prepared = factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
         }
 
         // then
@@ -164,7 +180,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, currentTenant: currentTenant);
 
         // when
-        Action act = () => factory.Create(new TestMessage("v"), options: null);
+        Action act = () => factory.Create(TestMessage.Topic, new TestMessage("v"), options: null);
 
         // then
         act.Should().Throw<MissingTenantContextException>();
@@ -177,7 +193,11 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: null);
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), new PublishOptions { IsSystemMessage = true });
+        var prepared = factory.Create(
+            TestMessage.Topic,
+            new TestMessage("v"),
+            new PublishOptions { IsSystemMessage = true }
+        );
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.TenantId);
@@ -190,7 +210,11 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: "acme");
 
         // when
-        var prepared = factory.Create(new TestMessage("v"), new PublishOptions { IsSystemMessage = true });
+        var prepared = factory.Create(
+            TestMessage.Topic,
+            new TestMessage("v"),
+            new PublishOptions { IsSystemMessage = true }
+        );
 
         // then
         prepared.Message.Headers[Headers.TenantId].Should().Be("acme");
@@ -204,6 +228,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage("v"),
             new PublishOptions { IsSystemMessage = true, TenantId = "acme" }
         );
@@ -221,6 +246,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         // when
         var act = () =>
             factory.Create(
+                TestMessage.Topic,
                 new TestMessage("v"),
                 new PublishOptions { IsSystemMessage = true, SuppressAmbientBusinessContext = true }
             );
@@ -237,6 +263,7 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
 
         // when
         var prepared = factory.Create(
+            TestMessage.Topic,
             new TestMessage("v"),
             new PublishOptions { IsSystemMessage = true, SuppressAmbientBusinessContext = true }
         );
@@ -252,7 +279,8 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
         var factory = _CreateFactory(tenantContextRequired: true, ambientTenantId: null);
 
         // when
-        var act = () => factory.Create(new TestMessage("v"), new PublishOptions { IsSystemMessage = false });
+        var act = () =>
+            factory.Create(TestMessage.Topic, new TestMessage("v"), new PublishOptions { IsSystemMessage = false });
 
         // then
         act.Should().Throw<MissingTenantContextException>();
@@ -265,16 +293,13 @@ public sealed class StrictTenancyPublishGuardTests : TestBase
     )
     {
         var options = new MessagingOptions { TenantContextRequired = tenantContextRequired };
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "test.messageName");
-
         var resolvedTenant = currentTenant ?? new StubCurrentTenant(ambientTenantId);
 
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             Options.Create(options),
-            registry,
+            new ConsumerRegistry(),
             resolvedTenant
         );
     }

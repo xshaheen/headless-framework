@@ -10,7 +10,10 @@ namespace Tests;
 
 // ─── Message types ────────────────────────────────────────────────────────────
 
-public sealed record AlphaEvent(string Id);
+public sealed record AlphaEvent(string Id)
+{
+    public static readonly SignalTopic<AlphaEvent> Topic = new("alpha-messageName");
+}
 
 public sealed class AlphaConsumer : IConsume<AlphaEvent>
 {
@@ -20,7 +23,10 @@ public sealed class AlphaConsumer : IConsume<AlphaEvent>
     }
 }
 
-public sealed record BetaEvent(string Id);
+public sealed record BetaEvent(string Id)
+{
+    public static readonly SignalTopic<BetaEvent> Topic = new("beta-messageName");
+}
 
 public sealed class BetaConsumer : IConsume<BetaEvent>
 {
@@ -30,7 +36,10 @@ public sealed class BetaConsumer : IConsume<BetaEvent>
     }
 }
 
-public sealed record GammaEvent(string Id);
+public sealed record GammaEvent(string Id)
+{
+    public static readonly SignalTopic<GammaEvent> Topic = new("gamma-messageName");
+}
 
 /// <summary>Holds a consumption open until the test releases it, so a test can observe a reset racing in-flight work.</summary>
 public sealed class GatedConsumer : IConsume<GammaEvent>
@@ -52,7 +61,10 @@ public sealed class GatedConsumer : IConsume<GammaEvent>
     }
 }
 
-public sealed record DeltaEvent(string Id);
+public sealed record DeltaEvent(string Id)
+{
+    public static readonly SignalTopic<DeltaEvent> Topic = new("delta-messageName");
+}
 
 /// <summary>
 /// Same shape as <see cref="GatedConsumer"/> but a distinct type: the fixture registers each gated consumer as a
@@ -97,10 +109,10 @@ public sealed class SharedHarnessFixture : IAsyncLifetime
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<AlphaEvent>("alpha-messageName", MessageLanes.Bus);
-                messaging.Message<BetaEvent>("beta-messageName", MessageLanes.Bus);
-                messaging.Message<GammaEvent>("gamma-messageName", MessageLanes.Bus);
-                messaging.Message<DeltaEvent>("delta-messageName", MessageLanes.Bus);
+                messaging.Message(AlphaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(BetaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(GammaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(DeltaEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<SharedHostModule>();
             });
         });
@@ -133,7 +145,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
         // First round: publish Alpha
-        await _harness.Publisher.PublishAsync(new AlphaEvent("A1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("A1"), cancellationToken: AbortToken);
         await _harness.WaitForConsumedAsync<AlphaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         _harness.Published.Should().ContainSingle();
@@ -143,7 +155,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
         // Second round: publish Beta
-        await _harness.Publisher.PublishAsync(new BetaEvent("B1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(BetaEvent.Topic, new BetaEvent("B1"), cancellationToken: AbortToken);
         await _harness.WaitForConsumedAsync<BetaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // Should see only Beta, not Alpha
@@ -161,12 +173,16 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         // observation, and consumption all run on background dispatcher threads afterwards.
         for (var i = 0; i < 20; i++)
         {
-            await _harness.Publisher.PublishAsync(new AlphaEvent($"A{i}"), cancellationToken: AbortToken);
+            await _harness.Publisher.PublishAsync(
+                AlphaEvent.Topic,
+                new AlphaEvent($"A{i}"),
+                cancellationToken: AbortToken
+            );
         }
 
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
-        await _harness.Publisher.PublishAsync(new BetaEvent("B1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(BetaEvent.Topic, new BetaEvent("B1"), cancellationToken: AbortToken);
         await _harness.WaitForConsumedAsync<BetaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         _harness.Published.Should().ContainSingle().Which.Message.Should().BeOfType<BetaEvent>();
@@ -179,7 +195,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
         var consumer = _harness.GetRequiredService<GatedConsumer>();
 
-        await _harness.Publisher.PublishAsync(new GammaEvent("G1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(GammaEvent.Topic, new GammaEvent("G1"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // The consumer is mid-execution: its received row is Scheduled and its Consumed observation is still to
@@ -200,7 +216,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
         var consumer = _harness.GetRequiredService<DeltaGatedConsumer>();
 
-        await _harness.Publisher.PublishAsync(new DeltaEvent("D1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(DeltaEvent.Topic, new DeltaEvent("D1"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // The consumer holds its received row Scheduled for as long as the gate stays closed, so the settle
@@ -227,6 +243,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         // A delay under one minute is stored as Queued and parked in the dispatcher's scheduler queue until it is
         // due on the host clock; no thread works on it, so the reset must not treat it as in flight.
         await _harness.Publisher.PublishAsync(
+            AlphaEvent.Topic,
             new AlphaEvent("D1"),
             new PublishOptions { Delay = TimeSpan.FromSeconds(10) },
             AbortToken
@@ -253,7 +270,7 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
         // Publish and consume to populate storage
-        await _harness.Publisher.PublishAsync(new AlphaEvent("S1"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("S1"), cancellationToken: AbortToken);
         await _harness.WaitForConsumedAsync<AlphaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // Verify storage has received-message data before clear
@@ -284,13 +301,13 @@ public sealed class SharedHostIsolationTests(SharedHarnessFixture fixture)
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
         // First cycle
-        await _harness.Publisher.PublishAsync(new AlphaEvent("A3"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("A3"), cancellationToken: AbortToken);
         await _harness.WaitForConsumedAsync<AlphaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         await _harness.ResetAsync(cancellationToken: AbortToken);
 
         // Second cycle — should work identically
-        await _harness.Publisher.PublishAsync(new AlphaEvent("A4"), cancellationToken: AbortToken);
+        await _harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("A4"), cancellationToken: AbortToken);
         var recorded = await _harness.WaitForConsumedAsync<AlphaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         recorded.Message.Should().BeOfType<AlphaEvent>().Which.Id.Should().Be("A4");

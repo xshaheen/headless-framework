@@ -27,7 +27,6 @@ namespace Headless.Messaging;
 /// generator warns when a consumer that is not every-instance implements it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IOnSubscriptionEstablished
 {
     /// <summary>Called after the consumer's subscription is established or re-established in this process.</summary>
@@ -50,7 +49,6 @@ public interface IOnSubscriptionEstablished
 /// <param name="Generation">
 /// Counts the establishments of this consumer's subscription in this process, starting at 1.
 /// </param>
-[PublicAPI]
 public sealed record SubscriptionEstablishedContext(
     string ConsumerIdentity,
     IReadOnlyList<string> MessageNames,

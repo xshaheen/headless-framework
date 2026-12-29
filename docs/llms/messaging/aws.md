@@ -25,9 +25,15 @@ setup.UseAws(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<PlaceOrder>("orders-place.fifo", MessageLanes.Queue)
+        .Message(OrderTopics.Place, MessageLanes.Queue)
         .OnQueue(queue => queue.UseAws(aws => aws.MessageGroupId(order => order.CustomerId.ToString())))
 );
+
+public static class OrderTopics
+{
+    // The .fifo suffix makes the queue a FIFO queue.
+    public static readonly CommittedTopic<PlaceOrder> Place = new("orders-place.fifo");
+}
 
 [QueueConsumer("orders.place-order")]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>
@@ -86,7 +92,7 @@ dotnet MyApp.dll resources provision -k AmazonSqs
 
 **Signing region for a service URL.** When the URL's host names an AWS region, such as `vpce-1.sqs.eu-west-1.vpce.amazonaws.com`, requests are signed for that region, even when `Region` names another. When the host names none, such as LocalStack, a private DNS alias, or a proxy, requests are signed for `Region`. LocalStack keeps topics and queues per signing region, so run `resources provision` again after you change `Region`, and read them with the same region (`awslocal --region eu-west-1 sqs list-queues`).
 
-**FIFO and routing affinity.** `RoutingAffinityKey` maps to the native `MessageGroupId` only for registered `.fifo` SNS topics or SQS queues. Keys are 1 to 128 printable ASCII characters (`!` to `~`), without spaces. `MessageGroupId(...)` on the lane builder and the `AwsMessagingHeaders.MessageGroupId` header are raw adapters. They must agree with a typed key when you set both. `MessageGroupId(...)` is message-side only, because it is stamped at publish, and a value longer than 128 characters is rejected. On a standard (non-FIFO) route, a typed key travels in the header bag only, without those length and character limits, and gives no affinity guarantee.
+**FIFO and routing affinity.** `RoutingAffinityKey` maps to the native `MessageGroupId` only for registered `.fifo` SNS topics or SQS queues. Keys are 1 to 128 printable ASCII characters (`!` to `~`), without spaces. `MessageGroupId(...)` on the lane builder and the `AwsMessagingHeaders.MessageGroupId` header are raw adapters. They must agree with a typed key when you set both. `MessageGroupId(...)` is message-side only, because it is stamped at publish, and a value longer than 128 characters is rejected. On a standard (non-FIFO) route, a typed key travels in the header bag only, without those length and character limits, and gives no affinity guarantee. FIFO `MessageDeduplicationId` uses `Headers.MessageId` directly when it is 1 to 128 printable ASCII characters without spaces, and otherwise hashes it deterministically as `sha256:<hex>` while preserving the original `Headers.MessageId` in the header bag.
 
 **FIFO consumption order.** On a FIFO queue the consumer reads each message's `MessageGroupId`, takes a group's messages in one at a time in receive order, and returns the rest of a group's batch to the queue as soon as one of them is rejected, hidden as long as the rejected message. Admission to the inbox therefore keeps the group's order. Handlers run after admission, so a shared group does not make handling exclusive on its own. Tune the consumer `Sequential()` with the group as its `RoutingAffinityKey`, or run it at `Concurrency(1)`. See [Transport-Specific Ordering](ordering.md#transport-specific-ordering).
 
@@ -120,6 +126,6 @@ To drop the readiness check, and with it the running host's `sns:ListSubscriptio
 - **Receive loops.** Each polled queue URL has its own loop, so a long poll on an empty queue never delays a busy one. A Queue-lane client polls one URL per message name. An empty poll waits one `ConsumerPollTimeout` before the next. Without a `Concurrency` bound the client handles one message at a time across all its loops.
 - **Deletes.** Commits to one queue share `DeleteMessageBatch` calls when they overlap. A lone delete adds no wait. A stale receipt handle is logged, not thrown.
 - **A deleted queue ends listening.** A receive that finds its queue gone (`QueueDoesNotExist`) ends listening with `ResourceProvisioningException` naming `resources provision`, and the subscription reports unhealthy instead of polling a queue that no longer exists. The next transport check rebuilds it, and a registered subscription's rebuild fails the same way until `resources provision` creates the queue again. SQS refuses to create a queue under a deleted queue's name for 60 seconds, so a provision run right after the delete can fail, and the subscription stays unhealthy until a later run succeeds. A runtime subscription creates its queue again on the rebuild, under the same 60-second wait.
-- **Broker reachability.** Any other failed receive is reported as unreachable and the loop retries in place; see [Broker reachability](operations.md#broker-reachability).
+- **Broker reachability.** Any other failed receive retries in place on back-off, and reports the broker unreachable only when SQS could not be reached (a network failure or 5xx response, not a 4xx refusal such as `AccessDenied`); see [Broker reachability](operations.md#broker-reachability).
 - **Shutdown.** The client stops receiving, then waits for the receive loop and running handlers within the shutdown budget (30 seconds when disposed directly). The heartbeat keeps running meanwhile. A long poll that SQS does not end once cancelled never holds listening open: shutdown waits up to one second for it and gives back the messages it still returns. After that second, or when the poll fails, the client logs EventId 4212, and messages the poll took reappear once their visibility runs out. Messages still unsettled after the drain are made visible at once instead of after their timeout. When work outlives the budget, the client logs EventId 4208 with the number of handlers, receive loops, and cancelled receives still running. When SQS does not answer within the budget, or the handlers spent it, shutdown returns, logs EventId 4210, and gives them back in the background. On a FIFO queue, the rest of a group behind a message still in flight stays hidden for `VisibilityTimeout`, and the rest behind a rejected message for its reject delay, so a group never comes back out of order. A message the client could not give back reappears once its visibility runs out.
 - **Raw producers.** For non-Headless producers, a Bus contract on a raw lane needs its consumer identity's queue to itself, and the header attribute is optional; see [Foreign producers and raw payloads](foreign-producers.md#foreign-producers-and-raw-payloads).

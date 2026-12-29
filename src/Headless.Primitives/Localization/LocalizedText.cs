@@ -26,7 +26,6 @@ namespace Headless.Primitives;
 /// or <see cref="Pick(CultureInfo, CultureInfo?, bool)"/>; there is no ambient-culture overload.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [JsonConverter(typeof(LocalizedTextJsonConverter))]
 [DebuggerDisplay("Count = {Count}")]
 #pragma warning disable CA1710 // False positive: LocalizedText is a domain value object, not a general-purpose dictionary type.
@@ -137,7 +136,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="translations">The culture-to-text pairs.</param>
     /// <returns>An immutable <see cref="LocalizedText"/>, or <see cref="Empty"/> when no non-blank values remain.</returns>
     /// <exception cref="ArgumentException">A culture key is blank, malformed, or duplicated.</exception>
-    [Pure]
     public static LocalizedText Create(params ReadOnlySpan<(string Culture, string? Value)> translations)
     {
         if (translations.IsEmpty)
@@ -172,7 +170,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="value">The text value; blank or <see langword="null"/> produces <see cref="Empty"/>.</param>
     /// <returns>An immutable <see cref="LocalizedText"/>.</returns>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or malformed.</exception>
-    [Pure]
     public static LocalizedText FromSingle(string culture, string? value)
     {
         var normalized = NormalizeCultureKey(culture, nameof(culture));
@@ -194,7 +191,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="json">The JSON object string, or <see langword="null"/>.</param>
     /// <returns>The parsed <see cref="LocalizedText"/>, or <see langword="null"/> when <paramref name="json"/> is blank.</returns>
     /// <exception cref="JsonException"><paramref name="json"/> is not a valid localized text JSON object.</exception>
-    [Pure]
     public static LocalizedText? FromJson(string? json)
     {
         return string.IsNullOrWhiteSpace(json) ? null : Parse(json);
@@ -205,7 +201,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <returns>The parsed <see cref="LocalizedText"/> (<see cref="Empty"/> for <c>{}</c>).</returns>
     /// <exception cref="ArgumentNullException"><paramref name="json"/> is <see langword="null"/>.</exception>
     /// <exception cref="JsonException"><paramref name="json"/> is not a valid localized text JSON object.</exception>
-    [Pure]
     public static LocalizedText Parse(string json)
     {
         Argument.IsNotNull(json);
@@ -229,7 +224,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <summary>Serializes this instance as a compact flat JSON object with keys in deterministic sorted order.</summary>
-    [Pure]
     public string ToJson()
     {
         if (_values.Count == 0)
@@ -251,7 +245,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="value">The text value; <see langword="null"/> or whitespace removes the culture entry.</param>
     /// <returns>A new <see cref="LocalizedText"/> reflecting the update, or this instance when unchanged.</returns>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or malformed.</exception>
-    [Pure]
     public LocalizedText With(string culture, string? value)
     {
         var normalized = NormalizeCultureKey(culture, nameof(culture));
@@ -280,7 +273,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="culture">The BCP-47 culture tag to remove.</param>
     /// <returns>A new <see cref="LocalizedText"/> without <paramref name="culture"/>, or this instance if absent.</returns>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or malformed.</exception>
-    [Pure]
     public LocalizedText Without(string culture)
     {
         var normalized = NormalizeCultureKey(culture, nameof(culture));
@@ -305,7 +297,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="other">The translations to overlay.</param>
     /// <returns>A merged <see cref="LocalizedText"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="other"/> is <see langword="null"/>.</exception>
-    [Pure]
     public LocalizedText Merge(LocalizedText other)
     {
         Argument.IsNotNull(other);
@@ -332,7 +323,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <inheritdoc/>
-    [Pure]
     public bool ContainsKey(string key)
     {
         Argument.IsNotNull(key);
@@ -343,7 +333,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <summary>Determines whether this instance contains an exact translation for <paramref name="culture"/>.</summary>
     /// <param name="culture">The culture to check.</param>
     /// <exception cref="ArgumentNullException"><paramref name="culture"/> is <see langword="null"/>.</exception>
-    [Pure]
     public bool ContainsKey(CultureInfo culture)
     {
         Argument.IsNotNull(culture);
@@ -352,7 +341,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <inheritdoc/>
-    [Pure]
     public bool TryGetValue(string key, [MaybeNullWhen(false)] out string value)
     {
         Argument.IsNotNull(key);
@@ -364,7 +352,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="culture">The culture to look up.</param>
     /// <param name="value">When this method returns <see langword="true"/>, the translation for <paramref name="culture"/>.</param>
     /// <exception cref="ArgumentNullException"><paramref name="culture"/> is <see langword="null"/>.</exception>
-    [Pure]
     public bool TryGetValue(CultureInfo culture, [MaybeNullWhen(false)] out string value)
     {
         Argument.IsNotNull(culture);
@@ -393,7 +380,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// </param>
     /// <returns>The resolved translation, or <see langword="null"/> when no translation matches.</returns>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or malformed, or <paramref name="defaultCulture"/> is provided and malformed.</exception>
-    [Pure]
     public string? Pick(string culture, string? defaultCulture = null, bool fallbackToAny = true)
     {
         var chain = GetFallbackChain(culture, defaultCulture);
@@ -416,7 +402,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <returns>The resolved translation, or <see langword="null"/> when no translation matches.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="culture"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="culture"/> or <paramref name="defaultCulture"/> is <see cref="CultureInfo.InvariantCulture"/>.</exception>
-    [Pure]
     public string? Pick(CultureInfo culture, CultureInfo? defaultCulture = null, bool fallbackToAny = true)
     {
         var chain = GetFallbackChain(culture, defaultCulture);
@@ -433,7 +418,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="defaultCulture">Optional fallback culture tag.</param>
     /// <returns>The ordered fallback chain of canonical culture tags.</returns>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or malformed, or <paramref name="defaultCulture"/> is provided and malformed.</exception>
-    [Pure]
     public static IReadOnlyList<string> GetFallbackChain(string culture, string? defaultCulture = null)
     {
         var normalizedCulture = NormalizeCultureKey(culture, nameof(culture));
@@ -466,7 +450,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <returns>The ordered fallback chain of canonical culture tags.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="culture"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="culture"/> or <paramref name="defaultCulture"/> is <see cref="CultureInfo.InvariantCulture"/>.</exception>
-    [Pure]
     public static IReadOnlyList<string> GetFallbackChain(CultureInfo culture, CultureInfo? defaultCulture = null)
     {
         Argument.IsNotNull(culture);
@@ -499,7 +482,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// cross-language search indexing, ordered by culture key with case-insensitive deduplication of trimmed values.
     /// </summary>
     /// <returns>The flattened search text, or <see cref="string.Empty"/> when empty.</returns>
-    [Pure]
     public string ToSearchText()
     {
         if (_orderedKeys.Length == 0)
@@ -536,7 +518,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <summary>Determines whether this instance holds the exact same cultures and text values as <paramref name="other"/>.</summary>
-    [Pure]
     public bool Equals(LocalizedText? other)
     {
         if (other is null)
@@ -569,11 +550,9 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <inheritdoc/>
-    [Pure]
     public override bool Equals(object? obj) => obj is LocalizedText other && Equals(other);
 
     /// <inheritdoc/>
-    [Pure]
     public override int GetHashCode()
     {
         var hash = _values.Count;
@@ -591,7 +570,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     }
 
     /// <summary>Returns the compact JSON representation of this <see cref="LocalizedText"/>.</summary>
-    [Pure]
     public override string ToString() => ToJson();
 
     /// <summary>Determines whether two <see cref="LocalizedText"/> instances are equal.</summary>
@@ -634,7 +612,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <param name="culture">The culture tag to normalize.</param>
     /// <param name="normalized">When this method returns <see langword="true"/>, the canonical culture tag.</param>
     /// <returns><see langword="true"/> if <paramref name="culture"/> is a valid BCP-47 tag; otherwise <see langword="false"/>.</returns>
-    [Pure]
     public static bool TryNormalizeCultureKey(string? culture, [NotNullWhen(true)] out string? normalized)
     {
         normalized = null;
@@ -680,7 +657,6 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     /// <returns>The canonical culture tag.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="culture"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="culture"/> is blank or not a valid BCP-47 tag.</exception>
-    [Pure]
     public static string NormalizeCultureKey(string culture, string? paramName = null)
     {
         var effectiveParamName = paramName ?? nameof(culture);

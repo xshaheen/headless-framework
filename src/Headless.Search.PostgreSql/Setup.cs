@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Search;
 
 /// <summary>Chooses PostgreSQL as the search provider.</summary>
-[PublicAPI]
 public static class SetupSearchPostgreSql
 {
     extension(HeadlessSearchSetupBuilder setup)
@@ -158,7 +157,8 @@ public static class SetupSearchPostgreSql
         /// <param name="rules">The rule set compiled into the SQL function.</param>
         /// <returns>The builder, to allow chaining.</returns>
         /// <exception cref="ArgumentException">
-        /// <paramref name="feature" />, <paramref name="stepVersion" />, or <paramref name="functionName" /> is blank.
+        /// <paramref name="feature" /> or <paramref name="stepVersion" /> is blank, or <paramref name="functionName" />
+        /// is not a valid PostgreSQL identifier.
         /// </exception>
         /// <exception cref="ArgumentNullException"><paramref name="rules" /> is <see langword="null" />.</exception>
         public HeadlessSearchSetupBuilder AddSearchFunction(
@@ -170,7 +170,7 @@ public static class SetupSearchPostgreSql
         {
             Argument.IsNotNullOrWhiteSpace(feature);
             Argument.IsNotNullOrWhiteSpace(stepVersion);
-            Argument.IsNotNullOrWhiteSpace(functionName);
+            PostgreSqlSearchFunction.ValidateIdentifier(functionName, nameof(functionName));
             Argument.IsNotNull(rules);
 
             setup.RegisterPostProviderAction(services =>

@@ -8,17 +8,20 @@ namespace Demo.Controllers;
 public class HomeController(IQueue publisher) : ControllerBase
 {
     [HttpGet]
-    public async Task Publish([FromQuery] string message = "test-message")
+    public async Task Publish([FromQuery] string name = "James")
     {
         await publisher.EnqueueAsync(
-            new Person { Age = 11, Name = "James" },
-            new QueueOptions { MessageName = message, DeliveryMode = DeliveryMode.Durable }
+            Person.Topic,
+            new Person { Age = 11, Name = name },
+            new QueueOptions { DeliveryMode = DeliveryMode.Durable }
         );
     }
 }
 
 public class Person
 {
+    public static readonly SignalTopic<Person> Topic = new("test-message");
+
     public required string Name { get; set; }
 
     public int Age { get; set; }

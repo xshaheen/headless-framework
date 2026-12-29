@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 /// Stable codes a fault reply carries, exposed on <see cref="RequestFaultedException.Code"/>. The values are wire
 /// contract and never change.
 /// </summary>
-[PublicAPI]
 public static class RequestFaultCodes
 {
     /// <summary>The responder ran and failed terminally before the request's deadline.</summary>

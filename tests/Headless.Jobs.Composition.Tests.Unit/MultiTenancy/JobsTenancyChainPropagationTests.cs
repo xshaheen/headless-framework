@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -304,6 +305,159 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         await persistence.DidNotReceive().GetTimeJobByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    [InlineData("leading-tab")]
+    [InlineData("nul")]
+    [InlineData("newline")]
+    [InlineData("high-surrogate")]
+    [InlineData("low-surrogate")]
+    public async Task a_chain_descendant_with_non_portable_tenant_is_rejected(string kind)
+    {
+        var badTenant = _BadTenant(kind);
+        var (manager, _) = _CreateManager(ambient: null);
+        var child = _Job(tenantId: badTenant);
+        var root = _Job(tenantId: "t1", children: [child]);
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        var ex = await act.Should().ThrowAsync<JobValidationException>();
+        ex.Which.Message.Should().NotContain(badTenant);
+    }
+
+    [Theory]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    [InlineData("leading-tab")]
+    [InlineData("nul")]
+    [InlineData("newline")]
+    [InlineData("high-surrogate")]
+    [InlineData("low-surrogate")]
+    public async Task a_schedule_middleware_setting_a_non_portable_tenant_is_rejected_after_pipeline(string kind)
+    {
+        var badTenant = _BadTenant(kind);
+        var (manager, _) = _CreateManager(ambient: null, mutateTenantInMiddleware: job => job.TenantId = badTenant);
+        var root = _Job();
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        var ex = await act.Should().ThrowAsync<JobValidationException>();
+        ex.Which.Message.Should().NotContain(badTenant);
+    }
+
+    private static string _BadTenant(string kind) =>
+        kind switch
+        {
+            "leading-space" => " acme",
+            "trailing-space" => "acme ",
+            "leading-tab" => "\tacme",
+            "nul" => "acme\0",
+            "newline" => "ac\nme",
+            "high-surrogate" => "acme\uD800",
+            "low-surrogate" => "acme\uDC00",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+    [Theory]
+    [InlineData("acme corp")]
+    [InlineData("شركة-αβγ")]
+    [InlineData(null)]
+    public async Task valid_tenants_pass_on_chain_steps_and_schedule_middleware(string? candidate)
+    {
+        var tenantId = candidate ?? new string('a', JobsTenancyOptions.TenantIdMaxLength);
+        var (manager, _) = _CreateManager(ambient: null, mutateTenantInMiddleware: job => job.TenantId = tenantId);
+        var child = _Job(tenantId: tenantId);
+        var root = _Job(children: [child]);
+
+        await manager.AddAsync(root, AbortToken);
+
+        root.TenantId.Should().Be(tenantId);
+        child.TenantId.Should().Be(tenantId);
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_giving_a_system_job_a_tenant_is_rejected_after_pipeline()
+    {
+        var (manager, persistence) = _CreateManager(ambient: null, mutateTenantInMiddleware: static job =>
+            job.TenantId = "t1"
+        );
+        var root = _Job(isSystemJob: true);
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_marking_a_system_job_is_rejected_when_an_ambient_tenant_is_present()
+    {
+        var (manager, persistence) = _CreateManager(ambient: "t1", mutateTenantInMiddleware: static job =>
+            job.IsSystemJob = true
+        );
+        var root = _Job();
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_setting_another_tenant_is_rejected_when_opted_in()
+    {
+        var (manager, persistence) = _CreateManager(
+            ambient: "t1",
+            rejectCrossTenant: true,
+            mutateTenantInMiddleware: static job => job.TenantId = "t2"
+        );
+        var root = _Job(tenantId: "t1");
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_setting_another_tenant_is_kept_by_default()
+    {
+        var (manager, _) = _CreateManager(ambient: "t1", mutateTenantInMiddleware: static job => job.TenantId = "t2");
+        var root = _Job(tenantId: "t1");
+
+        await manager.AddAsync(root, AbortToken);
+
+        root.TenantId.Should().Be("t2");
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_removing_the_tenant_is_rejected_when_a_tenant_is_required()
+    {
+        var (manager, persistence) = _CreateManager(
+            ambient: "t1",
+            requireTenant: true,
+            mutateTenantInMiddleware: static job => job.TenantId = null
+        );
+        var root = _Job(tenantId: "t1");
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<MissingTenantContextException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_system_job_needs_no_tenant_when_a_tenant_is_required()
+    {
+        var (manager, _) = _CreateManager(ambient: null, requireTenant: true);
+        var root = _Job(isSystemJob: true);
+
+        await manager.AddAsync(root, AbortToken);
+
+        root.TenantId.Should().BeNull();
+    }
+
     private static TimeJobEntity _Job(
         string? tenantId = null,
         bool isSystemJob = false,
@@ -323,7 +477,12 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
     private (
         ITimeJobManager<TimeJobEntity> Manager,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence
-    ) _CreateManager(string? ambient, bool rejectCrossTenant = false)
+    ) _CreateManager(
+        string? ambient,
+        bool rejectCrossTenant = false,
+        bool requireTenant = false,
+        Action<BaseJobEntity>? mutateTenantInMiddleware = null
+    )
     {
         var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var tenant = Substitute.For<ICurrentTenant>();
@@ -348,10 +507,16 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
             dispatcher,
             new CronScheduleCache(TimeZoneInfo.Utc),
             signals,
-            _Registry(),
+            _Registry(mutateTenantInMiddleware),
             Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>(),
             currentTenant: tenant,
-            tenancyOptions: Options.Create(new JobsTenancyOptions { RejectCrossTenantEnqueue = rejectCrossTenant })
+            tenancyOptions: Options.Create(
+                new JobsTenancyOptions
+                {
+                    RejectCrossTenantEnqueue = rejectCrossTenant,
+                    TenantContextRequired = requireTenant,
+                }
+            )
         );
 
         // These scenarios exercise ambient-tenant validation on the Add path through the autonomous facade (no
@@ -361,21 +526,42 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         return (facade, persistence);
     }
 
-    private static JobFunctionRegistry _Registry() =>
-        JobFunctionRegistryBuilder.Build(
-            [
-                new KeyValuePair<string, JobFunctionRegistration>(
-                    _Function,
-                    new JobFunctionRegistration
-                    {
-                        CronExpression = "",
-                        Priority = Headless.Jobs.JobPriority.Normal,
-                        Delegate = (_, _, _) => Task.CompletedTask,
-                        MaxConcurrency = 0,
-                    }
-                ),
-            ],
-            [],
-            []
+    private static JobFunctionRegistry _Registry(Action<BaseJobEntity>? mutateTenantInMiddleware = null)
+    {
+        var catalog = new JobsCatalogBuilder();
+        catalog.AddFunctions(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                [_Function] = new JobFunctionRegistration
+                {
+                    CronExpression = "",
+                    Priority = Headless.Jobs.JobPriority.Normal,
+                    Delegate = (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                },
+            }
         );
+        catalog.AddDescriptors(
+            new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+            {
+                [_Function] = new(_Function, null, "", Headless.Jobs.JobPriority.Normal, 0),
+            }
+        );
+
+        if (mutateTenantInMiddleware is not null)
+        {
+            catalog.AddScheduleMiddleware(
+                "test:MutateTenant",
+                function: null,
+                JobMiddlewarePriority.Default,
+                (ctx, next, ct) =>
+                {
+                    mutateTenantInMiddleware(ctx.Job);
+                    return next(ct);
+                }
+            );
+        }
+
+        return catalog.Build([], [], configuration: null, defaultFailurePolicy: FailurePolicyDefinition.None);
+    }
 }

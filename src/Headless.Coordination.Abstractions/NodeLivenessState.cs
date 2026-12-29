@@ -7,7 +7,6 @@ namespace Headless.Coordination;
 /// Additional members may be added in future versions. Consumers switching on this enum should include a
 /// default branch and treat unrecognized values as <see cref="Suspected"/> rather than <see cref="Alive"/>.
 /// </remarks>
-[PublicAPI]
 public enum NodeLivenessState
 {
     /// <summary>The node recorded a heartbeat within <see cref="CoordinationOptions.SuspicionThreshold"/>.</summary>

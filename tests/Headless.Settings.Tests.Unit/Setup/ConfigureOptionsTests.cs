@@ -66,5 +66,46 @@ public sealed class ConfigureOptionsTests
         act.Should().Throw<OptionsValidationException>();
     }
 
+    public static TheoryData<TimeSpan> NegativeExpirations => [TimeSpan.FromMilliseconds(-1), Timeout.InfiniteTimeSpan];
+
+    [Theory]
+    [MemberData(nameof(NegativeExpirations))]
+    public void should_reject_negative_dynamic_definitions_memory_cache_expiration(TimeSpan expiration)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessSettings(setup =>
+        {
+            setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = expiration);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<SettingManagementOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_accept_zero_dynamic_definitions_memory_cache_expiration()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessSettings(setup =>
+        {
+            setup.ConfigureOptions(options => options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var options = provider.GetRequiredService<IOptions<SettingManagementOptions>>().Value;
+
+        // then
+        options.DynamicDefinitionsMemoryCacheExpiration.Should().Be(TimeSpan.Zero);
+    }
+
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

@@ -1,13 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using FluentValidation;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
+using Headless.Context;
 using Headless.MultiTenancy;
 using Headless.Security;
+using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +21,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests.Setup;
 
-public sealed class SetupApiTests
+public sealed class SetupApiTests : TestBase
 {
     [Fact]
     public void should_register_current_tenant_by_default_when_add_headless_api()
@@ -251,6 +255,120 @@ public sealed class SetupApiTests
 
         // Leave in a consistent state.
         SetupApi.ResetForTesting();
+    }
+
+    [Theory]
+    [InlineData("My Shop API (v2)", "1.2.3 (beta)", "My-Shop-API-v2/1.2.3-beta")]
+    [InlineData("   ()   ", "   ()   ", "Headless")]
+    [InlineData("Shop", null, "Shop")]
+    public void should_sanitize_non_token_application_name_and_version_for_default_http_client_user_agent(
+        string applicationName,
+        string? version,
+        string expectedUserAgent
+    )
+    {
+        // given: an application name and version with characters invalid in an RFC 9110 product token
+        var builder = WebApplication.CreateBuilder();
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+            options.OpenApi.Enabled = false;
+        });
+
+        var hostIdentity = Substitute.For<IHostIdentityAccessor>();
+        hostIdentity.ApplicationName.Returns(applicationName);
+        var buildInfo = Substitute.For<IBuildInformationAccessor>();
+        buildInfo.GetVersion().Returns(version!);
+        builder.Services.AddSingleton(hostIdentity);
+        builder.Services.AddSingleton(buildInfo);
+
+        using var serviceProvider = builder.Services.BuildServiceProvider();
+        var factory = serviceProvider.GetRequiredService<IHttpClientFactory>();
+
+        // when
+        using var client = factory.CreateClient("probe");
+
+        // then
+        client.DefaultRequestHeaders.UserAgent.Should().NotBeEmpty();
+        client.DefaultRequestHeaders.UserAgent.ToString().Should().Be(expectedUserAgent);
+    }
+
+    [Fact]
+    public async Task should_preserve_configured_exception_handler_options_when_exception_handler_path_is_set()
+    {
+        // given
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+            options.OpenApi.Enabled = false;
+            options.Validation.RequireMapHeadlessEndpoints = false;
+        });
+        builder.Services.Configure<ExceptionHandlerOptions>(options =>
+        {
+            options.AllowStatusCode404Response = true;
+            options.StatusCodeSelector = ex =>
+                ex is KeyNotFoundException ? StatusCodes.Status404NotFound : StatusCodes.Status500InternalServerError;
+        });
+
+        await using var app = builder.Build();
+        app.UseHeadless(options =>
+        {
+            options.ExceptionHandlerPath = "/missing-error-route";
+            options.UseHttpsRedirection = false;
+            options.UseHsts = false;
+        });
+        app.MapGet("/boom", () =>
+        {
+            throw new KeyNotFoundException("missing");
+        });
+        await app.StartAsync(AbortToken);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // when: /missing-error-route does not exist, so AllowStatusCode404Response=true lets the 404 return cleanly
+        // instead of rethrowing InvalidOperationException from ExceptionHandlerMiddleware
+        using var response = await client.GetAsync("/boom", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public void should_apply_headless_antiforgery_cookie_name_even_when_add_antiforgery_was_registered_first()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddAntiforgery();
+        services.AddHeadlessAntiforgery();
+        services.AddHeadlessAntiforgery();
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var options = provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+
+        // then
+        options.Cookie.Name.Should().StartWith("X-XSRF-TOKEN_");
+    }
+
+    [Fact]
+    public void should_preserve_explicit_user_antiforgery_cookie_name_regardless_of_registration_order()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddAntiforgery(options => options.Cookie.Name = "CustomAntiforgeryCookie");
+        services.AddHeadlessAntiforgery();
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var options = provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+
+        // then
+        options.Cookie.Name.Should().Be("CustomAntiforgeryCookie");
     }
 
     private sealed class ApiCustomCurrentTenant : ICurrentTenant

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using Couchbase;
 using Headless.Couchbase.Context;
 using Headless.Couchbase.Managers;
@@ -45,5 +46,33 @@ public sealed class CouchbaseAssemblyCollectionsReaderTests
 
         collections.Should().Contain(new ScopeCollection("sales", "orders"));
         _sut.ReadCollections("missing.assembly.prefix").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_ignore_abstract_open_generic_and_readonly_properties_and_deduplicate_collections()
+    {
+        var collections = _sut.ReadCollections([typeof(TestBucketContext).Assembly]).ToList();
+
+        collections.Should().ContainSingle(x => x == new ScopeCollection("shared", "audit"));
+        collections.Should().NotContain(new ScopeCollection("shared", "readonly_items"));
+        collections.Should().NotContain(new ScopeCollection("generic", "items"));
+    }
+
+    [Fact]
+    public void should_survive_reflection_type_load_exception_when_scanning_assemblies()
+    {
+        var assembly = new PartiallyLoadableAssembly([typeof(TestBucketContext), null]);
+
+        var collections = _sut.ReadCollections([assembly]).ToList();
+
+        collections
+            .Should()
+            .BeEquivalentTo([new ScopeCollection("sales", "orders"), new ScopeCollection("inventory", "products")]);
+    }
+
+    private sealed class PartiallyLoadableAssembly(Type?[] loadableTypes) : Assembly
+    {
+        public override Type[] GetTypes() =>
+            throw new ReflectionTypeLoadException(loadableTypes, [new FileNotFoundException("optional dependency")]);
     }
 }

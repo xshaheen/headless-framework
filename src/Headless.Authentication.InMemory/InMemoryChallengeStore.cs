@@ -220,7 +220,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         Argument.IsNotEmpty(markerId);
         Argument.IsNotNullOrWhiteSpace(purpose);
         Argument.IsNotNullOrWhiteSpace(target);
-        Argument.IsPositive(window);
+        var truncatedWindow = ChallengeRequests.ValidateReplayMarkerWindow(window);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -244,7 +244,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                 Attempts = 0,
                 MaxAttempts = 1,
                 CreatedAt = now,
-                ExpiresAt = now + window,
+                ExpiresAt = now + truncatedWindow,
                 ConsumedAt = null,
                 RevokedAt = null,
                 Metadata = null,
@@ -257,6 +257,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
 
     public Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken)
     {
+        Argument.IsPositive(batchSize);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -270,7 +271,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                 var r = entry.Record;
 
                 if (
-                    r.ExpiresAt <= cutoff
+                    (r.ConsumedAt is null && r.RevokedAt is null && r.ExpiresAt <= cutoff)
                     || (r.ConsumedAt is { } consumedAt && consumedAt <= cutoff)
                     || (r.RevokedAt is { } revokedAt && revokedAt <= cutoff)
                 )

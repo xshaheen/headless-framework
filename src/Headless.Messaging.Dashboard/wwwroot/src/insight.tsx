@@ -233,6 +233,8 @@ function useStatusCounts() {
   const peer = useQuery({
     queryKey: ['messaging', 'status-counts', node],
     enabled: node !== '',
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: async () => {
       const keys = [...statusKeys.received, ...statusKeys.published]
       const read = await Promise.all(

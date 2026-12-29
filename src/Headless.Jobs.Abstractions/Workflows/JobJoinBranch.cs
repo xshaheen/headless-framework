@@ -6,5 +6,4 @@ namespace Headless.Jobs;
 /// <param name="Id">Identifier of the branch's time job.</param>
 /// <param name="Function">The registered function name the branch ran.</param>
 /// <param name="Status">The branch's status when it was read.</param>
-[PublicAPI]
 public sealed record JobJoinBranch(Guid Id, string Function, JobStatus Status);

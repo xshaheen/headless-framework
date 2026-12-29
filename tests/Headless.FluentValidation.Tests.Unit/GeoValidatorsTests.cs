@@ -49,8 +49,14 @@ public sealed class GeoValidatorsTests
     [Theory]
     [InlineData(null, true)]
     [InlineData("45.5", true)]
+    [InlineData("-45.5", true)]
     [InlineData("abc", false)]
     [InlineData("100", false)]
+    [InlineData("4,5", false)]
+    [InlineData("9,0", false)]
+    [InlineData(" 45.5", false)]
+    [InlineData("45.5 ", false)]
+    [InlineData("45.5\n", false)]
     public void should_validate_string_latitude(string? latitude, bool isValid)
     {
         _StringLat.AssertValid(latitude, isValid);
@@ -81,8 +87,13 @@ public sealed class GeoValidatorsTests
     [Theory]
     [InlineData(null, true)]
     [InlineData("90.5", true)]
+    [InlineData("-90.5", true)]
     [InlineData("abc", false)]
     [InlineData("200", false)]
+    [InlineData("1,80", false)]
+    [InlineData("1,2.5", false)]
+    [InlineData(" 90.5", false)]
+    [InlineData("90.5\n", false)]
     public void should_validate_string_longitude(string? longitude, bool isValid)
     {
         _StringLon.AssertValid(longitude, isValid);

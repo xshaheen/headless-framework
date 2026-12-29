@@ -4,6 +4,7 @@ using System.Net;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Hosting;
+using Headless.MultiTenancy;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -180,12 +181,161 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
             )
             .ConfigureAwait(false);
 
-        await _ForEachPageAsync(_prefix + TusS3Keys.WorkingSetFolder, _DeleteKeysAsync, cancellationToken)
+        var workingSetPrefix = _prefix + TusS3Keys.WorkingSetFolder;
+        Dictionary<string, List<string>>? multipartUploadsByKey = null;
+
+        // Abort any in-progress multipart uploads and delete any Committing finished objects owned by the working
+        // sets before removing the .tus/ state objects that identify them.
+        await _ForEachPageAsync(
+                workingSetPrefix,
+                async (keys, token) =>
+                {
+                    var finishedKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                    foreach (var key in keys)
+                    {
+                        if (_TryFinishedObjectKeyFromWorkingSet(workingSetPrefix, key) is { } finishedKey)
+                        {
+                            finishedKeys.Add(finishedKey);
+                        }
+                    }
+
+                    if (finishedKeys.Count > 0)
+                    {
+                        multipartUploadsByKey ??= await _ListMultipartUploadsByKeyAsync(token).ConfigureAwait(false);
+                        await _AbortMultipartUploadsForKeysAsync(multipartUploadsByKey, finishedKeys, token)
+                            .ConfigureAwait(false);
+                        await _DeleteKeysAsync([.. finishedKeys], token).ConfigureAwait(false);
+                    }
+
+                    await _DeleteKeysAsync(keys, token).ConfigureAwait(false);
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         // The markers of finished uploads that carry a removal deadline: empty objects that name uploads now gone.
         await _ForEachPageAsync(_prefix + TusS3Keys.ExpiringFolder, _DeleteKeysAsync, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private string? _TryFinishedObjectKeyFromWorkingSet(string workingSetPrefix, string key)
+    {
+        if (!key.StartsWith(workingSetPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var rest = key.AsSpan(workingSetPrefix.Length);
+
+        if (rest.StartsWith(TusS3Keys.TenantsFolder, StringComparison.Ordinal))
+        {
+            var afterTenants = rest[TusS3Keys.TenantsFolder.Length..];
+            var tenantSlash = afterTenants.IndexOf('/');
+
+            if (tenantSlash <= 0)
+            {
+                return null;
+            }
+
+            var tenant = afterTenants[..tenantSlash].ToString();
+
+            if (!TenantStorageSegment.IsValid(tenant))
+            {
+                return null;
+            }
+
+            var afterTenant = afterTenants[(tenantSlash + 1)..];
+            var idSlash = afterTenant.IndexOf('/');
+
+            if (idSlash <= 0)
+            {
+                return null;
+            }
+
+            var tenantFileId = afterTenant[..idSlash].ToString();
+
+            return TusS3Keys.IsValid(tenantFileId)
+                ? _prefix + TusS3Keys.TenantsFolder + tenant + "/" + tenantFileId
+                : null;
+        }
+
+        var slash = rest.IndexOf('/');
+
+        if (slash <= 0)
+        {
+            return null;
+        }
+
+        var fileId = rest[..slash].ToString();
+
+        return TusS3Keys.IsValid(fileId) ? _prefix + fileId : null;
+    }
+
+    private async Task<Dictionary<string, List<string>>> _ListMultipartUploadsByKeyAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var uploadsByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        await foreach (
+            var upload in TusS3Requests
+                .ListMultipartUploadsAsync(s3, options.Bucket, _prefix, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            if (upload.Key is not { } uploadKey || string.IsNullOrEmpty(upload.UploadId))
+            {
+                continue;
+            }
+
+            if (!uploadsByKey.TryGetValue(uploadKey, out var uploadIds))
+            {
+                uploadIds = [];
+                uploadsByKey[uploadKey] = uploadIds;
+            }
+
+            uploadIds.Add(upload.UploadId);
+        }
+
+        return uploadsByKey;
+    }
+
+    private async Task _AbortMultipartUploadsForKeysAsync(
+        Dictionary<string, List<string>> multipartUploadsByKey,
+        HashSet<string> finishedKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var finishedKey in finishedKeys)
+        {
+            if (!multipartUploadsByKey.Remove(finishedKey, out var uploadIds))
+            {
+                continue;
+            }
+
+            foreach (var uploadId in uploadIds)
+            {
+                try
+                {
+                    await s3.AbortMultipartUploadAsync(
+                            new AbortMultipartUploadRequest
+                            {
+                                BucketName = options.Bucket,
+                                Key = finishedKey,
+                                UploadId = uploadId,
+                            },
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (AmazonS3Exception e)
+                    when (e.HasErrorCode(TusS3ErrorCodes.NoSuchUpload) || e.StatusCode is HttpStatusCode.NotFound)
+                {
+                    // Already aborted or completed concurrently.
+                }
+            }
+        }
     }
 
     private async Task _ForEachPageAsync(

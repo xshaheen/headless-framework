@@ -5,7 +5,6 @@ namespace Headless.Tabular;
 #pragma warning disable CA1008 // Fix would make it worse: zero is deliberately omitted so uninitialized default values are never accepted as valid formats, outcomes, or confirm modes.
 
 /// <summary>Supported tabular file formats. Legacy binary <c>.xls</c> is deliberately rejected.</summary>
-[PublicAPI]
 public enum TabularFormat
 {
     /// <summary>Comma- or delimiter-separated plain text (<c>.csv</c>).</summary>
@@ -20,7 +19,6 @@ public enum TabularFormat
 /// Applies to CSV only. <c>.xlsx</c> writes all text cells as inline strings (<c>t="inlineStr"</c>) and never writes
 /// data into formula elements or prefixes a literal apostrophe.
 /// </remarks>
-[PublicAPI]
 public enum TabularFormulaInjectionPolicy
 {
     /// <summary>Write text cells unchanged.</summary>
@@ -37,7 +35,6 @@ public enum TabularFormulaInjectionPolicy
 }
 
 /// <summary>Classification of one data row during a validate-only preview or chunk commit.</summary>
-[PublicAPI]
 public enum TabularRowOutcome
 {
     /// <summary>The row represents a new record to insert.</summary>
@@ -54,7 +51,6 @@ public enum TabularRowOutcome
 }
 
 /// <summary>Lifecycle status of a persisted tabular import run.</summary>
-[PublicAPI]
 public enum TabularImportStatus
 {
     /// <summary>The uploaded file is staged in blob storage with its SHA-256 digest and awaiting preview.</summary>
@@ -80,7 +76,6 @@ public enum TabularImportStatus
 }
 
 /// <summary>Execution mode used to run a confirmed tabular import.</summary>
-[PublicAPI]
 public enum TabularConfirmMode
 {
     /// <summary>Run chunk commits inline in the current call.</summary>

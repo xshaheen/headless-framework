@@ -1633,7 +1633,7 @@ check-layering: ## Check package dependency direction under src/ (Abstractions a
 	@$(GRAPH) layering
 
 .PHONY: check-docs
-check-docs: ## Fail when AGENTS.md outgrows what Codex loads, or a Markdown link, anchor, or named section does not resolve; exit 3 naming the file and line.
+check-docs: ## Fail when AGENTS.md outgrows what Codex loads, a Markdown link, anchor, or named section does not resolve, or the feature card differs from the demo; exit 3 naming the file and line.
 	@$(PYTHON) -I scripts/check-docs.py
 
 .PHONY: test-discipline
@@ -1865,7 +1865,7 @@ test-package-verifier: ## Run isolated positive and negative package-verifier fi
 	./tests/scripts/verify-packages-tests.sh
 
 # Benchmarks report evidence; nothing gates on them. BENCH_AREA names a project under benchmarks/
-# (Api.MinimalApi, Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Messaging, Request, Serializer, Threading, Workload). The JSON export is what
+# (Api.MinimalApi, Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Mediator, Messaging, Request, Serializer, Threading, Workload). The JSON export is what
 # bench-compare reads; the default `short` job trades precision for a run an agent can wait on.
 # Every run happens in a temporary worktree: BenchmarkDotNet locates its project by searching the
 # repository for <name>.csproj, and the copies under .worktrees/ make that search ambiguous. The

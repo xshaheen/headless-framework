@@ -70,14 +70,18 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        await using (var unit = await factory.BeginAsync(db, AbortToken))
-        {
-            await auditLog.LogAsync(new() { Action = "pii.revealed" }, AbortToken);
-            await auditLog.LogAsync(new() { Action = "report.downloaded" }, AbortToken);
-            db.Orders.Add(_NewOrder());
-            await db.SaveChangesAsync(AbortToken);
-            await unit.RollbackAsync();
-        }
+        await factory.RunAsync(
+            db,
+            async (unit, _) =>
+            {
+                await auditLog.LogAsync(new() { Action = "pii.revealed" }, AbortToken);
+                await auditLog.LogAsync(new() { Action = "report.downloaded" }, AbortToken);
+                db.Orders.Add(_NewOrder());
+                await db.SaveChangesAsync(AbortToken);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then
         _RowsCounted(capture).Should().Be(0);

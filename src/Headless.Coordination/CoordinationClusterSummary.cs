@@ -3,7 +3,6 @@
 namespace Headless.Coordination;
 
 /// <summary>Describes the coordination settings this node runs under, read from its options without I/O.</summary>
-[PublicAPI]
 public sealed record CoordinationClusterSummary
 {
     /// <summary>Gets the cluster this node joins (<see cref="CoordinationOptions.ClusterName"/>).</summary>

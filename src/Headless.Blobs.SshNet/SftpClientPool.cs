@@ -23,33 +23,58 @@ namespace Headless.Blobs.SshNet;
 /// </remarks>
 internal sealed class SftpClientPool : IDisposable
 {
-    private readonly Channel<SftpClient> _idle;
+    private readonly Channel<ISftpClient> _idle;
     private readonly SemaphoreSlim _maxConnections;
     private readonly SshBlobStorageOptions _options;
     private readonly ILogger<SftpClientPool> _logger;
+    private readonly Func<ConnectionInfo, ISftpClient> _clientFactory;
     private readonly SftpClientPool? _readStreams;
     private readonly SftpClientPool? _uploadStreams;
     private readonly PrivateKeyFile? _privateKey;
     private volatile bool _disposed;
 
-    public SftpClientPool(IOptions<SshBlobStorageOptions> options, ILogger<SftpClientPool> logger)
-        : this(options.Value, options.Value.MaxPoolSize, logger, _ReadPrivateKey(options.Value))
+    public SftpClientPool(
+        IOptions<SshBlobStorageOptions> options,
+        ILogger<SftpClientPool> logger,
+        Func<ConnectionInfo, ISftpClient>? clientFactory = null
+    )
+        : this(
+            options.Value,
+            options.Value.MaxPoolSize,
+            logger,
+            _ReadPrivateKey(options.Value),
+            clientFactory ?? (static info => new SftpClient(info))
+        )
     {
-        _readStreams = new SftpClientPool(_options, _options.MaxReadStreamConnections, logger, _privateKey);
-        _uploadStreams = new SftpClientPool(_options, _options.MaxUploadStreamConnections, logger, _privateKey);
+        _readStreams = new SftpClientPool(
+            _options,
+            _options.MaxReadStreamConnections,
+            logger,
+            _privateKey,
+            _clientFactory
+        );
+        _uploadStreams = new SftpClientPool(
+            _options,
+            _options.MaxUploadStreamConnections,
+            logger,
+            _privateKey,
+            _clientFactory
+        );
     }
 
     private SftpClientPool(
         SshBlobStorageOptions options,
         int maxConnections,
         ILogger<SftpClientPool> logger,
-        PrivateKeyFile? privateKey
+        PrivateKeyFile? privateKey,
+        Func<ConnectionInfo, ISftpClient> clientFactory
     )
     {
         _options = options;
         _logger = logger;
         _privateKey = privateKey;
-        _idle = Channel.CreateBounded<SftpClient>(
+        _clientFactory = clientFactory;
+        _idle = Channel.CreateBounded<ISftpClient>(
             new BoundedChannelOptions(maxConnections)
             {
                 SingleReader = false,
@@ -107,7 +132,7 @@ internal sealed class SftpClientPool : IDisposable
     /// </remarks>
     /// <exception cref="ObjectDisposedException">Thrown when the pool has been disposed.</exception>
     /// <exception cref="Renci.SshNet.Common.SshConnectionException">Thrown when a new SSH connection cannot be established.</exception>
-    public async ValueTask<SftpClient> AcquireAsync(CancellationToken ct)
+    public async ValueTask<ISftpClient> AcquireAsync(CancellationToken ct)
     {
         Ensure.NotDisposed(_disposed, this);
 
@@ -145,7 +170,7 @@ internal sealed class SftpClientPool : IDisposable
     /// </summary>
     /// <param name="client">The client to return. Must not be <see langword="null"/>.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="client"/> is <see langword="null"/>.</exception>
-    public ValueTask ReleaseAsync(SftpClient client)
+    public ValueTask ReleaseAsync(ISftpClient client)
     {
         Release(client);
 
@@ -157,7 +182,7 @@ internal sealed class SftpClientPool : IDisposable
     /// </summary>
     /// <param name="client">The client to return. Must not be <see langword="null"/>.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="client"/> is <see langword="null"/>.</exception>
-    public void Release(SftpClient client)
+    public void Release(ISftpClient client)
     {
         Argument.IsNotNull(client);
 
@@ -193,18 +218,26 @@ internal sealed class SftpClientPool : IDisposable
         }
     }
 
-    private async ValueTask<SftpClient> _CreateAndConnectAsync(CancellationToken ct)
+    private async ValueTask<ISftpClient> _CreateAndConnectAsync(CancellationToken ct)
     {
-        var connectionInfo = _BuildConnectionInfo(_options, _privateKey);
-        var client = new SftpClient(connectionInfo);
+        var connectionInfo = BuildConnectionInfo(_options, _privateKey);
+        var client = _clientFactory(connectionInfo);
 
-        _logger.LogCreatingConnection(connectionInfo.Host, connectionInfo.Port);
+        try
+        {
+            _logger.LogCreatingConnection(connectionInfo.Host, connectionInfo.Port);
 
-        await client.ConnectAsync(ct).ConfigureAwait(false);
+            await client.ConnectAsync(ct).ConfigureAwait(false);
 
-        _logger.LogConnected(connectionInfo.Host, connectionInfo.Port, client.WorkingDirectory);
+            _logger.LogConnected(connectionInfo.Host, connectionInfo.Port, client.WorkingDirectory);
 
-        return client;
+            return client;
+        }
+        catch
+        {
+            _DisposeClient(client);
+            throw;
+        }
     }
 
     // Reading the key consumes (and disposes) the option's stream, so it is read once, when the owning pool is created,
@@ -215,21 +248,45 @@ internal sealed class SftpClientPool : IDisposable
         return options.PrivateKey is null ? null : new PrivateKeyFile(options.PrivateKey, options.PrivateKeyPassPhrase);
     }
 
-    private static ConnectionInfo _BuildConnectionInfo(SshBlobStorageOptions options, PrivateKeyFile? privateKey)
+    internal static bool TryParseUserInfo(string userInfo, out string username, out string password)
+    {
+        username = string.Empty;
+        password = string.Empty;
+
+        if (string.IsNullOrEmpty(userInfo))
+        {
+            return false;
+        }
+
+        var separatorIndex = userInfo.IndexOf(':', StringComparison.Ordinal);
+        var rawUsername = separatorIndex < 0 ? userInfo : userInfo[..separatorIndex];
+        var rawPassword = separatorIndex < 0 ? string.Empty : userInfo[(separatorIndex + 1)..];
+
+        var decodedUsername = Uri.UnescapeDataString(rawUsername);
+
+        if (string.IsNullOrEmpty(decodedUsername))
+        {
+            return false;
+        }
+
+        username = decodedUsername;
+        password = Uri.UnescapeDataString(rawPassword);
+
+        return true;
+    }
+
+    internal static ConnectionInfo BuildConnectionInfo(SshBlobStorageOptions options, PrivateKeyFile? privateKey)
     {
         Argument.IsNotNull(options);
 
         if (
             !Uri.TryCreate(options.ConnectionString, UriKind.Absolute, out var uri)
-            || string.IsNullOrEmpty(uri.UserInfo)
+            || !TryParseUserInfo(uri.UserInfo, out var username, out var password)
         )
         {
             throw new InvalidOperationException("Unable to parse connection string uri");
         }
 
-        var userParts = uri.UserInfo.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        var username = Uri.UnescapeDataString(userParts[0]);
-        var password = Uri.UnescapeDataString(userParts.Length > 1 ? userParts[1] : string.Empty);
         var port = uri.Port > 0 ? uri.Port : 22;
 
         var authenticationMethods = new List<AuthenticationMethod>();
@@ -246,6 +303,13 @@ internal sealed class SftpClientPool : IDisposable
 
         if (authenticationMethods.Count == 0)
         {
+            if (!options.AllowNoneAuthentication)
+            {
+                throw new InvalidOperationException(
+                    "SSH authentication requires a password in ConnectionString or a PrivateKey unless AllowNoneAuthentication is true."
+                );
+            }
+
             authenticationMethods.Add(new NoneAuthenticationMethod(username));
         }
 
@@ -255,15 +319,14 @@ internal sealed class SftpClientPool : IDisposable
         }
 
         if (
-            !Uri.TryCreate(options.Proxy, UriKind.Absolute, out var proxyUri) || string.IsNullOrEmpty(proxyUri.UserInfo)
+            !Uri.TryCreate(options.Proxy, UriKind.Absolute, out var proxyUri)
+            || !TryParseUserInfo(proxyUri.UserInfo, out var proxyUsername, out var parsedProxyPassword)
         )
         {
             throw new InvalidOperationException("Unable to parse proxy uri");
         }
 
-        var proxyParts = proxyUri.UserInfo.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        var proxyUsername = Uri.UnescapeDataString(proxyParts[0]);
-        var proxyPassword = proxyParts.Length > 1 ? Uri.UnescapeDataString(proxyParts[1]) : null;
+        var proxyPassword = string.IsNullOrEmpty(parsedProxyPassword) ? null : parsedProxyPassword;
 
         var proxyType = options.ProxyType;
 
@@ -285,7 +348,7 @@ internal sealed class SftpClientPool : IDisposable
         );
     }
 
-    private bool _Validate(SftpClient client)
+    private bool _Validate(ISftpClient client)
     {
         if (!client.IsConnected)
         {
@@ -306,7 +369,7 @@ internal sealed class SftpClientPool : IDisposable
         }
     }
 
-    private void _DisposeClient(SftpClient client)
+    private void _DisposeClient(ISftpClient client)
     {
         try
         {

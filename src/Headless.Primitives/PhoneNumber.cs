@@ -10,7 +10,6 @@ namespace Headless.Primitives;
 /// lookup, and parsing need libphonenumber's metadata, so they ship as extension members in the
 /// <c>Headless.PhoneNumbers</c> package instead.
 /// </summary>
-[PublicAPI]
 [ComplexType]
 public sealed class PhoneNumber : IEquatable<PhoneNumber>
 {

@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Tus;
 
 /// <summary>Extension methods to select Cloudflare R2 as the TUS upload store.</summary>
-[PublicAPI]
 public static class SetupTusCloudflareR2
 {
     extension(HeadlessTusSetupBuilder setup)

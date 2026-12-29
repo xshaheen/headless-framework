@@ -13,7 +13,6 @@ namespace Headless.EntityFramework;
 /// explicit column type and registers <see cref="LocalizedTextFunctions.Value"/> SQL translation for PostgreSQL,
 /// SQL Server, and SQLite.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessLocalizedTextModelConvention(string? providerName) : IModelFinalizingConvention
 {
     /// <inheritdoc/>

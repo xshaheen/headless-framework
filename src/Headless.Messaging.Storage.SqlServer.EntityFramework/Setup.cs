@@ -19,7 +19,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Messaging;
 
 /// <summary>Configures SQL Server messaging storage from an EF Core DbContext.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

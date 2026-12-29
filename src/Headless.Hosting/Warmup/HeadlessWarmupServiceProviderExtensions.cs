@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Hosting;
 
 /// <summary>Waits for a started host's warm-ups, for a test or a tool that drives the host itself.</summary>
-[PublicAPI]
 public static class HeadlessWarmupServiceProviderExtensions
 {
     /// <summary>

@@ -6,7 +6,6 @@ namespace Headless.Primitives;
 /// A zero-based offset (index/size) page request. The type is concrete so a JSON body or a query string binds it
 /// directly, for example <c>{"page":{"index":1,"size":5}}</c> or <c>?page.index=1&amp;page.size=5</c>.
 /// </summary>
-[PublicAPI]
 public sealed class IndexPageRequest : IIndexPageRequest
 {
     /// <inheritdoc/>
@@ -17,7 +16,6 @@ public sealed class IndexPageRequest : IIndexPageRequest
 }
 
 /// <summary>A request for a page using zero-based offset (index/size) pagination.</summary>
-[PublicAPI]
 public interface IIndexPageRequest
 {
     /// <summary>The zero-based index of the requested page.</summary>

@@ -67,4 +67,65 @@ public sealed class CacheEntryStampsSaturationTests : TestBase
         stamps.PhysicalExpiresAt.Should().Be(DateTime.MaxValue);
         stamps.LogicalExpiresAt.Should().Be(_Now.AddMinutes(1));
     }
+
+    [Fact]
+    public void should_reject_finite_timeout_options_exceeding_max_timer_ceiling()
+    {
+        var maxSupported = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var overCeiling = TimeSpan.FromMilliseconds(uint.MaxValue);
+
+        // Boundary at uint.MaxValue - 1 ms is valid
+        FluentActions
+            .Invoking(() =>
+                CacheEntryStamps.ValidateOptions(
+                    new CacheEntryOptions
+                    {
+                        Duration = TimeSpan.FromMinutes(5),
+                        FactorySoftTimeout = TimeSpan.FromSeconds(1),
+                        FactoryHardTimeout = maxSupported,
+                        BackgroundFactoryCeiling = maxSupported,
+                        LockTimeout = maxSupported,
+                    }
+                )
+            )
+            .Should()
+            .NotThrow();
+
+        // Each finite timeout above the timer ceiling is rejected upfront
+        FluentActions
+            .Invoking(() =>
+                CacheEntryStamps.ValidateOptions(
+                    new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), FactorySoftTimeout = overCeiling }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+
+        FluentActions
+            .Invoking(() =>
+                CacheEntryStamps.ValidateOptions(
+                    new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), FactoryHardTimeout = overCeiling }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+
+        FluentActions
+            .Invoking(() =>
+                CacheEntryStamps.ValidateOptions(
+                    new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), BackgroundFactoryCeiling = overCeiling }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+
+        FluentActions
+            .Invoking(() =>
+                CacheEntryStamps.ValidateOptions(
+                    new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), LockTimeout = overCeiling }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+    }
 }

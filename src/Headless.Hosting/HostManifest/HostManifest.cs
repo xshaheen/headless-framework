@@ -15,7 +15,6 @@ namespace Headless.Hosting;
 /// The <c>describe</c> command of <c>RunHeadlessAsync</c> and the HTTP manifest endpoint both write through this
 /// type, so the two forms always serve the same document.
 /// </remarks>
-[PublicAPI]
 public static class HostManifest
 {
     /// <summary>The version of the document's shape; raise it when a change would break a reader of the old shape.</summary>

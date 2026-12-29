@@ -19,7 +19,6 @@ namespace Headless.Context;
 /// under their own context. A nested <see cref="Change"/> replaces the outer override until it is disposed.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ICurrentStampActor
 {
     /// <summary>
@@ -46,6 +45,5 @@ public interface ICurrentStampActor
     /// <returns>
     /// A handle that ends the scope. Disposing it also ends the scope in every task the scope started.
     /// </returns>
-    [MustDisposeResource]
     IDisposable Change(StampActor actor);
 }

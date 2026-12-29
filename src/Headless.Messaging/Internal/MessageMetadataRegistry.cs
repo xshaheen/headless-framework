@@ -105,14 +105,6 @@ internal sealed class MessageMetadataRegistry(
             rawName = mappedName;
         }
 
-        if (
-            string.IsNullOrWhiteSpace(rawName)
-            && options?.Conventions?.GetMessageName(registration.MessageType) is { } conventionName
-        )
-        {
-            rawName = conventionName;
-        }
-
         return string.IsNullOrWhiteSpace(rawName) || options is null
             ? rawName
             : options.ApplyMessageNamePrefix(rawName);

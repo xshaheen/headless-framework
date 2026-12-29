@@ -10,7 +10,6 @@ namespace Headless.Emails;
 /// retry and routing decisions. Provider-specific signals (typed SDK exceptions, SMTP status codes, documented error
 /// codes) are classified by each provider from its own contract.
 /// </summary>
-[PublicAPI]
 public static class EmailFailureKinds
 {
     /// <summary>Classifies an exception caught while dispatching an email send.</summary>

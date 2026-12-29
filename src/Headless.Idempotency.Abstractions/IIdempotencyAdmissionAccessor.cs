@@ -12,7 +12,6 @@ namespace Headless.Idempotency;
 /// <see cref="AsyncLocalIdempotencyAdmissionAccessor.Instance" /> by default; HTTP middleware, messaging consumers,
 /// background jobs, and tests establish an admission for a scope through <see cref="Change" />.
 /// </remarks>
-[PublicAPI]
 public interface IIdempotencyAdmissionAccessor
 {
     /// <summary>
@@ -32,6 +31,5 @@ public interface IIdempotencyAdmissionAccessor
     /// A disposable handle that ends the scope, so the enclosing scope's admission is current again. Disposing it also
     /// ends the scope in every task the scope started.
     /// </returns>
-    [MustDisposeResource]
     IDisposable Change(IdempotentAdmission? admission);
 }

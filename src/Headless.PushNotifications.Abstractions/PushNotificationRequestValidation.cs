@@ -54,6 +54,11 @@ internal static class PushNotificationRequestValidation
             Argument.IsNotNullOrWhiteSpace(request.Sound);
         }
 
+        if (request.CollapseKey is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(request.CollapseKey);
+        }
+
         if (!IsDataOnly(request))
         {
             // Setting either one makes the request a notification, which the user sees, so both must carry text.

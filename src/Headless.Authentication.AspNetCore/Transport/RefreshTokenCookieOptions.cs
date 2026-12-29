@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using Headless.Authentication.AspNetCore.Internal;
+using Headless.Validators;
 using Microsoft.AspNetCore.Http;
 
 namespace Headless.Authentication.AspNetCore;
@@ -13,7 +13,6 @@ namespace Headless.Authentication.AspNetCore;
 /// <c>Secure</c>, <c>HttpOnly</c>, and <c>IsEssential</c> are always enabled and cannot be turned off: a refresh token
 /// must never travel over plain HTTP, be readable from browser script, or be suppressed by consent middleware.
 /// </remarks>
-[PublicAPI]
 public sealed class RefreshTokenCookieOptions
 {
     /// <summary>The prefix that locks a cookie to the exact host that set it, with path <c>/</c> and no domain.</summary>
@@ -47,7 +46,7 @@ internal sealed class RefreshTokenCookieOptionsValidator : AbstractValidator<Ref
     public RefreshTokenCookieOptionsValidator()
     {
         RuleFor(x => x.Name)
-            .Must(HttpSyntax.IsToken)
+            .Must(HttpTokenValidator.IsValid)
             .WithMessage(
                 "The refresh-token cookie Name must be a valid HTTP token: only ASCII letters, digits, and !#$%&'*+-.^_`|~ are allowed."
             );
@@ -58,9 +57,11 @@ internal sealed class RefreshTokenCookieOptionsValidator : AbstractValidator<Ref
 
         RuleFor(x => x.Domain).NotEmpty().When(static x => x.Domain is not null);
 
-        // Browsers silently discard a __Host- cookie that sets any Domain or a Path other than '/'.
+        // Browsers silently discard a __Host- cookie (matched case-insensitively per RFC 6265bis) that sets any
+        // Domain or a Path other than '/'.
         When(
-            static x => x.Name?.StartsWith(RefreshTokenCookieOptions.HostPrefix, StringComparison.Ordinal) == true,
+            static x =>
+                x.Name?.StartsWith(RefreshTokenCookieOptions.HostPrefix, StringComparison.OrdinalIgnoreCase) == true,
             () =>
             {
                 RuleFor(x => x.Path).Equal("/").WithMessage("A cookie named with the __Host- prefix needs Path '/'.");

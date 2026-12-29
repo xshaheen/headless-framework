@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions;
 
@@ -19,17 +19,11 @@ namespace Headless.Permissions;
 internal sealed class StaticPermissionDefinitionStore : IStaticPermissionDefinitionStore
 {
     private readonly Lazy<StaticPermissionCatalog> _lazyCatalog;
-    private readonly PermissionManagementProvidersOptions _options;
     private readonly IServiceScopeFactory _serviceScopeFactory;
 
-    public StaticPermissionDefinitionStore(
-        IServiceScopeFactory serviceScopeFactory,
-        IOptions<PermissionManagementProvidersOptions> optionsAccessor
-    )
+    public StaticPermissionDefinitionStore(IServiceScopeFactory serviceScopeFactory)
     {
         _serviceScopeFactory = serviceScopeFactory;
-        _options = optionsAccessor.Value;
-
         _lazyCatalog = new Lazy<StaticPermissionCatalog>(_BuildCatalog, isThreadSafe: true);
     }
 
@@ -179,10 +173,14 @@ internal sealed class StaticPermissionDefinitionStore : IStaticPermissionDefinit
         var context = new PermissionDefinitionContext();
         using var scope = _serviceScopeFactory.CreateScope();
 
-        foreach (var providerType in _options.DefinitionProviders)
+        var providers = scope.ServiceProvider.GetServices<IPermissionDefinitionProvider>().AsArray();
+
+        for (var index = 0; index < providers.Length; index++)
         {
-            var provider = (IPermissionDefinitionProvider)scope.ServiceProvider.GetRequiredService(providerType);
-            provider.Define(context);
+            if (!providers.IsRepeated(index, scope.ServiceProvider))
+            {
+                providers[index].Define(context);
+            }
         }
 
         return context.Groups;

@@ -286,6 +286,75 @@ public sealed class JobsSqliteInstantTests : TestBase
         kept.ExpiresAt.Offset.Should().Be(TimeSpan.Zero);
     }
 
+    [Fact]
+    public async Task daily_and_graph_status_counts_handle_date_time_max_and_min_boundaries()
+    {
+        await using var host = await _StartAsync();
+        var lastUtcDay = new DateTimeOffset(9999, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        var maxDate = DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Utc);
+        var minDate = DateTime.SpecifyKind(DateTime.MinValue.Date, DateTimeKind.Utc);
+
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            ScheduledAt = lastUtcDay,
+            Status = JobStatus.Idle,
+        };
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            Expression = "0 0 12 * * *",
+            ReconciledThrough = FixedInstants.LongPast,
+            NextDueAt = lastUtcDay,
+        };
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            Function = "f",
+            ScheduledAt = lastUtcDay,
+            Status = JobStatus.Idle,
+        };
+
+        await host.Store.AddTimeJobsAsync([job], AbortToken);
+        await host.Store.InsertCronJobsAsync([cron], AbortToken);
+        await host.Store.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var timeDaysAtMaxDate = await host.Store.GetTimeJobDailyStatusCountsAsync(maxDate, maxDate, AbortToken);
+        var timeDaysAtMaxValue = await host.Store.GetTimeJobDailyStatusCountsAsync(
+            maxDate,
+            DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+            AbortToken
+        );
+        var cronDaysForDef = await host.Store.GetCronOccurrenceDailyStatusCountsAsync(
+            cron.Id,
+            maxDate,
+            maxDate,
+            AbortToken
+        );
+        var cronDaysAll = await host.Store.GetCronOccurrenceDailyStatusCountsAsync(
+            maxDate,
+            DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+            AbortToken
+        );
+        var graphAtMax = await host.Store.GetCronOccurrenceGraphStatusCountsAsync(cron.Id, maxDate, AbortToken);
+        var graphAtMin = await host.Store.GetCronOccurrenceGraphStatusCountsAsync(cron.Id, minDate, AbortToken);
+
+        timeDaysAtMaxDate.Should().Equal((maxDate, JobStatus.Idle, 1));
+        timeDaysAtMaxValue.Should().Equal((maxDate, JobStatus.Idle, 1));
+        cronDaysForDef.Should().Equal((maxDate, JobStatus.Idle, 1));
+        cronDaysAll.Should().Equal((maxDate, JobStatus.Idle, 1));
+        graphAtMax
+            .Where(x => !x.IsRangeBoundary)
+            .Select(x => (x.Date, x.Status, x.Count))
+            .Should()
+            .Equal((maxDate, JobStatus.Idle, 1));
+        graphAtMax.Where(x => x.IsRangeBoundary).Select(x => x.Date).Max().Should().Be(maxDate);
+        graphAtMin.Where(x => x.IsRangeBoundary).Select(x => x.Date).Min().Should().Be(minDate);
+    }
+
     // A real claim stamps both runs from SQLite's clock. Its node then dies before it starts them, so they stay queued
     // under a lease that has ended.
     private static async Task<(

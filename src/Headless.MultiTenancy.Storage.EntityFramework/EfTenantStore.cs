@@ -26,10 +26,9 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
     {
         Argument.IsNotNull(normalizedIdentifier);
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        var record = await db.RunStatementAsync(
-                ct =>
+        var record = await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<TenantRecord>()
                         .AsNoTracking()
                         .FirstOrDefaultAsync(x => x.NormalizedIdentifier == normalizedIdentifier, ct),
@@ -51,10 +50,9 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
     {
         Argument.IsNotNull(id);
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        var record = await db.RunStatementAsync(
-                ct => db.Set<TenantRecord>().AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct),
+        var record = await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<TenantRecord>().AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -68,10 +66,9 @@ internal sealed class EfTenantStore<TContext>(IDbContextFactory<TContext> dbFact
     /// <inheritdoc/>
     public async Task<IReadOnlyList<TenantInfo>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        var records = await db.RunStatementAsync(
-                ct => db.Set<TenantRecord>().AsNoTracking().ToListAsync(ct),
+        var records = await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<TenantRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);

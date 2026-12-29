@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// single-valued option the last contribution wins. The source never shape-validates the
 /// captured value; <c>ITenantCatalogService</c> owns normalization.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class RouteTenantIdentifierSourceOptions
 {

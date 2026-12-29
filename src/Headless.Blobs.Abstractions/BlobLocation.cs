@@ -17,7 +17,6 @@ namespace Headless.Blobs;
 /// (bucket or container naming rules, object-key normalization) is applied by the provider when it resolves the location,
 /// not by this type. Normalization rules differ per backend.
 /// </remarks>
-[PublicAPI]
 public readonly record struct BlobLocation
 {
     /// <summary>Creates a location from a container and a container-relative object key.</summary>

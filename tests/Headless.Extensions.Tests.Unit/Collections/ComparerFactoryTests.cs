@@ -107,6 +107,28 @@ public sealed class ComparerFactoryTests
         comparer.GetHashCode(new Person(1, "a")).Should().NotBe(comparer.GetHashCode(new Person(2, "a")));
     }
 
+    [Fact]
+    public void should_throw_argument_null_when_create_delegates_or_get_hash_code_obj_are_null()
+    {
+        // given
+        var comparer = ComparerFactory.Create<Person, int>(p => p.Id);
+
+        // when & then
+        FluentActions
+            .Invoking(() => ComparerFactory.Create<Person, int>(null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => ComparerFactory.Create<Person>(null!, p => p.Id))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => ComparerFactory.Create<Person>((_, _) => true, null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => comparer.GetHashCode(null!)).Should().Throw<ArgumentNullException>();
+    }
+
     private abstract class Animal(int id)
     {
         public int Id { get; } = id;

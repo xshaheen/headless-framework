@@ -14,7 +14,6 @@ namespace Headless.Notifications;
 /// <c>NotificationsOptions.CallbackTokenQueryParameter</c> sets, before it calls the verifier. The HTTP endpoints never
 /// read the token from the query string, so an implementation that replaces the default must do this lookup itself.
 /// </remarks>
-[PublicAPI]
 public interface INotificationCallbackProcessor
 {
     /// <summary>Verifies and applies <paramref name="request"/> against the send ledger.</summary>
@@ -39,7 +38,6 @@ public interface INotificationCallbackProcessor
 /// covers the full request URL (such as Twilio) should explicitly copy
 /// <see cref="NotificationCallbackRequest.CallbackToken"/> (and any authenticated tenant) onto each verified event.
 /// </remarks>
-[PublicAPI]
 public interface INotificationWebhookVerifier
 {
     /// <summary>Gets the provider identifier handled by this verifier (for example <c>twilio</c> or <c>ses</c>).</summary>
@@ -59,7 +57,6 @@ public interface INotificationWebhookVerifier
 }
 
 /// <summary>An HTTP-agnostic incoming delivery-status callback request handed to a provider verifier.</summary>
-[PublicAPI]
 public sealed record NotificationCallbackRequest
 {
     /// <summary>Gets the provider identifier (for example <c>twilio</c>, <c>ses</c>, or <c>sendgrid</c>).</summary>
@@ -103,7 +100,6 @@ public sealed record NotificationCallbackRequest
 }
 
 /// <summary>One parsed delivery-status event extracted from a verified provider webhook.</summary>
-[PublicAPI]
 public sealed record NotificationCallbackEvent
 {
     /// <summary>Gets the callback-URL token identifying the send, when available.</summary>
@@ -126,7 +122,6 @@ public sealed record NotificationCallbackEvent
 }
 
 /// <summary>Verification status returned by an <see cref="INotificationWebhookVerifier"/>.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every verification produces one of the three statuses; zero is intentionally invalid so default(T) cannot pass as Verified.
 public enum NotificationWebhookVerificationStatus
 #pragma warning restore CA1008
@@ -142,7 +137,6 @@ public enum NotificationWebhookVerificationStatus
 }
 
 /// <summary>Outcome of verifying and parsing one incoming provider webhook request.</summary>
-[PublicAPI]
 public sealed record NotificationWebhookVerificationResult
 {
     private NotificationWebhookVerificationResult() { }
@@ -205,7 +199,6 @@ public sealed record NotificationWebhookVerificationResult
 }
 
 /// <summary>The outcome of processing a delivery-status callback or one event within it.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every processed callback yields one of these outcomes; zero is intentionally invalid so default(T) cannot pass as Applied.
 public enum NotificationCallbackOutcome
 #pragma warning restore CA1008
@@ -230,7 +223,6 @@ public enum NotificationCallbackOutcome
 }
 
 /// <summary>Result of applying one verified callback event to the send ledger.</summary>
-[PublicAPI]
 public sealed record NotificationCallbackItemResult
 {
     /// <summary>Gets the matched send-ledger row identifier, or <see langword="null"/> when not found.</summary>
@@ -247,7 +239,6 @@ public sealed record NotificationCallbackItemResult
 }
 
 /// <summary>Aggregate result of verifying and applying a delivery-status webhook request.</summary>
-[PublicAPI]
 public sealed record NotificationCallbackResult
 {
     /// <summary>Gets the overall outcome of processing the callback request.</summary>

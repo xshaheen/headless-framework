@@ -10,7 +10,6 @@ namespace Headless.Sms.Twilio;
 /// Default <see cref="ITwilioWebhookValidator"/> backed by Twilio's <see cref="RequestValidator"/> and the configured
 /// <see cref="TwilioSmsOptions"/>.
 /// </summary>
-[PublicAPI]
 public sealed class TwilioWebhookValidator(IOptionsMonitor<TwilioSmsOptions> optionsMonitor, string? optionsName = null)
     : ITwilioWebhookValidator
 {

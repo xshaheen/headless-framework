@@ -67,7 +67,6 @@ namespace Headless.Tus;
 /// created beforehand.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 {
     private static readonly GuidFileIdProvider _DefaultFileIdProvider = new();

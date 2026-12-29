@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// resolve like any scoped service. Schedule it by its type, for example
 /// <c>scheduler.EnqueueAsync&lt;CloseDay&gt;()</c>.
 /// </remarks>
-[PublicAPI]
 public interface IJob
 {
     /// <summary>Runs one attempt of the job.</summary>
@@ -24,7 +23,6 @@ public interface IJob
 /// The argument type. Each argument type belongs to exactly one job, so scheduling code addresses the job by its
 /// argument alone, for example <c>scheduler.EnqueueAsync(new InvoiceArgs(id))</c>.
 /// </typeparam>
-[PublicAPI]
 public interface IJob<TArgs>
 {
     /// <summary>Runs one attempt of the job.</summary>

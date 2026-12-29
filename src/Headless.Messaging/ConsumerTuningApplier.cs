@@ -89,6 +89,7 @@ internal static class ConsumerTuningApplier
             FailurePolicy = tuning.FailurePolicy ?? metadata.FailurePolicy,
             RateLimit = tuning.RateLimit ?? metadata.RateLimit,
             Sequential = tuning.Sequential ?? metadata.Sequential,
+            Rehearse = tuning.Rehearse ?? metadata.Rehearse,
             BatchMaxSize = tuning.BatchMaxSize ?? metadata.BatchMaxSize,
             BatchMaxWait = tuning.BatchMaxWait ?? metadata.BatchMaxWait,
             BatchMiddleware = [.. metadata.BatchMiddleware.Union(tuning.BatchMiddleware)],
@@ -102,7 +103,8 @@ internal static class ConsumerTuningApplier
 
     // An every-instance subscription belongs to one process and delivers at most once, with no inbox and no retry
     // backlog, so an inbox retention, a circuit breaker, or a failure policy on it would silently do nothing. Its
-    // deliveries bypass the dispatch stage that orders by key, so sequencing would do nothing either.
+    // deliveries bypass the dispatch stage that orders by key, so sequencing would do nothing either, and with no inbox
+    // transaction to roll back it is never rehearsed.
     private static bool _RejectDurableSettingsOnEveryInstance(
         ConsumerMetadata[] tuned,
         string identity,
@@ -117,6 +119,7 @@ internal static class ConsumerTuningApplier
             : tuning.CircuitBreaker is not null ? "a circuit breaker"
             : tuning.FailurePolicy is not null || configuresFailurePolicy ? "a failure policy"
             : tuning.Sequential is true ? "per-key sequencing"
+            : tuning.Rehearse is not null ? "a rehearsal setting"
             : null;
 
         if (setting is null)
@@ -131,7 +134,8 @@ internal static class ConsumerTuningApplier
 
         errors.Add(
             $"{source} gives every-instance consumer '{identity}' {setting}. An every-instance subscription belongs to "
-                + "one process and delivers at most once, with no inbox, retry, circuit breaker, or per-key order."
+                + "one process and delivers at most once, with no inbox, retry, circuit breaker, per-key order, or "
+                + "rehearsal."
         );
 
         return true;
@@ -203,6 +207,7 @@ internal static class ConsumerTuningApplier
             {
                 BatchMaxSize = settings.BatchMaxSize,
                 BatchMaxWait = settings.BatchMaxWait,
+                Rehearse = settings.Rehearse,
             };
 
             if (
@@ -286,6 +291,7 @@ internal static class ConsumerTuningApplier
         FailurePolicyOverrides? failurePolicy = null;
         ConsumerRateLimit? rateLimit = null;
         bool? sequential = null;
+        bool? rehearse = null;
         string? transport = null;
         int? batchMaxSize = null;
         TimeSpan? batchMaxWait = null;
@@ -324,14 +330,11 @@ internal static class ConsumerTuningApplier
             }
             else if (string.Equals(setting.Key, "Sequential", StringComparison.OrdinalIgnoreCase))
             {
-                if (bool.TryParse(setting.Value, out var enabled))
-                {
-                    sequential = enabled;
-                }
-                else
-                {
-                    errors.Add($"Configuration '{setting.Path}' must be true or false.");
-                }
+                sequential = _ReadFlag(setting, errors);
+            }
+            else if (string.Equals(setting.Key, "Rehearse", StringComparison.OrdinalIgnoreCase))
+            {
+                rehearse = _ReadFlag(setting, errors);
             }
             else if (string.Equals(setting.Key, "Batch", StringComparison.OrdinalIgnoreCase))
             {
@@ -355,8 +358,8 @@ internal static class ConsumerTuningApplier
             {
                 errors.Add(
                     $"Configuration '{setting.Path}' is not a consumer setting. The supported settings are "
-                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, Batch, and "
-                        + "Transport."
+                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, Rehearse, "
+                        + "Batch, and Transport."
                 );
             }
         }
@@ -368,10 +371,23 @@ internal static class ConsumerTuningApplier
             failurePolicy,
             rateLimit,
             sequential,
+            rehearse,
             transport,
             batchMaxSize,
             batchMaxWait
         );
+    }
+
+    private static bool? _ReadFlag(IConfigurationSection setting, List<string> errors)
+    {
+        if (bool.TryParse(setting.Value, out var enabled))
+        {
+            return enabled;
+        }
+
+        errors.Add($"Configuration '{setting.Path}' must be true or false.");
+
+        return null;
     }
 
     // Each limit can be set alone; the other keeps the Tune value, or the default.
@@ -687,6 +703,7 @@ internal static class ConsumerTuningApplier
         FailurePolicyOverrides? FailurePolicy,
         ConsumerRateLimit? RateLimit,
         bool? Sequential,
+        bool? Rehearse,
         string? Transport,
         int? BatchMaxSize,
         TimeSpan? BatchMaxWait
@@ -699,6 +716,7 @@ internal static class ConsumerTuningApplier
             && FailurePolicy is null
             && RateLimit is null
             && Sequential is null
+            && Rehearse is null
             && Transport is null
             && BatchMaxSize is null
             && BatchMaxWait is null;

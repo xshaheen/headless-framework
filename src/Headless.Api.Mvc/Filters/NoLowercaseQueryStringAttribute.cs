@@ -17,6 +17,5 @@ namespace Headless.Api;
 /// after <c>UseRouting()</c> — see <c>UseRedirectToCanonicalUrl()</c>. Before routing the rule cannot see the
 /// marker and therefore performs no canonicalization at all rather than redirecting past the opt-out.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
 public sealed class NoLowercaseQueryStringAttribute : Attribute, IFilterMetadata;

@@ -55,7 +55,8 @@ internal sealed class InMemoryLeaseStore(
             throw new InvalidOperationException(
                 "The unit of work runs on a database transaction, but Headless.Fencing.InMemory keeps leases in "
                     + "process memory, which cannot commit or roll back with it. Call enlisted lease methods on a "
-                    + "resource-less unit (IUnitOfWorkFactory.BeginAsync()), or use IFencedLeases for autonomous calls."
+                    + "resource-less unit (IUnitOfWorkFactory.RunAsync with no database), or use IFencedLeases for "
+                    + "autonomous calls."
             );
         }
     }
@@ -663,10 +664,19 @@ internal sealed class InMemoryLeaseStore(
         return ValueTask.FromResult<ExpiredLease?>(null);
     }
 
-    public ValueTask<int> PurgeAsync(string kind, TimeSpan olderThan, CancellationToken cancellationToken = default)
+    public ValueTask<int> PurgeAsync(string kind, TimeSpan olderThan, CancellationToken cancellationToken = default) =>
+        PurgeBatchAsync(kind, olderThan, int.MaxValue, cancellationToken);
+
+    public ValueTask<int> PurgeBatchAsync(
+        string kind,
+        TimeSpan olderThan,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
     {
         Argument.IsNotNull(kind);
         Argument.IsPositiveOrZero(olderThan);
+        Argument.IsPositive(batchSize);
 
         var now = timeProvider.GetUtcNow();
 
@@ -682,6 +692,11 @@ internal sealed class InMemoryLeaseStore(
 
         foreach (var (key, candidate) in Table.Rows)
         {
+            if (deleted >= batchSize)
+            {
+                break;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!_IsPurgeable(key, candidate, kind, cutoff))

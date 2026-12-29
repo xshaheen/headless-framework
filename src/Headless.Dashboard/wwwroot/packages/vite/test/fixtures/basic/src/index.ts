@@ -13,7 +13,7 @@ export default defineModule({
       label: 'States',
       entries: [
         { id: 'fixture.nav.failed', label: 'Failed', route: 'runs?status=Failed', state: 'fail', countKey: 'Failed' },
-        { id: 'fixture.nav.cron', label: 'Cron jobs', route: 'cron', icon: 'cron' },
+        { id: 'fixture.nav.cron', label: 'Cron jobs', route: 'cron', icon: 'recurring' },
       ],
     },
   ],

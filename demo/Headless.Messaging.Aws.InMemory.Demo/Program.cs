@@ -6,9 +6,9 @@ using Headless.Messaging.Dashboard;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddModule<Headless.Messaging.Aws.InMemory.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.Aws.InMemory.Demo.MessagingModule>();
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     setup.UseInMemoryStorage();
     setup.UseAws(RegionEndpoint.CNNorthWest1);

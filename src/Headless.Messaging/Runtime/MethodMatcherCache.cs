@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// dispatch hot path and dashboards can look up handlers without re-running consumer selection. The
 /// snapshot is lazily built on first access and rebuilt after <see cref="Invalidate"/>.
 /// </summary>
-[PublicAPI]
 public sealed class MethodMatcherCache(IConsumerServiceSelector selector)
 {
     private readonly Lock _lock = new();

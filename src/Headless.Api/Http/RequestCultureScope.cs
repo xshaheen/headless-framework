@@ -23,7 +23,6 @@ internal static class RequestCultureScope
     /// A scope that restores the previous cultures, or <see langword="null"/> when request localization did
     /// not run for the request and the current cultures already apply.
     /// </returns>
-    [MustDisposeResource]
     public static IDisposable? Enter(HttpContext context)
     {
         return context.Features.Get<IRequestCultureFeature>()?.RequestCulture is { } requestCulture

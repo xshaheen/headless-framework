@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// Outcome of registering a dynamic workflow compensation via
 /// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.
 /// </summary>
-[PublicAPI]
 public enum JobCompensationRegistrationOutcome
 {
     /// <summary>A new armed descriptor was persisted.</summary>
@@ -33,7 +32,6 @@ public enum JobCompensationRegistrationOutcome
 /// <summary>
 /// Validated request passed to <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.
 /// </summary>
-[PublicAPI]
 public sealed record JobCompensationRegistrationRequest
 {
     /// <summary>Owning workflow identifier.</summary>
@@ -98,7 +96,6 @@ public sealed record JobCompensationRegistrationRequest
 }
 
 /// <summary>Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobCompensationRegistrationResult
 {
@@ -110,7 +107,6 @@ public readonly record struct JobCompensationRegistrationResult
 }
 
 /// <summary>Outcome of arming a static compensation descriptor immediately before handler invocation.</summary>
-[PublicAPI]
 public enum JobCompensationArmOutcome
 {
     /// <summary>The static descriptor was newly armed under the attempt's fence.</summary>
@@ -127,7 +123,6 @@ public enum JobCompensationArmOutcome
 }
 
 /// <summary>Result of an operator workflow repair command (<c>Resume</c>, <c>Skip</c>, or <c>Resolve</c>).</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowRepairResult
 {
@@ -148,7 +143,6 @@ public readonly record struct WorkflowRepairResult
 }
 
 /// <summary>Result of one bounded workflow dispatch-grace expiry sweep pass.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowDispatchGraceSweepResult
 {
@@ -178,7 +172,6 @@ public readonly record struct WorkflowDispatchGraceSweepResult
 }
 
 /// <summary>Result of one bounded expired-workflow retention purge pass.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowPurgeResult
 {
@@ -196,7 +189,6 @@ public readonly record struct WorkflowPurgeResult
 /// <summary>
 /// Dashboard read projection of a persisted workflow instance for list views. Never carries payload bytes.
 /// </summary>
-[PublicAPI]
 public sealed record JobWorkflowListItem
 {
     /// <summary>Workflow identifier (equal to root job identifier).</summary>
@@ -249,7 +241,6 @@ public sealed record JobWorkflowListItem
 /// Dashboard read projection of one workflow compensation descriptor and its materialized undo job, if any.
 /// Never carries payload bytes.
 /// </summary>
-[PublicAPI]
 public sealed record JobWorkflowCompensationItem
 {
     /// <summary>Descriptor primary key.</summary>

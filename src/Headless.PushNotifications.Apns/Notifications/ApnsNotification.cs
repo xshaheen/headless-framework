@@ -12,7 +12,6 @@ namespace Headless.PushNotifications.Apns;
 /// The hierarchy is closed to this assembly, so a notification's push type is decided by its type rather than
 /// checked at send time: an alert on a background push cannot be expressed.
 /// </remarks>
-[PublicAPI]
 public closed record ApnsNotification
 {
     // private protected rather than private: a private constructor is unreachable from top-level subtypes.
@@ -45,7 +44,6 @@ public closed record ApnsNotification
 /// or <c>voip</c> through an instance configured with <see cref="ApnsPushType.Voip"/>.
 /// </summary>
 /// <remarks>At least one of <see cref="Alert"/>, <see cref="Badge"/>, or <see cref="Sound"/> must be set.</remarks>
-[PublicAPI]
 public sealed record ApnsAlertNotification : ApnsNotification
 {
     /// <summary>The visible content, written as <c>aps.alert</c>.</summary>
@@ -102,7 +100,6 @@ public sealed record ApnsAlertNotification : ApnsNotification
 /// The system throttles background pushes and may drop them, so do not rely on one arriving. A VoIP instance
 /// refuses it, because PushKit tokens cannot receive background pushes.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsBackgroundNotification : ApnsNotification
 {
     /// <summary>
@@ -132,7 +129,6 @@ public sealed record ApnsBackgroundNotification : ApnsNotification
 /// the final state so the ended activity shows the latest data. A VoIP instance refuses this push type.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsLiveActivityNotification : ApnsNotification
 {
     /// <summary>The lifecycle event, written as <c>aps.event</c>.</summary>
@@ -218,7 +214,6 @@ public sealed record ApnsLiveActivityNotification : ApnsNotification
 /// Apple documents no payload for this push type, so the extension receives only the custom data. A VoIP instance
 /// refuses this push type.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsLocationNotification : ApnsNotification
 {
     /// <summary>
@@ -245,7 +240,6 @@ public sealed record ApnsLocationNotification : ApnsNotification
 /// override. The token is the one the PushToTalk framework reports, not a PushKit VoIP token, so a VoIP instance
 /// refuses this push type.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsPushToTalkNotification : ApnsNotification
 {
     /// <summary>
@@ -263,7 +257,6 @@ public sealed record ApnsPushToTalkNotification : ApnsNotification
 /// WidgetKit also serves the watch complications that replace ClockKit, so this push type reloads them too. A VoIP
 /// instance refuses this push type.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsWidgetsNotification : ApnsNotification
 {
     /// <summary>
@@ -278,7 +271,6 @@ public sealed record ApnsWidgetsNotification : ApnsNotification
 /// the <c>&lt;bundle&gt;.push-type.controls</c> topic, always written as <c>{"aps":{"content-changed":true}}</c>.
 /// </summary>
 /// <remarks>A VoIP instance refuses this push type.</remarks>
-[PublicAPI]
 public sealed record ApnsControlsNotification : ApnsNotification
 {
     /// <summary>
@@ -298,7 +290,6 @@ public sealed record ApnsControlsNotification : ApnsNotification
 /// <c>.complication</c>; a <c>TopicDisallowed</c> rejection points at that discrepancy. A VoIP instance refuses this
 /// push type.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsComplicationNotification : ApnsNotification
 {
     /// <summary>
@@ -320,7 +311,6 @@ public sealed record ApnsComplicationNotification : ApnsNotification
 /// <c>domain</c> keys with no <c>aps</c> dictionary.
 /// </summary>
 /// <remarks>A VoIP instance refuses this push type.</remarks>
-[PublicAPI]
 public sealed record ApnsFileProviderNotification : ApnsNotification
 {
     /// <summary>
@@ -356,7 +346,6 @@ public sealed record ApnsFileProviderNotification : ApnsNotification
 /// <see cref="ApnsAlertNotification"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsRawNotification : ApnsNotification
 {
     /// <summary>The push type, which decides the <c>apns-push-type</c> header, the topic, and the push type's rules.</summary>

@@ -461,6 +461,165 @@ public sealed class MessagingCommandRuleTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_prepare_before_counting_when_an_additional_outbox_lacks_outbox_operations()
+    {
+        // given: an additional outbox that exposes published operations for counting but cannot write without a receipt
+        await using var main = _MainStore(out var primary);
+        await using var billing = _MainStore(out var backing);
+        await MessagingRows.PublishedAsync(backing, "invoice-1", StatusName.Failed, AbortToken);
+        var outbox = Substitute.For<IDataStorage>();
+        outbox.GetMonitoringApi().Returns(backing.GetMonitoringApi());
+        outbox.GetPublishedOperationsApi().Returns(backing.GetPublishedOperationsApi());
+        outbox
+            .GetLatestMessageChangeMarkerAsync(Arg.Any<CancellationToken>())
+            .Returns(call => backing.GetLatestMessageChangeMarkerAsync(call.Arg<CancellationToken>()));
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary, outbox), services);
+        using var filter = JsonDocument.Parse("""{ "store": "billing", "status": "Failed" }""");
+
+        // when
+        var act = () =>
+            module.PrepareAsync(
+                new DashboardOperationScopeRequest
+                {
+                    CommandId = MessagingCommands.ResendId,
+                    Filter = filter.RootElement,
+                    CountLimit = 100,
+                    SampleSize = 5,
+                    User = _Operator(),
+                    CanReadPayload = true,
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage($"*{MessagingCommands.NotSupportedForOutboxes}*");
+        _ = outbox.DidNotReceive().GetPublishedOperationsApi();
+        await outbox.DidNotReceiveWithAnyArgs().GetLatestMessageChangeMarkerAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(MessagingCommands.ResendId)]
+    [InlineData(MessagingCommands.ReExecuteId)]
+    public async Task should_refuse_prepare_before_counting_when_the_store_lacks_operations_api(string commandId)
+    {
+        // given: a store whose operations API throws NotSupportedException
+        var primary = Substitute.For<IDataStorage>();
+        primary.GetPublishedOperationsApi().Throws(new NotSupportedException("No published operations."));
+        primary.GetInboxOperationsApi().Throws(new NotSupportedException("No inbox operations."));
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+        using var filter = JsonDocument.Parse("""{ "status": "Failed" }""");
+
+        // when
+        var act = () =>
+            module.PrepareAsync(
+                new DashboardOperationScopeRequest
+                {
+                    CommandId = commandId,
+                    Filter = filter.RootElement,
+                    CountLimit = 100,
+                    SampleSize = 5,
+                    User = _Operator(),
+                    CanReadPayload = true,
+                },
+                AbortToken
+            );
+
+        // then: named after the request, which is how the dashboard tells a refusal from a failure
+        await act.Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage($"*{MessagingCommands.NotSupportedByStore}*")
+            .WithParameterName("request");
+        await primary.DidNotReceiveWithAnyArgs().GetLatestMessageChangeMarkerAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_resolve_operator_from_fallback_claims_and_secondary_identity_and_reject_padded_placeholders()
+    {
+        // given: failed published rows that require a named operator for audited re-send
+        await using var main = _MainStore(out var primary);
+        var rowPlaceholderName = await MessagingRows.PublishedAsync(primary, "order-1", StatusName.Failed, AbortToken);
+        var rowSecondarySub = await MessagingRows.PublishedAsync(primary, "order-2", StatusName.Failed, AbortToken);
+        var rowPaddedAnon = await MessagingRows.PublishedAsync(primary, "order-3", StatusName.Failed, AbortToken);
+        var rowPaddedHost = await MessagingRows.PublishedAsync(primary, "order-4", StatusName.Failed, AbortToken);
+        var rowTrimmedName = await MessagingRows.PublishedAsync(primary, "order-5", StatusName.Failed, AbortToken);
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+
+        var placeholderNameWithId = new ClaimsPrincipal(
+            new ClaimsIdentity(
+                [new Claim(ClaimTypes.Name, "host-user"), new Claim(ClaimTypes.NameIdentifier, "  alice  ")],
+                "test"
+            )
+        );
+        var secondaryIdentitySub = new ClaimsPrincipal([
+            new ClaimsIdentity([], "primary"),
+            new ClaimsIdentity([new Claim("sub", "bob")], "secondary"),
+        ]);
+        var paddedAnonymous = new ClaimsPrincipal(
+            new ClaimsIdentity([new Claim(ClaimTypes.Name, " anonymous ")], "test")
+        );
+        var paddedHostUser = new ClaimsPrincipal(
+            new ClaimsIdentity([new Claim(ClaimTypes.Name, " host-user ")], "test")
+        );
+        var trimmedName = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "  carol  ")], "test"));
+
+        // when
+        var placeholderResult = await module.ExecuteAsync(
+            _Request(MessagingCommands.ResendId, $"node-a~primary~{rowPlaceholderName.StorageId:D}") with
+            {
+                User = placeholderNameWithId,
+            },
+            AbortToken
+        );
+        var secondaryResult = await module.ExecuteAsync(
+            _Request(MessagingCommands.ResendId, $"node-a~primary~{rowSecondarySub.StorageId:D}") with
+            {
+                User = secondaryIdentitySub,
+            },
+            AbortToken
+        );
+        var anonResult = await module.ExecuteAsync(
+            _Request(MessagingCommands.ResendId, $"node-a~primary~{rowPaddedAnon.StorageId:D}") with
+            {
+                User = paddedAnonymous,
+            },
+            AbortToken
+        );
+        var hostResult = await module.ExecuteAsync(
+            _Request(MessagingCommands.ResendId, $"node-a~primary~{rowPaddedHost.StorageId:D}") with
+            {
+                User = paddedHostUser,
+            },
+            AbortToken
+        );
+        var trimmedResult = await module.ExecuteAsync(
+            _Request(MessagingCommands.ResendId, $"node-a~primary~{rowTrimmedName.StorageId:D}") with
+            {
+                User = trimmedName,
+            },
+            AbortToken
+        );
+
+        // then
+        placeholderResult.Refusal.Should().BeNull();
+        placeholderResult.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        secondaryResult.Refusal.Should().BeNull();
+        secondaryResult.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        trimmedResult.Refusal.Should().BeNull();
+        trimmedResult.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+
+        anonResult.Refusal.Should().Be(MessagingCommands.NeedsNamedOperator);
+        hostResult.Refusal.Should().Be(MessagingCommands.NeedsNamedOperator);
+
+        var receipts = await _PublishedReceiptsAsync(primary);
+        receipts.Select(static receipt => receipt.Actor).Should().BeEquivalentTo(["alice", "bob", "carol"]);
+    }
+
+    [Fact]
     public async Task should_refuse_a_content_operation_scope_and_chunk_and_change_no_row_when_the_user_may_not_read_payloads()
     {
         // given: a failed row whose body holds the searched text

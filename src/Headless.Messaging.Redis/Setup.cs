@@ -9,6 +9,7 @@ using Headless.Messaging.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 
@@ -151,7 +152,16 @@ public static class SetupMessagingRedis
                     supportsRequestReply: true
                 )
             );
-            services.AddSingleton<IRedisStreamManager, RedisStreamManager>();
+            // Poll waits and retry back-offs run on the keyed backoff clock (real time by default), and XADD MINID
+            // trimming always uses real UTC time so a frozen or shifted app TimeProvider never stalls reads or trims
+            // live entries.
+            services.AddSingleton<IRedisStreamManager>(static sp => new RedisStreamManager(
+                sp.GetRequiredService<IRedisConnectionPool>(),
+                sp.GetRequiredService<IOptions<RedisMessagingOptions>>(),
+                sp.GetRequiredService<ILogger<RedisStreamManager>>(),
+                sp.GetKeyedService<TimeProvider>(MessagingOptions.BackoffClockServiceKey) ?? TimeProvider.System,
+                TimeProvider.System
+            ));
             // Consumer names carry the host name, so processes on one machine read a group apart once each sets its
             // own HostIdentityOptions.HostName. TryAdd inside, so the host's own call keeps its options.
             services.AddHeadlessHostIdentity();

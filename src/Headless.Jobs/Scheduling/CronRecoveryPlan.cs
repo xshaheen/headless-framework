@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// full recovery instant, so it covers rows the snapshot never contained. The bound plus each provider's
 /// still-claimable predicate is therefore the only faithful expression of the set.
 /// </remarks>
-[PublicAPI]
 public sealed record CronRecoveryPlan
 {
     /// <summary>Ordered attempts at the coalesced run; empty under <c>Skip</c>, or when every missed instant is accounted for.</summary>
@@ -26,7 +25,6 @@ public sealed record CronRecoveryPlan
 }
 
 /// <summary>The half-open span of schedule instants a recovery pass reads before it can decide anything.</summary>
-[PublicAPI]
 public sealed record CronRecoveryWindow
 {
     /// <summary>Exclusive lower bound — the watermark the caller observed.</summary>
@@ -41,7 +39,6 @@ public sealed record CronRecoveryWindow
 }
 
 /// <summary>Whether the provider creates the coalesced run or repurposes a row that already stands at the instant.</summary>
-[PublicAPI]
 public enum CronRecoveryRunStepKind
 {
     /// <summary>No row accounts for the instant, so the run is materialized under the request's reserved identity.</summary>
@@ -62,7 +59,6 @@ public enum CronRecoveryRunStepKind
 /// as the walk would have stepped past an occupied instant. A <see cref="CronRecoveryRunStepKind.Create" /> step
 /// cannot fail that way, so it is always the last step in the list.
 /// </remarks>
-[PublicAPI]
 public sealed record CronRecoveryRunStep
 {
     /// <summary>The missed instant this step stands at, and the durable recovery stamp the run carries.</summary>
@@ -86,7 +82,6 @@ public sealed record CronRecoveryRunStep
 /// front — one for each answer to "did the walk establish a run?" — because that answer is only known after the
 /// fenced writes have been attempted.
 /// </summary>
-[PublicAPI]
 public sealed record CronRecoveryResolution
 {
     /// <summary>Exclusive lower bound of the rows this pass retires.</summary>

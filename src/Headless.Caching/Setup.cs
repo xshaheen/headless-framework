@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Caching;
 
-[PublicAPI]
 public static class SetupCachingCore
 {
     extension(IServiceCollection services)
@@ -113,6 +112,8 @@ public static class SetupCachingCore
         {
             action(services);
         }
+
+        setup.Backplane?.Invoke(services);
 
         foreach (var action in setup.CrossCuttingExtensions)
         {

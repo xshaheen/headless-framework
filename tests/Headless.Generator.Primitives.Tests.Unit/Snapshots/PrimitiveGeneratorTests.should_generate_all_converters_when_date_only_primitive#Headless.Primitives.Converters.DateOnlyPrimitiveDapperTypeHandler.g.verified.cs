@@ -10,27 +10,26 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "DateOnlyPrimitive"/></summary>
-public sealed class DateOnlyPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<DateOnlyPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.DateOnlyPrimitive"/></summary>
+public sealed class DateOnlyPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.DateOnlyPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, DateOnlyPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.DateOnlyPrimitive value)
     {
         parameter.Value = (DateOnly)value;
     }
 
-    public override DateOnlyPrimitive Parse(object value)
+    public override global::Headless.Primitives.DateOnlyPrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.DateOnly dateOnly => new DateOnlyPrimitive(dateOnly),
-            global::System.DateTime dateTime => new DateOnlyPrimitive(global::System.DateOnly.FromDateTime(dateTime)),
-            global::System.DateTimeOffset dateTimeOffset => new DateOnlyPrimitive(global::System.DateOnly.FromDateTime(dateTimeOffset.DateTime)),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateOnly.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new DateOnlyPrimitive(result),
+            global::System.DateOnly dateOnly => new global::Headless.Primitives.DateOnlyPrimitive(dateOnly),
+            global::System.DateTime dateTime => new global::Headless.Primitives.DateOnlyPrimitive(global::System.DateOnly.FromDateTime(dateTime)),
+            global::System.DateTimeOffset dateTimeOffset => new global::Headless.Primitives.DateOnlyPrimitive(global::System.DateOnly.FromDateTime(dateTimeOffset.DateTime)),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateOnly.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.DateOnlyPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to DateOnlyPrimitive"),
         };
     }

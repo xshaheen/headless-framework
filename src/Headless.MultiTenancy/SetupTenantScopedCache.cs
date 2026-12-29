@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.MultiTenancy;
 
 /// <summary>Registers application caches whose keys are isolated per tenant.</summary>
-[PublicAPI]
 public static class SetupTenantScopedCache
 {
     extension(IServiceCollection services)

@@ -40,35 +40,37 @@ public sealed class HeadlessSaveChangesPipelineSharedConnectionTests : TestBase
         var sibling = scope.ServiceProvider.GetRequiredService<SiblingDbContext>();
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
-        await using (var unitOfWork = await factory.BeginAsync(owner, AbortToken))
-        {
-            owner.Owners.Add(new OwnerRow { Name = "owner" });
-            await _SaveAsync(owner, sync, AbortToken);
-
-            // when — a plain save: the pipeline itself must adopt the unit's transaction.
-            sibling.Siblings.Add(new SiblingRow { Name = "sibling" });
-            await _SaveAsync(sibling, sync, AbortToken);
-
-            // then — the sibling adopted the unit's transaction. SQLite runs every statement on a connection inside
-            // its open transaction whether or not the command carries it, so the row counts below cannot tell an
-            // adopted save from an unadopted one; providers that bind commands to a transaction (SQL Server) can.
-            // An owned unit stays replayable.
-            sibling.Database.CurrentTransaction.Should().NotBeNull("the pipeline adopts the unit's transaction");
-            sibling
-                .Database.CurrentTransaction!.GetDbTransaction()
-                .Should()
-                .BeSameAs(((IRelationalUnitOfWorkResource)unitOfWork.Resource!).Transaction);
-            unitOfWork.IsRetryPrevented.Should().BeFalse("the owner's block re-runs the sibling save on replay");
-
-            if (complete)
+        await factory.RunAsync(
+            owner,
+            async (unitOfWork, _) =>
             {
-                await unitOfWork.CompleteAsync(AbortToken);
-            }
-            else
-            {
-                await unitOfWork.RollbackAsync();
-            }
-        }
+                owner.Owners.Add(new OwnerRow { Name = "owner" });
+                await _SaveAsync(owner, sync, AbortToken);
+
+                // when — a plain save: the pipeline itself must adopt the unit's transaction.
+                sibling.Siblings.Add(new SiblingRow { Name = "sibling" });
+                await _SaveAsync(sibling, sync, AbortToken);
+
+                // then — the sibling adopted the unit's transaction. SQLite runs every statement on a connection inside
+                // its open transaction whether or not the command carries it, so the row counts below cannot tell an
+                // adopted save from an unadopted one; providers that bind commands to a transaction (SQL Server) can.
+                // An owned unit stays replayable.
+                sibling
+                    .Database.CurrentTransaction.Should()
+                    .NotBeNull("the pipeline adopts the unit's transaction");
+                sibling
+                    .Database.CurrentTransaction!.GetDbTransaction()
+                    .Should()
+                    .BeSameAs(((IRelationalUnitOfWorkResource)unitOfWork.Resource!).Transaction);
+                unitOfWork.IsRetryPrevented.Should().BeFalse("the owner's block re-runs the sibling save on replay");
+
+                if (!complete)
+                {
+                    await unitOfWork.RollbackAsync();
+                }
+            },
+            AbortToken
+        );
 
         var expected = complete ? 1 : 0;
         (await _CountAsync<OwnerDbContext, OwnerRow>(provider)).Should().Be(expected);
@@ -162,7 +164,7 @@ public sealed class HeadlessSaveChangesPipelineSharedConnectionTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(evidence);
-        services.AddScoped<IDomainEventHandler<OwnerSaved>, OwnerSavedHandler>();
+        services.AddDomainEventHandler<OwnerSaved, OwnerSavedHandler>();
         services
             .AddHeadlessDbContext<OwnerDbContext>(options =>
             {

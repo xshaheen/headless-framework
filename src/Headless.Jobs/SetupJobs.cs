@@ -22,6 +22,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs;
 
@@ -121,21 +122,31 @@ public static class SetupJobs
             schedulerOptionsBuilder.LeaseDuration > TimeSpan.Zero,
             "SchedulerOptionsBuilder.LeaseDuration must be greater than TimeSpan.Zero."
         );
+        // .NET timers reject finite durations above uint.MaxValue - 1 milliseconds (~49.71 days).
+        var maxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
         // A zero or negative wait makes the fallback loop spin on the store, or stops the host when the timer refuses it.
         Ensure.True(
-            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero."
+            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero
+                && schedulerOptionsBuilder.FallbackIntervalChecker <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero and at most {maxTimerInterval}."
         );
         Ensure.True(
             schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
                 || reconcileInterval > TimeSpan.Zero,
             "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
         );
+        _ = schedulerOptionsBuilder.ResolveLeaseRenewalInterval();
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
         Ensure.True(
             schedulerOptionsBuilder.ProgressReportInterval > TimeSpan.Zero
-                && schedulerOptionsBuilder.ProgressReportInterval != Timeout.InfiniteTimeSpan,
-            "SchedulerOptionsBuilder.ProgressReportInterval must be finite and greater than TimeSpan.Zero."
+                && schedulerOptionsBuilder.ProgressReportInterval <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.ProgressReportInterval must be greater than TimeSpan.Zero and at most {maxTimerInterval}."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.IdleWorkerTimeOut > TimeSpan.Zero
+                && schedulerOptionsBuilder.IdleWorkerTimeOut <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.IdleWorkerTimeOut must be greater than TimeSpan.Zero and at most {maxTimerInterval}."
         );
         Ensure.True(
             optionInstance.RegisterStartupInitializer || !optionInstance.RegisterBackgroundServices,
@@ -163,8 +174,9 @@ public static class SetupJobs
             "SchedulerOptionsBuilder.DefaultOverlapPolicy must be a defined CronOverlapPolicy value."
         );
         Ensure.True(
-            schedulerOptionsBuilder.FingerprintSweepInterval > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.FingerprintSweepInterval must be greater than zero."
+            schedulerOptionsBuilder.FingerprintSweepInterval > TimeSpan.Zero
+                && schedulerOptionsBuilder.FingerprintSweepInterval <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.FingerprintSweepInterval must be greater than zero and at most {maxTimerInterval}."
         );
         // The interval doubles as the INITIAL delay of the durable defer backoff, whose ceiling is
         // MaximumStaleFingerprintDeferDelay. An initial delay above that ceiling makes the defer request itself
@@ -261,12 +273,21 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxJobValueBytes >= 1,
             "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
         );
-        var retryOptions = optionInstance.RetryOptions;
-        services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
+        if (optionInstance.RetryOptionConfigurators.Count > 0)
         {
-            configured.OnExhausted = retryOptions.OnExhausted;
-            configured.OnExhaustedTimeout = retryOptions.OnExhaustedTimeout;
-        });
+            var retryConfigurators = optionInstance.RetryOptionConfigurators.ToArray();
+            services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
+            {
+                foreach (var configure in retryConfigurators)
+                {
+                    configure(configured);
+                }
+            });
+        }
+        else
+        {
+            services.AddOptions<JobsRetryOptions, JobsRetryOptionsValidator>();
+        }
 
         // The builder's ConfigureRetention calls registered their callbacks already; this adds the validation.
         services.AddOptions<JobsRetentionOptions, JobsRetentionOptionsValidator>();
@@ -321,9 +342,9 @@ public static class SetupJobs
         >();
         // A durable provider adds its registration after this default instead of removing it, so the rule asks which
         // registration resolves when the host starts, not whether the in-memory one was ever added.
-        services.AddProductionGuardRule(
-            ProductionGuardRules.JobsInMemoryPersistence,
-            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store in Production.",
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.JobsInMemoryPersistence,
+            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store instead.",
             static services =>
                 services
                     .LastOrDefault(descriptor =>
@@ -458,7 +479,9 @@ public static class SetupJobs
                 runOnly,
                 provider.GetService<IConfiguration>(),
                 defaultFailurePolicy,
-                defaultTimeout
+                defaultTimeout,
+                hasRetentionRunner: provider.GetService<IRetentionRunner>() is not null,
+                retentionOptions: provider.GetService<IOptions<JobsRetentionOptions>>()?.Value
             )
         );
         services.TryAddSingleton(provider => new JobsFunctionTagBound(
@@ -495,7 +518,7 @@ public static class SetupJobs
         services.AddSingleton(_ => optionInstance);
         services.AddSingleton(_ => tickerExecutionContext);
         services.AddSingleton(_ => schedulerOptionsBuilder);
-        services.AddSingleton(_ => retryOptions);
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<JobsRetryOptions>>().Value);
         return services;
     }
 
@@ -583,13 +606,40 @@ public static class SetupJobs
         await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
+    private static readonly JobFunctionDelegate _RetentionJobDispatch = static async (
+        serviceProvider,
+        jobContext,
+        cancellationToken
+    ) =>
+    {
+        var runner = serviceProvider.GetService<IRetentionRunner>();
+        if (runner is null)
+        {
+            return;
+        }
+
+        var summary = await runner.RunAllAsync(cancellationToken).ConfigureAwait(false);
+        if (summary.HasFailures)
+        {
+            var failed = string.Join(
+                ", ",
+                summary
+                    .Outcomes.Where(static o => o.Status == RetentionTargetStatus.Failed)
+                    .Select(static o => $"{o.Name} ({o.Error?.GetType().Name ?? "Failed"})")
+            );
+            jobContext.Fail($"Retention failed for target(s): {failed}.");
+        }
+    };
+
     private static JobFunctionRegistry _BuildRegistry(
         IEnumerable<JobsModuleContribution> modules,
         IEnumerable<JobsTuningContribution> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
         FailurePolicyDefinition? defaultFailurePolicy,
-        TimeSpan? defaultExecutionTimeout
+        TimeSpan? defaultExecutionTimeout,
+        bool hasRetentionRunner,
+        JobsRetentionOptions? retentionOptions
     )
     {
         var catalog = new JobsCatalogBuilder();
@@ -601,6 +651,27 @@ public static class SetupJobs
             {
                 catalog.AddModule(module.ModuleType, module.Register);
             }
+        }
+
+        if (hasRetentionRunner && retentionOptions is not { EnableRetentionJob: false })
+        {
+            var scheduleCron = retentionOptions?.ScheduleCron ?? JobsRetentionOptions.DefaultScheduleCron;
+            catalog.AddFunctions(
+                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+                {
+                    [JobsRetentionOptions.RetentionJobName] = new()
+                    {
+                        CronExpression = scheduleCron,
+                        Priority = JobPriority.Low,
+                        Delegate = _RetentionJobDispatch,
+                        MaxConcurrency = 1,
+                        ClusterMaxConcurrency = 1,
+                        OnOverlap = CronOverlapPolicy.Skip,
+                        // Failed retention passes retry on their next scheduled occurrence rather than re-running healthy targets immediately.
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
+                    },
+                }
+            );
         }
 
         _AddTenancyMiddleware(catalog);

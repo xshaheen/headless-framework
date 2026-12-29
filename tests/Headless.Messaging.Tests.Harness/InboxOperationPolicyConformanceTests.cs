@@ -498,6 +498,84 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         return message;
     }
 
+    [Fact]
+    public async Task should_make_force_reprocessed_child_immediately_due_for_retry_pickup()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var operations = storage.GetInboxOperationsApi();
+        var parent = await _AdmitAsync(storage, MessageLane.Bus);
+        await _LeaseAsync(storage, parent);
+        (
+            await storage.ChangeReceiveStateAsync(
+                parent,
+                StatusName.Failed,
+                retryDelay: null,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        var forced = await operations.ForceReprocessAsync(
+            _Request(parent.InboxGeneration!.IncarnationId, StatusName.Failed),
+            AbortToken
+        );
+        forced.Outcome.Should().Be(InboxOperationOutcome.Applied);
+
+        var due = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).ToList();
+        due.Should().ContainSingle(message => message.StorageId == forced.ChildStorageId!.Value);
+    }
+
+    [Fact]
+    public async Task should_refuse_undefined_lane_on_inbox_queries_even_when_empty()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var operations = storage.GetInboxOperationsApi();
+        var invalidLane = (MessageLane)99;
+        var invalidQuery = new InboxGenerationQuery { Lane = invalidLane };
+        var scope = new MessageOperationScope
+        {
+            Kind = MessageOperationKind.Delete,
+            Query = new MessageListQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+            HighWaterMark = DateTimeOffset.UnixEpoch,
+        };
+
+        var queryAct = async () => await operations.QueryAsync(invalidQuery, _Authorization(), AbortToken);
+        var countAct = async () =>
+            await operations.CountAsync(invalidQuery, _Authorization(), cancellationToken: AbortToken);
+        var scopeCountAct = async () => await operations.CountOperationScopeAsync(scope, cancellationToken: AbortToken);
+        var scopeReadAct = async () =>
+            await operations.ReadOperationScopeAsync(scope, afterId: null, chunkSize: 10, AbortToken);
+
+        await queryAct.Should().ThrowAsync<InvalidOperationException>();
+        await countAct.Should().ThrowAsync<InvalidOperationException>();
+        await scopeCountAct.Should().ThrowAsync<InvalidOperationException>();
+        await scopeReadAct.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_return_empty_page_with_total_count_when_inbox_page_offset_exceeds_int_max()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var operations = storage.GetInboxOperationsApi();
+        await _AdmitAsync(storage, MessageLane.Bus);
+        await _AdmitAsync(storage, MessageLane.Bus);
+
+        var page = await operations.QueryAsync(
+            new InboxGenerationQuery { CurrentPage = 20_000_000, PageSize = 200 },
+            _Authorization(),
+            AbortToken
+        );
+
+        page.Items.Should().BeEmpty();
+        page.TotalItems.Should().Be(2);
+        page.Index.Should().Be(20_000_000);
+        page.Size.Should().Be(200);
+    }
+
     private static ValueTask<IndexPage<InboxGenerationView>> _QueryGenerationAsync(
         IInboxOperationsApi operations,
         Guid incarnationId

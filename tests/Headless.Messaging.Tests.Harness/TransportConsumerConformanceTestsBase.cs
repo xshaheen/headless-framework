@@ -15,11 +15,9 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests;
 
 /// <summary>A broker-delivered message and the provider's opaque settlement value.</summary>
-[PublicAPI]
 public sealed record TransportConformanceDelivery(TransportMessage Message, object? SettlementValue);
 
 /// <summary>What a conformance scenario asks a provider leaf to configure on one session beyond its defaults.</summary>
-[PublicAPI]
 public sealed record TransportConformanceSessionOptions
 {
     /// <summary>The most deliveries the consumer may hand to the session at once.</summary>
@@ -54,7 +52,6 @@ public sealed record TransportConformanceSessionOptions
 /// against both. A leaf whose client logs through <see cref="ILogger"/> passes the list its
 /// <see cref="CapturingLoggerProvider"/> fills as <c>clientLog</c>, so a timeout reports what the client was waiting on.
 /// </remarks>
-[PublicAPI]
 public sealed class TransportConsumerConformanceSession(
     string destination,
     ITransport producer,
@@ -553,7 +550,6 @@ public sealed class TransportConsumerConformanceSession(
 /// Provider wiring shared by broker-observed conformance suites: the manifest name and an isolated session factory.
 /// Suites derive from this rather than from each other so that a suite inherits only the cases it means to run.
 /// </summary>
-[PublicAPI]
 public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
 {
     private readonly SessionCleanupFailures _cleanupFailures = SessionCleanupFailures.Register();
@@ -591,7 +587,6 @@ public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
 }
 
 /// <summary>Shared broker-observed transport, delivery, and settlement invariants.</summary>
-[PublicAPI]
 public abstract class TransportConsumerConformanceTestsBase : TransportConsumerConformanceSessionTestsBase
 {
     protected virtual void ConfigureTransport(MessagingSetupBuilder setup)

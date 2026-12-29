@@ -75,7 +75,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         };
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
 
         // then
         using var body = JsonDocument.Parse(_server.Requests.Should().ContainSingle().Subject.Body);
@@ -96,7 +96,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         var request = PushNotificationRequests.Valid() with { CollapseKey = "c1" };
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
 
         // then
         _server.Requests.Should().ContainSingle().Subject.Headers["apns-collapse-id"].Should().Be("c1");
@@ -145,7 +145,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         var service = provider.GetRequiredService<IPushNotificationService>();
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
 
         // then
         _server.Requests.Should().ContainSingle().Subject.Headers["apns-priority"].Should().Be("5");
@@ -192,7 +192,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         var request = PushNotificationRequests.Valid() with { Priority = priority };
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
 
         // then
         _server.Requests.Should().ContainSingle().Subject.Headers["apns-priority"].Should().Be(expected);
@@ -207,10 +207,32 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         var request = PushNotificationRequests.Valid() with { TimeToLive = TimeSpan.Zero };
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
 
         // then
         _server.Requests.Should().ContainSingle().Subject.Headers["apns-expiration"].Should().Be("0");
+    }
+
+    [Fact]
+    public async Task should_round_sub_second_positive_time_to_live_up_to_one_second()
+    {
+        // given
+        var now = new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(now);
+        await using var provider = _server.CreateProvider(configureServices: s => s.AddSingleton<TimeProvider>(time));
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        var request = PushNotificationRequests.Valid() with { TimeToLive = TimeSpan.FromMilliseconds(500) };
+
+        // when
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+
+        // then
+        _server
+            .Requests.Should()
+            .ContainSingle()
+            .Subject.Headers["apns-expiration"]
+            .Should()
+            .Be((now.ToUnixTimeSeconds() + 1).ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -221,7 +243,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         var service = provider.GetRequiredService<IPushNotificationService>();
 
         // when
-        await service.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
+        _ = await service.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
 
         // then
         _server.Requests.Should().ContainSingle().Subject.Headers.Should().NotContainKey("apns-expiration");

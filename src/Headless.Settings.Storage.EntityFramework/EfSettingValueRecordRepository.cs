@@ -4,6 +4,8 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.Domain;
+using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Headless.Settings.Internal;
 using Headless.UnitOfWork;
@@ -30,12 +32,13 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     IDbContextFactory<TContext> dbFactory,
     ICache<SettingValueCacheItem> cache,
     IOptions<SettingManagementOptions> options,
-    ILogger<EfSettingValueRecordRepository<TContext>> logger
+    ILogger<EfSettingValueRecordRepository<TContext>> logger,
+    TimeProvider? timeProvider = null
 ) : ISettingValueRecordRepository, ISettingValueRepositoryForStore
     where TContext : DbContext
 {
     private const string _ReplayPreventedReason =
-        "A setting write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A setting write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The setting values changed after the version was read.";
 
@@ -44,12 +47,16 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 
     private readonly TimeSpan _cacheExpiration = options.Value.ValueCacheExpiration;
     private readonly IOptions<SettingManagementOptions> _options = options;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private bool WritesCache { get; init; } = true;
 
     ISettingValueRecordRepository ISettingValueRepositoryForStore.ForStore(ICache<SettingValueCacheItem> storeCache)
     {
         return ReferenceEquals(storeCache, cache)
-            ? new EfSettingValueRecordRepository<TContext>(dbFactory, cache, _options, logger) { WritesCache = false }
+            ? new EfSettingValueRecordRepository<TContext>(dbFactory, cache, _options, logger, _timeProvider)
+            {
+                WritesCache = false,
+            }
             : this;
     }
 
@@ -61,10 +68,12 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        SettingValueScopeValidation.ValidateName(name);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
 
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<SettingValueRecord>()
                         .AsNoTracking()
                         .OrderBy(x => x.Id)
@@ -85,21 +94,30 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        SettingValueScopeValidation.ValidateName(name);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
 
-        var query = db.Set<SettingValueRecord>().AsNoTracking().Where(s => s.Name == name);
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
+                {
+                    var query = db.Set<SettingValueRecord>().AsNoTracking().Where(s => s.Name == name);
 
-        if (providerName != null)
-        {
-            query = query.Where(s => s.ProviderName == providerName);
-        }
+                    if (providerName != null)
+                    {
+                        query = query.Where(s => s.ProviderName == providerName);
+                    }
 
-        if (providerKey != null)
-        {
-            query = query.Where(s => s.ProviderKey == providerKey);
-        }
+                    if (providerKey != null)
+                    {
+                        query = query.Where(s => s.ProviderKey == providerKey);
+                    }
 
-        return await db.RunStatementAsync(ct => query.ToListAsync(ct), cancellationToken).ConfigureAwait(false);
+                    return query.ToListAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -110,9 +128,17 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await db.RunStatementAsync(
-                ct =>
+        SettingValueScopeValidation.ValidateNames(names);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<SettingValueRecord>()
                         .AsNoTracking()
                         .Where(s =>
@@ -131,10 +157,11 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
 
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<SettingValueRecord>()
                         .AsNoTracking()
                         .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
@@ -173,6 +200,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
+
         if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
         {
             return;
@@ -180,7 +209,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 
         await dbFactory
             .WriteInTransactionAsync(
-                async (db, ct) => await _WriteAsync(db, inserted, updated, deleted, ct).ConfigureAwait(false),
+                async (db, ct) =>
+                    await _WriteAsync(db, inserted, updated, deleted, beforeWrite: null, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -200,7 +230,10 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        SettingValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
 
         await using var strategyContext = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = strategyContext.Database.CreateExecutionStrategy();
@@ -235,6 +268,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                                             updated,
                                             deleted,
                                             holdScope: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
+                                            beforeWrite: null,
                                             ct
                                         )
                                         .ConfigureAwait(false);
@@ -284,18 +318,23 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        SettingValueScopeValidation.ValidateNames(names);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
             _Owner,
             _Operation,
             (db, ct) =>
-                db.Set<SettingValueRecord>()
-                    .AsNoTracking()
-                    .Where(s =>
-                        names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
-                    )
-                    .ToListAsync(ct),
+                names.Count == 0
+                    ? Task.FromResult(new List<SettingValueRecord>())
+                    : db.Set<SettingValueRecord>()
+                        .AsNoTracking()
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
             cancellationToken
         );
     }
@@ -307,6 +346,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
@@ -329,10 +370,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
-        {
-            return;
-        }
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
+        var isEmpty = inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0;
 
         await EntityFrameworkEnlistment
             .RunAsync(
@@ -342,20 +381,28 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                 _Operation,
                 (db, ct) =>
                 {
-                    // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline)
-                    // cannot restore this write on replay; only an owned unit re-runs the caller's block.
-                    if (unitOfWork.Resource is { IsOwned: false })
+                    if (isEmpty)
                     {
-                        unitOfWork.PreventRetry(_ReplayPreventedReason);
+                        return Task.FromResult(0);
                     }
 
-                    return _WriteAsync(db, inserted, updated, deleted, ct);
+                    return _WriteAsync(
+                        db,
+                        inserted,
+                        updated,
+                        deleted,
+                        beforeWrite: () => _PreventRetryWhenObserved(unitOfWork),
+                        ct
+                    );
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+        if (!isEmpty)
+        {
+            _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+        }
     }
 
     public async Task<string> SaveIfVersionEnlistedAsync(
@@ -371,7 +418,10 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        SettingValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
 
         var version = await EntityFrameworkEnlistment
             .RunAsync(
@@ -380,17 +430,10 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                 _Owner,
                 _Operation,
                 (db, ct) =>
-                {
-                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
-                    // version check.
-                    if (unitOfWork.Resource is { IsOwned: false })
-                    {
-                        unitOfWork.PreventRetry(_ReplayPreventedReason);
-                    }
-
                     // Held even when nothing changes, because the unit's other writes rely on the version until it
-                    // commits.
-                    return _SaveGroupAsync(
+                    // commits. Marked then too: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    _SaveGroupAsync(
                         db,
                         names,
                         providerName,
@@ -400,9 +443,9 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                         updated,
                         deleted,
                         holdScope: true,
+                        beforeWrite: () => _PreventRetryWhenObserved(unitOfWork),
                         ct
-                    );
-                },
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -412,23 +455,53 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         return version;
     }
 
+    // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline) cannot restore this
+    // write on replay; only an owned unit re-runs the caller's block. Marked once the write's keys fit their columns.
+    private static void _PreventRetryWhenObserved(IUnitOfWork unitOfWork)
+    {
+        if (unitOfWork.Resource is { IsOwned: false })
+        {
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
+        }
+    }
+
     /// <summary>Holds the scopes of the records, then writes them.</summary>
-    private static async Task<int> _WriteAsync(
+    private async Task<int> _WriteAsync(
         TContext db,
         IReadOnlyCollection<SettingValueRecord> inserted,
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
         // First, because a write that skips it can change a group a versioned save has already checked.
         var scopes = inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
-        await EfScopeHold.TakeAsync<SettingValueScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+        await EfScopeHold
+            .TakeAsync<SettingValueScope>(
+                db,
+                scopes,
+                SettingsStorageOptionsRules.ScopeLengthOptions,
+                beforeWrite,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         var set = db.Set<SettingValueRecord>();
+
+        // Stage deletes first so EF query identity resolution does not detach an insert or flip an update to deleted.
+        await EfStoreDelete
+            .RemoveStoredAsync(
+                db,
+                deleted.Select(static x => x.Id),
+                chunk => set.Where(x => chunk.Contains(x.Id)),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         set.AddRange(inserted);
-        set.UpdateRange(updated);
-        set.RemoveRange(deleted);
+        _StampCreatedAt(db, inserted);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
+        _ApplyUpdateAudit(db, updated);
 
         return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -438,7 +511,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
     /// transaction, whatever its isolation level.
     /// </summary>
-    private static async Task<string> _SaveGroupAsync(
+    private async Task<string> _SaveGroupAsync(
         TContext db,
         HashSet<string> names,
         string providerName,
@@ -448,6 +521,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
         bool holdScope,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
@@ -464,6 +538,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                     [
                         [providerName, providerKey],
                     ],
+                    SettingsStorageOptionsRules.ScopeLengthOptions,
+                    beforeWrite,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -490,7 +566,9 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         }
 
         set.AddRange(inserted);
-        set.UpdateRange(updated);
+        _StampCreatedAt(db, inserted);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
+        _ApplyUpdateAudit(db, updated);
         set.RemoveRange(deleted);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
@@ -501,6 +579,53 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             names,
             await group.ToListAsync(cancellationToken).ConfigureAwait(false)
         );
+    }
+
+    private void _StampCreatedAt(TContext db, IReadOnlyCollection<SettingValueRecord> inserted)
+    {
+        if (inserted.Count == 0 || db is IHeadlessDbContextRuntimeOwner)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var record in inserted)
+        {
+            if (record.CreatedAt == default)
+            {
+                db.Entry(record).Property(nameof(ICreateAudit.CreatedAt)).CurrentValue = now;
+            }
+        }
+    }
+
+    private void _ApplyUpdateAudit(TContext db, IReadOnlyCollection<SettingValueRecord> updated)
+    {
+        if (updated.Count == 0)
+        {
+            return;
+        }
+
+        var stampUpdatedAt = db is not IHeadlessDbContextRuntimeOwner;
+        var now = stampUpdatedAt ? _timeProvider.GetUtcNow() : default;
+
+        foreach (var record in updated)
+        {
+            var entry = db.Entry(record);
+
+            // Preserve the stored CreatedAt so detached updates constructed with default CreatedAt never overwrite it.
+            var createdAt = entry.Property(nameof(ICreateAudit.CreatedAt));
+            createdAt.CurrentValue = createdAt.OriginalValue;
+            createdAt.IsModified = false;
+
+            // HeadlessDbContext stamps UpdatedAt in its audit save-entry processor; plain DbContext has none.
+            if (stampUpdatedAt)
+            {
+                var updatedAt = entry.Property(nameof(IUpdateAudit.UpdatedAt));
+                updatedAt.CurrentValue = now;
+                updatedAt.IsModified = true;
+            }
+        }
     }
 
     private void _SyncCacheAfterCommit(IUnitOfWork unitOfWork, IEnumerable<SettingValueRecord> records)

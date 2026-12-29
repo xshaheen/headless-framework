@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Sitemaps;
 
 /// <summary>Represents an image associated with a sitemap URL node.</summary>
-[PublicAPI]
 public sealed class SitemapImage
 {
     /// <summary>Initializes a new instance of the <see cref="SitemapImage"/> class.</summary>

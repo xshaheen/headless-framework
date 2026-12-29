@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Sql;
 
 /// <summary>Connectivity helpers for <see cref="ISqlConnectionFactory" />.</summary>
-[PublicAPI]
 public static class HeadlessSqlConnectionFactoryExtensions
 {
     extension(ISqlConnectionFactory factory)

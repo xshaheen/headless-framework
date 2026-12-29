@@ -97,6 +97,7 @@ internal sealed partial class SettingsSnapshot<T> : ISettingsSnapshot<T>, ISetti
         TimeSpan.FromSeconds(3),
     ];
 
+    private readonly IReadOnlyCollection<Setting> _settings;
     private readonly HashSet<string> _names;
     private readonly Func<IReadOnlyDictionary<string, string?>, T> _bind;
     private readonly ISettingManager _settingManager;
@@ -116,7 +117,7 @@ internal sealed partial class SettingsSnapshot<T> : ISettingsSnapshot<T>, ISetti
     private int _disposed;
 
     public SettingsSnapshot(
-        IReadOnlyCollection<string> names,
+        IReadOnlyCollection<Setting> settings,
         Func<IReadOnlyDictionary<string, string?>, T> bind,
         TimeSpan backstop,
         ISettingManager settingManager,
@@ -125,7 +126,8 @@ internal sealed partial class SettingsSnapshot<T> : ISettingsSnapshot<T>, ISetti
         ILogger<SettingsSnapshot<T>> logger
     )
     {
-        _names = new HashSet<string>(names, StringComparer.Ordinal);
+        _settings = settings;
+        _names = settings.Select(setting => setting.Name).ToHashSet(StringComparer.Ordinal);
         Names = _names.ToFrozenSet(StringComparer.Ordinal);
         _bind = bind;
         Backstop = backstop;
@@ -495,7 +497,7 @@ internal sealed partial class SettingsSnapshot<T> : ISettingsSnapshot<T>, ISetti
     private async Task<FrozenDictionary<string, string?>> _ReadAsync(CancellationToken cancellationToken)
     {
         var values = await _settingManager
-            .GetAllAsync(_names, SettingValueProviderNames.Global, providerKey: null, fallback: true, cancellationToken)
+            .GetAllGlobalAsync(_settings, fallback: true, cancellationToken)
             .ConfigureAwait(false);
 
         // The manager omits names with no value; every tracked name is present here so bind sees a complete map.

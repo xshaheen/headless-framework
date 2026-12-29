@@ -15,7 +15,6 @@ namespace Tests;
 /// <c>Dead</c>/<c>Suspected</c>/<c>Alive</c> states and push membership events the watch and reconcile loops
 /// react to. A test can seed a row owned by one identity and then reclaim it as another.
 /// </summary>
-[PublicAPI]
 public sealed class ControlledNodeMembership : INodeMembership
 {
     private readonly Lock _gate = new();

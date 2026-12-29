@@ -1,4 +1,8 @@
-import { useMemo } from 'react'
+// React Compiler drops dependencies that are not read in a memo body; this hook intentionally recomputes `Date.now()`
+// when an explicit preset re-pick increments `pick`.
+'use no memo'
+
+import { useMemo, useState } from 'react'
 import type { ListRange } from '../data/keyset.ts'
 import { useLocale } from '../locale/locale.tsx'
 import { useSearchParams } from '../router/index.ts'
@@ -11,6 +15,8 @@ import {
   type TimeRangePreset,
   type TimeRangeSearchOptions,
 } from './time-range.ts'
+
+const presetPicks = new WeakMap<TimeRange, number>()
 
 /**
  * Keeps a view's time range in the URL, so a filtered list can be linked, reloaded, and gone back to: `?range=7d` for
@@ -25,15 +31,28 @@ export function useTimeRangeSearch({
   defaultRange,
 }: TimeRangeSearchOptions = {}): [TimeRange | undefined, (range: TimeRange | undefined) => void] {
   const [params, setParams] = useSearchParams()
+  const [pick, setPick] = useState(0)
   const range = params.get('range')
   const from = params.get('from')
   const to = params.get('to')
-  const value = useMemo(
-    () => timeRangeFromSearch({ range, from, to }, { presets, defaultRange }),
-    [range, from, to, presets, defaultRange],
-  )
+  const value = useMemo(() => {
+    const resolved = timeRangeFromSearch({ range, from, to }, { presets, defaultRange })
+
+    // Tag each explicit pick so `useListRange` advances a rolling preset to now when re-picked without keying on raw identity.
+    if (resolved?.kind === 'preset') {
+      const next: TimeRange = { ...resolved }
+      presetPicks.set(next, pick)
+      return next
+    }
+
+    return resolved
+  }, [range, from, to, presets, defaultRange, pick])
 
   function change(next: TimeRange | undefined) {
+    if (next?.kind === 'preset') {
+      setPick((count) => count + 1)
+    }
+
     setParams((current) => {
       const merged = new URLSearchParams(current)
 
@@ -45,7 +64,7 @@ export function useTimeRangeSearch({
         }
       }
 
-      return merged
+      return merged.toString() === current.toString() ? current : merged
     })
   }
 
@@ -64,16 +83,17 @@ export function useListRange(
 ): ListRange | undefined {
   const { timeZone } = useLocale()
   const preset = range?.kind === 'preset' ? range.preset : undefined
+  const pick = range ? (presetPicks.get(range) ?? 0) : 0
   const start = range?.kind === 'custom' ? range.start : undefined
   const end = range?.kind === 'custom' ? range.end : undefined
 
   return useMemo(() => {
-    if (preset !== undefined) {
+    if (preset !== undefined && pick >= 0) {
       return toListRange({ kind: 'preset', preset }, { timeZone, presets })
     }
 
     return start !== undefined && end !== undefined
       ? toListRange({ kind: 'custom', start, end }, { timeZone, presets })
       : undefined
-  }, [preset, start, end, timeZone, presets])
+  }, [preset, pick, start, end, timeZone, presets])
 }

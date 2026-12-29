@@ -15,7 +15,6 @@ namespace Tests;
 /// records. Tests run serially because the blocking scenarios measure how long a call
 /// waits.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlIdempotencyFixture
     : HeadlessPostgreSqlFixture,
@@ -42,6 +41,16 @@ public sealed class PostgreSqlIdempotencyFixture
     public DbConnection CreateConnection()
     {
         return new NpgsqlConnection(ConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

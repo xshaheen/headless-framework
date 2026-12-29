@@ -387,10 +387,20 @@ export const queryKeys = {
   check: (name: string) => ['cluster', 'health', 'checks', 'one', name],
 } as const
 
+/**
+ * Stream changes reach only a mounted view, and the shared query client defaults staleTime to Infinity, so every
+ * module query reads again on mount instead of serving what the cache held when the operator left.
+ */
+const refetchOnMount = 'always' as const
+
 export function useSummary() {
   const { api } = useDashboard()
 
-  return useQuery({ queryKey: queryKeys.summary, queryFn: () => read(api, 'cluster/summary', readSummary) })
+  return useQuery({
+    queryKey: queryKeys.summary,
+    queryFn: () => read(api, 'cluster/summary', readSummary),
+    refetchOnMount,
+  })
 }
 
 /** The incarnations in the given state, or all; refetched every heartbeat while the view is open and unpaused. */
@@ -409,6 +419,7 @@ export function useNodes(state: NodeState | undefined, enabled: boolean, interva
       ),
     enabled,
     refetchInterval: isPaused ? false : interval,
+    refetchOnMount,
   })
 }
 
@@ -420,6 +431,7 @@ export function useNodeDetail(id: string | undefined) {
     queryFn: () => read(api, `cluster/nodes/${encodeURIComponent(id ?? '')}`, readNodeDetail),
     enabled: id !== undefined,
     retry: false,
+    refetchOnMount,
   })
 }
 
@@ -433,6 +445,7 @@ export function useDuties(enabled: boolean, interval: number | false) {
     queryFn: () => read(api, 'cluster/duties', (value) => list(record(value, 'duty list').items, 'duties', readDuty)),
     enabled,
     refetchInterval: isPaused ? false : interval,
+    refetchOnMount,
   })
 }
 
@@ -454,6 +467,7 @@ export function useMetadataAgreement(enabled: boolean) {
         }),
       ),
     enabled,
+    refetchOnMount,
   })
 }
 
@@ -464,14 +478,9 @@ export function useEventLog(enabled: boolean) {
     queryKey: [...queryKeys.nodes, 'events'],
     queryFn: () => read(api, 'cluster/events', readEventLog),
     enabled,
+    refetchOnMount,
   })
 }
-
-/**
- * Health results change only by a probe, whose change reaches only a mounted view, so a view that mounts again reads
- * them again instead of showing what the cache held when it left.
- */
-const refetchHealthOnMount = 'always'
 
 export function useHostHealth(enabled: boolean) {
   const { api } = useDashboard()
@@ -480,7 +489,7 @@ export function useHostHealth(enabled: boolean) {
     queryKey: queryKeys.health,
     queryFn: () => read(api, 'cluster/health', readHealth),
     enabled,
-    refetchOnMount: refetchHealthOnMount,
+    refetchOnMount,
   })
 }
 
@@ -497,7 +506,7 @@ export function useChecks(status: CheckFilter | undefined, enabled: boolean) {
         status ? { status } : undefined,
       ),
     enabled,
-    refetchOnMount: refetchHealthOnMount,
+    refetchOnMount,
   })
 }
 
@@ -509,7 +518,7 @@ export function useCheckDetail(name: string | undefined) {
     queryFn: () => read(api, `cluster/health/checks/${encodeURIComponent(name ?? '')}`, readCheckDetail),
     enabled: name !== undefined,
     retry: false,
-    refetchOnMount: refetchHealthOnMount,
+    refetchOnMount,
   })
 }
 

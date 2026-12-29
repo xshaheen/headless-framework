@@ -10,7 +10,6 @@ namespace Tests;
 /// version instead of waiting on a writer's lock, so a join's group gate could read a branch's old status while that
 /// branch moves; rerunning the chain and join suite here proves every gate still holds.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerReadCommittedSnapshotFixture
     : SqlServerJobsCoordinationFixture,
@@ -71,6 +70,10 @@ public sealed class SqlServerReadCommittedSnapshotWorkflowDeadlineConformanceTes
 [Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotPeekTests(SqlServerReadCommittedSnapshotFixture fixture)
     : SqlServerPeekTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture, readsLastCommittedRow: true);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotSweepTests(SqlServerReadCommittedSnapshotFixture fixture)
+    : SqlServerSweepTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture);
 
 [Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotExecutionTimeoutConformanceTests(

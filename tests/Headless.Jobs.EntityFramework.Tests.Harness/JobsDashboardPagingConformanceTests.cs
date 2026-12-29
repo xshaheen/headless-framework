@@ -51,6 +51,10 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
 
         single.Items.Should().HaveCount(_RowCount);
         paged.Should().Equal(single.Items.Select(x => x.Id));
+
+        var overflow = await store.GetTimeJobsPaginatedAsync(null, int.MaxValue, 2, ct);
+        overflow.TotalCount.Should().Be(_RowCount);
+        overflow.Items.Should().BeEmpty("an overflowing page offset must return an empty page rather than wrap");
     }
 
     [Fact]
@@ -87,6 +91,10 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
 
         single.Items.Should().HaveCount(_RowCount);
         paged.Should().Equal(single.Items.Select(x => x.Id));
+
+        var overflow = await store.GetCronJobsPaginatedAsync(null, int.MaxValue, 2, ct);
+        overflow.TotalCount.Should().Be(_RowCount);
+        overflow.Items.Should().BeEmpty("an overflowing page offset must return an empty page rather than wrap");
     }
 
     [Fact]

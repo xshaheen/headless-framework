@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -30,6 +31,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly ChallengeColumns _c;
     private readonly string _insertSql;
     private readonly string _acquireReplayMarkerSql;
+    private readonly string _createTargetLockSql;
     private readonly string _invalidateExactWithTenantSql;
     private readonly string _invalidateExactNullTenantSql;
     private readonly string _revokeByTargetWithTenantSql;
@@ -42,7 +44,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly string _isExpiredSql;
     private readonly string _findLatestByTargetWithTenantSql;
     private readonly string _findLatestByTargetAllTenantsSql;
-    private readonly string _purgeSql;
+    private readonly string[] _purgeArmSqls;
+    private int _purgeArmOffset;
 
     public RelationalChallengeStore(
         ISqlDialect dialect,
@@ -154,6 +157,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         var activePredicate = $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL";
 
         // Exact tenant match used when CreateAsync invalidates earlier challenges for the same (purpose, target, tenant).
+        _createTargetLockSql = dialect.Render(new SqlTransactionLock(["TargetLockKey"]));
         _invalidateExactWithTenantSql = dialect.Render(
             new SqlClockedStatement(
                 $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} = @TenantId AND {activePredicate};"
@@ -231,16 +235,50 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             + $"ORDER BY CASE WHEN {activePredicate} THEN 0 ELSE 1 END ASC, {c.CreatedAt} DESC "
             + $"{dialect.Limit("Limit")};";
 
+        // Three single-predicate arms so every arm seeks its own timestamp index (expires_at, consumed_at, or
+        // revoked_at), and consumed/revoked challenges inside ConsumedRetention are never deleted early by expires_at.
         var cutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        _purgeSql = dialect.Render(
+        PurgeExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
-                $"{c.ExpiresAt} <= {cutoff} OR ({c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}) OR ({c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff})",
+                $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL AND {c.ExpiresAt} <= {cutoff}",
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
         );
+        PurgeConsumedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        PurgeRevokedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        _purgeArmSqls = [PurgeExpiredSql, PurgeConsumedSql, PurgeRevokedSql];
     }
+
+    internal string PurgeExpiredSql { get; }
+
+    internal string PurgeConsumedSql { get; }
+
+    internal string PurgeRevokedSql { get; }
 
     public Task<ChallengeRecord> CreateAsync(ChallengeStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -262,6 +300,17 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     {
         if (request.InvalidateExistingForTarget)
         {
+            await using (var lockCommand = _Command(connection, transaction, _createTargetLockSql))
+            {
+                _dialect.AddParameter(
+                    lockCommand,
+                    "TargetLockKey",
+                    SqlColumnType.KeyText(128),
+                    _BuildTargetLockKey(request.Purpose, request.Target, request.TenantId)
+                );
+                await lockCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             var sql = request.TenantId is not null ? _invalidateExactWithTenantSql : _invalidateExactNullTenantSql;
             await using var inv = _Command(connection, transaction, sql);
             _dialect.AddParameter(
@@ -680,7 +729,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         Argument.IsNotEmpty(markerId);
         Argument.IsNotNullOrWhiteSpace(purpose);
         Argument.IsNotNullOrWhiteSpace(target);
-        Argument.IsPositive(window);
+        var truncatedWindow = ChallengeRequests.ValidateReplayMarkerWindow(window);
 
         return _RunAsync(
             "auth.challenge.acquire_replay_marker",
@@ -713,7 +762,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     SqlColumnType.KeyText(ChallengeFieldLimits.KeyIdMaxLength),
                     "replay"
                 );
-                _dialect.AddDuration(command, "Window", SqlPortable.Truncate(window));
+                _dialect.AddDuration(command, "Window", truncatedWindow);
 
                 var scalar = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
                 var outcome = (SqlUpsertOutcome)Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
@@ -725,14 +774,33 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 
     public Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken)
     {
+        Argument.IsPositive(batchSize);
+
         return _RunAsync(
             "auth.challenge.purge",
             async (connection, transaction, ct) =>
             {
-                await using var command = _Command(connection, transaction, _purgeSql);
-                _dialect.AddDuration(command, "Retention", consumedRetention);
-                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                var deleted = 0;
+                var startArm = (int)(
+                    (uint)(Interlocked.Increment(ref _purgeArmOffset) - 1) % (uint)_purgeArmSqls.Length
+                );
+
+                for (var i = 0; i < _purgeArmSqls.Length; i++)
+                {
+                    var remaining = batchSize - deleted;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    var sql = _purgeArmSqls[(startArm + i) % _purgeArmSqls.Length];
+                    await using var command = _Command(connection, transaction, sql);
+                    _dialect.AddDuration(command, "Retention", consumedRetention);
+                    _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);
+                    deleted += await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                return deleted;
             },
             cancellationToken
         );
@@ -890,6 +958,20 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.AlreadyConsumed);
         }
 
+        // Check expiry strictly on the database clock while holding the row lock so precedence matches PeekAsync
+        // and InMemoryChallengeStore.
+        await using var expiredCommand = _Command(connection, transaction, _isExpiredSql);
+        _dialect.AddParameter(expiredCommand, "ChallengeId", SqlColumnType.Guid, challengeId);
+        var isExpired = Convert.ToInt32(
+            await expiredCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture
+        );
+
+        if (isExpired == 1)
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
+        }
+
         if (before.Attempts >= before.MaxAttempts)
         {
             return ChallengeVerifyResult.Failure(
@@ -898,17 +980,17 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             );
         }
 
-        // Check expiry strictly on the database clock while holding the row lock.
-        await using var expiredCommand = _Command(connection, transaction, _isExpiredSql);
-        _dialect.AddParameter(expiredCommand, "ChallengeId", SqlColumnType.Guid, challengeId);
-        var isExpired = Convert.ToInt32(
-            await expiredCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
+    }
 
-        return isExpired == 1
-            ? ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired)
-            : ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.MaxAttemptsExceeded, remainingAttempts: 0);
+    private string _BuildTargetLockKey(string purpose, string target, string? tenantId)
+    {
+        var input = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_table}|{purpose.Length}:{purpose}|{target.Length}:{target}|{tenantId?.Length ?? -1}:{tenantId}"
+        );
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return "auth:ch:" + Convert.ToHexStringLower(digest);
     }
 
     private static async ValueTask<ChallengeRecord> _ReadChallengeAsync(

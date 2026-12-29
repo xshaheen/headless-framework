@@ -1,0 +1,11 @@
+# What this host and the projects it references declare, one line for each declaration.
+# The build writes it and fails when it is out of date. Update it with: dotnet build -p:UpdateAppMap=true
+
+Headless.Messaging.Console.Demo
+  adds module: Headless.Messaging.Console.Demo.AppModule
+  bus consumer "console.showtime": Demo.EventConsumer for Demo.ShowTimeEvent
+  bus consumer "console.showtime-response": Demo.ShowTimeResponseConsumer for Demo.ShowTimeResponse
+  configures message: Demo.ShowTimeEvent
+  configures message: Demo.ShowTimeResponse
+  signal topic "sample.console.showtime": Demo.ShowTimeEvent.Topic for Demo.ShowTimeEvent
+  signal topic "sample.console.showtime.response": Demo.ShowTimeResponse.Topic for Demo.ShowTimeResponse

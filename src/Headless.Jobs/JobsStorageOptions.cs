@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// previously let one registration path honor an override while another silently kept the default.
 /// </summary>
 /// <remarks>Configure through <c>JobsOptionsBuilder.ConfigureStorage</c> inside the <c>AddHeadlessJobs</c> callback.</remarks>
-[PublicAPI]
 public sealed class JobsStorageOptions
 {
     /// <summary>

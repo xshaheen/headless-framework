@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// This struct encapsulates the broker identification and connection information.
 /// The <c>ToString()</c> method formats the address as "Name$Endpoint", which can be parsed back using the string constructor.
 /// </remarks>
-[PublicAPI]
 public readonly struct BrokerAddress : IEquatable<BrokerAddress>
 {
     /// <summary>

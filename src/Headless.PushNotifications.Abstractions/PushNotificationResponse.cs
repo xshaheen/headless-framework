@@ -14,7 +14,7 @@ namespace Headless.PushNotifications;
 /// Note that for an unregistered identifier both <see cref="IsSucceeded"/> and <see cref="IsFailed"/> return
 /// <see langword="false"/>.
 /// </remarks>
-[PublicAPI]
+[MustUse("check Status or IsSucceeded()")]
 public sealed record PushNotificationResponse
 {
     private PushNotificationResponse() { }
@@ -160,7 +160,6 @@ public sealed record PushNotificationResponse
 /// <see langword="switch"/> on this enum must always handle <see cref="Unknown"/> or the <see langword="default"/>
 /// case, so a newly added member degrades to treating the failure as unknown rather than falling through unhandled.
 /// </remarks>
-[PublicAPI]
 public enum PushFailureKind
 {
     /// <summary>The send succeeded without error.</summary>
@@ -208,7 +207,6 @@ public enum PushFailureKind
 /// failure" outcome and the safest default. New members may be added in a future version, so consumers that
 /// <see langword="switch"/> on this enum should include a <see langword="default"/> case.
 /// </remarks>
-[PublicAPI]
 public enum PushNotificationResponseStatus
 {
     /// <summary>

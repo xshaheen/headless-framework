@@ -20,7 +20,6 @@ namespace Headless.Http.Resilience;
 /// methods declared eligible are retried) and of Stripe's <c>Idempotency-Key</c> semantics.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public enum OutboundEffect
 {
     /// <summary>

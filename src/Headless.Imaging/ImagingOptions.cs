@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Imaging;
 
 /// <summary>Options that govern the core imaging pipeline.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class ImagingOptions
 {

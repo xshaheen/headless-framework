@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text.Json;
 using Headless.Checks;
 using Headless.Fencing;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
@@ -231,6 +232,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return JobSignalSweepResult.Empty;
         }
 
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, maxBatchSize, cancellationToken), static state =>
+                state.self._SweepExpiredSignalKeysCoreAsync(state.maxBatchSize, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<JobSignalSweepResult> _SweepExpiredSignalKeysCoreAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken
+    )
+    {
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -243,15 +257,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var provider = dbContext.Database.ProviderName;
         var mapping = JobSignalKeyRelationalMapping.Create(dbContext);
         var connection = JobsLeaseRows.Connection(dbContext);
-        var openedHere = connection.State != ConnectionState.Open;
-
-        if (openedHere)
-        {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var openedHere = false;
 
         try
         {
+            if (connection.State != ConnectionState.Open)
+            {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+            }
+
             if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
             {
                 return await _SweepPostgreSqlAsync(connection, mapping, maxBatchSize, cancellationToken)
@@ -265,6 +280,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
 
             return await _SweepPortableAsync(dbContext, maxBatchSize, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
         }
         finally
         {
@@ -452,13 +471,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         else if (provider is JobsSqlDialects.PostgreSql or "Microsoft.EntityFrameworkCore.SqlServer")
         {
             var mapping = JobSignalKeyRelationalMapping.Create(dbContext);
-            // Statement 1: attach all still-live unmatched replies evaluated directly on the database clock under row lock.
+            // Capture one store timestamp so attach (> now) and expired-delete (<= now) partition all unmatched rows
+            // cleanly even if the database clock steps backward between the two statements.
+            var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+
+            // Statement 1: attach all still-live unmatched replies evaluated under row lock.
             attachedKeys = await _AttachLiveUnmatchedBatchRelationalAsync(
                     dbContext,
                     provider,
                     mapping,
                     workflowId,
                     existingUnmatchedTargets,
+                    now,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -475,6 +499,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         provider,
                         mapping,
                         expiredCandidates,
+                        now,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -721,6 +746,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobSignalKeyRelationalMapping m,
         Guid workflowId,
         WaitReservationTarget[] targets,
+        DateTimeOffset now,
         CancellationToken cancellationToken
     )
     {
@@ -743,8 +769,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
         cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
             ? $"""
-                WITH clock AS (SELECT clock_timestamp() AS now),
-                     targets AS (
+                WITH targets AS (
                          SELECT *
                          FROM jsonb_to_recordset(CAST(@targets AS jsonb)) AS t(
                              "ScopeKey" text,
@@ -760,18 +785,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {m.WorkflowId} = @workflowId,
                     {m.ExpectedVersion} = targets."ExpectedVersion",
                     {m.EarlyReplyExpiresAt} = NULL
-                FROM targets, clock
+                FROM targets
                 WHERE s.{m.ScopeKey} = targets."ScopeKey"
                   AND s.{m.SignalName} = targets."SignalName"
                   AND s.{m.Occurrence} = targets."Occurrence"
                   AND s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
                   AND s.{m.OwnerJobId} IS NULL
                   AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
-                  AND s.{m.EarlyReplyExpiresAt} > clock.now
+                  AND s.{m.EarlyReplyExpiresAt} > @now
                 RETURNING s.{m.ScopeKey}, s.{m.SignalName}, s.{m.Occurrence};
                 """
             : $"""
-                DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
                 UPDATE s
                 SET {m.State} = '{nameof(JobSignalKeyState.Reserved)}',
                     {m.OwnerJobId} = t.OwnerJobId,
@@ -785,7 +809,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     SignalName nvarchar(200) '$.SignalName',
                     Occurrence nvarchar(200) '$.Occurrence',
                     OwnerJobId uniqueidentifier '$.OwnerJobId',
-                    ExpectedVersion nvarchar(64) '$.ExpectedVersion'
+                    ExpectedVersion nvarchar({JobContract.VersionMaxLength.ToString(
+                    CultureInfo.InvariantCulture
+                )}) '$.ExpectedVersion'
                 ) AS t
                     ON s.{m.ScopeKey} = t.ScopeKey
                    AND s.{m.SignalName} = t.SignalName
@@ -798,6 +824,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 #pragma warning restore CA2100
         _AddParameter(cmd, "workflowId", workflowId, DbType.Guid);
         _AddParameter(cmd, "targets", payload, DbType.String);
+        _AddParameter(cmd, "now", now.ToUniversalTime(), DbType.DateTimeOffset);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -813,6 +840,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string provider,
         JobSignalKeyRelationalMapping m,
         WaitReservationTarget[] candidates,
+        DateTimeOffset now,
         CancellationToken cancellationToken
     )
     {
@@ -833,8 +861,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
         cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
             ? $"""
-                WITH clock AS (SELECT clock_timestamp() AS now),
-                     targets AS (
+                WITH targets AS (
                          SELECT *
                          FROM jsonb_to_recordset(CAST(@targets AS jsonb)) AS t(
                              "ScopeKey" text,
@@ -843,18 +870,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                          )
                      )
                 DELETE FROM {m.Table} AS s
-                USING targets, clock
+                USING targets
                 WHERE s.{m.ScopeKey} = targets."ScopeKey"
                   AND s.{m.SignalName} = targets."SignalName"
                   AND s.{m.Occurrence} = targets."Occurrence"
                   AND s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
                   AND s.{m.OwnerJobId} IS NULL
                   AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
-                  AND s.{m.EarlyReplyExpiresAt} <= clock.now
+                  AND s.{m.EarlyReplyExpiresAt} <= @now
                 RETURNING s.{m.SignalName}, s.{m.Occurrence}, s.{m.TenantId}, s.{m.PayloadVersion}, s.{m.ReceivedAt};
                 """
             : $"""
-                DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
                 DELETE s
                 OUTPUT DELETED.{m.SignalName}, DELETED.{m.Occurrence}, DELETED.{m.TenantId}, DELETED.{m.PayloadVersion}, DELETED.{m.ReceivedAt}
                 FROM {m.Table} AS s
@@ -873,6 +899,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 """;
 #pragma warning restore CA2100
         _AddParameter(cmd, "targets", payload, DbType.String);
+        _AddParameter(cmd, "now", now.ToUniversalTime(), DbType.DateTimeOffset);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -2183,9 +2210,28 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     // Arms one or more matching idle unarmed wait rows and closes any deferred closing-skipped or cancelled wait
     // keys in ONE single ordinal-ordered Level 4 lock pass inside an existing transaction.
-    protected override async Task<DateTimeOffset?> ArmMatchingWaitsInTransactionAsync(
+    protected override Task<DateTimeOffset?> ArmMatchingWaitsInTransactionAsync(
         TDbContext dbContext,
         Guid[] waitIds,
+        IReadOnlyCollection<Guid>? additionalClosingSkippedIds,
+        IReadOnlyCollection<Guid>? directCloseJobIds,
+        CancellationToken cancellationToken
+    ) =>
+        _ArmMatchingWaitsCoreAsync(
+            dbContext,
+            waitIds,
+            preLockedMemberIds: null,
+            preLockedMembers: null,
+            additionalClosingSkippedIds,
+            directCloseJobIds,
+            cancellationToken
+        );
+
+    private async Task<DateTimeOffset?> _ArmMatchingWaitsCoreAsync(
+        TDbContext dbContext,
+        Guid[] waitIds,
+        HashSet<Guid>? preLockedMemberIds,
+        Dictionary<Guid, LockedTimeJob>? preLockedMembers,
         IReadOnlyCollection<Guid>? additionalClosingSkippedIds,
         IReadOnlyCollection<Guid>? directCloseJobIds,
         CancellationToken cancellationToken
@@ -2208,21 +2254,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        var memberIdSet = new HashSet<Guid>();
-        var lockedMembers = new Dictionary<Guid, LockedTimeJob>();
+        var memberIdSet = preLockedMemberIds ?? [];
+        var lockedMembers = preLockedMembers ?? [];
 
         if (waitIds.Length > 0)
         {
-            var discovered = await _DiscoverSubtreeMemberIdsAsync(dbContext, waitIds, cancellationToken)
-                .ConfigureAwait(false);
-            memberIdSet.UnionWith(discovered);
+            if (preLockedMemberIds is null || preLockedMembers is null)
+            {
+                var discovered = await _DiscoverSubtreeMemberIdsAsync(dbContext, waitIds, cancellationToken)
+                    .ConfigureAwait(false);
+                memberIdSet.UnionWith(discovered);
+
+                if (memberIdSet.Count > 0)
+                {
+                    // Level 2: lock wait rows and potential settlement rows in SQL ORDER BY Id.
+                    lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, [.. memberIdSet], cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
 
             if (memberIdSet.Count > 0)
             {
-                // Level 2: lock wait rows and potential settlement rows in SQL ORDER BY Id.
-                lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, [.. memberIdSet], cancellationToken)
-                    .ConfigureAwait(false);
-
                 var workflowIds = new HashSet<Guid>();
                 foreach (var waitId in waitIds)
                 {
@@ -2350,19 +2402,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return earliest;
     }
 
-    // Stranded-child recovery for unarmed wait rows (Lease.State == Idle, ScheduledAt == null) whose parent is
-    // already terminal. Executes all Level 2 skip mutations first, then arms matching waits and closes all
-    // closing-skipped and cancelled keys in ONE single ordinal-ordered Level 4 pass.
-    protected override async Task RecoverStrandedWorkflowWaitsAsync(
+    private sealed class StrandedWorkflowWaitPlan(
+        Guid[] waitIds,
+        List<Guid> directCloseIds,
+        HashSet<Guid> memberIdSet,
+        Dictionary<Guid, LockedTimeJob> lockedMembers
+    ) : PreparedStrandedWorkflowWaits
+    {
+        public Guid[] WaitIds { get; } = waitIds;
+
+        public List<Guid> DirectCloseIds { get; } = directCloseIds;
+
+        public HashSet<Guid> MemberIdSet { get; } = memberIdSet;
+
+        public Dictionary<Guid, LockedTimeJob> LockedMembers { get; } = lockedMembers;
+    }
+
+    // Phase 1 (Level 2) of stranded-wait recovery: discovers unarmed waits whose parent is already terminal,
+    // executes all Level 2 skip mutations without closing Level 4 keys, and locks the to-arm wait subtrees in Id
+    // order BEFORE any Level 3 workflow completion update runs.
+    protected override async Task<PreparedStrandedWorkflowWaits?> PrepareStrandedWorkflowWaitsAsync(
         TDbContext dbContext,
-        IReadOnlyCollection<Guid>? deferredSkippedIds,
-        IReadOnlyCollection<Guid>? directCloseJobIds,
         CancellationToken cancellationToken
     )
     {
         if (!_IsSignalKeysMapped(dbContext))
         {
-            return;
+            return null;
         }
 
         var jobs = dbContext.Set<TTimeJob>();
@@ -2429,13 +2495,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
         }
 
-        // Preserve Level 2 -> Level 3 -> Level 4 lock order: execute all Level 2 skip updates without closing Level 4
-        // keys first, then arm matching waits and close all closing keys in ONE ordinal-ordered Level 4 pass.
         var directClose = new List<Guid>();
-        if (directCloseJobIds is { Count: > 0 })
-        {
-            directClose.AddRange(directCloseJobIds);
-        }
 
         if (
             (toSkipDecisionPrune.Count > 0 || toSkipCancel.Count > 0 || toSkipParentFailed.Count > 0)
@@ -2489,11 +2549,66 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        if (toArm.Count > 0 || deferredSkippedIds is { Count: > 0 } || directClose.Count > 0)
+        var memberIdSet = new HashSet<Guid>();
+        var lockedMembers = new Dictionary<Guid, LockedTimeJob>();
+        if (toArm.Count > 0)
         {
-            await ArmMatchingWaitsInTransactionAsync(
+            var discovered = await _DiscoverSubtreeMemberIdsAsync(dbContext, [.. toArm], cancellationToken)
+                .ConfigureAwait(false);
+            memberIdSet.UnionWith(discovered);
+
+            if (memberIdSet.Count > 0)
+            {
+                // Level 2: acquire wait and settlement member row locks in Id order before Level 3 completion updates.
+                lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, [.. memberIdSet], cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (toArm.Count == 0 && directClose.Count == 0)
+        {
+            return null;
+        }
+
+        return new StrandedWorkflowWaitPlan([.. toArm], directClose, memberIdSet, lockedMembers);
+    }
+
+    // Phase 2 (Level 3 + Level 4) of stranded-wait recovery: reuses the Level 2 row locks taken before
+    // _BringEndedWorkflowCompletionsForwardAsync, locks any remaining Level 3 completion rows, and executes ONE
+    // ordinal-ordered Level 4 signal-key pass for all armed waits and closing keys.
+    protected override async Task CompleteStrandedWorkflowWaitsAsync(
+        TDbContext dbContext,
+        PreparedStrandedWorkflowWaits? prepared,
+        IReadOnlyCollection<Guid>? deferredSkippedIds,
+        IReadOnlyCollection<Guid>? directCloseJobIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_IsSignalKeysMapped(dbContext))
+        {
+            return;
+        }
+
+        var plan = prepared as StrandedWorkflowWaitPlan;
+        var waitIds = plan?.WaitIds ?? [];
+        var directClose = new List<Guid>();
+        if (plan is { DirectCloseIds.Count: > 0 })
+        {
+            directClose.AddRange(plan.DirectCloseIds);
+        }
+
+        if (directCloseJobIds is { Count: > 0 })
+        {
+            directClose.AddRange(directCloseJobIds);
+        }
+
+        if (waitIds.Length > 0 || deferredSkippedIds is { Count: > 0 } || directClose.Count > 0)
+        {
+            await _ArmMatchingWaitsCoreAsync(
                     dbContext,
-                    [.. toArm],
+                    waitIds,
+                    preLockedMemberIds: plan?.MemberIdSet,
+                    preLockedMembers: plan?.LockedMembers,
                     additionalClosingSkippedIds: deferredSkippedIds,
                     directCloseJobIds: directClose,
                     cancellationToken
@@ -3730,7 +3845,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var skipLocked = JobsSqlDialects.SqlServerSkipLockedHint();
         var expiredUnmatched = new List<ExpiredUnmatchedSignalReply>();
 
         await using (var cmd = connection.CreateCommand())
@@ -3740,7 +3854,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             cmd.CommandText = $"""
                 WITH target AS (
                     SELECT TOP (@batchSize) *
-                    FROM {m.Table} {skipLocked}
+                    FROM {m.Table} {JobsSqlDialects.SqlServerSkipLockedDeleteHint}
                     WHERE {m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
                       AND {m.OwnerJobId} IS NULL
                       AND {m.EarlyReplyExpiresAt} IS NOT NULL
@@ -3784,7 +3898,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             cmd.CommandText = $"""
                 WITH target AS (
                     SELECT TOP (@batchSize) *
-                    FROM {m.Table} {skipLocked}
+                    FROM {m.Table} {JobsSqlDialects.SqlServerSkipLockedDeleteHint}
                     WHERE {m.OwnerJobId} IS NULL
                       AND {m.State} IN ('{nameof(JobSignalKeyState.Consumed)}', '{nameof(JobSignalKeyState.Closed)}')
                       AND {m.TombstoneExpiresAt} IS NOT NULL

@@ -19,7 +19,6 @@ namespace Tests;
 /// registering the real Sequences, Idempotency, and Coordination providers, so one runner stands for one replica.
 /// Tests run serially because the measurement and race scenarios observe the whole database.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqliteSchemaRunnerFixture
     : ICollectionFixture<SqliteSchemaRunnerFixture>,

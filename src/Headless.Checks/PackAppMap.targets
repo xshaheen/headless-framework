@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackHeadlessAppMapTool</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <!-- The projects of this repository call this target through Directory.Build.targets, and the pack step calls it too. -->
+  <Target Name="GetHeadlessAppMapTool" Returns="@(_HeadlessAppMapToolAssembly)">
+    <MSBuild
+      Projects="@(ProjectReference->WithMetadataValue('HeadlessAppMapTool', 'true'))"
+      Targets="GetTargetPath"
+      RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained"
+    >
+      <Output TaskParameter="TargetOutputs" ItemName="_HeadlessAppMapToolAssembly" />
+    </MSBuild>
+  </Target>
+  <!-- The tool uses nothing but .NET, so these two files are all of it. -->
+  <Target Name="_PackHeadlessAppMapTool" DependsOnTargets="GetHeadlessAppMapTool">
+    <ItemGroup>
+      <TfmSpecificPackageFile
+        Include="@(_HeadlessAppMapToolAssembly);@(_HeadlessAppMapToolAssembly->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')"
+        PackagePath="tools/app-map"
+      />
+    </ItemGroup>
+  </Target>
+</Project>

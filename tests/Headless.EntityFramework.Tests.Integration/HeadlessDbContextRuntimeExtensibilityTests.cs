@@ -136,7 +136,9 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
         var act = async () => await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IDomainEventDispatcher*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IDomainEventDispatcher*AddDomainEvents()*AddHeadlessDomainEventDispatcher()*"
+        );
     }
 
     [Fact]

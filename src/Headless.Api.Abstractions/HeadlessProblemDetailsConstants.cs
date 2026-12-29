@@ -20,7 +20,6 @@ namespace Headless.Api;
 /// <c>code</c>, never on <c>detail</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessProblemDetailsConstants
 {
     /// <summary>RFC-anchored URIs used as the <c>type</c> field in <c>ProblemDetails</c> responses.</summary>

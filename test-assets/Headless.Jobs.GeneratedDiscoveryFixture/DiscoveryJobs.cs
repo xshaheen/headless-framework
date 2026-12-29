@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Reliability;
+
 namespace Headless.Jobs.GeneratedDiscoveryFixture;
 
 public sealed record DiscoveryRequest(string Value);
 
 /// <summary>Records what the generated invokers did, so a test can see each job ran with its dependencies.</summary>
+#pragma warning disable HA018 // The test that loads this module registers the probe, to read what it recorded.
 public sealed class DiscoveryProbe
 {
     private readonly List<object> _executions = [];
@@ -18,8 +21,15 @@ public sealed class DiscoveryProbe
 
     public void RecordDisposal() => Interlocked.Increment(ref _disposals);
 }
+#pragma warning restore HA018
 
-[Job(FunctionName, Cron = "%Jobs:Discovery:Cron%", Priority = JobPriority.High, MaxConcurrency = 2)]
+[Job(
+    FunctionName,
+    Cron = "%Jobs:Discovery:Cron%",
+    Priority = JobPriority.High,
+    MaxConcurrency = 2,
+    FailurePolicy = typeof(NoRetryFailurePolicy)
+)]
 [JobScheduleMiddleware<DiscoveryScheduleMiddleware>]
 public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
 {
@@ -32,7 +42,7 @@ public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
     }
 }
 
-[Job(FunctionName)]
+[Job(FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class DiscoveryCloseDay(DiscoveryProbe probe) : IJob, IDisposable
 {
     public const string FunctionName = "tests.discovery.close-day";

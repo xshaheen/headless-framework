@@ -10,7 +10,6 @@ namespace Headless.Settings;
 /// <c>ConfigureHeadlessSettings</c> maps it, and the settings storage is its only writer. Do not delete its rows: a
 /// transaction that started before the deletion could then save over values it has not read.
 /// </remarks>
-[PublicAPI]
 public sealed class SettingValueScope
 {
     /// <summary>The name of the provider the scope belongs to.</summary>

@@ -59,23 +59,47 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     {
         var result = new List<FeatureDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectFeatures);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             var record = new FeatureDefinitionRecord(
                 reader.GetGuid(0),
                 reader.GetString(1),
                 reader.GetString(2),
-                await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(3, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(3),
                 reader.GetString(4),
-                await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
-                await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(6),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(5, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(5),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(6, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(6),
                 reader.GetBoolean(7),
                 reader.GetBoolean(8),
-                await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(9)
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(9, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(9)
             );
 
             _CopyExtraProperties(reader.GetString(10), record.ExtraProperties);
@@ -92,11 +116,19 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     {
         var result = new List<FeatureGroupDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectGroups);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             var record = new FeatureGroupDefinitionRecord(reader.GetGuid(0), reader.GetString(1), reader.GetString(2));
             _CopyExtraProperties(reader.GetString(3), record.ExtraProperties);
@@ -118,8 +150,12 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         await _InsertManyAsync(
                 connection,
@@ -136,7 +172,9 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
         {
             await using var command = _CreateCommand(connection, transaction, _updateGroup);
             _AddGroupParameters(command, record, rowIndex: null);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         foreach (var record in deletedGroups)
@@ -160,7 +198,9 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
         {
             await using var command = _CreateCommand(connection, transaction, _updateFeature);
             _AddFeatureParameters(command, record, rowIndex: null);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         foreach (var record in deletedFeatures)
@@ -196,7 +236,9 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
                 addParameters(command, records[offset + rowIndex], rowIndex);
             }
 
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -210,7 +252,9 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     {
         await using var command = _CreateCommand(connection, transaction, sql);
         _dialect.AddParameter(command, "Id", SqlColumnType.Guid, id);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     // A null row index binds the single-row names (@Id); an index binds one row of a multi-row insert (@Id_3).

@@ -117,7 +117,10 @@ public sealed class BatchConsumerRegistrationTests : TestBase
             .Single(x => string.Equals(x.ConsumerIdentity, identity, StringComparison.Ordinal));
 }
 
-public sealed record BatchOrderPlaced(string OrderId);
+public sealed record BatchOrderPlaced(string OrderId)
+{
+    public static readonly SignalTopic<BatchOrderPlaced> Topic = new("tests.batch.order");
+}
 
 /// <summary>A batch consumer that also implements the single-message contract, so a module can redeclare it as one.</summary>
 public sealed class OrderBatchProjection : IConsumeBatch<BatchOrderPlaced>, IConsume<BatchOrderPlaced>
@@ -140,28 +143,40 @@ internal static class BatchConsumers
 
 public sealed class QueueBatchModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+
         catalog.AddQueueBatchConsumer<OrderBatchProjection, BatchOrderPlaced>(
             BatchConsumers.QueueIdentity,
             BatchConsumers.Dispatch
         );
+    }
 }
 
 public sealed class BusBatchModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+
         catalog.AddBusBatchConsumer<OrderBatchProjection, BatchOrderPlaced>(
             BatchConsumers.BusIdentity,
             everyInstance: false,
             BatchConsumers.Dispatch
         );
+    }
 }
 
 public sealed class QueueSingleRedeclarationModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+
         catalog.AddQueueConsumer<OrderBatchProjection, BatchOrderPlaced>(
             BatchConsumers.QueueIdentity,
             TestConsumers.Dispatch<OrderBatchProjection, BatchOrderPlaced>()
         );
+    }
 }

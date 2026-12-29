@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// unit's transaction (see <c>AddAsync</c>).
 /// </summary>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-[PublicAPI]
 public interface ICronJobManager<TCronJob>
     where TCronJob : CronJobEntity
 {

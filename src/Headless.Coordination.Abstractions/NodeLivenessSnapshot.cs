@@ -16,7 +16,6 @@ namespace Headless.Coordination;
 /// while Redis marks the leave by backdating it one dead threshold, so on Redis a left node does not report its true
 /// last beat.
 /// </param>
-[PublicAPI]
 public sealed record NodeLivenessSnapshot(
     NodeIdentity Identity,
     NodeLivenessState State,

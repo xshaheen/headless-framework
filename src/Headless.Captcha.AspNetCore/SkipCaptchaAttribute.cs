@@ -11,6 +11,5 @@ namespace Headless.Captcha;
 /// <c>[RequireCaptcha]</c> controller is not verified, and neither is an action marked <c>[RequireCaptcha]</c> inside a
 /// <c>[SkipCaptcha]</c> controller.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class SkipCaptchaAttribute : Attribute, ISkipCaptchaMetadata;

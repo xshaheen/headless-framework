@@ -3,11 +3,13 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tests.Simulation;
 
 namespace Tests.CircuitBreaker;
 
@@ -98,7 +100,7 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<CbTestMessage>(_MessageName, MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(CbTestMessage.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<CbTestConsumer>();
@@ -367,11 +369,177 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
             );
         await cbMock.Received(1).ReportSuccessAsync(_CircuitKey, 0, CancellationToken.None);
     }
+
+    [Theory]
+    [InlineData(false, StorageOperation.LeaseReceiveAndReserveAttempt)]
+    [InlineData(true, StorageOperation.ReserveReceiveAttempt)]
+    [InlineData(false, StorageOperation.ChangeReceiveRetryState)]
+    [InlineData(true, StorageOperation.ChangeReceiveRetryState)]
+    public async Task should_release_half_open_probe_when_store_throws_during_single_message_execution(
+        bool persistedRetry,
+        StorageOperation failingOperation
+    )
+    {
+        // given: a real circuit breaker in HalfOpen with its probe acquired, and a store fault on the chosen step
+        var probe = new PipelineProbe();
+        if (failingOperation == StorageOperation.ChangeReceiveRetryState)
+        {
+            probe.Behavior = static (_, _, _) =>
+                ValueTask.FromException(new InvalidOperationException("handler failed"));
+        }
+
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            PipelineHosts.QuietRetryPickup(setup);
+            setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1);
+            setup.Tune(PipelineOrderConsumer.Identity, static consumer =>
+                consumer.FailurePolicy(static policy =>
+                    policy.Delayed(1, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5))
+                )
+            );
+        });
+
+        var descriptor = _ResolvePipelineDescriptor(host);
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        var circuitKey = CircuitBreakerKeys.For(descriptor.Lane, descriptor.ResolvedConsumerIdentity);
+        (await circuit.ForceOpenAsync(circuitKey, AbortToken)).Should().BeTrue();
+        host.Advance(TimeSpan.FromMilliseconds(2));
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+
+        var message = await _AdmitPipelineMessageAsync(host, descriptor, "probe-1");
+        if (persistedRetry)
+        {
+            host.Advance(TimeSpan.FromMinutes(1));
+            var claimed = await host.Storage.GetReceivedMessagesOfNeedRetryAsync(
+                descriptor.Lane,
+                filter: null,
+                cancellationToken: AbortToken
+            );
+            message = claimed.Single(m => m.StorageId == message.StorageId);
+        }
+
+        message.ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().BeNull();
+        host.Faults.FailStore(failingOperation);
+
+        var executor = host.GetRequiredService<ISubscribeExecutor>();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        // when
+        var act = async () =>
+        {
+            if (persistedRetry)
+            {
+                await executor.ExecuteRetryAsync(
+                    message,
+                    scope.ServiceProvider,
+                    new RetryExecutionState(),
+                    descriptor,
+                    AbortToken
+                );
+            }
+            else
+            {
+                await executor.ExecuteAsync(message, scope.ServiceProvider, descriptor, AbortToken);
+            }
+        };
+        await act.Should().ThrowAsync<SimulatedStoreException>();
+
+        // then: the half-open probe was given back so another delivery can probe the circuit
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_canceled_while_waiting_for_rate_limit_permit()
+    {
+        // given: a rate-limited consumer whose single permit is already spent, and a HalfOpen probe waiting for one
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            PipelineHosts.QuietRetryPickup(setup);
+            setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1);
+            setup.Tune(PipelineOrderConsumer.Identity, consumer =>
+                consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+            );
+        });
+
+        var descriptor = _ResolvePipelineDescriptor(host);
+        var limiters = host.GetRequiredService<ConsumerRateLimiters>();
+        limiters.TryAcquire(descriptor).Should().BeTrue();
+
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        var circuitKey = CircuitBreakerKeys.For(descriptor.Lane, descriptor.ResolvedConsumerIdentity);
+        (await circuit.ForceOpenAsync(circuitKey, AbortToken)).Should().BeTrue();
+        host.Advance(TimeSpan.FromMilliseconds(2));
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+
+        var message = await _AdmitPipelineMessageAsync(host, descriptor, "probe-rl");
+        message.ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().BeNull();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var executor = host.GetRequiredService<ISubscribeExecutor>();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        // when: execution blocks waiting for a permit and is then canceled
+        var running = executor.ExecuteAsync(message, scope.ServiceProvider, descriptor, cts.Token);
+        running.IsCompleted.Should().BeFalse();
+        await cts.CancelAsync();
+        await running.Invoking(static t => t).Should().ThrowAsync<OperationCanceledException>();
+
+        // then: the half-open probe was released
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+    }
+
+    private static ConsumerExecutorDescriptor _ResolvePipelineDescriptor(SimulationHost host) =>
+        host.GetRequiredService<MethodMatcherCache>()
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(static descriptors => descriptors)
+            .Single(static descriptor =>
+                string.Equals(descriptor.ConsumerIdentity, PipelineOrderConsumer.Identity, StringComparison.Ordinal)
+            );
+
+    private static async Task<MediumMessage> _AdmitPipelineMessageAsync(
+        SimulationHost host,
+        ConsumerExecutorDescriptor descriptor,
+        string id
+    )
+    {
+        var origin = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = id,
+                [Headers.MessageName] = descriptor.MessageName,
+                [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
+            },
+            new PipelineOrder(id)
+        );
+        var admitted = await host.Storage.AdmitReceivedMessageAsync(
+            descriptor.MessageName,
+            descriptor.ConsumerIdentity!,
+            descriptor.MessageContractVersion!,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = origin,
+                Content = string.Empty,
+                Lane = descriptor.Lane,
+            },
+            cancellationToken: AbortToken
+        );
+        admitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+        return admitted.Message;
+    }
 }
 
 // Supporting types
 
-public sealed record CbTestMessage(string Id);
+public sealed record CbTestMessage(string Id)
+{
+    public static readonly SignalTopic<CbTestMessage> Topic = new("cb.test.messageName");
+}
 
 [BusConsumer("tests.circuit-breaker")]
 public sealed class CbTestConsumer : IConsume<CbTestMessage>

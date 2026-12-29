@@ -18,33 +18,40 @@ namespace Headless.Serializer;
 /// growth), so serialized payloads — which may hold tokens or PII — do not linger in pool memory for the next renter
 /// to over-read. <see cref="Advance"/> validates <c>count</c> against the granted span (matching
 /// <see cref="System.Buffers.ArrayBufferWriter{T}"/>) and throws <see cref="InvalidOperationException"/> on
-/// over-advance instead of silently corrupting the write index.
+/// over-advance instead of silently corrupting the write index. Accessing the buffer after <see cref="Dispose"/>
+/// throws <see cref="ObjectDisposedException"/>; calling <see cref="Dispose"/> more than once is a no-op.
 /// </remarks>
-[PublicAPI]
 public sealed class PooledByteBufferWriter(int initialCapacity = PooledByteBufferWriter._DefaultInitialBufferSize)
     : IBufferWriter<byte>,
         IDisposable
 {
     private const int _DefaultInitialBufferSize = 256;
 
-    private byte[] _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(initialCapacity, _DefaultInitialBufferSize));
+    private byte[]? _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(initialCapacity, _DefaultInitialBufferSize));
     private int _index;
 
+    // This package references nothing, so its two guards are written out instead of taken from Headless.Checks.
+    private byte[] RentedBuffer => _buffer ?? throw new ObjectDisposedException(nameof(PooledByteBufferWriter));
+
     /// <summary>The bytes written so far. Valid only until the next write or <see cref="Dispose"/>.</summary>
-    public ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _index);
+    /// <exception cref="ObjectDisposedException">The writer has been disposed.</exception>
+    public ReadOnlySpan<byte> WrittenSpan => RentedBuffer.AsSpan(0, _index);
 
     /// <summary>
     /// The bytes written so far, as memory backed by the pooled rental. Valid only until the next write or
     /// <see cref="Dispose"/> — do not retain it past the <see langword="using"/> scope.
     /// </summary>
-    public ReadOnlyMemory<byte> WrittenMemory => _buffer.AsMemory(0, _index);
+    /// <exception cref="ObjectDisposedException">The writer has been disposed.</exception>
+    public ReadOnlyMemory<byte> WrittenMemory => RentedBuffer.AsMemory(0, _index);
 
+    /// <exception cref="ObjectDisposedException">The writer has been disposed.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="count"/> is negative or exceeds the granted buffer.</exception>
     public void Advance(int count)
     {
         // Validate the IBufferWriter contract in one predicted-not-taken branch: the unsigned comparison rejects a
         // negative count and any advance past what GetSpan/GetMemory granted (matching ArrayBufferWriter<T>). Without
         // it, over-advancing silently corrupts _index and only surfaces later at WrittenSpan/WrittenMemory.
-        if ((uint)count > (uint)(_buffer.Length - _index))
+        if ((uint)count > (uint)(RentedBuffer.Length - _index))
         {
             throw new InvalidOperationException("Cannot advance past the end of the buffer.");
         }
@@ -52,54 +59,82 @@ public sealed class PooledByteBufferWriter(int initialCapacity = PooledByteBuffe
         _index += count;
     }
 
+    /// <exception cref="ObjectDisposedException">The writer has been disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="sizeHint"/> is negative.</exception>
+    /// <exception cref="OutOfMemoryException">The requested capacity exceeds <see cref="Array.MaxLength"/>.</exception>
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
-        _EnsureCapacity(sizeHint);
-        return _buffer.AsMemory(_index);
+        return _EnsureCapacity(sizeHint).AsMemory(_index);
     }
 
+    /// <exception cref="ObjectDisposedException">The writer has been disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="sizeHint"/> is negative.</exception>
+    /// <exception cref="OutOfMemoryException">The requested capacity exceeds <see cref="Array.MaxLength"/>.</exception>
     public Span<byte> GetSpan(int sizeHint = 0)
     {
-        _EnsureCapacity(sizeHint);
-        return _buffer.AsSpan(_index);
+        return _EnsureCapacity(sizeHint).AsSpan(_index);
     }
 
     public void Dispose()
     {
         var toReturn = _buffer;
-        var written = _index;
-        _buffer = [];
-        _index = 0;
 
-        if (toReturn.Length > 0)
-        {
-            // Zero the serialized payload (possibly tokens/PII) before the rental rejoins the shared pool so a later
-            // renter cannot over-read residual bytes. Clears only the written span, like STJ's PooledByteBufferWriter.
-            toReturn.AsSpan(0, written).Clear();
-            ArrayPool<byte>.Shared.Return(toReturn);
-        }
-    }
-
-    private void _EnsureCapacity(int sizeHint)
-    {
-        if (sizeHint < 1)
-        {
-            sizeHint = 1;
-        }
-
-        if (sizeHint <= _buffer.Length - _index)
+        if (toReturn is null)
         {
             return;
         }
 
-        // Grow geometrically (at least double) to amortize repeated small writes, but honor a large sizeHint.
-        var newSize = Math.Max(_buffer.Length * 2, _buffer.Length + sizeHint);
+        var written = _index;
+        _buffer = null;
+        _index = 0;
+
+        // Zero the serialized payload (possibly tokens/PII) before the rental rejoins the shared pool so a later
+        // renter cannot over-read residual bytes. Clears only the written span, like STJ's PooledByteBufferWriter.
+        toReturn.AsSpan(0, written).Clear();
+        ArrayPool<byte>.Shared.Return(toReturn);
+    }
+
+    private byte[] _EnsureCapacity(int sizeHint)
+    {
+        var buffer = RentedBuffer;
+
+        if (sizeHint < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sizeHint), sizeHint, "The size hint must not be negative.");
+        }
+
+        if (sizeHint == 0)
+        {
+            sizeHint = 1;
+        }
+
+        if (sizeHint <= buffer.Length - _index)
+        {
+            return buffer;
+        }
+
+        var required = (long)_index + sizeHint;
+
+        if (required > Array.MaxLength)
+        {
+#pragma warning disable CA2201, MA0012 // Matches ArrayBufferWriter<T> contract when requested capacity exceeds Array.MaxLength
+            throw new OutOfMemoryException(
+                $"Cannot allocate a buffer of size {required.ToString(CultureInfo.InvariantCulture)}."
+            );
+#pragma warning restore CA2201, MA0012
+        }
+
+        // Grow geometrically (at least double) to amortize repeated small writes, honoring a large sizeHint
+        // without overflowing 32-bit arithmetic or exceeding Array.MaxLength.
+        var newSize = (int)Math.Min(Array.MaxLength, Math.Max((long)buffer.Length * 2, required));
         var newBuffer = ArrayPool<byte>.Shared.Rent(newSize);
 
-        Array.Copy(_buffer, newBuffer, _index);
+        Array.Copy(buffer, newBuffer, _index);
         // Zero the copied-out payload before the old rental rejoins the shared pool (same rationale as Dispose).
-        _buffer.AsSpan(0, _index).Clear();
-        ArrayPool<byte>.Shared.Return(_buffer);
+        buffer.AsSpan(0, _index).Clear();
+        ArrayPool<byte>.Shared.Return(buffer);
         _buffer = newBuffer;
+
+        return newBuffer;
     }
 }

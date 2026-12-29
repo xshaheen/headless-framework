@@ -29,6 +29,16 @@ public class InMemoryIdempotencyFixture : IIdempotencyFixture, IDisposable
         throw new NotSupportedException("The in-memory provider has no database; this scenario does not apply.");
     }
 
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("The in-memory provider has no database; this scenario does not apply.");
+    }
+
     public ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

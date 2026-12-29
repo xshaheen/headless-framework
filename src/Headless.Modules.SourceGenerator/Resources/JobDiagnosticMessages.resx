@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="ClassAccessibilityTitle" xml:space="preserve">
+    <value>Job class accessibility issue</value>
+  </data>
+  <data name="ClassAccessibilityMessage" xml:space="preserve">
+    <value>The job class '{0}' must be public or internal and must not be file-local</value>
+  </data>
+  <data name="InvalidCronExpressionTitle" xml:space="preserve">
+    <value>Invalid cron expression</value>
+  </data>
+  <data name="InvalidCronExpressionMessage" xml:space="preserve">
+    <value>The cron expression '{0}' on job class '{1}' is invalid</value>
+  </data>
+  <data name="InvalidJobIdentityTitle" xml:space="preserve">
+    <value>Invalid job identity</value>
+  </data>
+  <data name="InvalidJobIdentityMessage" xml:space="preserve">
+    <value>The identity '{0}' on job class '{1}' must be in owner.name form: at most 200 characters, a non-empty owner segment and name separated by '.', no empty segments, no surrounding whitespace, and no control characters</value>
+  </data>
+  <data name="DuplicateJobIdentityTitle" xml:space="preserve">
+    <value>Duplicate job identity</value>
+  </data>
+  <data name="DuplicateJobIdentityMessage" xml:space="preserve">
+    <value>The job identity '{0}' is already used by another [Job] class</value>
+  </data>
+  <data name="AbstractClassTitle" xml:space="preserve">
+    <value>Abstract or generic job class</value>
+  </data>
+  <data name="AbstractClassMessage" xml:space="preserve">
+    <value>The job class '{0}' is abstract or generic and cannot be constructed for a run</value>
+  </data>
+  <data name="NestedClassTitle" xml:space="preserve">
+    <value>Nested job class</value>
+  </data>
+  <data name="NestedClassMessage" xml:space="preserve">
+    <value>The job class '{0}' is nested in another type. [Job] classes must be top-level types.</value>
+  </data>
+  <data name="MissingJobInterfaceTitle" xml:space="preserve">
+    <value>Job class does not implement IJob</value>
+  </data>
+  <data name="MissingJobInterfaceMessage" xml:space="preserve">
+    <value>The job class '{0}' must implement exactly one of IJob or IJob&lt;TArgs&gt;</value>
+  </data>
+  <data name="DuplicateArgumentTypeTitle" xml:space="preserve">
+    <value>Duplicate job argument type</value>
+  </data>
+  <data name="DuplicateArgumentTypeMessage" xml:space="preserve">
+    <value>The argument type '{0}' is already taken by another [Job] class. Each argument type belongs to exactly one job.</value>
+  </data>
+  <data name="InvalidJobPriorityTitle" xml:space="preserve">
+    <value>Invalid job priority</value>
+  </data>
+  <data name="InvalidJobPriorityMessage" xml:space="preserve">
+    <value>The job priority value '{0}' is not defined</value>
+  </data>
+  <data name="InvalidMaxConcurrencyTitle" xml:space="preserve">
+    <value>Invalid maximum concurrency</value>
+  </data>
+  <data name="InvalidMaxConcurrencyMessage" xml:space="preserve">
+    <value>The maximum concurrency value '{0}' cannot be negative</value>
+  </data>
+  <data name="InvalidMissedRunPolicyTitle" xml:space="preserve">
+    <value>Invalid missed-run policy</value>
+  </data>
+  <data name="InvalidMissedRunPolicyMessage" xml:space="preserve">
+    <value>The missed-run policy value '{0}' is not defined</value>
+  </data>
+  <data name="InvalidMissedRunGraceTitle" xml:space="preserve">
+    <value>Invalid missed-run grace</value>
+  </data>
+  <data name="InvalidMissedRunGraceMessage" xml:space="preserve">
+    <value>The missed-run grace value '{0}' must be greater than zero seconds</value>
+  </data>
+  <data name="InvalidOverlapPolicyTitle" xml:space="preserve">
+    <value>Invalid overlap policy</value>
+  </data>
+  <data name="InvalidOverlapPolicyMessage" xml:space="preserve">
+    <value>The overlap policy value '{0}' is not defined</value>
+  </data>
+  <data name="InvalidFailurePolicyTitle" xml:space="preserve">
+    <value>Failure policy type cannot be constructed by generated code</value>
+  </data>
+  <data name="InvalidFailurePolicyMessage" xml:space="preserve">
+    <value>The failure policy '{0}' of job class '{1}' must be a non-abstract class with no open type parameters, derived from Headless.Reliability.FailurePolicy, public or internal like every type that contains it, with a public parameterless constructor</value>
+  </data>
+  <data name="InvalidExecutionTimeoutTitle" xml:space="preserve">
+    <value>Invalid execution timeout</value>
+  </data>
+  <data name="InvalidExecutionTimeoutMessage" xml:space="preserve">
+    <value>The execution timeout value '{0}' must be 0 (no timeout) or between 1 and {1} seconds (30 days)</value>
+  </data>
+  <data name="InvalidContractVersionTitle" xml:space="preserve">
+    <value>Invalid job contract version</value>
+  </data>
+  <data name="InvalidContractVersionMessage" xml:space="preserve">
+    <value>The contract version '{0}' on job class '{1}' must contain 1 to {2} characters without surrounding whitespace, control characters, or invalid Unicode</value>
+  </data>
+  <data name="UnknownMiddlewareTargetTitle" xml:space="preserve">
+    <value>Unknown Jobs middleware target</value>
+  </data>
+  <data name="UnknownMiddlewareTargetMessage" xml:space="preserve">
+    <value>The Jobs middleware target '{0}' does not match a job identity published by a referenced assembly</value>
+  </data>
+  <data name="DuplicateMiddlewareTitle" xml:space="preserve">
+    <value>Duplicate Jobs middleware declaration</value>
+  </data>
+  <data name="DuplicateMiddlewareMessage" xml:space="preserve">
+    <value>The Jobs middleware declaration for '{0}' is duplicated</value>
+  </data>
+  <data name="ClassMiddlewareRequiresJobTitle" xml:space="preserve">
+    <value>Class Jobs middleware requires [Job]</value>
+  </data>
+  <data name="ClassMiddlewareRequiresJobMessage" xml:space="preserve">
+    <value>Class-level Jobs middleware must be declared on a class that carries [Job]</value>
+  </data>
+  <data name="ClassMiddlewareFunctionTargetTitle" xml:space="preserve">
+    <value>Class Jobs middleware cannot specify Function</value>
+  </data>
+  <data name="ClassMiddlewareFunctionTargetMessage" xml:space="preserve">
+    <value>Class-level Jobs middleware targets the [Job] class it decorates; remove the Function property</value>
+  </data>
+  <data name="LocalAssemblyMiddlewareTargetTitle" xml:space="preserve">
+    <value>Assembly Jobs middleware cannot target a local job</value>
+  </data>
+  <data name="LocalAssemblyMiddlewareTargetMessage" xml:space="preserve">
+    <value>The Jobs middleware target '{0}' is declared in this assembly; place the middleware attribute on that [Job] class</value>
+  </data>
+  <data name="InaccessibleMiddlewareTypeTitle" xml:space="preserve">
+    <value>Jobs middleware type is inaccessible to generated code</value>
+  </data>
+  <data name="InaccessibleMiddlewareTypeMessage" xml:space="preserve">
+    <value>The Jobs middleware type '{0}' must be accessible from generated code in the declaring assembly</value>
+  </data>
+</root>

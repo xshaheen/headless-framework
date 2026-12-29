@@ -23,7 +23,9 @@ internal sealed partial class InMemoryDataStorage
 
         lock (_receivedUpsertLock)
         {
-            return ValueTask.FromResult(MessageCount.Of(_InboxRows(query).Take(cap + 1).Count(), cap));
+            return ValueTask.FromResult(
+                MessageCount.Of(_InboxRows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap)
+            );
         }
     }
 
@@ -67,7 +69,23 @@ internal sealed partial class InMemoryDataStorage
     {
         lock (_receivedUpsertLock)
         {
-            return MessageCount.Of(source.Values.Where(inScope).Take(cap + 1).Count(), cap);
+            var limit = MessageCount.ProbeLimit(cap);
+            var count = 0;
+            foreach (var message in source.Values)
+            {
+                bool matches;
+                lock (message)
+                {
+                    matches = inScope(message);
+                }
+
+                if (matches && ++count >= limit)
+                {
+                    break;
+                }
+            }
+
+            return MessageCount.Of(count, cap);
         }
     }
 
@@ -85,19 +103,31 @@ internal sealed partial class InMemoryDataStorage
     {
         lock (_receivedUpsertLock)
         {
-            var targets = source
-                .Values.Where(message =>
-                    inScope(message) && (afterId is not { } after || message.StorageId.CompareTo(after) > 0)
-                )
-                .OrderBy(static message => message.StorageId)
-                .Take(chunkSize)
-                .Select(message => new MessageOperationTarget(
-                    message.StorageId,
-                    incarnation(message),
-                    message.StatusName,
-                    message.ChangedAt
-                ))
-                .ToList();
+            var matched = new List<MessageOperationTarget>();
+            foreach (var message in source.Values)
+            {
+                if (afterId is { } after && message.StorageId.CompareTo(after) <= 0)
+                {
+                    continue;
+                }
+
+                lock (message)
+                {
+                    if (inScope(message))
+                    {
+                        matched.Add(
+                            new MessageOperationTarget(
+                                message.StorageId,
+                                incarnation(message),
+                                message.StatusName,
+                                message.ChangedAt
+                            )
+                        );
+                    }
+                }
+            }
+
+            var targets = matched.OrderBy(static target => target.StorageId).Take(chunkSize).ToList();
 
             return MessageOperationChunk.Of(targets, chunkSize);
         }
@@ -107,6 +137,7 @@ internal sealed partial class InMemoryDataStorage
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(scope.Query);
+        InMemoryMessageFilter.Validate(scope.Query);
 
         if (scope.Query.MessageType != MessageType.Subscribe)
         {

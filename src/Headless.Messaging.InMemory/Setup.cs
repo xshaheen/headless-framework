@@ -17,10 +17,9 @@ namespace Headless.Messaging;
 /// no external broker is available. Messages are exchanged within the same process using
 /// <c>System.Threading.Channels</c>; no serialization or network I/O occurs.
 /// <para/>
-/// This transport does not persist messages: any message in transit at process shutdown is lost. Outside the
-/// Development and Test environments the host logs a warning at start (event <c>3013</c>) so a forgotten broker
-/// configuration does not go unnoticed. In the Production environment the host refuses to start until the
-/// <c>Messaging.InMemoryTransport</c> production guard rule is acknowledged.
+/// This transport does not persist messages: any message in transit at process shutdown is lost. A host outside the
+/// Development and Test environments refuses to start until it allows the <c>Messaging.InMemoryTransport</c>
+/// development-only rule.
 /// Both a bus (fan-out) and a queue (point-to-point) transport are registered.
 /// </remarks>
 [SuppressMessage(
@@ -60,8 +59,8 @@ public static class SetupMessagingInMemory
         }
     }
 
-    private const string _TransportGuardReason =
-        "The in-memory transport delivers messages only inside this process and loses every message in transit when it stops. Use a real broker in Production.";
+    private const string _TransportRuleReason =
+        "The in-memory transport delivers messages only inside this process and loses every message in transit when it stops. Use a real broker instead.";
 
     private static MessagingProviderCapabilities _Capabilities(bool supportsRequestReply) =>
         MessagingProviderCapabilities.Transport(
@@ -79,7 +78,7 @@ public static class SetupMessagingInMemory
         /// <param name="services">The service collection to add services to</param>
         public void AddServices(IServiceCollection services)
         {
-            services.AddProductionGuardRule(ProductionGuardRules.MessagingInMemoryTransport, _TransportGuardReason);
+            services.AddDevelopmentOnlyRule(DevelopmentOnlyRules.MessagingInMemoryTransport, _TransportRuleReason);
             services.AddSingleton(new MessageQueueMarkerService("InMemory"));
             services.AddMessagingProviderCapabilities(_Capabilities(supportsRequestReply: true));
             services.AddSingleton<MemoryQueue>();
@@ -90,7 +89,6 @@ public static class SetupMessagingInMemory
             services.AddSingleton<InMemoryQueueTransport>();
             services.AddSingleton<IQueueTransport>(sp => sp.GetRequiredService<InMemoryQueueTransport>());
             services.AddSingleton<IReplyTransport, InMemoryReplyTransport>();
-            services.AddHostedService<InMemoryTransportEnvironmentWarning>();
         }
     }
 
@@ -99,7 +97,7 @@ public static class SetupMessagingInMemory
     {
         public void AddServices(IServiceCollection services)
         {
-            services.AddProductionGuardRule(ProductionGuardRules.MessagingInMemoryTransport, _TransportGuardReason);
+            services.AddDevelopmentOnlyRule(DevelopmentOnlyRules.MessagingInMemoryTransport, _TransportRuleReason);
             services.AddSingleton(new MessageQueueMarkerService("InMemory") { TransportName = name });
             services.AddMessagingProviderCapabilities(name, _Capabilities(supportsRequestReply: false));
             services.AddKeyedSingleton(name, static (sp, _) =>
@@ -123,7 +121,6 @@ public static class SetupMessagingInMemory
                     sp.GetRequiredService<ILogger<InMemoryQueueTransport>>()
                 )
             );
-            services.AddHostedService<InMemoryTransportEnvironmentWarning>();
         }
     }
 }

@@ -13,7 +13,6 @@ namespace Headless.Couchbase.Clusters;
 /// Deliberately non-positional so additional members can be added in future versions without
 /// breaking consumers.
 /// </remarks>
-[PublicAPI]
 public sealed record CouchbaseClusterConnection
 {
     /// <summary>Gets the connected cluster.</summary>

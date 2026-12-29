@@ -39,6 +39,7 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
     [InlineData("Host=localhost;", 0, 30, 30)] // zero polling fallback
     [InlineData("Host=localhost;", 100, 0, 30)] // zero command timeout
     [InlineData("Host=localhost;", 100, 30, -5)] // negative keep alive
+    [InlineData("Host=localhost;", 100, 30, 86401)] // keep alive over 1 day
     public void should_fail_validation_when_options_are_invalid(
         string connectionString,
         int pollingFallbackMs,
@@ -194,6 +195,35 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
+    }
+
+    [Fact]
+    public async Task should_round_sub_second_keep_alive_up_to_one_second_on_data_source()
+    {
+        // given
+        var options = new PostgreSqlDistributedLockOptions
+        {
+            ConnectionString = "Host=localhost;Database=headless",
+            KeepAlive = TimeSpan.FromMilliseconds(500),
+        };
+
+        // when
+        await using var dataSource = PostgresDataSourceFactory.CreateDataSource(options);
+
+        // then
+        new NpgsqlConnectionStringBuilder(dataSource.ConnectionString).KeepAlive.Should().Be(1);
+    }
+
+    [Fact]
+    public void should_compute_acquire_command_timeout_above_lock_wait_and_unbounded_for_infinite()
+    {
+        PostgreSqlDistributedLock.GetAcquireCommandTimeoutSeconds(Timeout.InfiniteTimeSpan, 30).Should().Be(0);
+        PostgreSqlDistributedLock.GetAcquireCommandTimeoutSeconds(TimeSpan.Zero, 15).Should().Be(15);
+        PostgreSqlDistributedLock
+            .GetAcquireCommandTimeoutSeconds(TimeSpan.FromSeconds(30), 30)
+            .Should()
+            .BeGreaterThan(30);
+        PostgreSqlDistributedLock.GetAcquireCommandTimeoutSeconds(TimeSpan.MaxValue, 30).Should().Be(int.MaxValue);
     }
 
     private static ServiceProvider _BuildWithConfiguration(

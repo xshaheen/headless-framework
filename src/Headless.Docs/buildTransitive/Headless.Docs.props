@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    The one way to find the guides: `dotnet msbuild <project> -getProperty:HeadlessDocsPath`. buildTransitive reaches a
+    project that gets this package through another one. Nothing here writes into the project.
+  -->
+  <PropertyGroup>
+    <HeadlessDocsPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', 'docs', 'llms'))</HeadlessDocsPath>
+  </PropertyGroup>
+</Project>

@@ -22,6 +22,9 @@ internal static class RabbitMqPhysicalAddress
     // The longest suffix a name derived from the base exchange adds: the Queue lane's dead-letter exchange.
     private const int _LongestExchangeSuffix = 6 + 4; // ".queue" + ".dlx"
 
+    // Maximum length of a base exchange name so derived lane and dead-letter exchanges stay within RabbitMQ's 255-byte limit.
+    internal const int MaxBaseExchangeNameLength = _MaxNameLength - _LongestExchangeSuffix;
+
     // The framework keeps queue names to the characters RabbitMqValidation allows.
     private static readonly BusNameRules _BusQueueRules = _BusRules(hostPrefixLength: 0);
 
@@ -29,20 +32,17 @@ internal static class RabbitMqPhysicalAddress
     /// Returns the base exchange this host publishes and binds through: the configured one, with the host prefix in
     /// front when one is set.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The prefix makes an exchange derived from it longer than RabbitMQ allows.</exception>
+    /// <exception cref="InvalidOperationException">The base exchange or prefix makes an exchange derived from it longer than RabbitMQ allows.</exception>
     public static string BaseExchange(string hostPrefix, string configuredExchange)
     {
-        if (hostPrefix.Length == 0)
-        {
-            return configuredExchange;
-        }
-
-        var exchange = $"{hostPrefix}.{configuredExchange}";
+        var exchange = hostPrefix.Length == 0 ? configuredExchange : $"{hostPrefix}.{configuredExchange}";
         if (exchange.Length + _LongestExchangeSuffix > _MaxNameLength)
         {
             throw new InvalidOperationException(
-                $"The RabbitMQ exchange '{configuredExchange}' with the host prefix '{hostPrefix}' (Headless:Prefix) "
-                    + $"derives exchange names longer than {_MaxNameLength} characters. Shorten ExchangeName or the prefix."
+                hostPrefix.Length == 0
+                    ? $"The RabbitMQ exchange '{configuredExchange}' derives exchange names longer than {_MaxNameLength} characters. Shorten ExchangeName to at most {MaxBaseExchangeNameLength} characters."
+                    : $"The RabbitMQ exchange '{configuredExchange}' with the host prefix '{hostPrefix}' (Headless:Prefix) "
+                        + $"derives exchange names longer than {_MaxNameLength} characters. Shorten ExchangeName or the prefix."
             );
         }
 

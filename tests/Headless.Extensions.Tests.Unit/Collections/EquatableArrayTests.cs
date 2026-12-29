@@ -168,6 +168,74 @@ public sealed class EquatableArrayTests
         hash1.Should().NotBe(different.GetHashCode());
     }
 
+    [Fact]
+    public void should_treat_default_null_and_empty_arrays_as_equal_with_same_hash_code()
+    {
+        // given
+        EquatableArray<string> defaultArray = default;
+        var nullArray = new EquatableArray<string>(null!);
+        var emptyArray = new EquatableArray<string>([]);
+        var emptyWithComparer = new EquatableArray<string>([], StringComparer.OrdinalIgnoreCase);
+
+        // when & then
+        defaultArray.Equals(emptyArray).Should().BeTrue();
+        emptyArray.Equals(defaultArray).Should().BeTrue();
+        nullArray.Equals(emptyArray).Should().BeTrue();
+        defaultArray.Equals(emptyWithComparer).Should().BeTrue();
+        emptyWithComparer.Equals(defaultArray).Should().BeTrue();
+        emptyArray.Equals(emptyWithComparer).Should().BeTrue();
+
+        defaultArray.GetHashCode().Should().Be(0);
+        nullArray.GetHashCode().Should().Be(0);
+        emptyArray.GetHashCode().Should().Be(0);
+        emptyWithComparer.GetHashCode().Should().Be(0);
+
+        HashSet<EquatableArray<string>> set = [emptyArray];
+        set.Should().Contain(defaultArray);
+        set.Should().Contain(nullArray);
+        set.Should().Contain(emptyWithComparer);
+
+        HashSet<EquatableArray<string>> comparerSet = [emptyWithComparer];
+        comparerSet.Should().Contain(defaultArray);
+        comparerSet.Should().Contain(emptyArray);
+    }
+
+    [Fact]
+    public void should_hash_null_elements_with_custom_comparer_when_get_hash_code()
+    {
+        // given
+        var array1 = new EquatableArray<string>([null!, "a"], StringComparer.OrdinalIgnoreCase);
+        var array2 = new EquatableArray<string>([null!, "A"], StringComparer.OrdinalIgnoreCase);
+
+        // when
+        var hash1 = array1.GetHashCode();
+        var hash2 = array2.GetHashCode();
+
+        // then
+        array1.Equals(array2).Should().BeTrue();
+        hash1.Should().Be(hash2);
+    }
+
+    [Fact]
+    public void should_be_unequal_both_ways_when_non_empty_arrays_have_different_comparers()
+    {
+        // given
+        var caseInsensitive = new EquatableArray<string>(["a"], StringComparer.OrdinalIgnoreCase);
+        var defaultCase = new EquatableArray<string>(["A"]);
+        var sameTextDefault = new EquatableArray<string>(["a"]);
+        var intDefault = new EquatableArray<int>([1, 2]);
+        var intExplicitDefault = new EquatableArray<int>([1, 2], EqualityComparer<int>.Default);
+
+        // when & then
+        caseInsensitive.Equals(defaultCase).Should().BeFalse();
+        defaultCase.Equals(caseInsensitive).Should().BeFalse();
+        caseInsensitive.Equals(sameTextDefault).Should().BeFalse();
+        sameTextDefault.Equals(caseInsensitive).Should().BeFalse();
+        intDefault.Equals(intExplicitDefault).Should().BeTrue();
+        intExplicitDefault.Equals(intDefault).Should().BeTrue();
+        intDefault.GetHashCode().Should().Be(intExplicitDefault.GetHashCode());
+    }
+
     // Operator tests
 
     [Fact]

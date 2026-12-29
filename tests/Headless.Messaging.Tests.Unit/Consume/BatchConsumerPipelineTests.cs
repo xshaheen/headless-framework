@@ -22,8 +22,6 @@ namespace Tests.Consume;
 /// </summary>
 public sealed class BatchConsumerPipelineTests : TestBase
 {
-    private const string _MessageName = "tests.batch.order";
-
     private readonly RecordingBatchExecutor _executor = new();
 
     [Fact]
@@ -162,9 +160,7 @@ public sealed class BatchConsumerPipelineTests : TestBase
             services =>
             {
                 services.AddSingleton<IConsumeBatchExecutor>(_executor);
-                services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchOrderPlaced>(_MessageName, MessageLanes.Queue)
-                );
+                services.ConfigureMessaging(messaging => messaging.Message(BatchOrderPlaced.Topic, MessageLanes.Queue));
             },
             broker,
             AbortToken
@@ -176,7 +172,12 @@ public sealed class BatchConsumerPipelineTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new BatchOrderPlaced(id), new QueueOptions { MessageId = id }, AbortToken);
+            .EnqueueAsync(
+                BatchOrderPlaced.Topic,
+                new BatchOrderPlaced(id),
+                new QueueOptions { MessageId = id },
+                AbortToken
+            );
     }
 
     // A delivery's callback returns only once its message is buffered, so once the store admitted every message and no

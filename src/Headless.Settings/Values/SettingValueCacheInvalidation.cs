@@ -237,4 +237,13 @@ internal static partial class SettingValueCacheInvalidationLog
         Message = "Failed to remove {KeyCount} setting value cache entries after their update failed; they serve the value the committed write replaced until they expire"
     )]
     internal static partial void LogFailedToRemoveSettingCache(this ILogger logger, Exception exception, int keyCount);
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "FailedToCheckSettingCacheAfterDelete",
+        Level = LogLevel.Warning,
+        Message = "Failed to check the setting value cache for values an earlier delete left behind; "
+            + "they are served until they expire or the delete is repeated"
+    )]
+    internal static partial void LogFailedToCheckSettingCacheAfterDelete(this ILogger logger, Exception exception);
 }

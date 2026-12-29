@@ -90,6 +90,47 @@ public sealed class EndpointConventionBuilderFilteringExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_run_finally_convention_when_without_metadata_add_convention_adds_the_excluded_metadata()
+    {
+        var inner = new ProbeEndpointConventionBuilder();
+        var filtered = inner.WithoutMetadata<MarkerAttribute>();
+
+        filtered.Add(static e => e.Metadata.Add(new MarkerAttribute()));
+        filtered.Finally(static e => e.Metadata.Add(new AppliedTag("finally")));
+
+        var excluded = new ProbeEndpointBuilder();
+        excluded.Metadata.Add(new MarkerAttribute());
+        var included = new ProbeEndpointBuilder();
+
+        inner.RunOn(excluded);
+        inner.RunOn(included);
+
+        excluded.Metadata.OfType<AppliedTag>().Should().BeEmpty();
+        included.Metadata.OfType<MarkerAttribute>().Should().ContainSingle();
+        included.Metadata.OfType<AppliedTag>().Should().ContainSingle().Which.Name.Should().Be("finally");
+    }
+
+    [Fact]
+    public void should_keep_finally_chain_eligibility_when_first_finally_adds_excluded_metadata()
+    {
+        var inner = new ProbeEndpointConventionBuilder();
+        var filtered = inner.WithoutMetadata<MarkerAttribute>();
+
+        filtered.Finally(static e => e.Metadata.Add(new MarkerAttribute()));
+        filtered.Finally(static e => e.Metadata.Add(new AppliedTag("second-finally")));
+
+        var excluded = new ProbeEndpointBuilder();
+        excluded.Metadata.Add(new MarkerAttribute());
+        var included = new ProbeEndpointBuilder();
+
+        inner.RunOn(excluded);
+        inner.RunOn(included);
+
+        excluded.Metadata.OfType<AppliedTag>().Should().BeEmpty();
+        included.Metadata.OfType<AppliedTag>().Should().ContainSingle().Which.Name.Should().Be("second-finally");
+    }
+
+    [Fact]
     public void should_reject_null_arguments()
     {
         var inner = new ProbeEndpointConventionBuilder();

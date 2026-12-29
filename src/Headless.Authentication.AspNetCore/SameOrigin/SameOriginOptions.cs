@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.Authentication.AspNetCore.Internal;
 using Headless.Primitives;
+using Headless.Validators;
 
 namespace Headless.Authentication.AspNetCore;
 
@@ -18,7 +19,6 @@ namespace Headless.Authentication.AspNetCore;
 /// When running behind a reverse proxy, place forwarded-headers middleware ahead of routing so the request's scheme
 /// and host match the public origin.
 /// </remarks>
-[PublicAPI]
 public sealed class SameOriginOptions
 {
     /// <summary>
@@ -42,13 +42,13 @@ public sealed class SameOriginOptions
     public string? RequiredHeaderName { get; set; }
 
     /// <summary>
-    /// Factory returning the <see cref="ErrorDescriptor"/> included in HTTP 403 ProblemDetails responses. Defaults to
+    /// Factory returning the <see cref="ForbiddenError"/> included in HTTP 403 ProblemDetails responses. Defaults to
     /// <see cref="AuthenticationErrors.CrossSiteRequest"/> (<c>auth:cross_site_request</c>).
     /// </summary>
-    public Func<ErrorDescriptor> RejectionError { get; set; } = DefaultRejectionError;
+    public Func<ForbiddenError> RejectionError { get; set; } = DefaultRejectionError;
 
-    /// <summary>Default rejection descriptor (<c>auth:cross_site_request</c>).</summary>
-    public static ErrorDescriptor DefaultRejectionError() => AuthenticationErrors.CrossSiteRequest();
+    /// <summary>Default rejection error (<c>auth:cross_site_request</c>).</summary>
+    public static ForbiddenError DefaultRejectionError() => AuthenticationErrors.CrossSiteRequest();
 }
 
 internal sealed class SameOriginOptionsValidator : AbstractValidator<SameOriginOptions>
@@ -58,7 +58,7 @@ internal sealed class SameOriginOptionsValidator : AbstractValidator<SameOriginO
         RuleForEach(x => x.AllowedOrigins).Custom(_ValidateOrigin);
 
         RuleFor(x => x.RequiredHeaderName)
-            .Must(HttpSyntax.IsToken)
+            .Must(HttpTokenValidator.IsValid)
             .When(static x => x.RequiredHeaderName is not null)
             .WithMessage(
                 static (_, name) =>

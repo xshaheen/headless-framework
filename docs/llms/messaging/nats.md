@@ -31,7 +31,7 @@ setup.UseNats(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
+        .Message(OrderTopics.Placed, MessageLanes.Bus)
         .OnBus(bus => bus.UseNats(nats => nats.SubjectShard(order => order.CustomerId.ToString())))
 );
 
@@ -57,7 +57,7 @@ Then create the streams and durables as a deploy step, before the new release se
 dotnet MyApp.dll resources provision -k NatsJetStream
 ```
 
-**Verify:** `resources provision` prints the `NatsJetStream` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-nats` reports `Healthy` (it sends a NATS `PING` and fails after 5 seconds without an answer). Until provisioning runs, `warmup` stays `Unhealthy` and names the first missing object, such as `NATS JetStream stream 'headless-queue-orders' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes.
+**Verify:** `resources provision` prints the `NatsJetStream` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-nats` reports `Healthy`. That check reads the JetStream account info (`$JS.API.INFO`) in one request, so it fails when the server or account has no JetStream, when the NATS user may not publish to `$JS.API.INFO`, or after 5 seconds without an answer. Until provisioning runs, `warmup` stays `Unhealthy` and names the first missing object, such as `NATS JetStream stream 'headless-queue-orders' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes.
 
 ### Subjects, streams, and durables
 
@@ -71,7 +71,7 @@ dotnet MyApp.dll resources provision -k NatsJetStream
 
 - `Own(name, s => ...)` declares a stream `resources provision` creates and keeps in shape. It takes `Subjects(...)` (wildcards allowed, at least one required), defaults to limits retention, and accepts `Retention(...)`, `MaxAge(...)`, `MaxBytes(...)`, `DuplicateWindow(...)`, and `Configure(config => ...)`. `Configure` runs before `StreamOptions`, and neither may change the name, subjects, or retention. `resources provision` creates every owned declared stream, even one no registered message uses yet.
 - `Bind(name, subjects)` declares a stream created by the NATS CLI, Terraform, or a Kubernetes operator. Headless never creates, updates, or deletes it. `resources provision` and the topology check fail when the stream is missing, lacks the declared subjects, or uses work-queue retention for Bus messages.
-- A declaration is checked when you make it. The name may not contain whitespace, `.`, `*`, `>`, `/`, or `\`, may not start with the reserved `headless-`, and may not repeat another declaration. Subjects may not overlap another declared stream (JetStream refuses overlapping streams) or the reserved `headless.reply.>`, `$JS.>`, `$SYS.>`, or `_INBOX.>`.
+- A declaration is checked when you make it. The name may not exceed 255 bytes or contain whitespace, control characters, `.`, `*`, `>`, `/`, or `\`, may not start with the reserved `headless-`, and may not repeat another declaration (including after `Headless:Prefix` is applied). Subjects must be valid NATS subject patterns and may not overlap one another within the same stream, overlap another declared stream (JetStream refuses overlapping streams, including after `Headless:Prefix` is applied), or overlap the reserved `headless.reply.>`, `$JS.>`, `$SYS.>`, or `_INBOX.>`.
 - Keep declared Headless messages on the lane prefixes. A stream that covers `headless.queue.orders.>` carries only the Queue lane.
 - Choose retention for the lane. Work-queue retention refuses a second Bus consumer identity, and interest retention discards a Queue message no consumer exists for yet. Limits retention bounded by an age suits both lanes and is the default for `Own`. On the Bus lane, retention changes storage, not delivery: a Bus consumer starts at messages published after it was created.
 
@@ -112,7 +112,7 @@ When a worker in another language, a hand-declared stream, or a NATS CLI subscri
 | --- | --- |
 | `Root` | `headless`, or `{prefix}.headless` under a host prefix |
 | `LaneRoot(lane)` | `{root}.bus` or `{root}.queue`. Append `.>` for every message the host publishes on the lane, or more tokens and `*` for a narrower filter |
-| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message<TMessage>(name, lanes)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
+| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message(topic, lanes)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
 | `Subject(lane, messageName)` | The subject of an effective message name (with `MessageNamePrefix` already applied) |
 | `Subject(lane, messageName, shard)` | The subject one shard publishes to: `{subject}.{shard}`. Subscribe to `{subject}.>` for every shard |
 
@@ -186,7 +186,7 @@ services.AddHeadlessMessaging(setup =>
 });
 
 services.ConfigureMessaging(m =>
-    m.Message<RunResult>("runs.result", MessageLanes.Queue)
+    m.Message(RunTopics.Result, MessageLanes.Queue)
         .OnQueue(queue =>
             queue
                 .RawPayload()
@@ -200,6 +200,11 @@ services.ConfigureMessaging(m =>
 );
 
 public sealed record RunResult(string TenantId, string RunId);
+
+public static class RunTopics
+{
+    public static readonly SignalTopic<RunResult> Result = new("runs.result");
+}
 ```
 
 **Verify:** a message published on a matching subject reaches the consumer, and a misconfigured filter fails startup naming the contract, lane, and filter (checks below).

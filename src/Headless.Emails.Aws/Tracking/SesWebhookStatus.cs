@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>What <see cref="SesWebhookVerifier.VerifyAsync"/> decided about a posted body.</summary>
-[PublicAPI]
 public enum SesWebhookStatus
 {
     /// <summary>The body is not an authentic message of a configured topic. Answer 4xx.</summary>

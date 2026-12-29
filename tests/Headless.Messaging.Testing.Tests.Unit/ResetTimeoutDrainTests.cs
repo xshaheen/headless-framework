@@ -22,9 +22,9 @@ public sealed class ResetTimeoutDrainTests : TestBase
         await using var harness = await _CreateHarnessAsync();
         var consumer = harness.GetRequiredService<FirstHeldConsumer>();
 
-        await harness.Publisher.PublishAsync(new HeldEvent("first"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(HeldEvent.Topic, new HeldEvent("first"), cancellationToken: AbortToken);
         await consumer.FirstStarted.WaitAsync(AbortToken);
-        await harness.Publisher.PublishAsync(new HeldEvent("queued"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(HeldEvent.Topic, new HeldEvent("queued"), cancellationToken: AbortToken);
         await harness.WaitForPublishedAsync<HeldEvent>(
             e => string.Equals(e.Id, "queued", StringComparison.Ordinal),
             cancellationToken: AbortToken
@@ -50,6 +50,61 @@ public sealed class ResetTimeoutDrainTests : TestBase
         consumer.Ran.Should().Equal("first");
     }
 
+    [Fact]
+    public async Task should_drop_deliveries_queued_on_named_in_memory_transport_when_reset_times_out()
+    {
+        // given: a named in-memory transport where the first delivery holds the consumer and a second waits behind it
+        const string partner = "partner";
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddSingleton<FirstHeldConsumer>();
+                services.AddHeadlessMessaging(setup =>
+                {
+                    setup.UseInMemory();
+                    setup.AddTransport(partner).UseInMemory();
+                    setup.UseInMemoryStorage();
+                    setup.Tune("tests.messaging-testing.held", consumer => consumer.Transport(partner));
+                    setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                });
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message(HeldEvent.Topic, MessageLanes.Bus);
+                    messaging.AddModule<FirstHeldModule>();
+                });
+            },
+            AbortToken
+        );
+
+        var consumer = harness.GetRequiredService<FirstHeldConsumer>();
+        var namedBus = harness.ServiceProvider.GetRequiredKeyedService<IBus>(partner);
+
+        await namedBus.PublishAsync(HeldEvent.Topic, new HeldEvent("first"), cancellationToken: AbortToken);
+        await consumer.FirstStarted.WaitAsync(AbortToken);
+        await namedBus.PublishAsync(HeldEvent.Topic, new HeldEvent("queued"), cancellationToken: AbortToken);
+        await harness.WaitForPublishedAsync<HeldEvent>(
+            e => string.Equals(e.Id, "queued", StringComparison.Ordinal),
+            cancellationToken: AbortToken
+        );
+
+        try
+        {
+            // when
+            var act = () => harness.ResetAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+
+            // then
+            await act.Should().ThrowAsync<TimeoutException>();
+        }
+        finally
+        {
+            consumer.Release();
+        }
+
+        await harness.ResetAsync(cancellationToken: AbortToken);
+
+        consumer.Ran.Should().Equal("first");
+    }
+
     private static Task<MessagingTestHarness> _CreateHarnessAsync()
     {
         return MessagingTestHarness.CreateAsync(services =>
@@ -63,14 +118,17 @@ public sealed class ResetTimeoutDrainTests : TestBase
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<HeldEvent>("held-messageName", MessageLanes.Bus);
+                messaging.Message(HeldEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<FirstHeldModule>();
             });
         });
     }
 }
 
-public sealed record HeldEvent(string Id);
+public sealed record HeldEvent(string Id)
+{
+    public static readonly SignalTopic<HeldEvent> Topic = new("held-messageName");
+}
 
 /// <summary>Holds the first delivery open until the test releases it, and records every delivery it runs.</summary>
 public sealed class FirstHeldConsumer : IConsume<HeldEvent>
@@ -101,10 +159,14 @@ public sealed class FirstHeldConsumer : IConsume<HeldEvent>
 
 public sealed class FirstHeldModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(HeldEvent.Topic);
+
         catalog.AddBusConsumer<FirstHeldConsumer, HeldEvent>(
             "tests.messaging-testing.held",
             everyInstance: false,
             TestDispatch.FromServices<FirstHeldConsumer, HeldEvent>()
         );
+    }
 }

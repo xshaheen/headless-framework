@@ -6,7 +6,6 @@ namespace Headless.Emails.Resend.Tracking;
 /// The string values Resend uses for the <see cref="ResendWebhookEvent.EventType"/> (<c>type</c>) field
 /// when publishing email lifecycle webhooks.
 /// </summary>
-[PublicAPI]
 public static class ResendWebhookEventTypes
 {
     /// <summary>The API request succeeded and Resend will attempt delivery to the recipient mail server.</summary>

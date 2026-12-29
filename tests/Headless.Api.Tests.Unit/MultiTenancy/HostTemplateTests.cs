@@ -28,6 +28,10 @@ public sealed class HostTemplateTests : TestBase
     [InlineData("*.acme.{tenant}", "x.y.acme.dev", "dev")]
     [InlineData("{tenant}", "orders.acme.com", "orders.acme.com")] // bare token: whole host is the identifier
     [InlineData("{tenant}", "acme", "acme")]
+    [InlineData("{tenant}.*.*", "acme", "acme")] // consecutive trailing wildcards collapse to zero or more labels
+    [InlineData("{tenant}.*.*", "acme.b", "acme")]
+    [InlineData("{tenant}.*.*", "acme.b.c", "acme")]
+    [InlineData("{tenant}.example.*.*", "acme.example.b", "acme")]
     public void should_match_the_documented_examples(string template, string host, string expectedIdentifier)
     {
         var parsed = HostTemplate.TryParse(template, out var hostTemplate, out var error);
@@ -81,6 +85,10 @@ public sealed class HostTemplateTests : TestBase
     [InlineData("{tenant}.example.com", "acme.example.com.")] // Match is exact; trailing-dot strip is the source's job
     [InlineData("*.{tenant}.?", "acme")] // needs tenant plus at least one more label
     [InlineData("?.{tenant}.example.com", "acme.example.com")] // '?' never matches zero labels
+    [InlineData("{tenant}.*.*", "acme.")] // malformed trailing dot must not match
+    [InlineData("{tenant}.*.*", "acme..b")] // malformed double dot must not match
+    [InlineData("{tenant}.example.com", "acme.example.com\n")] // trailing LF must not match (\z, not $)
+    [InlineData("{tenant}", "acme\n")]
     public void should_not_match_hosts_outside_the_template_shape(string template, string host)
     {
         var parsed = HostTemplate.TryParse(template, out var hostTemplate, out var error);

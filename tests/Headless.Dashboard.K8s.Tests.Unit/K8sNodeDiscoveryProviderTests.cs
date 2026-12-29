@@ -53,20 +53,74 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_no_nodes_without_reaching_the_api_when_disposed()
+    public async Task should_throw_object_disposed_without_reaching_the_api_when_disposed()
     {
         // given
         using var provider = new K8sNodeDiscoveryProvider(LoggerFactory, _NamespacedOptions());
         provider.Dispose();
 
         // when
-        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
-        var node = await provider.GetNodeAsync("messaging-api", cancellationToken: AbortToken);
+        var listNodes = () => provider.GetNodesAsync(cancellationToken: AbortToken);
+        var getNode = () => provider.GetNodeAsync("messaging-api", cancellationToken: AbortToken);
 
         // then
-        nodes.Should().BeEmpty();
-        node.Should().BeNull();
+        await listNodes.Should().ThrowAsync<ObjectDisposedException>();
+        await getNode.Should().ThrowAsync<ObjectDisposedException>();
         _ReadClient(provider).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_propagate_failure_when_api_request_fails()
+    {
+        // given
+        var options = _FakeHttpOptions(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        using var provider = new K8sNodeDiscoveryProvider(LoggerFactory, options);
+
+        // when
+        var act = () => provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<Exception>();
+    }
+
+    [Fact]
+    public async Task should_skip_portless_service_crash_and_return_all_visible_services_when_listing()
+    {
+        // given: an ExternalName/portless service with empty ports and another with null spec alongside a healthy one
+        const string body = """
+            {
+              "apiVersion": "v1",
+              "kind": "ServiceList",
+              "items": [
+                {
+                  "metadata": { "name": "external-svc", "uid": "uid-ext", "labels": { "headless.messaging.visibility": "show" } },
+                  "spec": { "type": "ExternalName", "ports": [] }
+                },
+                {
+                  "metadata": { "name": "nospec-svc", "uid": "uid-nospec", "labels": { "headless.messaging.visibility": "show" } }
+                },
+                {
+                  "metadata": { "name": "healthy-svc", "uid": "uid-ok", "labels": { "headless.messaging.visibility": "show" } },
+                  "spec": { "ports": [ { "name": "http", "port": 8080 } ] }
+                }
+              ]
+            }
+            """;
+        var response =
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {System.Text.Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+        var options = _FakeHttpOptions(response);
+        using var provider = new K8sNodeDiscoveryProvider(LoggerFactory, options);
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        nodes.Should().HaveCount(3);
+        nodes.Single(n => string.Equals(n.Name, "external-svc", StringComparison.Ordinal)).Port.Should().Be(0);
+        nodes.Single(n => string.Equals(n.Name, "nospec-svc", StringComparison.Ordinal)).Port.Should().Be(0);
+        nodes.Single(n => string.Equals(n.Name, "healthy-svc", StringComparison.Ordinal)).Port.Should().Be(8080);
     }
 
     [Fact]
@@ -98,6 +152,76 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
                 Namespace = "messaging",
             },
         };
+    }
+
+    private static K8sDiscoveryOptions _FakeHttpOptions(string rawHttpResponse)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(rawHttpResponse);
+
+        return new K8sDiscoveryOptions
+        {
+            K8sClientConfig = new KubernetesClientConfiguration
+            {
+                Host = "http://k8s.test",
+                Namespace = "messaging",
+                FirstMessageHandlerSetup = handler =>
+                {
+                    handler.ConnectCallback = (_, _) => ValueTask.FromResult<Stream>(new CannedResponseStream(bytes));
+                },
+            },
+        };
+    }
+
+    private sealed class CannedResponseStream(byte[] response) : Stream
+    {
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => response.Length;
+        public override long Position
+        {
+            get => _offset;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override int Read(byte[] buffer, int offset, int count) => _ReadCore(buffer.AsSpan(offset, count));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(_ReadCore(buffer.Span));
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) { }
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.CompletedTask;
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        private int _ReadCore(Span<byte> destination)
+        {
+            var remaining = response.Length - _offset;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var toCopy = Math.Min(remaining, destination.Length);
+            response.AsSpan(_offset, toCopy).CopyTo(destination);
+            _offset += toCopy;
+            return toCopy;
+        }
     }
 
     private static object? _ReadClient(K8sNodeDiscoveryProvider provider)
@@ -375,6 +499,26 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
 
         // then
         result.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_return_zero_when_get_port_by_name_or_index_service_ports_is_empty_or_spec_is_null()
+    {
+        // given
+        var emptyPortsService = new V1Service
+        {
+            Metadata = new V1ObjectMeta { Name = "empty-ports" },
+            Spec = new V1ServiceSpec { Ports = [] },
+        };
+        var nullSpecService = new V1Service
+        {
+            Metadata = new V1ObjectMeta { Name = "null-spec" },
+            Spec = null,
+        };
+
+        // when & then
+        _InvokeGetPortByNameOrIndex(emptyPortsService, "", 0).Should().Be(0);
+        _InvokeGetPortByNameOrIndex(nullSpecService, "", 0).Should().Be(0);
     }
 
     [Fact]

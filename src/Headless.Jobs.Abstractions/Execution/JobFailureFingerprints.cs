@@ -32,7 +32,6 @@ namespace Headless.Jobs;
 /// <c>Headless.Extensions</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class JobFailureFingerprints
 {
     /// <summary>The prefix every version-1 fingerprint starts with.</summary>

@@ -108,6 +108,19 @@ public sealed class FcmPushNotificationServiceTests : TestBase
     }
 
     [Fact]
+    public void should_round_sub_second_positive_time_to_live_up_for_apns_bridge_expiration()
+    {
+        // given
+        var expected = (_Now.ToUnixTimeSeconds() + 1).ToString(CultureInfo.InvariantCulture);
+
+        // when
+        var message = _Convert(_Request() with { TimeToLive = TimeSpan.FromMilliseconds(500) });
+
+        // then
+        message.Apns!.Headers.Should().Contain("apns-expiration", expected);
+    }
+
+    [Fact]
     public void should_map_badge_and_sound_to_aps_and_android_notification()
     {
         // when
@@ -195,6 +208,25 @@ public sealed class FcmPushNotificationServiceTests : TestBase
             .SendBatchAsync(Arg.Any<FcmMessage>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    public async Task should_reject_a_shared_multicast_with_any_blank_client_identifier_before_sending(string? badFid)
+    {
+        // given - 500 valid tokens in batch 1 and an invalid token in batch 2
+        List<string> fids = [.. Enumerable.Range(0, 500).Select(i => $"fid-{i}"), badFid!];
+
+        // when
+        var act = async () => await _CreateService().SendMulticastAsync(fids, _Request(), AbortToken);
+
+        // then - validation rejects upfront so batch 1 is never partially delivered
+        await act.Should().ThrowAsync<ArgumentException>();
+        await _sender
+            .DidNotReceive()
+            .SendBatchAsync(Arg.Any<FcmMessage>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task should_pass_delivery_fields_to_sender()
     {
@@ -211,7 +243,7 @@ public sealed class FcmPushNotificationServiceTests : TestBase
         };
 
         // when
-        await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
+        _ = await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
 
         // then
         await _sender
@@ -298,7 +330,7 @@ public sealed class FcmPushNotificationServiceTests : TestBase
         var request = _Request() with { CollapseKey = "order-42" };
 
         // when
-        await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
+        _ = await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
 
         // then
         await _sender

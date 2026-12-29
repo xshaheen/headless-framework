@@ -66,76 +66,111 @@ internal sealed partial class RelationalDataStorage
                             .ConfigureAwait(false);
                     }
 
-                    var admitted = await RelationalCommand
-                        .ExecuteReaderAsync(
-                            connection,
-                            transaction,
-                            _admitInboxSql,
-                            CommandTimeoutSeconds,
-                            command =>
-                            {
-                                _BindInboxRootKey(command, key, keyHash);
-                                _BindConsumerKeyHash(command, key.ConsumerIdentity);
-                                _dialect.AddParameter(command, "Id", SqlColumnType.Guid, storageId);
-                                _BindVersion(command);
-                                _dialect.AddParameter(command, "Name", _NameType, name);
-                                _dialect.AddParameter(command, "Content", _ContentType, content);
-                                _dialect.AddDuration(command, "Grace", Options.RetryPolicy.InitialDispatchGrace);
-                                _dialect.AddParameter(command, "StatusName", _StatusType, nameof(StatusName.Scheduled));
-                                _dialect.AddParameter(
-                                    command,
-                                    "GenerationIncarnationId",
-                                    SqlColumnType.Guid,
-                                    incarnationId
-                                );
-                                _dialect.AddParameter(
-                                    command,
-                                    "InboxRetentionSeconds",
-                                    SqlColumnType.Int64,
-                                    retentionSeconds
-                                );
-                                _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, message.SequenceKey);
-                                _dialect.AddParameter(
-                                    command,
-                                    "CorrelationId",
-                                    _CorrelationType,
-                                    StoredCorrelation.CorrelationId(message.Origin.Headers)
-                                );
-                                _dialect.AddParameter(
-                                    command,
-                                    "CausationId",
-                                    _CorrelationType,
-                                    StoredCorrelation.CausationId(message.Origin.Headers)
-                                );
-                                _BindFirstAttemptLease(command, message.FirstAttemptLease);
-                            },
-                            async (reader, token) =>
-                                await reader.ReadAsync(token).ConfigureAwait(false) && reader.GetBoolean(0)
-                                    // The winner's row comes back from the insert itself, after the applied flag.
-                                    ? _ReadInboxGenerationRow(reader, offset: 1, message.Origin, content)
-                                    : ((MediumMessage Message, StatusName Status)?)null,
-                            ct
-                        )
-                        .ConfigureAwait(false);
-
-                    if (admitted is { } winner)
+                    for (var attempt = 1; ; attempt++)
                     {
-                        winner.Message.FirstAttemptLease = message.FirstAttemptLease;
-                        if (message.SequenceKey is not null && OnAfterKeyedAdmissionInsertForTest is { } onAfterInsert)
+                        var admitted = await RelationalCommand
+                            .ExecuteReaderAsync(
+                                connection,
+                                transaction,
+                                _admitInboxSql,
+                                CommandTimeoutSeconds,
+                                command =>
+                                {
+                                    _BindInboxRootKey(command, key, keyHash);
+                                    _BindConsumerKeyHash(command, key.ConsumerIdentity);
+                                    _dialect.AddParameter(command, "Id", SqlColumnType.Guid, storageId);
+                                    _BindVersion(command);
+                                    _dialect.AddParameter(command, "Name", _NameType, name);
+                                    _dialect.AddParameter(command, "Content", _ContentType, content);
+                                    _dialect.AddDuration(command, "Grace", Options.RetryPolicy.InitialDispatchGrace);
+                                    _dialect.AddParameter(
+                                        command,
+                                        "StatusName",
+                                        _StatusType,
+                                        nameof(StatusName.Scheduled)
+                                    );
+                                    _dialect.AddParameter(
+                                        command,
+                                        "GenerationIncarnationId",
+                                        SqlColumnType.Guid,
+                                        incarnationId
+                                    );
+                                    _dialect.AddParameter(
+                                        command,
+                                        "InboxRetentionSeconds",
+                                        SqlColumnType.Int64,
+                                        retentionSeconds
+                                    );
+                                    _dialect.AddParameter(
+                                        command,
+                                        "SequenceKey",
+                                        _SequenceKeyType,
+                                        message.SequenceKey
+                                    );
+                                    _dialect.AddParameter(
+                                        command,
+                                        "CorrelationId",
+                                        _CorrelationType,
+                                        StoredCorrelation.CorrelationId(message.Origin.Headers)
+                                    );
+                                    _dialect.AddParameter(
+                                        command,
+                                        "CausationId",
+                                        _CorrelationType,
+                                        StoredCorrelation.CausationId(message.Origin.Headers)
+                                    );
+                                    _BindFirstAttemptLease(command, message.FirstAttemptLease);
+                                },
+                                async (reader, token) =>
+                                    await reader.ReadAsync(token).ConfigureAwait(false) && reader.GetBoolean(0)
+                                        // The winner's row comes back from the insert itself, after the applied flag.
+                                        ? _ReadInboxGenerationRow(reader, offset: 1, message.Origin, content)
+                                        : ((MediumMessage Message, StatusName Status)?)null,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        if (admitted is { } winner)
                         {
-                            await onAfterInsert(ct).ConfigureAwait(false);
+                            winner.Message.FirstAttemptLease = message.FirstAttemptLease;
+                            if (
+                                message.SequenceKey is not null
+                                && OnAfterKeyedAdmissionInsertForTest is { } onAfterInsert
+                            )
+                            {
+                                await onAfterInsert(ct).ConfigureAwait(false);
+                            }
+
+                            return (true, winner);
                         }
 
-                        return (true, winner);
+                        // A duplicate, or an insert that lost the race for the key, reads the generation that holds it.
+                        // If a concurrent purge deleted that row before the read-back, retry inside the same transaction
+                        // so this admission can converge as the new winner.
+                        var row = await _ReadInboxGenerationAsync(
+                                connection,
+                                transaction,
+                                key,
+                                keyHash,
+                                message.Origin,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        if (row is { } existing)
+                        {
+                            return (false, existing);
+                        }
+
+                        if (attempt == _ReceivedStoreAttempts)
+                        {
+                            throw new InvalidOperationException(
+                                "Inbox admission converged without an authoritative generation row."
+                            );
+                        }
                     }
-
-                    // A duplicate, or an insert that lost the race for the key, reads the generation that holds it.
-                    var row = await _ReadInboxGenerationAsync(connection, transaction, key, keyHash, message.Origin, ct)
-                        .ConfigureAwait(false);
-
-                    return (false, row);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -412,7 +447,7 @@ internal sealed partial class RelationalDataStorage
         return checked((int)value.TotalSeconds);
     }
 
-    private async Task<(MediumMessage Message, StatusName Status)> _ReadInboxGenerationAsync(
+    private async Task<(MediumMessage Message, StatusName Status)?> _ReadInboxGenerationAsync(
         DbConnection connection,
         DbTransaction transaction,
         InboxRootKey key,
@@ -432,9 +467,7 @@ internal sealed partial class RelationalDataStorage
                 {
                     if (!await reader.ReadAsync(token).ConfigureAwait(false))
                     {
-                        throw new InvalidOperationException(
-                            "Inbox admission converged without an authoritative generation row."
-                        );
+                        return ((MediumMessage Message, StatusName Status)?)null;
                     }
 
                     return _ReadInboxGenerationRow(reader, offset: 0, redelivery, admittedContent: null);
@@ -515,7 +548,7 @@ internal sealed partial class RelationalDataStorage
         var medium = new MediumMessage
         {
             StorageId = reader.GetGuid(offset),
-            Origin = admittedContent is not null || isTerminal ? redelivery : _serializer.Deserialize(content)!,
+            Origin = admittedContent is not null || isTerminal ? redelivery : _serializer.DeserializeRequired(content),
             Content = content,
             Lane = lane,
             Retries = reader.GetInt32(offset + 2),

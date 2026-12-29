@@ -63,8 +63,10 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "mismatch_name": "Need {expected}.",
-                "mismatch_capture": "Max {@limit} reached."
+                "conflict": {
+                  "mismatch_name": "Need {expected}.",
+                  "mismatch_capture": "Max {@limit} reached."
+                }
               }
             }
             """;
@@ -97,7 +99,13 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "limit": { "$plural": "count", "one": "One {@name}", "other": "{count} x {@name}" }
+                "conflict": {
+                  "limit": {
+                    "$plural": "count",
+                    "one": "One {@name}",
+                    "other": "{count} x {@name}"
+                  }
+                }
               }
             }
             """;
@@ -195,8 +203,10 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     [Fact]
     public void should_report_HRESX010_for_duplicate_wire_code_across_catalogs()
     {
-        const string aJson = """{ "name": "Alpha", "prefix": "shared", "errors": { "dup": "First" } }""";
-        const string bJson = """{ "name": "Beta", "prefix": "shared", "errors": { "dup": "Second" } }""";
+        const string aJson =
+            """{ "name": "Alpha", "prefix": "shared", "errors": { "conflict": { "dup": "First" } } }""";
+        const string bJson =
+            """{ "name": "Beta", "prefix": "shared", "errors": { "conflict": { "dup": "Second" } } }""";
 
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
             additionalFiles: [("/proj/Alpha.res.json", aJson), ("/proj/Beta.res.json", bJson)]
@@ -212,9 +222,11 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "codes": "Reserved",
-                "foo_bar": "First",
-                "foo-bar": "Second"
+                "conflict": {
+                  "codes": "Reserved",
+                  "foo_bar": "First",
+                  "foo-bar": "Second"
+                }
               }
             }
             """;
@@ -254,7 +266,7 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     public void should_report_HRESX013_when_errors_used_without_primitives_reference()
     {
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles: [("/proj/Order.res.json", """{ "errors": { "bad": "Bad." } }""")],
+            additionalFiles: [("/proj/Order.res.json", """{ "errors": { "conflict": { "bad": "Bad." } } }""")],
             references: ResourceGeneratorTestHarness.MinimalReferencesWithoutPrimitives()
         );
 
@@ -296,5 +308,309 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
         );
 
         diagnostics15.Should().ContainSingle(d => d.Id == "HRESX015");
+    }
+
+    [Fact]
+    public void should_report_HRESX011_for_colliding_member_names_across_catalogs_sharing_namespace_and_base_name()
+    {
+        const string firstJson = """
+            {
+              "name": "Order",
+              "namespace": "CollisionDemo",
+              "text": {
+                "greeting": "Hello"
+              }
+            }
+            """;
+
+        const string secondJson = """
+            {
+              "name": "Order",
+              "namespace": "CollisionDemo",
+              "text": {
+                "greeting": "Hi"
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/A/Order.res.json", firstJson), ("/proj/B/Order.res.json", secondJson)]
+        );
+
+        diagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX011", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_report_HRESX009_when_locale_defines_unsupported_plural_category()
+    {
+        const string enJson = """
+            {
+              "name": "UnsupportedPlural",
+              "namespace": "UnsupportedPluralDemo",
+              "text": {
+                "items": {
+                  "$plural": "count",
+                  "one": "1 item",
+                  "few": "few items",
+                  "other": "{count} items"
+                }
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/UnsupportedPlural.en.res.json", enJson)]
+        );
+
+        diagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX009", StringComparison.Ordinal));
+
+        const string enTwoJson = """
+            {
+              "name": "EnTwo",
+              "text": {
+                "items": {
+                  "$plural": "count",
+                  "one": "1 item",
+                  "two": "2 items",
+                  "other": "{count} items"
+                }
+              }
+            }
+            """;
+
+        var (_, _, enTwoDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/EnTwo.en.res.json", enTwoJson)]
+        );
+        enTwoDiagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX009", StringComparison.Ordinal));
+
+        const string enValidJson = """
+            {
+              "name": "SouthSlavic",
+              "text": {
+                "items": {
+                  "$plural": "count",
+                  "one": "1 item",
+                  "other": "{count} items"
+                }
+              }
+            }
+            """;
+
+        const string hrManyJson = """
+            {
+              "text": {
+                "items": {
+                  "one": "{count} stavka",
+                  "few": "{count} stavke",
+                  "many": "{count} stavki",
+                  "other": "{count} stavki"
+                }
+              }
+            }
+            """;
+
+        var (_, _, hrDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                ("/proj/SouthSlavic.en.res.json", enValidJson),
+                ("/proj/SouthSlavic.hr.res.json", hrManyJson),
+            ]
+        );
+        hrDiagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX009", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_diagnose_invalid_sibling_plural_declaration_and_missing_non_plural_placeholders()
+    {
+        const string enJson = """
+            {
+              "name": "PluralParity",
+              "namespace": "PluralParityDemo",
+              "errors": {
+                "conflict": {
+                  "non_string_plural": {
+                    "$plural": "count",
+                    "one": "1 item",
+                    "other": "{count} items"
+                  },
+                  "mismatched_at": {
+                    "$plural": "count",
+                    "one": "1 item",
+                    "other": "{count} items"
+                  },
+                  "missing_placeholder": {
+                    "$plural": "count",
+                    "one": "1 item for {user}",
+                    "other": "{count} items for {user}"
+                  }
+                }
+              },
+              "messages": {
+                "msg_plural": {
+                  "$plural": "count",
+                  "one": "1 msg",
+                  "other": "{count} msgs"
+                }
+              }
+            }
+            """;
+
+        const string arJson = """
+            {
+              "errors": {
+                "non_string_plural": {
+                  "$plural": 123,
+                  "other": "{count} عناصر"
+                },
+                "mismatched_at": {
+                  "$plural": "@count",
+                  "other": "{count} عناصر"
+                },
+                "missing_placeholder": {
+                  "$plural": "count",
+                  "one": "عنصر واحد",
+                  "other": "{count} عناصر"
+                }
+              },
+              "messages": {
+                "msg_plural": {
+                  "$plural": "@count",
+                  "other": "{count} رسائل"
+                }
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/PluralParity.en.res.json", enJson), ("/proj/PluralParity.ar.res.json", arJson)]
+        );
+
+        diagnostics.Should().Contain(d => string.Equals(d.Id, "HRESX009", StringComparison.Ordinal));
+        diagnostics.Should().Contain(d => string.Equals(d.Id, "HRESX008", StringComparison.Ordinal));
+        diagnostics.Where(d => string.Equals(d.Id, "HRESX005", StringComparison.Ordinal)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void should_report_HRESX001_for_duplicate_culture_files_in_same_catalog_group()
+    {
+        const string enJson = """{ "name": "DupCulture", "namespace": "DupCultureDemo", "text": { "hi": "Hi" } }""";
+        const string arLower = """{ "text": { "hi": "مرحبا" } }""";
+        const string arUpper = """{ "text": { "hi": "أهلاً" } }""";
+
+        var (_, outputCompilation, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                ("/proj/DupCulture.en.res.json", enJson),
+                ("/proj/DupCulture.ar.res.json", arLower),
+                ("/proj/DupCulture.AR.res.json", arUpper),
+            ]
+        );
+
+        diagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX001", StringComparison.Ordinal));
+        outputCompilation
+            .GetDiagnostics(AbortToken)
+            .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            .Should()
+            .BeEmpty();
+
+        var (_, _, neutralDupDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/DupCulture.en.res.json", enJson), ("/proj/DupCulture.EN.res.json", enJson)]
+        );
+
+        neutralDupDiagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX001", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_validate_visibility_values_and_sibling_json_and_msbuild_metadata_consistency()
+    {
+        // 1. Invalid visibility reports HRESX001 and does not emit a public class
+        var (badVisDriver, _, badVisDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/BadVis.res.json", """{ "visibility": "internl", "text": { "hi": "Hi" } }""")]
+        );
+        badVisDiagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX001", StringComparison.Ordinal));
+        badVisDriver.GetRunResult().Results.Single().GeneratedSources.Should().BeEmpty();
+
+        // 2. Sibling JSON conflicting prefix (HRESX012) and non-string name (HRESX001)
+        const string enJson = """{ "name": "Meta", "prefix": "order", "text": { "hi": "Hi" } }""";
+        const string arBadJson = """{ "name": 123, "prefix": "other", "text": { "hi": "مرحبا" } }""";
+        var (_, _, siblingJsonDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/Meta.en.res.json", enJson), ("/proj/Meta.ar.res.json", arBadJson)]
+        );
+        siblingJsonDiagnostics.Should().Contain(d => string.Equals(d.Id, "HRESX001", StringComparison.Ordinal));
+        siblingJsonDiagnostics.Should().Contain(d => string.Equals(d.Id, "HRESX012", StringComparison.Ordinal));
+
+        // 3. Matching neutral JSON + sibling MSBuild metadata produces no false HRESX012
+        const string arCleanJson = """{ "text": { "hi": "مرحبا" } }""";
+        var (_, _, matchingDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/Meta.en.res.json", enJson), ("/proj/Meta.ar.res.json", arCleanJson)],
+            perFileMetadata: new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)
+            {
+                ["/proj/Meta.ar.res.json"] = new(StringComparer.Ordinal)
+                {
+                    ["build_metadata.AdditionalFiles.Prefix"] = "order",
+                },
+            }
+        );
+        matchingDiagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_HRESX006_and_HRESX009_for_underscore_only_placeholders_and_plural_names()
+    {
+        const string json = """
+            {
+              "text": {
+                "single_underscore": "Value {_}",
+                "double_underscore": "Value {__}",
+                "bad_plural": {
+                  "$plural": "_",
+                  "other": "Items"
+                },
+                "bad_plural_two": {
+                  "$plural": "__",
+                  "other": "Items"
+                }
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/Underscores.res.json", json)]
+        );
+
+        diagnostics.Where(d => string.Equals(d.Id, "HRESX006", StringComparison.Ordinal)).Should().HaveCount(2);
+        diagnostics.Where(d => string.Equals(d.Id, "HRESX009", StringComparison.Ordinal)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void should_report_HRESX006_when_distinct_placeholders_normalize_to_same_parameter_name()
+    {
+        const string json = """
+            {
+              "text": {
+                "case_collision": "{Name} ({name})",
+                "snake_camel_collision": "{user_name} / {userName}",
+                "leading_underscore_collision": "{_id} -> {id}"
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/PlaceholderCollision.res.json", json)]
+        );
+
+        diagnostics.Where(d => string.Equals(d.Id, "HRESX006", StringComparison.Ordinal)).Should().HaveCount(3);
+
+        const string enJson = """{ "text": { "order": "Order {OrderId}" } }""";
+        const string arJson = """{ "text": { "order": "الطلب {order_id}" } }""";
+        var (_, _, crossLocaleDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                ("/proj/CrossPlaceholder.en.res.json", enJson),
+                ("/proj/CrossPlaceholder.ar.res.json", arJson),
+            ]
+        );
+
+        crossLocaleDiagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HRESX005", StringComparison.Ordinal));
     }
 }

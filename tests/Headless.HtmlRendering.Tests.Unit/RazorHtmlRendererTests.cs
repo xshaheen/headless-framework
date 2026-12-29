@@ -6,6 +6,8 @@ using System.Text.Encodings.Web;
 using Headless;
 using Headless.HtmlRendering;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Templates;
 
@@ -272,5 +274,59 @@ public sealed class RazorHtmlRendererTests : TestBase
         CultureInfo.CurrentCulture.Name.Should().Be("en-US");
         CultureInfo.CurrentUICulture.Name.Should().Be("en-US");
         tracked.Should().ContainSingle().Which.IsDisposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_expose_configured_html_encoder_through_injected_service_provider_and_is_service()
+    {
+        var customEncoder = HtmlEncoder.Create(System.Text.Unicode.UnicodeRanges.BasicLatin);
+        await using var overriddenProvider = _CreateProvider(services =>
+        {
+            services.AddSingleton(HtmlEncoder.Default);
+            services.Configure<HtmlRenderingOptions>(options => options.HtmlEncoder = customEncoder);
+        });
+
+        var overriddenHtml = await overriddenProvider
+            .GetRequiredService<IHtmlRenderer>()
+            .RenderAsync<ServiceProviderProbeComponent>(HtmlRenderOptions.ForCulture("en-US"), AbortToken);
+
+        overriddenHtml.Should().Contain("SameEncoder=True;IsService=True;IsKeyedNull=True;IsKeyedOther=False");
+
+        // Also verify on a host where HtmlEncoder is not registered globally (e.g. a worker host).
+        await using var workerProvider = _CreateProvider();
+        var workerHtml = await workerProvider
+            .GetRequiredService<IHtmlRenderer>()
+            .RenderAsync<ServiceProviderProbeComponent>(HtmlRenderOptions.ForCulture("en-US"), AbortToken);
+
+        workerHtml.Should().Contain("SameEncoder=True;IsService=True;IsKeyedNull=True;IsKeyedOther=False");
+    }
+
+    private sealed class ServiceProviderProbeComponent : ComponentBase
+    {
+        [Inject]
+        public IServiceProvider ServiceProvider { get; set; } = null!;
+
+        [Inject]
+        public HtmlEncoder DirectEncoder { get; set; } = null!;
+
+        [Inject]
+        public IServiceProviderIsService IsServiceProvider { get; set; } = null!;
+
+        [Inject]
+        public IServiceProviderIsKeyedService IsKeyedServiceProvider { get; set; } = null!;
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            var resolvedEncoder = ServiceProvider.GetService<HtmlEncoder>();
+            var sameEncoder = ReferenceEquals(resolvedEncoder, DirectEncoder);
+            var isService = IsServiceProvider.IsService(typeof(HtmlEncoder));
+            var isKeyedNull = IsKeyedServiceProvider.IsKeyedService(typeof(HtmlEncoder), serviceKey: null);
+            var isKeyedOther = IsKeyedServiceProvider.IsKeyedService(typeof(HtmlEncoder), serviceKey: "other");
+
+            builder.AddContent(
+                0,
+                $"SameEncoder={sameEncoder};IsService={isService};IsKeyedNull={isKeyedNull};IsKeyedOther={isKeyedOther}"
+            );
+        }
     }
 }

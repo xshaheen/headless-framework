@@ -508,6 +508,129 @@ public sealed class MessageObservationStoreTests : TestBase
         await longWait.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
     }
 
+    [Fact]
+    public async Task record_and_record_storage_transition_isolate_throwing_waiter_predicates()
+    {
+        // given: one waiter whose predicate throws and a sibling waiter that matches
+        var store = new MessageObservationStore();
+        var predicateError = new InvalidOperationException("predicate boom");
+
+        var throwingWait = store.WaitForAsync(
+            typeof(SimpleMessage),
+            MessageObservationType.Published,
+            lane: null,
+            predicate: _ => throw predicateError,
+            timeout: TimeSpan.FromSeconds(5),
+            cancellationToken: AbortToken
+        );
+        var healthyWait = store.WaitForAsync(
+            typeof(SimpleMessage),
+            MessageObservationType.Published,
+            lane: null,
+            predicate: static msg => msg is SimpleMessage { Value: "ok" },
+            timeout: TimeSpan.FromSeconds(5),
+            cancellationToken: AbortToken
+        );
+
+        // when: Record runs on the delivery thread
+        var message = _MakeMessage(typeof(SimpleMessage), "msg-pred", new SimpleMessage { Value = "ok" });
+        var recordAct = () => store.Record(message, MessageObservationType.Published);
+
+        // then: Record does not throw, the throwing waiter receives its exception, and the healthy waiter completes
+        recordAct.Should().NotThrow();
+        (await FluentActions.Awaiting(() => throwingWait).Should().ThrowAsync<InvalidOperationException>())
+            .Which.Should()
+            .BeSameAs(predicateError);
+        (await healthyWait).Should().Be(message);
+
+        // and: the same holds for RecordStorageTransition
+        var throwingStorageWait = store.WaitForStorageTransitionAsync(
+            typeof(SimpleMessage),
+            MessageType.Publish,
+            StatusName.Succeeded,
+            lane: null,
+            predicate: _ => throw predicateError,
+            timeout: TimeSpan.FromSeconds(5),
+            cancellationToken: AbortToken
+        );
+        var healthyStorageWait = store.WaitForStorageTransitionAsync(
+            typeof(SimpleMessage),
+            MessageType.Publish,
+            StatusName.Succeeded,
+            lane: null,
+            predicate: static _ => true,
+            timeout: TimeSpan.FromSeconds(5),
+            cancellationToken: AbortToken
+        );
+
+        var transition = new RecordedStorageTransition
+        {
+            StorageId = Guid.NewGuid(),
+            Direction = MessageType.Publish,
+            Status = StatusName.Succeeded,
+            IsTerminal = true,
+            Message = new SimpleMessage { Value = "ok" },
+            MessageType = typeof(SimpleMessage),
+            MessageId = "msg-pred",
+            MessageName = "simple",
+            CorrelationId = null,
+            Retries = 0,
+            InlineAttempts = 0,
+            Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
+            Timestamp = DateTimeOffset.UnixEpoch,
+            Lane = MessageLane.Bus,
+        };
+
+        var recordTransitionAct = () => store.RecordStorageTransition(transition);
+
+        recordTransitionAct.Should().NotThrow();
+        (await FluentActions.Awaiting(() => throwingStorageWait).Should().ThrowAsync<InvalidOperationException>())
+            .Which.Should()
+            .BeSameAs(predicateError);
+        (await healthyStorageWait).Should().Be(transition);
+    }
+
+    [Fact]
+    public async Task wait_for_async_and_storage_transition_use_injected_time_provider_and_monotonic_elapsed()
+    {
+        // given: a fake time provider whose wall clock steps backward while monotonic time advances
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var store = new MessageObservationStore(clock);
+
+        // when: both wait methods arm 10-second timeouts on the injected time provider
+        var messageWait = store.WaitForAsync(
+            typeof(SimpleMessage),
+            MessageObservationType.Published,
+            lane: null,
+            predicate: null,
+            timeout: TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
+        var storageWait = store.WaitForStorageTransitionAsync(
+            typeof(SimpleMessage),
+            MessageType.Publish,
+            StatusName.Succeeded,
+            lane: null,
+            predicate: null,
+            timeout: TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
+
+        await clock.WhenTimersCreated(2).WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        // then: both timeouts fire via the fake clock and report monotonic elapsed >= 10s
+        var msgEx = (
+            await FluentActions.Awaiting(() => messageWait).Should().ThrowAsync<MessageObservationTimeoutException>()
+        ).Which;
+        var storageEx = (
+            await FluentActions.Awaiting(() => storageWait).Should().ThrowAsync<MessageObservationTimeoutException>()
+        ).Which;
+
+        msgEx.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(10));
+        storageEx.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(10));
+    }
+
     // --- Helpers ---
 
     private static int _PublishedArrivalCount(MessageObservationStore store)

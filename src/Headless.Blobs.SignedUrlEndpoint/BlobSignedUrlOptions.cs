@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Blobs;
 
 /// <summary>Configuration for the signed-URL endpoint that serves blob stores without native presign.</summary>
-[PublicAPI]
 public sealed class BlobSignedUrlOptions
 {
     /// <summary>
@@ -53,9 +52,16 @@ internal sealed class BlobSignedUrlOptionsValidator : AbstractValidator<BlobSign
         RuleFor(x => x.RoutePrefix)
             .Cascade(CascadeMode.Stop)
             .NotEmpty()
-            .Must(prefix => prefix.Length > 1 && prefix[0] == '/' && prefix.IndexOfAny(['{', '}', '?', '#', '*']) < 0)
+            .Must(static prefix =>
+            {
+                var trimmed = prefix.TrimEnd('/');
+                return trimmed.Length > 1
+                    && trimmed[0] == '/'
+                    && !prefix.Contains("//", StringComparison.Ordinal)
+                    && trimmed.IndexOfAny(['{', '}', '?', '#', '*']) < 0;
+            })
             .WithMessage(
-                "'{PropertyName}' must be a literal path such as '/blobs': start with '/', not be the root, and contain no route parameters, '?', or '#'."
+                "'{PropertyName}' must be a literal path such as '/blobs': start with '/', not be the root, and contain no consecutive slashes, route parameters, '?', or '#'."
             );
     }
 }

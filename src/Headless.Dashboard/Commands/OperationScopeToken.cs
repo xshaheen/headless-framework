@@ -41,8 +41,14 @@ internal sealed record OperationScopeToken
 
     public required long Count { get; init; }
 
-    /// <summary>The operator who confirmed; a chunk from anyone else is refused.</summary>
+    /// <summary>The operator display name who confirmed.</summary>
     public required string Actor { get; init; }
+
+    /// <summary>
+    /// The unique owner key of the operator who confirmed (subject claim, authenticated name, or session id); a chunk
+    /// from any other principal is refused even when display names collide or name claims are absent.
+    /// </summary>
+    public string? Owner { get; init; }
 
     public string? Reason { get; init; }
 

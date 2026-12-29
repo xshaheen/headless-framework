@@ -11,7 +11,6 @@ using Tests.Fixtures;
 
 namespace Tests.Stack;
 
-[UsedImplicitly]
 public sealed class PostgreSqlChaosFixture : ChaosStackFixture
 {
     private readonly PostgreSqlComponent _postgreSql = new();

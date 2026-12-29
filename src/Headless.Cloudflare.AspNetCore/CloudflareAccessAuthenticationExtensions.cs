@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Cloudflare;
 
 /// <summary>Registers the Cloudflare Access authentication scheme.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

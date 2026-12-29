@@ -12,7 +12,6 @@ namespace Headless.Sms;
 /// <c>Use*</c> extension calls (for example <c>UseTwilio</c>, <c>UseAwsSns</c>, <c>UseCequens</c>,
 /// <c>UseVodafone</c>, <c>UseDevelopment</c>, <c>UseNoop</c>).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessSmsInstanceBuilder
 {
     internal HeadlessSmsInstanceBuilder(string name)

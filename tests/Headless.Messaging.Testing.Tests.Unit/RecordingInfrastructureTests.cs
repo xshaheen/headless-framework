@@ -5,8 +5,10 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Testing.Internal;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -128,6 +130,26 @@ public sealed class RecordingInfrastructureTests : TestBase
             .Contain(RecordingHeaders.ResetGeneration, store.Generation.ToString(CultureInfo.InvariantCulture));
     }
 
+    [Fact]
+    public async Task recording_bus_transport_drops_published_observation_when_store_cleared_during_send()
+    {
+        var store = new MessageObservationStore();
+        var inner = Substitute.For<IBusTransport>();
+        inner
+            .SendAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                store.Clear();
+                return Task.FromResult(OperateResult.Success);
+            });
+        var transport = new RecordingBusTransport(inner, store, Substitute.For<IMessageSerializer>());
+        _disposables.Add(transport);
+
+        await transport.SendAsync(_TransportMessage(), AbortToken);
+
+        store.Published.Should().BeEmpty();
+    }
+
     // ═══════════════════════════════════════════════════════════════════════
     // RecordingConsumeMiddlewarePipeline
     // ═══════════════════════════════════════════════════════════════════════
@@ -154,6 +176,36 @@ public sealed class RecordingInfrastructureTests : TestBase
         recorded.MessageName.Should().Be(name);
         recorded.CorrelationId.Should().Be(correlationId);
         recorded.MessageType.Should().Be<SimplePayload>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task recording_consume_middleware_pipeline_records_a_rehearsal_only_when_it_faults(bool faults)
+    {
+        // given: the unit of the pass that is rolled back before the consumer runs again
+        await using var unit = (UnitOfWorkHandle)new UnitOfWorkFactory().Enlist(Substitute.For<IUnitOfWorkResource>());
+        unit.IsRehearsal = true;
+        var (store, inner, pipeline) = _CreatePipeline(faults ? new InvalidOperationException("boom") : null);
+        var context = _MakeConsumerContext(_MakeMediumMessage(), typeof(SimplePayload), unit);
+
+        // when
+        var act = () => pipeline.ExecuteAsync(context, new SimplePayload { Value = "ok" }, AbortToken);
+
+        // then: a wait for Consumed must not end before the pass that commits
+        if (faults)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>();
+        }
+        else
+        {
+            await act();
+        }
+
+        inner.CallCount.Should().Be(1);
+        store.Consumed.Should().BeEmpty();
+        store.Faulted.Should().HaveCount(faults ? 1 : 0);
+        await unit.RollbackAsync();
     }
 
     [Theory]
@@ -314,14 +366,21 @@ public sealed class RecordingInfrastructureTests : TestBase
     {
         await using var root = new ServiceCollection().BuildServiceProvider();
         await using var scope = root.CreateAsyncScope();
+        using var cts = new CancellationTokenSource();
+        if (isCancellation)
+        {
+            await cts.CancelAsync();
+        }
+
+        var token = isCancellation ? cts.Token : AbortToken;
         Exception exception = isCancellation
-            ? new OperationCanceledException(AbortToken)
+            ? new OperationCanceledException(token)
             : new InvalidOperationException("scoped handler failed");
         var (store, inner, pipeline) = _CreatePipeline(failure: exception);
         var context = _MakeConsumerContext(_MakeMediumMessage());
 
         var act = async () =>
-            _ = await pipeline.ExecuteInScopeAsync(context, new SimplePayload(), scope.ServiceProvider, AbortToken);
+            _ = await pipeline.ExecuteInScopeAsync(context, new SimplePayload(), scope.ServiceProvider, token);
 
         (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(exception);
         if (isCancellation)
@@ -337,6 +396,138 @@ public sealed class RecordingInfrastructureTests : TestBase
         inner.Provider.Should().BeSameAs(scope.ServiceProvider);
         inner.CallCount.Should().Be(0);
         scope.ServiceProvider.GetRequiredService<IServiceProvider>().Should().BeSameAs(scope.ServiceProvider);
+    }
+
+    [Fact]
+    public async Task recording_pipelines_record_unlinked_operation_canceled_exception_as_faulted()
+    {
+        // given: an unlinked timeout cancellation while the dispatch token is not cancelled
+        var timeoutException = new TaskCanceledException("Outbound HTTP request timed out.");
+        var (singleStore, _, singlePipeline) = _CreatePipeline(failure: timeoutException);
+        var context = _MakeConsumerContext(_MakeMediumMessage());
+
+        // when: single-message pipeline executes
+        var singleAct = async () => _ = await singlePipeline.ExecuteAsync(context, new SimplePayload(), AbortToken);
+
+        // then: the unlinked cancellation is recorded as Faulted
+        (await singleAct.Should().ThrowAsync<TaskCanceledException>()).Which.Should().BeSameAs(timeoutException);
+        singleStore.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(timeoutException);
+
+        // given: batch pipeline throwing an unlinked cancellation
+        var batchStore = new MessageObservationStore();
+        var innerBatch = Substitute.For<IConsumeBatchMiddlewarePipeline>();
+        innerBatch
+            .ExecuteAsync(Arg.Any<ConsumeBatchExecution>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(timeoutException));
+        var batchPipeline = new RecordingConsumeBatchMiddlewarePipeline(innerBatch, batchStore);
+        var row = _MakeMediumMessage("batch-1", "batch.msg");
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            Lane = MessageLane.Queue,
+            ConsumerType = typeof(RecordingInfrastructureTests),
+            MessageName = "batch.msg",
+            SubscriptionName = "batch-consumer",
+            MessageType = typeof(SimplePayload),
+        };
+        var itemContext = new ConsumeContext<SimplePayload>
+        {
+            Message = new SimplePayload { Value = "b1" },
+            MessageId = "batch-1",
+            MessageName = "batch.msg",
+            CorrelationId = null,
+            Timestamp = DateTimeOffset.UnixEpoch,
+            Lane = MessageLane.Queue,
+            Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
+        };
+        var batch = new ConsumeBatchContext<SimplePayload> { Messages = [itemContext] };
+        await using var sp = new ServiceCollection().BuildServiceProvider();
+        var execution = new ConsumeBatchExecution(descriptor, batch, [row], sp);
+
+        // when: batch pipeline executes
+        var batchAct = async () => await batchPipeline.ExecuteAsync(execution, AbortToken);
+
+        // then: batch failure is recorded as Faulted
+        (await batchAct.Should().ThrowAsync<TaskCanceledException>()).Which.Should().BeSameAs(timeoutException);
+        batchStore.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(timeoutException);
+    }
+
+    [Fact]
+    public void observed_payload_resolver_prefers_exact_lane_and_type_across_metadata_and_consumer_registries()
+    {
+        // given: metadata registers QueueOrderContract on Queue while consumers register BusOrderContract on Bus
+        // under the same message name
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message(SignalTopic.FromRuntimeName<QueueOrderContract>("shared.orders"), MessageLanes.Queue);
+        });
+
+        using var sp = services.BuildServiceProvider();
+        var metadata = sp.GetRequiredService<IMessageMetadataRegistry>();
+        var consumers = Substitute.For<IConsumerRegistry>();
+        consumers
+            .GetAll()
+            .Returns([
+                new ConsumerMetadata(
+                    typeof(BusOrderContract),
+                    typeof(DualLaneBusOrderConsumer),
+                    "shared.orders",
+                    Concurrency: 1,
+                    MessageLane.Bus,
+                    "tests.messaging-testing.dual-lane-bus",
+                    "1"
+                ),
+            ]);
+
+        var busHeadersWithType = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.Type] = nameof(BusOrderContract),
+        };
+        var busHeadersWithoutType = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.ConsumerIdentity] = "tests.messaging-testing.dual-lane-bus",
+        };
+        var crossLaneTypeHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.Type] = nameof(QueueOrderContract),
+        };
+
+        // when / then: exact (name, lane, type) in consumers beats wrong-lane metadata fallback
+        ObservedPayloadResolver
+            .ResolveType(busHeadersWithType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
+            .Should()
+            .Be<BusOrderContract>();
+
+        // when / then: exact (name, lane) in consumers beats wrong-lane metadata fallback when type header is absent
+        ObservedPayloadResolver
+            .ResolveType(busHeadersWithoutType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
+            .Should()
+            .Be<BusOrderContract>();
+
+        // when / then: exact type match on another lane beats a mismatched type on the same lane
+        ObservedPayloadResolver
+            .ResolveType(crossLaneTypeHeaders, MessageLane.Bus, metadata, consumers, direction: MessageType.Publish)
+            .Should()
+            .Be<QueueOrderContract>();
+    }
+
+    internal sealed record QueueOrderContract(string OrderId);
+
+    internal sealed record BusOrderContract(string OrderId);
+
+    internal sealed class DualLaneBusOrderConsumer : IConsume<BusOrderContract>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<BusOrderContract> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     // ─── helpers ─────────────────────────────────────────────────────────────
@@ -438,7 +629,11 @@ public sealed class RecordingInfrastructureTests : TestBase
     private static ConsumerContext _MakeConsumerContext(MediumMessage medium) =>
         _MakeConsumerContext(medium, typeof(SimplePayload));
 
-    private static ConsumerContext _MakeConsumerContext(MediumMessage medium, Type? messageType) =>
+    private static ConsumerContext _MakeConsumerContext(
+        MediumMessage medium,
+        Type? messageType,
+        IUnitOfWork? unitOfWork = null
+    ) =>
         new(
             new ConsumerExecutorDescriptor
             {
@@ -448,7 +643,8 @@ public sealed class RecordingInfrastructureTests : TestBase
                 SubscriptionName = "test-group",
                 MessageType = messageType,
             },
-            medium
+            medium,
+            unitOfWork: unitOfWork
         );
 
     // ─── fakes & fixtures ────────────────────────────────────────────────────

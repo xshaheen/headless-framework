@@ -4,5 +4,4 @@ namespace Headless.Domain;
 
 /// <summary>Carries domain event data raised immediately after an entity is created.</summary>
 /// <typeparam name="TEntity">The entity type.</typeparam>
-[PublicAPI]
 public sealed class EntityCreatedEventData<TEntity>(TEntity entity) : EntityEventData<TEntity>(entity);

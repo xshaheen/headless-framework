@@ -7,7 +7,6 @@ namespace Headless.Sms;
 /// <c>setup.AddNamed("otp", i =&gt; i.UseTwilio(…))</c>. The default (unkeyed) sender is resolved directly
 /// as <see cref="ISmsSender"/> and is not exposed through this provider.
 /// </summary>
-[PublicAPI]
 public interface ISmsSenderProvider
 {
     /// <summary>Gets the SMS sender registered under the specified name.</summary>

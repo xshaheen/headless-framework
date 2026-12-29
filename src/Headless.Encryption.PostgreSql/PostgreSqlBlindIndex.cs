@@ -6,7 +6,6 @@ using Headless.Sql.PostgreSql;
 namespace Headless.Encryption.PostgreSql;
 
 /// <summary>PostgreSQL expressions for text columns written by <see cref="BlindIndex.ToBase64Url" />.</summary>
-[PublicAPI]
 public static class PostgreSqlBlindIndex
 {
     /// <summary>Builds an integer expression for the stored lookup version. A SQL null yields null.</summary>

@@ -3,7 +3,6 @@
 namespace Headless.Idempotency;
 
 /// <summary>What an admission decided for a keyed operation.</summary>
-[PublicAPI]
 public enum IdempotentDisposition
 {
     /// <summary>

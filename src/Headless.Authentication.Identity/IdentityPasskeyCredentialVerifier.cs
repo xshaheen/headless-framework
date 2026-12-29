@@ -90,7 +90,13 @@ internal sealed class IdentityPasskeyCredentialVerifier<TUser>(
 
         if (_userManager.SupportsUserLockout && await _userManager.IsLockedOutAsync(user).ConfigureAwait(false))
         {
-            return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.LockedOut);
+            var retryAfter = await IdentitySecondFactorHelper
+                .GetRetryAfterAsync(_userManager, user, _timeProvider)
+                .ConfigureAwait(false);
+            return CredentialVerificationResult.Failure(
+                CredentialVerificationFailureReason.LockedOut,
+                retryAfter: retryAfter
+            );
         }
 
         // Persist updated passkey sign count / metadata.

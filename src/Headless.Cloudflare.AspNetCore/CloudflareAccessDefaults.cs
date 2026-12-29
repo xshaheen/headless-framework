@@ -3,7 +3,6 @@
 namespace Headless.Cloudflare;
 
 /// <summary>The scheme name, credential locations, and claims of the Cloudflare Access authentication scheme.</summary>
-[PublicAPI]
 public static class CloudflareAccessDefaults
 {
     /// <summary>The scheme name <c>AddCloudflareAccess</c> registers when the caller names none: <c>CloudflareAccess</c>.</summary>

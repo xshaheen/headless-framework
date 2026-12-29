@@ -415,16 +415,23 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     // A hand-written fake: the gate interface is internal, which NSubstitute's proxy assembly cannot see.
     private sealed class _FakeGate(bool claims) : ITusExpiredUploadsCleanupGate
     {
+        private static readonly IAsyncDisposable _Claim = new _NoopClaim();
+
         public TaskCompletionSource Attempted { get; } = new();
 
         public TimeSpan? HoldFor { get; private set; }
 
-        public Task<bool> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken)
+        public Task<IAsyncDisposable?> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken)
         {
             HoldFor = holdFor;
             Attempted.TrySetResult();
 
-            return Task.FromResult(claims);
+            return Task.FromResult<IAsyncDisposable?>(claims ? _Claim : null);
+        }
+
+        private sealed class _NoopClaim : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 
@@ -445,6 +452,31 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             .GetServices<Microsoft.Extensions.Hosting.IHostedService>()
             .Should()
             .ContainSingle(service => service is TusExpiredUploadsCleanupService);
+    }
+
+    [Theory]
+    [InlineData(1L)] // 1 tick (< 1 ms, rejected by PeriodicTimer)
+    [InlineData(60L * 24 * 60 * 60 * TimeSpan.TicksPerSecond)] // 60 days (> uint.MaxValue - 1 ms)
+    public void should_reject_cleanup_intervals_outside_periodic_timer_range(long intervalTicks)
+    {
+        // given
+        var validator = new TusExpiredUploadsCleanupOptionsValidator();
+        var options = new TusExpiredUploadsCleanupOptions { Interval = TimeSpan.FromTicks(intervalTicks) };
+
+        // when
+        var result = validator.Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .Contain(e =>
+                string.Equals(
+                    e.PropertyName,
+                    nameof(TusExpiredUploadsCleanupOptions.Interval),
+                    StringComparison.Ordinal
+                )
+            );
     }
 
     [Fact]
@@ -878,12 +910,20 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
 
     private sealed class PausedCleanupGate : ITusExpiredUploadsCleanupGate
     {
-        private readonly TaskCompletionSource<bool> _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static readonly IAsyncDisposable _Claim = new _NoopClaim();
+        private readonly TaskCompletionSource<IAsyncDisposable?> _resume = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
 
-        public void Resume() => _resume.SetResult(true);
+        public void Resume() => _resume.SetResult(_Claim);
 
-        public Task<bool> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken) =>
+        public Task<IAsyncDisposable?> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken) =>
             _resume.Task.WaitAsync(cancellationToken);
+
+        private sealed class _NoopClaim : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>

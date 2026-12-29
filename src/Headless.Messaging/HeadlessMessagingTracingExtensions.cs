@@ -10,7 +10,6 @@ namespace OpenTelemetry.Trace;
 /// namespace so it surfaces next to the provider builder without an extra <c>using Headless.Messaging</c> import;
 /// only <c>OpenTelemetry.Api</c> surface is used (no SDK dependency).
 /// </summary>
-[PublicAPI]
 public static class HeadlessMessagingTracingExtensions
 {
     /// <summary>

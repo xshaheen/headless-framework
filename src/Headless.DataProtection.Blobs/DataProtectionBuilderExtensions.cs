@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.DataProtection;
 
-[PublicAPI]
 public static class DataProtectionBuilderExtensions
 {
     /// <summary>

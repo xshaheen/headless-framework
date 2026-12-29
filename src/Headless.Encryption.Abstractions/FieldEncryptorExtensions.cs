@@ -7,7 +7,6 @@ using Headless.Checks;
 namespace Headless.Encryption;
 
 /// <summary>Encrypts and decrypts text through <see cref="IFieldEncryptor" />, as UTF-8, to a frame or to its base64url text.</summary>
-[PublicAPI]
 public static class FieldEncryptorExtensions
 {
     // The lenient encoder turns a lone surrogate into U+FFFD, so the value would decrypt to different text than was

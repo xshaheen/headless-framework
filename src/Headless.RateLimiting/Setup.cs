@@ -13,7 +13,6 @@ namespace Headless.RateLimiting;
 /// Service-collection extensions that register <see cref="IAttemptLimiter"/>, <see cref="IAttemptLimiterStore"/> and
 /// <see cref="AttemptSubjectFingerprinter"/>, once for the host and once per named limiter.
 /// </summary>
-[PublicAPI]
 public static class SetupAttemptLimiter
 {
     extension(IServiceCollection services)

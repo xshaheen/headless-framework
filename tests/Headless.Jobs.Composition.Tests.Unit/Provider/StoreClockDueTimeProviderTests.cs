@@ -79,11 +79,12 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         );
         clock.Advance(TimeSpan.FromMinutes(1));
         var loser = _Job(null);
+        var loserId = loser.Id;
         var hit = await store.AddIdempotentTimeJobAsync(
             loser,
             "key-1",
             TimeSpan.FromMinutes(10),
-            _RunNow(loser.Id),
+            _RunNow(loserId),
             AbortToken
         );
 
@@ -92,7 +93,7 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         (await store.GetTimeJobByIdAsync(winner.Id, AbortToken))!.ScheduledAt.Should().Be(_StoreNow);
         hit.Created.Should().BeFalse();
         hit.JobId.Should().Be(winner.Id);
-        (await store.GetTimeJobByIdAsync(loser.Id, AbortToken)).Should().BeNull();
+        (await store.GetTimeJobByIdAsync(loserId, AbortToken)).Should().BeNull();
     }
 
     [Fact]

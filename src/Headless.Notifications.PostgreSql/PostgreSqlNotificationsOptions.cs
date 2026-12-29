@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Notifications.PostgreSql;
 
 /// <summary>Connection and command options for the PostgreSQL notification ledger provider.</summary>
-[PublicAPI]
 public sealed class PostgreSqlNotificationsOptions : RelationalNotificationsOptions;
 
 internal sealed class PostgreSqlNotificationsOptionsValidator

@@ -9,7 +9,6 @@ namespace Headless.Sms.Twilio;
 /// without it Twilio rejects the message with error <c>30029</c>, reported as
 /// <see cref="SmsFailureKind.Configuration"/>.
 /// </remarks>
-[PublicAPI]
 public enum TwilioContentRetention
 {
     /// <summary>Retain message body content according to the account's default retention policy.</summary>

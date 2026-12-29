@@ -4,7 +4,6 @@ using Headless.Checks;
 
 namespace Headless.Collections;
 
-[PublicAPI]
 public static class ComparerFactory
 {
     /// <summary>
@@ -15,8 +14,11 @@ public static class ComparerFactory
     /// <typeparam name="T">Type of the compared instances.</typeparam>
     /// <typeparam name="TKey">Type of the key.</typeparam>
     /// <returns>An <see cref="IEqualityComparer{T}"/> implementation that compares by the projected key.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="keyGetter"/> is <see langword="null"/>.</exception>
     public static IEqualityComparer<T> Create<T, TKey>(Func<T, TKey> keyGetter)
     {
+        Argument.IsNotNull(keyGetter);
+
         return new KeyBasedEqualityComparer<T, TKey>(keyGetter);
     }
 
@@ -28,8 +30,14 @@ public static class ComparerFactory
     /// <param name="getHashCode">A function that produces the hash code for an instance.</param>
     /// <typeparam name="T">Type of the compared instances.</typeparam>
     /// <returns>An <see cref="IEqualityComparer{T}"/> implementation that compares using the supplied functions.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="comparisonFunc"/> or <paramref name="getHashCode"/> is <see langword="null"/>.
+    /// </exception>
     public static IEqualityComparer<T> Create<T>(Func<T, T, bool> comparisonFunc, Func<T, int> getHashCode)
     {
+        Argument.IsNotNull(comparisonFunc);
+        Argument.IsNotNull(getHashCode);
+
         return new ComparisonFuncComparer<T>(comparisonFunc, getHashCode);
     }
 }
@@ -106,6 +114,8 @@ file sealed class KeyBasedEqualityComparer<T, TKey>(Func<T, TKey> keyGetter) : I
 
     public int GetHashCode(T obj)
     {
+        Argument.IsNotNull(obj);
+
         var key = keyGetter(obj);
 
         // Use the same comparer as Equals so equal keys always hash equally.

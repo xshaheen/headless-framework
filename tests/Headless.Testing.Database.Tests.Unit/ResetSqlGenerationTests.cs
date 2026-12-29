@@ -59,23 +59,58 @@ public sealed class ResetSqlGenerationTests : TestBase
     }
 
     [Fact]
-    public void should_build_sql_server_batch_with_gated_trusted_cycles_and_bracket_escaping()
+    public void should_build_sql_server_batch_with_targeted_cycle_constraints_and_bracket_escaping()
     {
+        var cycleA = new DatabaseTable("app", "cycle_a");
+        var cycleB = new DatabaseTable("app", "cycle_b");
         var groups = new[]
         {
             new TableDeleteGroup([new DatabaseTable("app", "order]lines")], IsCycle: false),
-            new TableDeleteGroup(
-                [new DatabaseTable("app", "cycle_a"), new DatabaseTable("app", "cycle_b")],
-                IsCycle: true
-            ),
+            new TableDeleteGroup([cycleA, cycleB], IsCycle: true),
         };
+        IReadOnlyList<IReadOnlyList<SqlServerDatabaseResetter.SqlServerCycleConstraint>> constraints =
+        [
+            [],
+            [new(cycleA, "FK_a_b_trusted", IsNotTrusted: false), new(cycleB, "FK_b]a_untrusted", IsNotTrusted: true)],
+        ];
 
-        var sql = SqlServerDatabaseResetter.BuildResetBatchSql(groups);
+        var sql = SqlServerDatabaseResetter.BuildResetBatchSql(groups, constraints);
 
         sql.Should().Contain("IF EXISTS (SELECT 1 FROM [app].[order]]lines]) DELETE FROM [app].[order]]lines];");
         sql.Should().Contain("IF EXISTS (SELECT 1 FROM [app].[cycle_a]) OR EXISTS (SELECT 1 FROM [app].[cycle_b])");
-        sql.Should().Contain("ALTER TABLE [app].[cycle_a] NOCHECK CONSTRAINT ALL;");
-        sql.Should().Contain("ALTER TABLE [app].[cycle_a] WITH CHECK CHECK CONSTRAINT ALL;");
+        sql.Should().Contain("ALTER TABLE [app].[cycle_a] NOCHECK CONSTRAINT [FK_a_b_trusted];");
+        sql.Should().Contain("ALTER TABLE [app].[cycle_b] NOCHECK CONSTRAINT [FK_b]]a_untrusted];");
+        sql.Should().Contain("ALTER TABLE [app].[cycle_a] WITH CHECK CHECK CONSTRAINT [FK_a_b_trusted];");
+        sql.Should().Contain("ALTER TABLE [app].[cycle_b] WITH NOCHECK CHECK CONSTRAINT [FK_b]]a_untrusted];");
+        sql.Should().NotContain("CONSTRAINT ALL");
+    }
+
+    [Fact]
+    public void should_build_sql_server_temporal_restore_sql_with_and_without_retention_period()
+    {
+        var pairs = new[]
+        {
+            new SqlServerDatabaseResetter.TemporalTablePair(
+                new DatabaseTable("app", "infinite_items"),
+                new DatabaseTable("app", "infinite_items_history")
+            ),
+            new SqlServerDatabaseResetter.TemporalTablePair(
+                new DatabaseTable("app", "retained_items"),
+                new DatabaseTable("app", "retained_items_history"),
+                HistoryRetentionPeriod: 6,
+                HistoryRetentionPeriodUnit: "MONTH"
+            ),
+        };
+
+        var sql = SqlServerDatabaseResetter.BuildTemporalRestoreSql(pairs);
+
+        sql.Should()
+            .Contain(
+                "ALTER TABLE [app].[infinite_items] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [app].[infinite_items_history]));"
+            )
+            .And.Contain(
+                "ALTER TABLE [app].[retained_items] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [app].[retained_items_history], HISTORY_RETENTION_PERIOD = 6 MONTH));"
+            );
     }
 
     [Fact]

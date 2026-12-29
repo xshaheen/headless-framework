@@ -24,7 +24,6 @@ namespace Headless.Hosting;
 /// again for each one that runs.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ISeeder
 {
     /// <summary>
@@ -57,7 +56,6 @@ public interface ISeeder
 }
 
 /// <summary>What <see cref="ISeeder.VerifyAsync" /> found.</summary>
-[PublicAPI]
 public enum SeedState
 {
     /// <summary>The seeder cannot tell whether its store is current.</summary>

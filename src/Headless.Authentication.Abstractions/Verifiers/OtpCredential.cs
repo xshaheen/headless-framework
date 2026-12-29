@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for verifying an out-of-band one-time passcode challenge.</summary>
-[PublicAPI]
 public sealed record OtpCredential
 {
     /// <summary>Challenge identifier when known; when <see langword="null"/>, <see cref="Target"/> is used instead.</summary>

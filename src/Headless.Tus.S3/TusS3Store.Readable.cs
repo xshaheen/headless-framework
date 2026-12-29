@@ -40,7 +40,7 @@ public sealed partial class TusS3Store
                 keys,
                 _logger
             ),
-            { State: { Status: not TusS3UploadStatus.Gone } state } => new TusS3File(
+            { State: { } state } when !_IsGone(state) => new TusS3File(
                 fileId,
                 state.Metadata,
                 isComplete: state.Status == TusS3UploadStatus.Committed,

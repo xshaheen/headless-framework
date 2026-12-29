@@ -10,7 +10,6 @@ namespace Headless.Domain;
 /// <remarks>
 /// Aggregate roots may have single, composite, or non-default key schemes. Repositories typically constrain operations to aggregate roots.
 /// </remarks>
-[PublicAPI]
 public interface IAggregateRoot : IEntity;
 
 /// <summary>Provides a base implementation for aggregate roots that emit domain and integration events.</summary>
@@ -18,7 +17,6 @@ public interface IAggregateRoot : IEntity;
 /// Event mutation methods are <see langword="protected"/> so aggregates raise events through their own domain methods.
 /// Read and clear members remain accessible to infrastructure that collects, dispatches, and clears buffers during a unit of work.
 /// </remarks>
-[PublicAPI]
 public abstract class AggregateRoot : Entity, IAggregateRoot, IIntegrationEventEmitter, IDomainEventEmitter
 {
     private EventBuffer? _domainEvents;

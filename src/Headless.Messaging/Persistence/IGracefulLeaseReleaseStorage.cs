@@ -11,7 +11,6 @@ namespace Headless.Messaging.Persistence;
 /// longer the row's live one, must be a no-op. Callers must never invoke
 /// this capability while the corresponding local handler is still executing.
 /// </remarks>
-[PublicAPI]
 public interface IGracefulLeaseReleaseStorage
 {
     /// <summary>Releases an exact published-message lease generation.</summary>
@@ -70,7 +69,6 @@ public interface IGracefulLeaseReleaseStorage
 /// <param name="Generation">The row lease generation the claim operation granted.</param>
 /// <param name="Lane">The persisted Bus or Queue lane returned by the claim operation.</param>
 /// <param name="InboxAttemptFence">The complete inbox attempt fence when the lease belongs to an inbox row.</param>
-[PublicAPI]
 public readonly record struct MessageLeaseIdentity(
     Guid StorageId,
     long Generation,

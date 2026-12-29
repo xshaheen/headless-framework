@@ -8,8 +8,10 @@ namespace Headless.Tabular.Guards;
 
 /// <summary>
 /// Pre-scans an <c>.xlsx</c> stream before Sylvan opens it: enforces maximum archive byte size, rejects legacy OLE2
-/// <c>.xls</c> files, validates zip structure, enforces entry count, declared uncompressed size, and compression ratio
-/// limits, and streams every entry through an actual inflated-byte budget so forged zip headers cannot bypass
+/// <c>.xls</c> files, validates zip structure (refusing entries whose declared compressed size is negative or exceeds
+/// the archive length, individually or in total), enforces central-directory size, entry count, declared uncompressed
+/// size, and compression ratio limits, and streams every entry through an actual inflated-byte budget so forged zip
+/// headers cannot bypass
 /// decompression caps.
 /// </summary>
 internal static class TabularZipGuard
@@ -85,7 +87,9 @@ internal static class TabularZipGuard
     )
     {
         var magic = new byte[8];
-        var read = await seekable.ReadAsync(magic, cancellationToken).ConfigureAwait(false);
+        var read = await seekable
+            .ReadAtLeastAsync(magic, magic.Length, throwOnEndOfStream: false, cancellationToken)
+            .ConfigureAwait(false);
 
         if (read >= Ole2Magic.Length && magic.AsSpan(0, Ole2Magic.Length).SequenceEqual(Ole2Magic))
         {
@@ -99,86 +103,65 @@ internal static class TabularZipGuard
 
         seekable.Position = 0;
 
-        ZipArchive archive;
-        try
+        var zipLimits = limits.Zip;
+
+        using var archive = _OpenArchive(seekable, zipLimits.MaxCentralDirectoryBytes);
+
+        if (archive.Entries.Count > zipLimits.MaxEntries)
         {
-            archive = new ZipArchive(seekable, ZipArchiveMode.Read, leaveOpen: true);
-        }
-        catch (InvalidDataException ex)
-        {
-            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
+            throw new TabularException(TabularErrors.TabularZipEntryLimitExceeded(zipLimits.MaxEntries));
         }
 
-        using (archive)
-        {
-            var zipLimits = limits.Zip;
+        var archiveLength = seekable.Length;
+        long totalDeclaredUncompressed = 0;
+        long totalCompressed = 0;
+        var hasContentTypes = false;
+        var hasWorkbook = false;
 
-            if (archive.Entries.Count > zipLimits.MaxEntries)
+        foreach (var entry in archive.Entries)
+        {
+            if (string.Equals(entry.FullName, "[Content_Types].xml", StringComparison.OrdinalIgnoreCase))
             {
-                throw new TabularException(TabularErrors.TabularZipEntryLimitExceeded(zipLimits.MaxEntries));
+                hasContentTypes = true;
+            }
+            else if (
+                entry.FullName.StartsWith("xl/", StringComparison.OrdinalIgnoreCase)
+                && entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                hasWorkbook = true;
             }
 
-            long totalDeclaredUncompressed = 0;
-            long totalCompressed = 0;
-            var hasContentTypes = false;
-            var hasWorkbook = false;
+            var uncompressed = entry.Length;
+            var compressed = entry.CompressedLength;
 
-            foreach (var entry in archive.Entries)
+            if (
+                uncompressed < 0
+                || compressed < 0
+                || compressed > archiveLength
+                || totalCompressed > archiveLength - compressed
+            )
             {
-                if (string.Equals(entry.FullName, "[Content_Types].xml", StringComparison.OrdinalIgnoreCase))
-                {
-                    hasContentTypes = true;
-                }
-                else if (
-                    entry.FullName.StartsWith("xl/", StringComparison.OrdinalIgnoreCase)
-                    && entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)
-                )
-                {
-                    hasWorkbook = true;
-                }
-
-                var uncompressed = entry.Length;
-                var compressed = entry.CompressedLength;
-
-                if (uncompressed < 0 || compressed < 0)
-                {
-                    throw new TabularException(TabularErrors.TabularInvalidArchive());
-                }
-
-                if (
-                    uncompressed > zipLimits.MaxUncompressedBytes
-                    || totalDeclaredUncompressed > zipLimits.MaxUncompressedBytes - uncompressed
-                )
-                {
-                    throw new TabularException(
-                        TabularErrors.TabularZipUncompressedLimitExceeded(zipLimits.MaxUncompressedBytes)
-                    );
-                }
-
-                totalDeclaredUncompressed += uncompressed;
-                totalCompressed += compressed;
-
-                if (uncompressed > zipLimits.RatioThresholdBytes)
-                {
-                    var entryRatio = compressed == 0 ? double.PositiveInfinity : (double)uncompressed / compressed;
-                    if (entryRatio > zipLimits.MaxCompressionRatio)
-                    {
-                        throw new TabularException(
-                            TabularErrors.TabularZipRatioExceeded(
-                                zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
-                            )
-                        );
-                    }
-                }
+                throw new TabularException(TabularErrors.TabularInvalidArchive());
             }
 
-            if (totalDeclaredUncompressed > zipLimits.RatioThresholdBytes)
+            if (
+                uncompressed > zipLimits.MaxUncompressedBytes
+                || totalDeclaredUncompressed > zipLimits.MaxUncompressedBytes - uncompressed
+            )
             {
-                var totalRatio =
-                    totalCompressed == 0
-                        ? double.PositiveInfinity
-                        : (double)totalDeclaredUncompressed / totalCompressed;
-                if (totalRatio > zipLimits.MaxCompressionRatio)
+                throw new TabularException(
+                    TabularErrors.TabularZipUncompressedLimitExceeded(zipLimits.MaxUncompressedBytes)
+                );
+            }
+
+            totalDeclaredUncompressed += uncompressed;
+            totalCompressed += compressed;
+
+            if (uncompressed > zipLimits.RatioThresholdBytes)
+            {
+                var entryRatio = compressed == 0 ? double.PositiveInfinity : (double)uncompressed / compressed;
+                if (entryRatio > zipLimits.MaxCompressionRatio)
                 {
                     throw new TabularException(
                         TabularErrors.TabularZipRatioExceeded(
@@ -187,16 +170,59 @@ internal static class TabularZipGuard
                     );
                 }
             }
+        }
 
-            if (!hasContentTypes || !hasWorkbook)
+        if (totalDeclaredUncompressed > zipLimits.RatioThresholdBytes)
+        {
+            var totalRatio =
+                totalCompressed == 0 ? double.PositiveInfinity : (double)totalDeclaredUncompressed / totalCompressed;
+            if (totalRatio > zipLimits.MaxCompressionRatio)
             {
-                throw new TabularException(TabularErrors.TabularInvalidArchive());
+                throw new TabularException(
+                    TabularErrors.TabularZipRatioExceeded(
+                        zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
+                    )
+                );
             }
+        }
 
-            // Stream-inflate every entry through an actual byte-budget wrapper so forged zip headers (where the
-            // declared entry.Length underreports the true deflate stream size) cannot bypass decompression limits.
-            await _VerifyActualInflatedBudgetAsync(archive, zipLimits, totalCompressed, cancellationToken)
-                .ConfigureAwait(false);
+        if (!hasContentTypes || !hasWorkbook)
+        {
+            throw new TabularException(TabularErrors.TabularInvalidArchive());
+        }
+
+        // Stream-inflate every entry through an actual byte-budget wrapper so forged zip headers (where the
+        // declared entry.Length underreports the true deflate stream size) cannot bypass decompression limits.
+        await _VerifyActualInflatedBudgetAsync(archive, zipLimits, totalCompressed, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Opens the archive and loads its central directory under a read budget.</summary>
+    private static ZipArchive _OpenArchive(Stream seekable, long maxCentralDirectoryBytes)
+    {
+        // ZipArchive materializes one object per central-directory header before Entries.Count can be checked, and it
+        // trusts neither the size nor the count the archive declares, so only the bytes it actually reads bound it.
+        var budgeted = new CentralDirectoryBudgetReadStream(seekable, maxCentralDirectoryBytes);
+        ZipArchive? archive = null;
+        try
+        {
+            archive = new ZipArchive(budgeted, ZipArchiveMode.Read, leaveOpen: true);
+            _ = archive.Entries;
+            budgeted.Release();
+
+            return archive;
+        }
+        catch (InvalidDataException ex)
+        {
+            archive?.Dispose();
+
+            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
+        }
+        catch
+        {
+            archive?.Dispose();
+
+            throw;
         }
     }
 
@@ -369,5 +395,67 @@ internal sealed class InflatedBudgetReadStream(Stream inner, InflatedByteBudget 
     {
         await inner.DisposeAsync().ConfigureAwait(false);
         await base.DisposeAsync().ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// Seekable read-only wrapper that caps the bytes read until <see cref="Release" /> is called. It does not own the
+/// wrapped stream.
+/// </summary>
+internal sealed class CentralDirectoryBudgetReadStream(Stream inner, long maxBytes) : Stream
+{
+    private long _totalBytesRead;
+    private bool _released;
+
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => inner.Length;
+
+    public override long Position
+    {
+        get => inner.Position;
+        set => inner.Position = value;
+    }
+
+    public void Release() => _released = true;
+
+    public override int Read(byte[] buffer, int offset, int count) => _Charge(inner.Read(buffer, offset, count));
+
+    public override int Read(Span<byte> buffer) => _Charge(inner.Read(buffer));
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        return _Charge(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+    public override void Flush() { }
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    private int _Charge(int bytesRead)
+    {
+        if (_released)
+        {
+            return bytesRead;
+        }
+
+        _totalBytesRead += bytesRead;
+
+        if (_totalBytesRead > maxBytes)
+        {
+            throw new TabularException(TabularErrors.TabularZipCentralDirectoryLimitExceeded(maxBytes));
+        }
+
+        return bytesRead;
     }
 }

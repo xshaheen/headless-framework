@@ -2,6 +2,7 @@
 
 using System.Collections;
 using System.Reflection;
+using Headless.Checks;
 
 namespace Headless.Collections;
 
@@ -53,6 +54,7 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
     /// <summary>Gets or sets the <see cref="Type"/> at the specified index.</summary>
     /// <param name="index">The zero-based index of the element to get or set.</param>
     /// <returns>The <see cref="Type"/> at the specified index.</returns>
+    /// <exception cref="ArgumentNullException">The assigned type is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not a valid index in the list.</exception>
     /// <exception cref="ArgumentException">The assigned type is not assignable to <typeparamref name="TBaseType"/>.</exception>
     public Type this[int index]
@@ -87,6 +89,7 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
 
     /// <summary>Adds a <see cref="Type"/> to the end of the list.</summary>
     /// <param name="item">The type to add.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="item"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="item"/> is not assignable to <typeparamref name="TBaseType"/>.</exception>
     public void Add(Type item)
     {
@@ -97,6 +100,7 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
     /// <summary>Inserts a <see cref="Type"/> into the list at the specified index.</summary>
     /// <param name="index">The zero-based index at which <paramref name="item"/> should be inserted.</param>
     /// <param name="item">The type to insert.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="item"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="item"/> is not assignable to <typeparamref name="TBaseType"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not a valid index in the list.</exception>
     public void Insert(int index, Type item)
@@ -165,6 +169,8 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
     /// <exception cref="ArgumentException">The number of elements exceeds the available space from <paramref name="arrayIndex"/> to the end of <paramref name="array"/>.</exception>
     public void CopyTo(Type[] array, int arrayIndex)
     {
+        Argument.IsNotNull(array);
+
         _typeList.CopyTo(array, arrayIndex);
     }
 
@@ -183,6 +189,8 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
 
     private static void _CheckType(Type item)
     {
+        Argument.IsNotNull(item);
+
         if (!typeof(TBaseType).GetTypeInfo().IsAssignableFrom(item))
         {
             throw new ArgumentException(

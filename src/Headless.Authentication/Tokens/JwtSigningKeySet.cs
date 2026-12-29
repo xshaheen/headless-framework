@@ -19,9 +19,14 @@ namespace Headless.Authentication;
 internal sealed class JwtSigningKeyRegistry : IDisposable
 {
     private readonly IOptionsMonitor<JwtTokenOptions> _optionsMonitor;
-    private readonly ConcurrentDictionary<string, JwtSigningKeySet> _sets = new(StringComparer.Ordinal);
-    private readonly ConcurrentBag<JwtSigningKeySet> _retiredSets = [];
+    private readonly Lock _gate = new();
+    private readonly ConcurrentDictionary<string, (JwtTokenOptions Options, JwtSigningKeySet KeySet)> _entries = new(
+        StringComparer.Ordinal
+    );
+    private readonly List<JwtSigningKeySet> _retiredSets = [];
     private readonly IDisposable? _changeSubscription;
+    private long _generation;
+    private bool _disposed;
 
     public JwtSigningKeyRegistry(IOptionsMonitor<JwtTokenOptions> optionsMonitor)
     {
@@ -31,11 +36,21 @@ internal sealed class JwtSigningKeyRegistry : IDisposable
             {
                 var key = name ?? Options.DefaultName;
 
-                // Never dispose a key set while in-flight signing or validation operations may still reference it;
-                // retain retired snapshots until host shutdown disposes the registry.
-                if (_sets.TryRemove(key, out var removed))
+                lock (_gate)
                 {
-                    _retiredSets.Add(removed);
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _generation++;
+
+                    // Never dispose a key set while in-flight signing or validation operations may still reference it;
+                    // retain retired snapshots until host shutdown disposes the registry.
+                    if (_entries.TryRemove(key, out var removed))
+                    {
+                        _retiredSets.Add(removed.KeySet);
+                    }
                 }
             }
         );
@@ -44,25 +59,85 @@ internal sealed class JwtSigningKeyRegistry : IDisposable
     public (JwtTokenOptions Options, JwtSigningKeySet KeySet) GetRealm(string? realm)
     {
         var key = string.IsNullOrWhiteSpace(realm) ? Options.DefaultName : realm;
-        var options = _optionsMonitor.Get(key);
-        var set = _sets.GetOrAdd(key, static (_, opts) => new JwtSigningKeySet(opts), options);
-        return (options, set);
+
+        if (_entries.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        while (true)
+        {
+            long observedGeneration;
+
+            lock (_gate)
+            {
+                Ensure.NotDisposed(_disposed, this);
+
+                if (_entries.TryGetValue(key, out cached))
+                {
+                    return cached;
+                }
+
+                observedGeneration = _generation;
+            }
+
+            var options = _optionsMonitor.Get(key);
+            var set = new JwtSigningKeySet(options);
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    set.Dispose();
+                    Ensure.NotDisposed(_disposed, this);
+                }
+
+                if (_entries.TryGetValue(key, out cached))
+                {
+                    set.Dispose();
+                    return cached;
+                }
+
+                if (_generation != observedGeneration)
+                {
+                    // Options reloaded while we built this snapshot; discard it and rebuild from the newer options.
+                    set.Dispose();
+                    continue;
+                }
+
+                var entry = (options, set);
+                _entries[key] = entry;
+                return entry;
+            }
+        }
     }
 
     public void Dispose()
     {
         _changeSubscription?.Dispose();
 
-        foreach (var set in _sets.Values)
+        lock (_gate)
         {
-            set.Dispose();
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _sets.Clear();
+            _disposed = true;
 
-        while (_retiredSets.TryTake(out var retired))
-        {
-            retired.Dispose();
+            foreach (var entry in _entries.Values)
+            {
+                entry.KeySet.Dispose();
+            }
+
+            _entries.Clear();
+
+            foreach (var retired in _retiredSets)
+            {
+                retired.Dispose();
+            }
+
+            _retiredSets.Clear();
         }
     }
 }

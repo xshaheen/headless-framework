@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Blobs;
 
 /// <summary>Extension methods to register the file-system blob storage provider.</summary>
-[PublicAPI]
 public static class SetupFileSystemBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
@@ -158,7 +157,6 @@ public static class SetupFileSystemBlob
 }
 
 /// <summary>Extension methods to register the file-system blob storage provider as a named store.</summary>
-[PublicAPI]
 public static class SetupFileSystemBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

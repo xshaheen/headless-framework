@@ -18,7 +18,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Blobs;
 
 /// <summary>Extension methods to register the AWS S3 blob storage provider.</summary>
-[PublicAPI]
 public static class SetupS3Blob
 {
     /// <summary>Resource kind for blob buckets registered with <c>AddS3BucketProvisioner</c>.</summary>
@@ -526,7 +525,6 @@ public static class SetupS3Blob
 }
 
 /// <summary>Extension methods to register the AWS S3 blob storage provider as a named store.</summary>
-[PublicAPI]
 public static class SetupS3BlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

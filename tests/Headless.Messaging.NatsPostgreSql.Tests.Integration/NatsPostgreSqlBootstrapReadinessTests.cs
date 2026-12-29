@@ -54,7 +54,11 @@ public sealed class NatsPostgreSqlBootstrapReadinessTests(NatsPostgreSqlFixture 
             Payload = "bootstrap",
         };
 
-        await Bus.PublishAsync(message, new PublishOptions { MessageName = "test-message" }, AbortToken);
+        await Bus.PublishAsync(
+            SignalTopic.FromRuntimeName<Fixtures.TestMessage>(Fixtures.TestMessage.Topic.Name),
+            message,
+            AbortToken
+        );
 
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 

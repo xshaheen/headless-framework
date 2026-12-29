@@ -1,10 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless;
 using Headless.Api;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -103,10 +104,10 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             static e => e.MapPostRequest<CreateItem, ItemView>("/items"),
             static e => e.MapPostRequest<CreateItem, ItemView>("/items", item => $"/items/{item.Id}"),
             static e => e.MapPutRequest<ArchiveItem>("/items"),
-            static e => e.MapPostQuery<FindItemQuery, ItemView>("/items"),
-            static e => e.MapPatchCommand<MutateItemCommand, ItemView>("/items"),
-            static e => e.MapPostCommand<MutateItemCommand, ItemView>("/items", item => $"/items/{item.Id}"),
-            static e => e.MapPutCommand<ArchiveItemCommand>("/items"),
+            static e => e.MapPutRequest<CreateItem, ItemView>("/items"),
+            static e => e.MapPatchRequest<CreateItem, ItemView>("/items"),
+            static e => e.MapPostRequest<ArchiveItem>("/items"),
+            static e => e.MapPatchRequest<ArchiveItem>("/items"),
         };
 
         foreach (var map in cases)
@@ -135,44 +136,29 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         // given
         await using var services = _CreateServices();
         _sender.Send(Arg.Any<CreateItem>(), Arg.Any<CancellationToken>()).Returns(new ItemView("a1", "Pen"));
-        _sender.Send(Arg.Any<MutateItemCommand>(), Arg.Any<CancellationToken>()).Returns(new ItemView("c1", "Pen"));
-        var cases = new (string Location, Action<IEndpointRouteBuilder> Map)[]
-        {
-            ("/items/a1", static e => e.MapPostRequest<CreateItem, ItemView>("/items", item => $"/items/{item.Id}")),
-            ("/items/c1", static e =>
-                e.MapPostCommand<MutateItemCommand, ItemView>("/items", item => $"/items/{item.Id}")
-            ),
-        };
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints.MapPostRequest<CreateItem, ItemView>("/items", item => $"/items/{item.Id}");
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"Pen"}""");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
 
-        foreach (var (location, map) in cases)
-        {
-            var endpoints = new TestEndpointRouteBuilder(services);
-            map(endpoints);
-            var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"x","name":"Pen"}""");
-            var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        // when
+        await endpoint.RequestDelegate!(httpContext);
 
-            // when
-            await endpoint.RequestDelegate!(httpContext);
-
-            // then
-            httpContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
-            httpContext.Response.Headers.Location.ToString().Should().Be(location);
-            endpoint
-                .Metadata.OfType<IProducesResponseTypeMetadata>()
-                .Select(response => (response.StatusCode, response.Type))
-                .Should()
-                .Equal((StatusCodes.Status201Created, typeof(ItemView)));
-        }
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
+        httpContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
+        endpoint
+            .Metadata.OfType<IProducesResponseTypeMetadata>()
+            .Select(response => (response.StatusCode, response.Type))
+            .Should()
+            .Equal((StatusCodes.Status201Created, typeof(ItemView)));
     }
 
     [Fact]
-    public async Task should_answer_204_for_unit_requests_queries_and_commands_on_every_verb()
+    public async Task should_answer_204_for_requests_that_return_nothing_on_every_verb()
     {
         // given
         await using var services = _CreateServices();
-        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
-        _sender.Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
-        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),
@@ -180,11 +166,6 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             (HttpMethods.Post, static e => e.MapPostRequest<ArchiveItem>("/items/{id}")),
             (HttpMethods.Put, static e => e.MapPutRequest<ArchiveItem>("/items/{id}")),
             (HttpMethods.Patch, static e => e.MapPatchRequest<ArchiveItem>("/items/{id}")),
-            (HttpMethods.Get, static e => e.MapGetQuery<CheckItemQuery>("/items/{id}")),
-            (HttpMethods.Delete, static e => e.MapDeleteCommand<ArchiveItemCommand>("/items/{id}")),
-            (HttpMethods.Post, static e => e.MapPostCommand<ArchiveItemCommand>("/items/{id}")),
-            (HttpMethods.Put, static e => e.MapPutCommand<ArchiveItemCommand>("/items/{id}")),
-            (HttpMethods.Patch, static e => e.MapPatchCommand<ArchiveItemCommand>("/items/{id}")),
         };
 
         foreach (var (method, map) in cases)
@@ -210,10 +191,6 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         }
 
         await _sender.Received(5).Send(Arg.Is<ArchiveItem>(item => item.Id == "a1"), Arg.Any<CancellationToken>());
-        await _sender
-            .Received(4)
-            .Send(Arg.Is<ArchiveItemCommand>(command => command.Id == "a1"), Arg.Any<CancellationToken>());
-        await _sender.Received(1).Send(Arg.Is<CheckItemQuery>(query => query.Id == "a1"), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -225,7 +202,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         {
             () => endpoints.MapGetRequest<FindResultItem, Result<ItemView>>("/items/{id}"),
             () => endpoints.MapPostRequest<FindResultItem, Result<ItemView>>("/items", _ => "/items/a1"),
-            () => endpoints.MapPatchCommand<MutateResultCommand, Result<ItemView>>("/items/{id}"),
+            () => endpoints.MapPatchRequest<FindResultItem, Result<ItemView>>("/items/{id}"),
         };
 
         foreach (var map in maps)
@@ -237,47 +214,36 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             act.Should().Throw<InvalidOperationException>().WithMessage("*Result<T>*");
         }
 
-        var mapPlain = () => endpoints.MapGetQuery<CheckResultQuery, Result>("/items/{id}");
-        mapPlain.Should().Throw<InvalidOperationException>().WithMessage("*Use the <TMessage> overload*");
+        var mapPlain = () => endpoints.MapGetRequest<CheckResultItem, Result>("/items/{id}");
+        mapPlain.Should().Throw<InvalidOperationException>().WithMessage("*Use the <TRequest> overload*");
 
         endpoints.DataSources.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task should_answer_200_for_valued_requests_queries_and_commands_on_every_verb()
+    public async Task should_answer_200_for_valued_requests_on_every_verb()
     {
         // given
         await using var services = _CreateServices();
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
             .Returns(call => new ItemView(call.Arg<FindItem>().Id, "request"));
-        _sender
-            .Send(Arg.Any<FindItemQuery>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ItemView(call.Arg<FindItemQuery>().Id, "query"));
-        _sender
-            .Send(Arg.Any<MutateItemCommand>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ItemView(call.Arg<MutateItemCommand>().Id, "command"));
-        var cases = new (string Method, string Source, Action<IEndpointRouteBuilder> Map)[]
+        var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
-            (HttpMethods.Delete, "request", static e => e.MapDeleteRequest<FindItem, ItemView>("/items/{id}")),
-            (HttpMethods.Put, "request", static e => e.MapPutRequest<FindItem, ItemView>("/items/{id}")),
-            (HttpMethods.Patch, "request", static e => e.MapPatchRequest<FindItem, ItemView>("/items/{id}")),
-            (HttpMethods.Get, "query", static e => e.MapGetQuery<FindItemQuery, ItemView>("/items/{id}")),
-            (HttpMethods.Post, "query", static e => e.MapPostQuery<FindItemQuery, ItemView>("/items/{id}")),
-            (HttpMethods.Delete, "command", static e => e.MapDeleteCommand<MutateItemCommand, ItemView>("/items/{id}")),
-            (HttpMethods.Post, "command", static e => e.MapPostCommand<MutateItemCommand, ItemView>("/items/{id}")),
-            (HttpMethods.Put, "command", static e => e.MapPutCommand<MutateItemCommand, ItemView>("/items/{id}")),
-            (HttpMethods.Patch, "command", static e => e.MapPatchCommand<MutateItemCommand, ItemView>("/items/{id}")),
+            (HttpMethods.Get, static e => e.MapGetRequest<FindItem, ItemView>("/items/{id}")),
+            (HttpMethods.Delete, static e => e.MapDeleteRequest<FindItem, ItemView>("/items/{id}")),
+            (HttpMethods.Post, static e => e.MapPostRequest<FindItem, ItemView>("/items/{id}")),
+            (HttpMethods.Put, static e => e.MapPutRequest<FindItem, ItemView>("/items/{id}")),
+            (HttpMethods.Patch, static e => e.MapPatchRequest<FindItem, ItemView>("/items/{id}")),
         };
 
-        foreach (var (method, source, map) in cases)
+        foreach (var (method, map) in cases)
         {
             var endpoints = new TestEndpointRouteBuilder(services);
             map(endpoints);
-            var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a1","name":"Pen"}""");
+            var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a1"}""");
             httpContext.Request.Method = method;
             httpContext.Request.RouteValues["id"] = "a1";
-            httpContext.Request.QueryString = new QueryString("?name=Pen");
             var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
 
             // when
@@ -287,7 +253,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK, method);
             var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
             body.GetProperty("id").GetString().Should().Be("a1", method);
-            body.GetProperty("name").GetString().Should().Be(source, method);
+            body.GetProperty("name").GetString().Should().Be("request", method);
             endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Should().Equal(method);
         }
     }
@@ -300,7 +266,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         _sender.Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>()).Returns(new ItemView("plain", "Pen"));
         _sender
             .Send(Arg.Any<FindResultItem>(), Arg.Any<CancellationToken>())
-            .Returns(Result<ItemView>.Failure(Error.NotFound("item", "a1")));
+            .Returns(Result<ItemView>.Failure(Error.NotFound("item:not_found", "The item does not exist.")));
         var plain = new TestEndpointRouteBuilder(services);
         var apiResult = new TestEndpointRouteBuilder(services);
 
@@ -326,7 +292,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item", "a1"));
+            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item:not_found", "The item does not exist."));
         endpoints.MapGetRequest<FindItem, ItemView>("/items/{id}");
         var httpContext = _GetContext(services);
 
@@ -335,6 +301,109 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
 
         // then
         await send.Should().ThrowAsync<NotFoundException>();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("null")]
+    public async Task should_answer_400_problem_for_an_empty_body_on_a_value_type_request_without_sending(string body)
+    {
+        // given
+        await using var services = _CreateServices();
+        var locationCalls = 0;
+        var cases = new Action<IEndpointRouteBuilder>[]
+        {
+            static e => e.MapPostRequest<CreateStructItem, ItemView>("/items"),
+            e => e.MapPostRequest<CreateStructItem, ItemView>("/items", item =>
+                {
+                    locationCalls++;
+                    return $"/items/{item.Id}";
+                }),
+            static e => e.MapPostRequest<ArchiveStructItem>("/items"),
+            static e => e.MapPutRequest<CreateStructItem, ItemView>("/items"),
+            static e => e.MapPutRequest<ArchiveStructItem>("/items"),
+            static e => e.MapPatchRequest<CreateStructItem, ItemView>("/items"),
+            static e => e.MapPatchRequest<ArchiveStructItem>("/items"),
+        };
+
+        foreach (var map in cases)
+        {
+            var endpoints = new TestEndpointRouteBuilder(services);
+            map(endpoints);
+            var httpContext = MinimalApiTestHost.CreatePostContext(services, body);
+            var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+            httpContext.Request.Method = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods[0];
+
+            // when
+            await endpoint.RequestDelegate!(httpContext);
+
+            // then
+            httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            httpContext.Response.ContentType.Should().StartWith("application/problem+json");
+        }
+
+        locationCalls.Should().Be(0);
+        _ = await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateStructItem), AbortToken);
+        await _sender.DidNotReceiveWithAnyArgs().Send(default(ArchiveStructItem), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_bind_a_post_value_type_request_from_the_body()
+    {
+        // given
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        _sender
+            .Send(Arg.Any<CreateStructItem>(), Arg.Any<CancellationToken>())
+            .Returns(call => new ItemView("a1", call.Arg<CreateStructItem>().Name));
+
+        // when
+        endpoints.MapPostRequest<CreateStructItem, ItemView>("/items");
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"Pen"}""");
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
+        body.GetProperty("name").GetString().Should().Be("Pen");
+    }
+
+    [Fact]
+    public async Task should_answer_400_problem_for_an_empty_body_on_a_validated_value_type_request_without_running_validators()
+    {
+        // given
+        var validatorCalls = 0;
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddSingleton(_sender);
+            collection.AddScoped<FluentValidation.IValidator<CreateStructItem>>(_ => new CountingStructItemValidator(
+                () =>
+                    validatorCalls++
+            ));
+        });
+        var cases = new Action<IEndpointRouteBuilder>[]
+        {
+            static e => e.MapGroup("/api").ValidateArguments().MapPostRequest<CreateStructItem, ItemView>("/items"),
+            static e => e.MapPostRequest<CreateStructItem, ItemView>("/items").ValidateArguments(),
+            static e => e.MapPostRequest<CreateStructItem, ItemView>("/items").Validate<CreateStructItem>(),
+        };
+
+        foreach (var map in cases)
+        {
+            var endpoints = new TestEndpointRouteBuilder(services);
+            map(endpoints);
+            var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+
+            // when
+            await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+            // then
+            httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            httpContext.Response.ContentType.Should().StartWith("application/problem+json");
+        }
+
+        validatorCalls.Should().Be(0);
+        _ = await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateStructItem), AbortToken);
     }
 
     [Fact]
@@ -347,13 +416,11 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var nullBuilder = () => ((IEndpointRouteBuilder)null!).MapGetRequest<FindItem, ItemView>("/items");
         var nullPattern = () => endpoints.MapPostRequest<ArchiveItem>(null!);
         var nullRequestLocation = () => endpoints.MapPostRequest<CreateItem, ItemView>("/items", null!);
-        var nullCommandLocation = () => endpoints.MapPostCommand<MutateItemCommand, ItemView>("/items", null!);
 
         // then
         nullBuilder.Should().Throw<ArgumentNullException>();
         nullPattern.Should().Throw<ArgumentNullException>();
         nullRequestLocation.Should().Throw<ArgumentNullException>();
-        nullCommandLocation.Should().Throw<ArgumentNullException>();
     }
 
     private static DefaultHttpContext _GetContext(IServiceProvider services)
@@ -382,15 +449,22 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
 
     public sealed record ArchiveItem(string Id) : IRequest;
 
-    public sealed record FindItemQuery(string Id) : IQuery<ItemView>;
+    public sealed record CheckResultItem(string Id) : IRequest<Result>;
 
-    public sealed record MutateItemCommand(string Id, string Name) : ICommand<ItemView>;
+    public readonly record struct CreateStructItem(string Name) : IRequest<ItemView>;
 
-    public sealed record ArchiveItemCommand(string Id) : ICommand;
+    public readonly record struct ArchiveStructItem(string Id) : IRequest;
 
-    public sealed record CheckItemQuery(string Id) : IQuery<Unit>;
-
-    public sealed record CheckResultQuery(string Id) : IQuery<Result>;
-
-    public sealed record MutateResultCommand(string Id) : ICommand<Result<ItemView>>;
+    private sealed class CountingStructItemValidator : FluentValidation.AbstractValidator<CreateStructItem>
+    {
+        public CountingStructItemValidator(Action onValidate)
+        {
+            RuleFor(x => x.Name)
+                .Must(name =>
+                {
+                    onValidate();
+                    return !string.IsNullOrWhiteSpace(name);
+                });
+        }
+    }
 }

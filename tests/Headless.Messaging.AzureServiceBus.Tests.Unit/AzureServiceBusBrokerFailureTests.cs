@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.WebSockets;
 using Azure.Messaging.ServiceBus;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Testing.Tests;
@@ -59,6 +60,26 @@ public sealed class AzureServiceBusBrokerFailureTests : TestBase
         result.Succeeded.Should().BeFalse();
         result.IsPermanent.Should().BeFalse();
         result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_count_a_websocket_failure_without_inner_exception_as_unreachable()
+    {
+        AzureServiceBusFailures
+            .IsUnreachable(new WebSocketException(WebSocketError.ConnectionClosedPrematurely, "closed"))
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public void should_count_an_aggregate_exception_containing_an_unreachable_inner_fault()
+    {
+        var exception = new AggregateException(
+            new InvalidOperationException("local wrapper"),
+            new ServiceBusException("down", ServiceBusFailureReason.ServiceCommunicationProblem)
+        );
+
+        AzureServiceBusFailures.IsUnreachable(exception).Should().BeTrue();
     }
 
     [Fact]

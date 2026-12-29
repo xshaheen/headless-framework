@@ -11,7 +11,6 @@ namespace Headless.MultiTenancy;
 /// messaging propagation, EF write guard). Recording a seam or runtime marker here only affects
 /// startup diagnostics — it neither creates nor removes real enforcement.
 /// </remarks>
-[PublicAPI]
 public sealed class TenantPostureManifest
 {
     private readonly Lock _gate = new();
@@ -187,7 +186,6 @@ public sealed class TenantPostureManifest
 /// <param name="Status">The seam posture status.</param>
 /// <param name="Capabilities">Non-PII capability labels reported by the seam.</param>
 /// <param name="RuntimeMarkers">Non-PII runtime markers reported by the seam.</param>
-[PublicAPI]
 public sealed record TenantSeamPosture(
     string Seam,
     TenantPostureStatus Status,
@@ -202,7 +200,6 @@ public sealed record TenantSeamPosture(
 /// <see cref="TenantPostureManifest.RecordSeam"/> relies on so a later contribution can only
 /// strengthen a seam's posture. Keep new members in precedence order.
 /// </remarks>
-[PublicAPI]
 public enum TenantPostureStatus
 {
     /// <summary>The seam has been configured.</summary>

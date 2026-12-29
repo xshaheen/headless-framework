@@ -23,7 +23,6 @@ namespace Headless.Jobs;
 /// identically — a property that was measured broken before it was single-sourced.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class CronRecoveryPlanner
 {
     /// <summary>

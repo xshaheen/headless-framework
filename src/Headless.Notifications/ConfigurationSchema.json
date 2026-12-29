@@ -56,6 +56,37 @@
               "description": "Gets or sets whether INotificationChannelPolicy runs again before each send attempt, so a send whose reason has gone since dispatch ends as NotificationSendStatus.Denied. The policy then sees one candidate channel and no metadata. Defaults to false.",
               "default": false
             },
+            "Retention": {
+              "type": "object",
+              "description": "Gets the opt-in retention policy for terminal send-ledger rows (NotificationSendStatus.Sent, NotificationSendStatus.Failed, NotificationSendStatus.Unknown, and NotificationSendStatus.Denied). Defaults to Window = null (disabled; ledger rows are kept indefinitely). Once terminal rows are purged, their natural keys can be dispatched again and late provider webhooks return NotificationCallbackOutcome.NotFound.",
+              "properties": {
+                "BatchSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of rows deleted in a single database batch. Defaults to 500. Range: 1 to 4,000.",
+                  "default": 500
+                },
+                "MaxBatchesPerRun": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of consecutive batches executed in one retention pass. Defaults to 20. Range: 1 to 1,000.",
+                  "default": 20
+                },
+                "MaxRunDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the soft monotonic time budget for one retention pass before yielding until the next scheduled pass. Defaults to 30 seconds. Range: greater than zero up to 10 minutes.",
+                  "default": "00:00:30"
+                },
+                "Window": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long terminal records are retained before deletion. Defaults to null (opt-in disabled; nothing is deleted until configured)."
+                }
+              },
+              "additionalProperties": false
+            },
             "SendLeaseDuration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",

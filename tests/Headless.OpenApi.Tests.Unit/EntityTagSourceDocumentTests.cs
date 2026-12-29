@@ -216,6 +216,32 @@ public sealed class EntityTagSourceDocumentTests : TestBase
             .WithMessage("*MvcAmbiguousOrdersController.Get*MvcAmbiguousOrders_Get*MvcAmbiguousOrders_Get2*");
     }
 
+    [Fact]
+    public async Task should_prefer_exact_path_get_and_skip_ambiguous_same_template_gets()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/same-template/{id:guid}", (Guid id) => TypedResults.Ok(new NoteView(id, "by-id")))
+                    .WithOperationId("SameTemplate_GetById")
+                    .WithEntityTag();
+                app.MapPut("/same-template/{id:guid}", (Guid id) => TypedResults.NoContent()).RequireIfMatch();
+                app.MapGet("/same-template/{slug}", (string slug) => TypedResults.Ok(new NoteView(Guid.Empty, slug)))
+                    .WithOperationId("SameTemplate_GetBySlug")
+                    .WithEntityTag();
+                app.MapPatch("/same-template/{key}", (string key) => TypedResults.NoContent()).RequireIfMatch();
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/same-template/{id}", "put")["x-headless-entity-tag-source"])
+            .Should()
+            .Be("SameTemplate_GetById");
+        document.Operation("/same-template/{key}", "patch")["x-headless-entity-tag-source"].Should().BeNull();
+    }
+
     private static readonly SharedDocuments _Documents = new(_BuildDocumentsAsync);
 
     private static Task<JsonNode> _GetDocumentAsync(string name) => _Documents.ReadAsync(name, AbortToken);

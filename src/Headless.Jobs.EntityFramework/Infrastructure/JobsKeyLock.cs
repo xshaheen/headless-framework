@@ -274,6 +274,15 @@ internal static class JobsKeyLock
         {
             if (result is int failure && failure < 0)
             {
+                // SQL Server sys.sp_getapplock returns -3 without raising error 1205 when the waiter is chosen as a
+                // deadlock victim; surface it as a transient deadlock DbException so retry loops replay the attempt.
+                if (failure == -3)
+                {
+                    throw new JobsKeyLockDeadlockException(
+                        "Transaction-owned Jobs key lock request was chosen as a deadlock victim (sp_getapplock status -3)."
+                    );
+                }
+
                 throw new InvalidOperationException(
                     $"Transaction-owned Jobs key lock failed with status {failure.ToString(CultureInfo.InvariantCulture)}."
                 );

@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Captcha;
 
-[PublicAPI]
 public static class SetupCaptcha
 {
     extension(IServiceCollection services)

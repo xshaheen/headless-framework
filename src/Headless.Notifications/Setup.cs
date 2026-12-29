@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Notifications;
 
 /// <summary>Registers the Headless notification dispatch layer.</summary>
-[PublicAPI]
 public static class SetupNotifications
 {
     extension(IServiceCollection services)
@@ -77,6 +76,8 @@ public static class SetupNotifications
             services.TryAddSingleton<INotificationCallbackProcessor, NotificationCallbackProcessor>();
             services.TryAddSingleton<INotificationAbandonmentSweeper, NotificationAbandonmentSweeper>();
             services.TryAddSingleton<INotificationLedgerInspector, NotificationLedgerInspector>();
+            services.TryAddSingleton<INotificationLedgerRetention, NotificationLedgerRetention>();
+            services.AddRetentionTarget<NotificationLedgerRetentionTarget>();
 
             // Built-in channel senders (Email, SMS, Push). Applications can override or add custom channels via
             // AddChannelSender<TSender>(); NotificationSendExecutor lets the last registration per channel win.
@@ -90,9 +91,9 @@ public static class SetupNotifications
                 ServiceDescriptor.Singleton<INotificationChannelSender, PushNotificationChannelSender>()
             );
 
-            // The sweep always runs through Jobs. Contribute the compiled module unconditionally so registration order
-            // against AddHeadlessJobs does not matter.
-            services.ConfigureJobs(static jobs => jobs.AddModule<JobsModule>());
+            // The sweep runs through Jobs under either delivery, so this records the jobs of the package's module. AddModule
+            // would record everything else the module holds too, and a host that never chose that feature would not start.
+            services.ConfigureJobs(static jobs => jobs.AddModule<AppModule>());
 
             setup.Deliveries[0](services);
 

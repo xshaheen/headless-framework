@@ -10,7 +10,6 @@ namespace Headless.Messaging;
 /// accepts: the framework owns the message identifier, and a request is always sent directly, never delayed,
 /// scheduled, given a callback name, or captured durably.
 /// </remarks>
-[PublicAPI]
 public sealed record RequestOptions
 {
     /// <summary>

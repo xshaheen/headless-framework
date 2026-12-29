@@ -1,19 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
-using Headless.Jobs.SourceGenerator;
-using Headless.Messaging.SourceGenerator;
+using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Tests;
 
 /// <summary>
-/// Compiles one guide example on its own, against the guide's prelude, with the Messaging and Jobs source generators
+/// Compiles one guide example on its own, against the guide's prelude, with the module source generator
 /// running, and returns the diagnostics that make it wrong.
 /// </summary>
 /// <remarks>
@@ -67,10 +69,12 @@ public static partial class ExampleCompiler
         Argument.IsNotNull(example);
         Argument.IsNotNull(preludes);
 
+        var (code, usingKeywords) = _StripUsingKeywords(example);
+
         // The #line directive makes every location in the example's own tree, and every node copied from it, report
         // the guide's file and line.
         var exampleTree = CSharpSyntaxTree.ParseText(
-            $"#line {example.Line + 1} \"{example.Document}\"\n{example.Code}",
+            $"#line {example.Line + 1} \"{example.Document}\"\n{code}",
             _ExampleParseOptions,
             "Example.csx",
             Encoding.UTF8,
@@ -104,7 +108,7 @@ public static partial class ExampleCompiler
             )
             .Append(
                 CSharpSyntaxTree.ParseText(
-                    _Translate((CompilationUnitSyntax)exampleTree.GetRoot(cancellationToken)),
+                    _Translate((CompilationUnitSyntax)exampleTree.GetRoot(cancellationToken), usingKeywords),
                     _ParseOptions,
                     "Example.cs",
                     Encoding.UTF8,
@@ -124,11 +128,9 @@ public static partial class ExampleCompiler
 
         CSharpGeneratorDriver
             .Create(
-                [
-                    new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
-                    new JobsIncrementalSourceGenerator().AsSourceGenerator(),
-                ],
-                parseOptions: _ParseOptions
+                [new AppModuleGenerator().AsSourceGenerator()],
+                parseOptions: _ParseOptions,
+                optionsProvider: new BuildOptionsProvider()
             )
             .RunGeneratorsAndUpdateCompilation(
                 compilation,
@@ -169,6 +171,41 @@ public static partial class ExampleCompiler
         ];
     }
 
+    // Script syntax, the only kind that takes statements and class members in any order, rejects a top-level `using`
+    // declaration, which a Program.cs accepts. The parser therefore sees those declarations without their keywords,
+    // and the translation writes them back, so the compiler still checks that each value can be disposed.
+    private static (string Code, Dictionary<int, string> Keywords) _StripUsingKeywords(DocExample example)
+    {
+        var lines = example.Code.Split('\n');
+        var stripped = new Dictionary<int, string>();
+
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var match = _UsingDeclaration.Match(lines[index]);
+
+            if (match.Success)
+            {
+                lines[index] = lines[index][match.Length..];
+                stripped.Add(example.Line + 1 + index, match.Value);
+            }
+        }
+
+        return (string.Join('\n', lines), stripped);
+    }
+
+    private static string _RestoreUsingKeywords(string code, LinePosition start, Dictionary<int, string> keywords)
+    {
+        var lines = code.Split('\n');
+
+        // A node that starts mid-line follows the declaration on that line, which already takes the keywords.
+        for (var index = start.Character == 0 ? 0 : 1; index < lines.Length; index++)
+        {
+            lines[index] = keywords.GetValueOrDefault(start.Line + 1 + index) + lines[index];
+        }
+
+        return string.Join('\n', lines);
+    }
+
     private static bool _IsObsolete(Diagnostic diagnostic) => diagnostic.Id is "CS0612" or "CS0618";
 
     private static string _Format(Diagnostic diagnostic)
@@ -179,7 +216,7 @@ public static partial class ExampleCompiler
         return $"{where}: {diagnostic.Id}: {diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}";
     }
 
-    private static string _Translate(CompilationUnitSyntax root)
+    private static string _Translate(CompilationUnitSyntax root, Dictionary<int, string> usingKeywords)
     {
         var fileLevel = new StringBuilder();
         var members = new StringBuilder();
@@ -187,7 +224,7 @@ public static partial class ExampleCompiler
 
         foreach (var node in root.Externs.Cast<SyntaxNode>().Concat(root.Usings).Concat(root.AttributeLists))
         {
-            _Append(fileLevel, node);
+            _Append(fileLevel, node, usingKeywords);
         }
 
         foreach (var member in root.Members)
@@ -201,7 +238,7 @@ public static partial class ExampleCompiler
                 _ => members,
             };
 
-            _Append(target, member);
+            _Append(target, member, usingKeywords);
         }
 
         return $$"""
@@ -218,7 +255,7 @@ public static partial class ExampleCompiler
             """;
     }
 
-    private static void _Append(StringBuilder builder, SyntaxNode node)
+    private static void _Append(StringBuilder builder, SyntaxNode node, Dictionary<int, string> usingKeywords)
     {
         var mapped = node.GetLocation().GetMappedLineSpan();
 
@@ -228,42 +265,65 @@ public static partial class ExampleCompiler
             .Append(" \"")
             .Append(mapped.Path)
             .AppendLine("\"")
-            .AppendLine(node.ToString())
+            .AppendLine(_RestoreUsingKeywords(node.ToString(), mapped.StartLinePosition, usingKeywords))
             .AppendLine("#line default");
     }
 
-    private static List<(string Namespace, string FullName, string Kind)> _ModuleReferences(string code)
+    private static List<(string Namespace, string FullName)> _ModuleReferences(string code)
     {
-        return
-        [
-            .. _ModuleReference
-                .Matches(code)
-                .Select(match => (match.Groups["ns"].Value, match.Value, match.Groups["kind"].Value))
-                .Distinct(),
-        ];
+        return [.. _ModuleReference.Matches(code).Select(match => (match.Groups["ns"].Value, match.Value)).Distinct()];
     }
 
-    private static string _Stub((string Namespace, string FullName, string Kind) module)
+    private static string _Stub((string Namespace, string FullName) module)
     {
-        var (contract, catalog) = string.Equals(module.Kind, "MessagingModule", StringComparison.Ordinal)
-            ? ("global::Headless.Messaging.IMessagingModule", "global::Headless.Messaging.MessagingCatalogBuilder")
-            : ("global::Headless.Jobs.IJobsModule", "global::Headless.Jobs.JobsCatalogBuilder");
-
+        // The other project may hold consumers, which adds the contract that ConfigureMessaging takes.
         return $$"""
             namespace {{module.Namespace}}
             {
-                public sealed class {{module.Kind}} : {{contract}}
+                public sealed class AppModule : global::Headless.Hosting.IModule, global::Headless.Messaging.IMessagingModule
                 {
-                    static void {{contract}}.Register({{catalog}} catalog) { }
+                    static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
+                    static void global::Headless.Messaging.IMessagingModule.Register(global::Headless.Messaging.MessagingCatalogBuilder catalog) { }
                 }
             }
             """;
     }
 
+    // The keywords of a declaration at the block's own indentation: a type, a name, and `=` follow. A directive, an
+    // alias (one name before `=`), and the `using (...)` statement do not match.
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule)\b",
+        @"^(await )?using (?=(?!static |unsafe )[\w.]+(<[^=;()]*>)?\??(\[\])? \w+ *=)",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _UsingDeclaration { get; }
+
+    [GeneratedRegex(
+        @"\b(?<ns>[A-Za-z_][\w.]*)\.AppModule\b",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]
     private static partial Regex _ModuleReference { get; }
+
+    // What the build of an application hands the generators: the package turns the module of the project on.
+    private sealed class BuildOptionsProvider : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new BuildOptions();
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class BuildOptions : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+        {
+            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
+                ? "true"
+                : null;
+
+            return value is not null;
+        }
+    }
 }

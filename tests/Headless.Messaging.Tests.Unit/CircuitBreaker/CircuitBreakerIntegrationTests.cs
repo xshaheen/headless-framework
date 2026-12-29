@@ -824,7 +824,7 @@ public sealed class CircuitBreakerIntegrationTests : TestBase
         handleType.GetProperty("Cts")!.SetValue(handle, new CancellationTokenSource());
         handleType.GetProperty("SubscriptionName")!.SetValue(handle, groupName);
         handleType.GetProperty("ConsumerTasks")!.SetValue(handle, new ConcurrentBag<Task>());
-        await (ValueTask)handleType.GetMethod("AddClientAsync")!.Invoke(handle, [client])!;
+        await (ValueTask<bool>)handleType.GetMethod("AddClientAsync")!.Invoke(handle, [client])!;
 
         return handle;
     }

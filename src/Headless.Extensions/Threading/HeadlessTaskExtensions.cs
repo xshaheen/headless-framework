@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace System.Threading.Tasks;
 
 /// <summary>Extensions for fire-and-forget execution, exception aggregation, result probing, and delayed or bounded execution of <see cref="Task"/> instances.</summary>
-[PublicAPI]
 public static class HeadlessTaskExtensions
 {
     #region Forget
@@ -120,11 +119,18 @@ public static class HeadlessTaskExtensions
 
     // See: https://github.com/CommunityToolkit/dotnet/blob/main/src/CommunityToolkit.Common/Extensions/TaskExtensions.cs
 
+    // Non-generic async state machines and Task.WhenAll promises inherit Task<VoidTaskResult>, which exposes a
+    // Result property even though the task logically has no return value.
+    private static readonly Type? _VoidTaskResultType = Task.CompletedTask.GetType().IsGenericType
+        ? Task.CompletedTask.GetType().GetGenericArguments()[0]
+        : null;
+
     /// <summary>
     /// Gets the result of a <see cref="Task"/> if available, or <see langword="null"/> otherwise.
     /// </summary>
     /// <param name="task">The input <see cref="Task"/> instance to get the result for.</param>
     /// <returns>The result of <paramref name="task"/> if completed successfully, or <see langword="default"/> otherwise.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="task"/> is <see langword="null"/>.</exception>
     /// <remarks>
     /// This method does not block if <paramref name="task"/> has not completed yet. Furthermore, it is not generic
     /// and uses reflection to access the <see cref="Task{TResult}.Result"/> property and boxes the result if it's
@@ -135,31 +141,35 @@ public static class HeadlessTaskExtensions
     )]
     public static object? GetResultOrDefault(this Task task)
     {
+        _ = Argument.IsNotNull(task);
+
         // Check if the instance is a completed Task
         if (task.Status is not TaskStatus.RanToCompletion)
         {
             return null;
         }
 
-        // We need an explicit check to ensure the input task is not the cached
-        // Task.CompletedTask instance, because that can internally be stored as
-        // a Task<T> for some given T (e.g. on .NET 6 it's VoidTaskResult), which
-        // would cause the following code to return that result instead of null.
         if (task == Task.CompletedTask)
         {
             return null;
         }
 
-        // Try to get the Task<T>.Result property. This method would've
-        // been called anyway after the type checks, but using that to
-        // validate the input type saves some additional reflection calls.
-        // Furthermore, doing this also makes the method flexible enough to
-        // case whether the input Task<T> is actually an instance of some
-        // runtime-specific type that inherits from Task<T>.
         var propertyInfo = task.GetType().GetProperty("Result");
 
-        // Return the result, if possible
-        return propertyInfo?.GetValue(task);
+        if (
+            propertyInfo is null
+            || propertyInfo.PropertyType == _VoidTaskResultType
+            || string.Equals(
+                propertyInfo.PropertyType.FullName,
+                "System.Threading.Tasks.VoidTaskResult",
+                StringComparison.Ordinal
+            )
+        )
+        {
+            return null;
+        }
+
+        return propertyInfo.GetValue(task);
     }
 
     #endregion
@@ -236,12 +246,20 @@ public static class HeadlessTaskExtensions
 
             if (operations.Count <= maxConcurrency)
             {
-                // Nothing to throttle: start them all and skip the semaphore.
+                // Nothing to throttle: start them all and skip the semaphore. Capture synchronous factory throws as
+                // faulted tasks so every remaining operation still runs and already-started tasks are awaited.
                 var all = new Task<T>[operations.Count];
 
                 for (var i = 0; i < all.Length; i++)
                 {
-                    all[i] = operations[i]();
+                    try
+                    {
+                        all[i] = operations[i]();
+                    }
+                    catch (Exception ex)
+                    {
+                        all[i] = Task.FromException<T>(ex);
+                    }
                 }
 
                 return await Task.WhenAll(all).ConfigureAwait(false);

@@ -10,7 +10,6 @@ namespace Headless.Api;
 /// ASP.NET Core authorization requirement that requires a principal to possess exactly one claim of a given
 /// type satisfying a predicate.
 /// </summary>
-[PublicAPI]
 public sealed class SingleClaimRequirement : AuthorizationHandler<SingleClaimRequirement>, IAuthorizationRequirement
 {
     /// <summary>The claim type that must appear exactly once on the principal.</summary>

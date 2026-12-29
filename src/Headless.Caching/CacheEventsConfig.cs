@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// <c>AddHeadlessCaching</c> from the setup builder; providers thread it into their <see cref="CacheEventsHub"/>.
 /// Must-be-public plumbing (DI resolves it into provider constructors); not intended for direct use.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CacheEventsConfig
 {

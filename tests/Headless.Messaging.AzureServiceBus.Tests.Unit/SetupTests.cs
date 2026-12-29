@@ -30,7 +30,7 @@ public sealed class SetupTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<AffinityContract>("orders", MessageLanes.Queue)
+                .Message(AffinityContract.Topic, MessageLanes.Queue)
                 .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IAzureServiceBusClientPool>(_ =>
@@ -56,7 +56,10 @@ public sealed class SetupTests : TestBase
         effects.Should().Be(0);
     }
 
-    private sealed record AffinityContract;
+    private sealed record AffinityContract
+    {
+        public static readonly SignalTopic<AffinityContract> Topic = new("orders");
+    }
 
     [Fact]
     public async Task should_register_distinct_bus_and_queue_transports_through_add_headless_messaging()

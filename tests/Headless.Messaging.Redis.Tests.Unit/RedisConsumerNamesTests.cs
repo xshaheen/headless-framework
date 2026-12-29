@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Redis;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -168,6 +169,73 @@ public sealed class RedisConsumerNamesTests : TestBase
         // then
         _leases.HeldKeys.Should().Contain("headless:messaging:consumers:queue:orders:host-a:0");
         next.Name.Should().Be("orders:host-a:1");
+    }
+
+    [Fact]
+    public async Task should_report_the_name_lost_once_lease_time_elapses_across_failed_renewals()
+    {
+        // given - every renewal fails during an outage
+        var lease = await _Names("host-a").AcquireAsync(MessageLane.Queue, "orders", AbortToken);
+        _leases.RenewFault = static () => new InvalidOperationException("Redis is unreachable.");
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using (lease.Lost.Register(() => lost.TrySetResult()))
+        {
+            // 10s and 20s failed renewals still stay within the 30s lease
+            await _RenewAsync(times: 2);
+            lease.Lost.IsCancellationRequested.Should().BeFalse();
+
+            // At 30s (LeaseTime), the key has expired on Redis so the lease must be declared lost locally
+            // without issuing a third unbounded renewal call
+            _time.Advance(RedisConsumerNames.RenewEvery);
+            await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+
+        _leases.Renewals.Should().Be(2);
+        await lease.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_report_the_name_lost_when_a_renewal_hangs_past_lease_time()
+    {
+        // given - a renewal call that never answers
+        var time = new TimerSignalingFakeTimeProvider();
+        var streams = Substitute.For<IRedisStreamManager>();
+        var neverAnswers = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        streams
+            .TryLeaseConsumerNameAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        streams
+            .RenewConsumerNameLeaseAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(neverAnswers.Task);
+
+        var remaining = RedisConsumerNames.LeaseTime - RedisConsumerNames.RenewEvery;
+        var names = new RedisConsumerNames("host-a", "", streams, Logger, time);
+        var lease = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using (lease.Lost.Register(() => lost.TrySetResult()))
+        {
+            // Watch for WaitAsync's lease-deadline timer before firing tick 1 so the advance cannot race timer arming.
+            var deadlineArmed = time.WatchForTimer(remaining);
+            time.Advance(RedisConsumerNames.RenewEvery);
+            await deadlineArmed.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+            time.Advance(remaining);
+            await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+
+        await lease.DisposeAsync();
     }
 
     private RedisConsumerNames _Names(string hostName) => new(hostName, "", _leases.Streams(), Logger, _time);

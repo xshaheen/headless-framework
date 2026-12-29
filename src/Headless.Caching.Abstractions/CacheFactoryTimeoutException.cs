@@ -9,7 +9,6 @@ namespace Headless.Caching;
 /// <param name="limit">The configured hard timeout limit the factory exceeded.</param>
 /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-[PublicAPI]
 public sealed class CacheFactoryTimeoutException(string key, TimeSpan limit)
     : TimeoutException(_BuildMessage(key, limit))
 {

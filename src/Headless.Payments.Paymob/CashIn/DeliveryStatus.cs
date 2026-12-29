@@ -76,24 +76,73 @@ public enum DeliveryStatus
 
 public static class DeliveryStatusExtensions
 {
+    /// <summary>
+    /// Converts a Paymob delivery status string to its <see cref="DeliveryStatus"/> value (case-insensitive).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="status"/> is not a recognized delivery status.</exception>
     public static DeliveryStatus ToDeliveryStatus(this string status)
     {
-        return status switch
+        return TryToDeliveryStatus(status, out var result)
+            ? result
+            : throw new ArgumentOutOfRangeException(nameof(status), status, message: null);
+    }
+
+    /// <summary>
+    /// Attempts to convert a Paymob delivery status string to a <see cref="DeliveryStatus"/> value without throwing
+    /// on unrecognized or newly added Paymob statuses.
+    /// </summary>
+    public static bool TryToDeliveryStatus(this string? status, out DeliveryStatus result)
+    {
+        if (string.IsNullOrWhiteSpace(status))
         {
-            "Scheduled" => DeliveryStatus.Scheduled,
-            "Contacting Merchant" => DeliveryStatus.ContactingMerchant,
-            "Picking Up" => DeliveryStatus.PickingUp,
-            "Courier Received" => DeliveryStatus.CourierReceived,
-            "At Warehouse" => DeliveryStatus.AtWarehouse,
-            "Agent Out" => DeliveryStatus.AgentOut,
-            "On Route" => DeliveryStatus.OnRoute,
-            "At Customer" => DeliveryStatus.AtCustomer,
-            "Delivered" => DeliveryStatus.Delivered,
-            "Canceled" => DeliveryStatus.Canceled,
-            "Delivery Failed" => DeliveryStatus.DeliveryFailed,
-            "Return Scheduled" => DeliveryStatus.ReturnScheduled,
-            "Package Returned" => DeliveryStatus.PackageReturned,
-            _ => throw new ArgumentOutOfRangeException(nameof(status), status, message: null),
-        };
+            result = default;
+            return false;
+        }
+
+        switch (status.Trim().ToUpperInvariant())
+        {
+            case "SCHEDULED":
+                result = DeliveryStatus.Scheduled;
+                return true;
+            case "CONTACTING MERCHANT":
+                result = DeliveryStatus.ContactingMerchant;
+                return true;
+            case "PICKING UP":
+                result = DeliveryStatus.PickingUp;
+                return true;
+            case "COURIER RECEIVED":
+                result = DeliveryStatus.CourierReceived;
+                return true;
+            case "AT WAREHOUSE":
+                result = DeliveryStatus.AtWarehouse;
+                return true;
+            case "AGENT OUT":
+                result = DeliveryStatus.AgentOut;
+                return true;
+            case "ON ROUTE":
+                result = DeliveryStatus.OnRoute;
+                return true;
+            case "AT CUSTOMER":
+                result = DeliveryStatus.AtCustomer;
+                return true;
+            case "DELIVERED":
+                result = DeliveryStatus.Delivered;
+                return true;
+            case "CANCELED":
+                result = DeliveryStatus.Canceled;
+                return true;
+            case "DELIVERY FAILED":
+                result = DeliveryStatus.DeliveryFailed;
+                return true;
+            case "RETURN SCHEDULED":
+                result = DeliveryStatus.ReturnScheduled;
+                return true;
+            case "PACKAGE RETURNED":
+                result = DeliveryStatus.PackageReturned;
+                return true;
+            default:
+                result = default;
+                return false;
+        }
     }
 }

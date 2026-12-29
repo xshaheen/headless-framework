@@ -68,6 +68,74 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Invocations[1].WasStubbed.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public async Task should_run_an_inline_job_that_states_no_policy_under_the_harness_default(
+        bool setDefault,
+        int expectedAttempts
+    )
+    {
+        var attempts = 0;
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureJobs(jobs =>
+            {
+                if (setDefault)
+                {
+                    jobs.DefaultFailurePolicy(policy => policy.Immediate(2));
+                }
+            })
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                attempts++;
+                throw new InvalidOperationException("reserve failed");
+            })
+            .Build();
+
+        await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-1"), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        attempts.Should().Be(expectedAttempts);
+    }
+
+    [Fact]
+    public void should_refuse_a_module_job_that_states_no_policy()
+    {
+        var builder = JobWorkflowTestHarness.Create().ConfigureJobs(jobs => jobs.AddModule<UndecidedJobsModule>());
+
+        var build = () => builder.Build();
+
+        build.Should().Throw<InvalidOperationException>().WithMessage("*no failure policy: 'orders.undecided'*");
+    }
+
+    private sealed class UndecidedJobsModule : IJobsModule
+    {
+        private UndecidedJobsModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            catalog.AddFunctions(
+                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+                {
+                    ["orders.undecided"] = new()
+                    {
+                        CronExpression = string.Empty,
+                        Priority = JobPriority.Normal,
+                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        MaxConcurrency = 0,
+                    },
+                }
+            );
+            catalog.AddDescriptors(
+                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                {
+                    ["orders.undecided"] = new("orders.undecided", null, string.Empty, JobPriority.Normal, 0),
+                }
+            );
+        }
+    }
+
     [Fact]
     public async Task should_support_typed_fan_out_branch_stubs_by_label_and_id_and_ordered_join_results()
     {
@@ -1759,5 +1827,282 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             harness.GetCompensationOrder(wfId).Should().Equal("orders.release-stock", "orders.release-stock");
             compensated.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeFalse();
         }
+    }
+
+    [Fact]
+    public async Task should_settle_and_fire_execution_timeout_during_advance_clock()
+    {
+        var timeoutObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureJobs(jobs => jobs.DefaultTimeout(TimeSpan.FromSeconds(30)))
+            .AddJob<ReserveArgs>("orders.slow", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.fast", (_, _) => ValueTask.CompletedTask)
+            .ConfigureJobs(jobs => jobs.Tune("orders.slow", j => j.Timeout(TimeSpan.FromSeconds(5))))
+            .Build();
+
+        harness.StubFunction("orders.slow", async (_, ct) =>
+        {
+            try
+            {
+                await harness.Clock.Delay(TimeSpan.FromSeconds(30), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                timeoutObserved.TrySetResult();
+                throw;
+            }
+        });
+
+        var slowId = await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-to-1"), AbortToken);
+        var fastId = await harness.Scheduler.EnqueueAsync(new CaptureArgs("ord-to-1"), AbortToken);
+
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // Fast job with DefaultTimeout(30s) must have completed; slow job is still running awaiting its 5s timeout.
+        (await harness.GetTimeJobAsync(fastId, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
+        (await harness.GetTimeJobAsync(slowId, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
+
+        // Advancing 5s fires the attempt timeout and settles the slow job.
+        await harness
+            .AdvanceClockAsync(TimeSpan.FromSeconds(5), cancellationToken: AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await timeoutObserved.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        (await harness.GetTimeJobAsync(slowId, AbortToken))!.Status.Should().Be(JobStatus.Failed);
+    }
+
+    [Fact]
+    public async Task should_not_let_unrelated_timer_with_same_due_time_steal_pending_retry_slot()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(start);
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var jobA = Guid.NewGuid();
+        var jobB = Guid.NewGuid();
+        var delay = TimeSpan.FromSeconds(10);
+
+        hook.OnExecutionStarted(jobA);
+        hook.OnExecutionStarted(jobB);
+        hook.OnRetryDelayStarted(jobA, delay);
+
+        // An unrelated timer (for example another job's attempt timeout or user TimeProvider.Delay) fires with the
+        // exact same dueTime while jobA's retry timer has not been armed by Polly yet.
+        hook.OnTimerCreated(delay, clock.GetUtcNow() + delay);
+
+        // jobA must NOT be promoted to parked by the unrelated timer.
+        hook.GetNextTimerWakeAt(clock.GetUtcNow()).Should().BeNull();
+
+        var settleTask = hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken);
+        settleTask.IsCompleted.Should().BeFalse();
+
+        hook.OnExecutionFinished(jobA);
+        hook.OnExecutionFinished(jobB);
+        await settleTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_deadlock_when_parent_finishes_and_child_parks_on_retry_synchronously()
+    {
+        var childAttempts = 0;
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob("orders.parent-fast", (_, _) => ValueTask.CompletedTask)
+            .AddJob("orders.child-retry", (_, _) =>
+            {
+                if (Interlocked.Increment(ref childAttempts) == 1)
+                {
+                    throw new TimeoutException("child-transient");
+                }
+
+                return ValueTask.CompletedTask;
+            })
+            .Build();
+
+        var root = new TimeJobEntity
+        {
+            Function = "orders.parent-fast",
+            ContractVersion = JobContract.InitialVersion,
+            ScheduledAt = harness.Clock.GetUtcNow(),
+            Retries = 0,
+        };
+        root.Children.Add(
+            new TimeJobEntity
+            {
+                Function = "orders.child-retry",
+                ContractVersion = JobContract.InitialVersion,
+                RunCondition = RunCondition.OnSuccess,
+                Retries = 1,
+                RetryDelays = [TimeSpan.FromSeconds(1)],
+            }
+        );
+        await harness.TimeJobs.AddAsync(root, AbortToken);
+
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        Volatile.Read(ref childAttempts).Should().Be(1);
+        (await harness.GetTimeJobAsync(root.Id, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
+
+        await harness
+            .AdvanceClockAsync(TimeSpan.FromSeconds(1), cancellationToken: AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        Volatile.Read(ref childAttempts).Should().Be(2);
+        var children = (await harness.GetTimeJobAsync(root.Id, AbortToken))!.Children;
+        children.Should().ContainSingle().Which.Status.Should().Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task should_not_deadlock_when_root_finishes_before_track_execution_while_child_parks_on_retry()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)
+        );
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var rootId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        var executionTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delay = TimeSpan.FromSeconds(10);
+
+        hook.OnExecutionStarted(rootId);
+        hook.OnExecutionStarted(childId);
+        hook.OnExecutionFinished(rootId);
+        using (hook.BeginExecutionTimerScope(childId))
+        {
+            hook.OnRetryDelayStarted(childId, delay);
+            hook.OnTimerCreated(delay, clock.GetUtcNow() + delay);
+        }
+
+        // Calling TrackExecution after root already finished must not re-add rootId to _pendingRootStarts.
+        hook.TrackExecution(rootId, executionTcs.Task);
+
+        await hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        hook.OnExecutionFinished(childId);
+        executionTcs.TrySetResult();
+    }
+
+    [Fact]
+    public async Task should_wait_for_running_job_that_reports_progress_before_returning_from_run_until_idle()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.progress-job", async (ctx, ct) =>
+            {
+                ctx.ReportProgress(10);
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                ctx.ReportProgress(100);
+            })
+            .Build();
+
+        var jobId = await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-progress"), AbortToken);
+        var runTask = harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // Wait until the progress writer persists the first report and enters its throttle delay.
+        while ((await harness.GetTimeJobAsync(jobId, AbortToken))?.ProgressPercent is null)
+        {
+            await Task.Yield();
+        }
+
+        // The throttle delay is framework-owned and must not mark the executing job as parked.
+        runTask.IsCompleted.Should().BeFalse();
+
+        release.TrySetResult();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        var finished = await harness.GetTimeJobAsync(jobId, AbortToken);
+        finished.Should().NotBeNull();
+        finished!.Status.Should().Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task should_not_treat_progress_throttle_timer_as_parked_or_steal_pending_retry_delay()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)
+        );
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var jobId = Guid.NewGuid();
+        var delay = TimeSpan.FromSeconds(2);
+
+        hook.OnExecutionStarted(jobId);
+
+        using (hook.BeginExecutionTimerScope(jobId))
+        {
+            hook.OnRetryDelayStarted(jobId, delay);
+
+            using (hook.EnterTimerScope(jobId, Headless.Jobs.Internal.JobsLifecycleTimerKind.ProgressThrottle))
+            {
+                var cleanup = hook.OnTimerCreated(delay, clock.GetUtcNow() + delay);
+                cleanup.Should().BeNull();
+            }
+
+            // ProgressThrottle must neither park the job nor consume the pending retry delay.
+            hook.GetNextTimerWakeAt(clock.GetUtcNow()).Should().BeNull();
+
+            var retryWakeAt = clock.GetUtcNow() + delay;
+            hook.OnTimerCreated(delay, retryWakeAt).Should().BeNull();
+            hook.GetNextTimerWakeAt(clock.GetUtcNow()).Should().Be(retryWakeAt);
+        }
+
+        await hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        hook.OnExecutionFinished(jobId);
+    }
+
+    [Fact]
+    public async Task should_preserve_in_flight_sibling_state_when_earlier_root_task_completes_before_sibling_attaches()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(now);
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var fastId = Guid.NewGuid();
+        var slowId = Guid.NewGuid();
+        var fastTcs = new TaskCompletionSource();
+        var slowTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // First job in the batch starts and attaches its execution task.
+        hook.BeginTrackExecution(fastId);
+        hook.OnExecutionStarted(fastId);
+        hook.AttachExecutionTask(fastId, fastTcs.Task);
+
+        // Second job begins execution and parks on an attempt timeout + handler delay, before AttachExecutionTask runs.
+        hook.BeginTrackExecution(slowId);
+        hook.OnExecutionStarted(slowId);
+        using (hook.BeginExecutionTimerScope(slowId))
+        {
+            using (hook.EnterTimerScope(slowId, Headless.Jobs.Internal.JobsLifecycleTimerKind.AttemptTimeout))
+            {
+                hook.OnTimerCreated(TimeSpan.FromSeconds(5), now + TimeSpan.FromSeconds(5));
+            }
+
+            hook.OnTimerCreated(TimeSpan.FromSeconds(30), now + TimeSpan.FromSeconds(30));
+        }
+
+        // First job finishes on another thread while the second job is still unattached.
+        hook.OnExecutionFinished(fastId);
+        fastTcs.SetResult();
+
+        // Second job now finishes attaching its execution task.
+        hook.AttachExecutionTask(slowId, slowTcs.Task);
+
+        // Second job's executing/timer state must still be intact so WaitForActiveProgressToSettleAsync settles
+        // instead of deadlocking with _activeTasks non-empty and _executingJobIds wiped out.
+        hook.GetNextTimerWakeAt(now).Should().Be(now + TimeSpan.FromSeconds(5));
+        await hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+
+        hook.OnExecutionFinished(slowId);
+        slowTcs.SetResult();
     }
 }

@@ -14,7 +14,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Tabular;
 
 /// <summary>DI registration entry points for the stateful Headless tabular import pipeline and multi-part blob exports.</summary>
-[PublicAPI]
 public static class SetupHeadlessTabularImports
 {
     extension(IServiceCollection services)
@@ -22,7 +21,7 @@ public static class SetupHeadlessTabularImports
         /// <summary>
         /// Registers the underlying tabular format layer (<c>AddHeadlessTabular</c>), the preview-then-confirm import
         /// pipeline (<see cref="ITabularImportPipeline" />), multi-part blob export (<see cref="ITabularBlobExportService" />),
-        /// the lock-free inspector (<see cref="ITabularImportInspector" />), the expiry sweeper
+        /// the read-only inspector (<see cref="ITabularImportInspector" />), the expiry sweeper
         /// (<see cref="ITabularImportSweeper" />), the enlisted <c>unit.Tabular</c> checkpointing feature, and the
         /// chosen ledger provider (<c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>).
         /// </summary>
@@ -66,6 +65,8 @@ public static class SetupHeadlessTabularImports
             services.TryAddSingleton<ITabularImportPipeline, TabularImportPipeline>();
             services.TryAddSingleton<ITabularImportInspector, TabularImportInspector>();
             services.TryAddSingleton<ITabularImportSweeper, TabularImportSweeper>();
+            services.TryAddSingleton<ITabularImportRetention, TabularImportRetention>();
+            services.AddRetentionTarget<TabularImportRetentionTarget>();
 
             // When Jobs owns the recurring sweep, avoid running a duplicate in-process timer by default unless the
             // caller explicitly sets SweepInterval.

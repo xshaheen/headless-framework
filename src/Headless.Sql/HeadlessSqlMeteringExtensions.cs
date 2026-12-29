@@ -10,7 +10,6 @@ namespace OpenTelemetry.Metrics;
 /// surfaces next to the provider builder without an extra <c>using Headless.Sql</c> import; only
 /// <c>OpenTelemetry.Api</c> surface is used (no SDK dependency).
 /// </summary>
-[PublicAPI]
 public static class HeadlessSqlMeteringExtensions
 {
     /// <summary>Enables the SQL store kit's metrics by subscribing to the <see cref="SqlDiagnostics.SourceName" /> meter.</summary>

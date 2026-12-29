@@ -7,7 +7,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Headless.EntityFramework;
 
-[PublicAPI]
 public static class MoneyConfiguration
 {
     extension<TEntity>(EntityTypeBuilder<TEntity> builder)

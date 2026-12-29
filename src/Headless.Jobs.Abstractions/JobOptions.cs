@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Generation-fenced replacement captures the replacement call's resolved policy. Options validation still applies
 /// to every call, including observation of an existing key.
 /// </remarks>
-[PublicAPI]
 public sealed record JobOptions
 {
     /// <summary>

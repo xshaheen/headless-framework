@@ -8,7 +8,6 @@ namespace Headless.Hosting;
 /// <summary>
 /// DI registration extensions for the framework GUID generator.
 /// </summary>
-[PublicAPI]
 public static class SetupGuidGenerator
 {
     extension(IServiceCollection services)

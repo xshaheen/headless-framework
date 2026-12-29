@@ -279,4 +279,75 @@ public sealed class S3BlobStorageMultipartTests : TestBase
         await _s3.DidNotReceiveWithAnyArgs().AbortMultipartUploadAsync(default!, AbortToken);
         await _s3.DidNotReceiveWithAnyArgs().CompleteMultipartUploadAsync(default!, AbortToken);
     }
+
+    [Fact]
+    public async Task upload_streams_seekable_content_above_five_mib_over_ordered_parts()
+    {
+        _ArrangeHappyPath();
+        List<(int PartNumber, long PartSize, bool IsLastPart, byte[] Bytes)> captured = [];
+        _s3.UploadPartAsync(
+                Arg.Do<UploadPartRequest>(r =>
+                    captured.Add((r.PartNumber ?? 0, r.PartSize ?? 0, r.IsLastPart, _Drain(r.InputStream!)))
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ci => new UploadPartResponse
+            {
+                HttpStatusCode = HttpStatusCode.OK,
+                ETag = $"etag-{ci.Arg<UploadPartRequest>().PartNumber}",
+                PartNumber = ci.Arg<UploadPartRequest>().PartNumber,
+            });
+
+        var sut = _CreateSut();
+        var expected = _Bytes(11 * _MiB);
+        await using var content = new MemoryStream(expected, writable: false);
+        content.Position = 1234;
+
+        await sut.UploadAsync(new BlobLocation("bucket", "video.bin"), content, cancellationToken: AbortToken);
+
+        await _s3.DidNotReceiveWithAnyArgs().PutObjectAsync(default!, AbortToken);
+        await _s3.ReceivedWithAnyArgs(1).InitiateMultipartUploadAsync(default!, AbortToken);
+        await _s3.ReceivedWithAnyArgs(1).CompleteMultipartUploadAsync(default!, AbortToken);
+
+        captured.Should().HaveCount(3);
+        captured.Select(p => p.PartNumber).Should().ContainInOrder(1, 2, 3);
+        captured.Select(p => p.PartSize).Should().ContainInOrder((long)_PartSize, (long)_PartSize, (long)_MiB);
+        captured.Select(p => p.IsLastPart).Should().ContainInOrder(false, false, true);
+        captured.SelectMany(p => p.Bytes).Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task upload_puts_seekable_content_of_exactly_five_mib_in_a_single_put_object()
+    {
+        _ArrangeHappyPath();
+        var sut = _CreateSut();
+        await using var content = new MemoryStream(_Bytes(_PartSize), writable: false);
+
+        await sut.UploadAsync(new BlobLocation("bucket", "exact.bin"), content, cancellationToken: AbortToken);
+
+        await _s3.ReceivedWithAnyArgs(1).PutObjectAsync(default!, AbortToken);
+        await _s3.DidNotReceiveWithAnyArgs().InitiateMultipartUploadAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task upload_aborts_multipart_when_seekable_part_upload_fails()
+    {
+        _ArrangeHappyPath();
+        _s3.UploadPartAsync(Arg.Any<UploadPartRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new AmazonS3Exception("part failed"));
+
+        var sut = _CreateSut();
+        await using var content = new MemoryStream(_Bytes(11 * _MiB), writable: false);
+
+        var act = () =>
+            sut.UploadAsync(new BlobLocation("bucket", "video.bin"), content, cancellationToken: AbortToken).AsTask();
+
+        await act.Should().ThrowAsync<AmazonS3Exception>();
+        await _s3.Received(1)
+            .AbortMultipartUploadAsync(
+                Arg.Is<AbortMultipartUploadRequest>(r => r.UploadId == "upload-1"),
+                Arg.Any<CancellationToken>()
+            );
+        await _s3.DidNotReceiveWithAnyArgs().CompleteMultipartUploadAsync(default!, AbortToken);
+    }
 }

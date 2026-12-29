@@ -64,7 +64,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // when the write ran in tenant-a, and the unit completes after the code left it
         await _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         _currentTenant.Id.Returns((string?)null);
         await _CommitAsync();
 
@@ -81,6 +81,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         _currentTenant.Received(1).Change("tenant-a", "Tenant A");
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m =>
                     m.FeatureNames.Single() == "Reports"
                     && m.ProviderName == _Writer
@@ -122,9 +123,9 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         await _writer
             .DidNotReceiveWithAnyArgs()
             .SetAllVersionedAsync(default!, default, default!, cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
-        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
     }
 
     [Fact]
@@ -304,10 +305,11 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // then
         await _fallback.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m => m.FeatureNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -332,10 +334,59 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetAsync(null!, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                null!,
+                _Values("Reports", "true"),
+                _Writer,
+                "tenant-a",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_set_receives_empty_values()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () =>
+            _sut.SetAsync(
+                _unit,
+                new Dictionary<string, string?>(StringComparer.Ordinal),
+                _Writer,
+                "tenant-a",
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_provider_and_callbacks_when_enlisted_set_receives_empty_values_on_active_unit()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.SetAsync(
+            _unit,
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            _Writer,
+            "tenant-a",
+            AbortToken
+        );
+
+        // then
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
     }
 
     private FeatureDefinition _Define(string name)

@@ -296,11 +296,11 @@ public sealed class RejectedOnArrivalTests : TestBase
 
         await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
+                PipelineOrder.Topic,
                 (context, _, cancellationToken) =>
                     probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = PipelineOrder.Name,
                     Identity = "tests.pipeline.every-instance-cancel",
                     HandlerId = "tests.pipeline.every-instance-cancel",
                     EveryInstance = true,
@@ -343,11 +343,11 @@ public sealed class RejectedOnArrivalTests : TestBase
     {
         return await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
+                PipelineOrder.Topic,
                 (context, _, cancellationToken) =>
                     probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = PipelineOrder.Name,
                     Identity = "tests.pipeline.runtime",
                     HandlerId = "tests.pipeline.runtime",
                 },
@@ -361,6 +361,7 @@ public sealed class RejectedOnArrivalTests : TestBase
         await scope
             .ServiceProvider.GetRequiredService<IBus>()
             .PublishAsync(
+                PipelineOrder.Topic,
                 new PipelineOrder(_OrderId),
                 new PublishOptions { MessageId = "rejected-1", DeliveryMode = DeliveryMode.Direct },
                 AbortToken

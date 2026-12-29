@@ -13,7 +13,6 @@ namespace Headless.Domain;
 /// <param name="CorrelationId">The identifier of the root business operation, independent of distributed tracing.</param>
 /// <param name="CausationId">The identifier of the immediate cause, or <see langword="null"/> for a root event.</param>
 /// <param name="TenantId">The tenant captured at emission, or <see langword="null"/> for system scope.</param>
-[PublicAPI]
 public sealed record EventContext<TPayload>(
     TPayload Payload,
     string EventId,
@@ -40,7 +39,6 @@ public sealed record EventContext<TPayload>(
 }
 
 /// <summary>Provides factory methods for capturing event payloads with emission lineage.</summary>
-[PublicAPI]
 public static class EventContext
 {
     /// <summary>

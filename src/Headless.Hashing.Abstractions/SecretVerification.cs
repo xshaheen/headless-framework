@@ -8,7 +8,6 @@ namespace Headless.Hashing;
 /// A fresh hash of the secret under the configured algorithm and cost, present only after a success whose stored
 /// algorithm or parameters are below the configured ones. Persist it in place of the stored hash.
 /// </param>
-[PublicAPI]
 public readonly record struct SecretVerification(bool Succeeded, string? Rehashed)
 {
     /// <summary>A failed verification.</summary>

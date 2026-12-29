@@ -31,31 +31,30 @@ internal static class EndpointAuthorization
         var policy = await AuthorizationPolicy.CombineAsync(provider, metadata).ConfigureAwait(false);
 
         // MVC filters run separately, so they cannot suppress the middleware's default or fallback policy.
+        // AuthorizeFilter skips all MVC AuthorizeFilters whenever any IAllowAnonymousFilter is present regardless of order.
         AuthorizationPolicyBuilder? combined = null;
         var filters = description.ActionDescriptor.FilterDescriptors;
-        for (var i = filters.Count - 1; i >= 0; --i)
+        if (!filters.Any(descriptor => descriptor.Filter is IAllowAnonymousFilter))
         {
-            if (filters[i].Filter is AllowAnonymousFilter)
+            for (var i = filters.Count - 1; i >= 0; --i)
             {
-                break;
-            }
+                if (filters[i].Filter is not AuthorizeFilter filter)
+                {
+                    continue;
+                }
 
-            if (filters[i].Filter is not AuthorizeFilter filter)
-            {
-                continue;
-            }
+                var filterPolicy = filter.Policy;
+                if (filterPolicy is null && filter.AuthorizeData is { } authorizeData)
+                {
+                    filterPolicy = await AuthorizationPolicy
+                        .CombineAsync(filter.PolicyProvider ?? provider, authorizeData)
+                        .ConfigureAwait(false);
+                }
 
-            var filterPolicy = filter.Policy;
-            if (filterPolicy is null && filter.AuthorizeData is { } authorizeData)
-            {
-                filterPolicy = await AuthorizationPolicy
-                    .CombineAsync(filter.PolicyProvider ?? provider, authorizeData)
-                    .ConfigureAwait(false);
-            }
-
-            if (filterPolicy is not null)
-            {
-                (combined ??= new AuthorizationPolicyBuilder()).Combine(filterPolicy);
+                if (filterPolicy is not null)
+                {
+                    (combined ??= new AuthorizationPolicyBuilder()).Combine(filterPolicy);
+                }
             }
         }
 
@@ -91,17 +90,45 @@ internal static class EndpointAuthorization
             return false;
         }
 
-        return metadata.OfType<IAuthorizeData>().Any(data => data.Policy is not null || data.Roles is not null)
+        if (
+            metadata.OfType<IAuthorizeData>().Any(data => data.Policy is not null || data.Roles is not null)
             || RequiresTenant(description, operation)
-            || GetPolicy(operation)
-                ?.Requirements.Any(requirement =>
-                    requirement
-                        is ClaimsAuthorizationRequirement
-                            or NameAuthorizationRequirement
-                            or OperationAuthorizationRequirement
-                            or RolesAuthorizationRequirement
-                            or AssertionRequirement
-                ) == true;
+        )
+        {
+            return true;
+        }
+
+        if (GetPolicy(operation) is not { } policy)
+        {
+            return false;
+        }
+
+        var featureChecksDisabled = policy.Requirements.Any(requirement =>
+            string.Equals(
+                requirement.GetType().FullName,
+                "Headless.Features.FeatureCheckDisabledRequirement",
+                StringComparison.Ordinal
+            )
+        );
+
+        // Any requirement beyond authentication-only (DenyAnonymous), TenantRequirement (handled above), and
+        // disabled feature checks can refuse an authenticated caller with 403.
+        return policy.Requirements.Any(requirement =>
+            requirement is not (DenyAnonymousAuthorizationRequirement or TenantRequirement)
+            && !string.Equals(
+                requirement.GetType().FullName,
+                "Headless.Features.FeatureCheckDisabledRequirement",
+                StringComparison.Ordinal
+            )
+            && (
+                !featureChecksDisabled
+                || !string.Equals(
+                    requirement.GetType().FullName,
+                    "Headless.Features.FeatureRequirement",
+                    StringComparison.Ordinal
+                )
+            )
+        );
     }
 
     public static bool RequiresTenant(ApiDescription description, OpenApiOperation operation)

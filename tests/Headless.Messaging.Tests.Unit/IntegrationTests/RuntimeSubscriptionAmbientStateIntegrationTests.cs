@@ -67,6 +67,7 @@ public sealed class RuntimeSubscriptionAmbientStateIntegrationTests : TestBase
         await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<AmbientProbeMessage>(
+                AmbientProbeMessage.Topic,
                 (_, services, _) =>
                 {
                     observed.TrySetResult(read(services));
@@ -74,7 +75,6 @@ public sealed class RuntimeSubscriptionAmbientStateIntegrationTests : TestBase
                 },
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = _MessageName,
                     Identity = _MessageName,
                     HandlerId = "runtime.ambient.probe",
                     EveryInstance = true,
@@ -90,8 +90,9 @@ public sealed class RuntimeSubscriptionAmbientStateIntegrationTests : TestBase
         return provider
             .GetRequiredService<IBus>()
             .PublishAsync(
+                AmbientProbeMessage.Topic,
                 new AmbientProbeMessage("m1"),
-                new PublishOptions { MessageName = _MessageName, DeliveryMode = DeliveryMode.Durable },
+                new PublishOptions { DeliveryMode = DeliveryMode.Durable },
                 AbortToken
             );
     }
@@ -123,5 +124,8 @@ public sealed class RuntimeSubscriptionAmbientStateIntegrationTests : TestBase
         return provider;
     }
 
-    private sealed record AmbientProbeMessage(string Id);
+    private sealed record AmbientProbeMessage(string Id)
+    {
+        public static readonly SignalTopic<AmbientProbeMessage> Topic = new("tests.runtime-ambient-probe");
+    }
 }

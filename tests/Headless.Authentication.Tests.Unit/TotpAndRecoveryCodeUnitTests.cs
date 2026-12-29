@@ -1,12 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Authentication;
+using Headless.Authentication.Identity;
 using Headless.Authentication.InMemory;
 using Headless.Encryption;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -34,6 +36,19 @@ public sealed class TotpAndRecoveryCodeUnitTests : TestBase
             .BeNull();
         TotpAlgorithm.Verify(rfcVector, "abc123", t59, allowedDriftSteps: 1).Should().BeNull();
         TotpAlgorithm.Verify(rfcVector, "12345", t59, allowedDriftSteps: 1).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(1_000)]
+    public void should_throw_when_allowed_drift_steps_exceeds_maximum(int allowedDriftSteps)
+    {
+        var rfcVector = string.Concat("GEZDGNBV", "GY3TQOJQ", "GEZDGNBV", "GY3TQOJQ");
+        var t59 = DateTimeOffset.FromUnixTimeSeconds(59);
+
+        var act = () => TotpAlgorithm.Verify(rfcVector, "287082", t59, allowedDriftSteps);
+
+        act.Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -238,6 +253,184 @@ public sealed class TotpAndRecoveryCodeUnitTests : TestBase
         );
         lockedRecovery.Succeeded.Should().BeFalse();
         lockedRecovery.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+    }
+
+    [Theory]
+    [InlineData("====")]
+    [InlineData("---")]
+    [InlineData("A")]
+    public void should_reject_degenerate_base32_keys_that_decode_to_zero_bytes(string degenerateKey)
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        var compute = () => TotpAlgorithm.ComputeCode(degenerateKey, now);
+        var verify = () => TotpAlgorithm.Verify(degenerateKey, "123456", now);
+
+        compute.Should().Throw<FormatException>();
+        verify.Should().Throw<FormatException>();
+    }
+
+    [Fact]
+    public async Task should_not_call_totp_store_for_non_portable_subject_id_in_verifiers()
+    {
+        var store = Substitute.For<ITotpStore>();
+        var encryptor = new TestFieldEncryptor();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var options = Substitute.For<IOptionsMonitor<TotpOptions>>();
+        options.CurrentValue.Returns(new TotpOptions());
+
+        var totpVerifier = new TotpCredentialVerifier(store, encryptor, clock, options);
+        var recoveryVerifier = new RecoveryCodeCredentialVerifier(store, clock);
+
+        string[] nonPortableIds = ["user\01", "user\uD8001"];
+
+        foreach (var badSubjectId in nonPortableIds)
+        {
+            var totpResult = await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = badSubjectId, Code = "123456" },
+                new CredentialVerificationContext(),
+                AbortToken
+            );
+            totpResult.Succeeded.Should().BeFalse();
+            totpResult.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+            var recoveryResult = await recoveryVerifier.VerifyAsync(
+                new RecoveryCodeCredential { SubjectId = badSubjectId, Code = "AAAA-BBBB-CCCC-DDDD" },
+                new CredentialVerificationContext(),
+                AbortToken
+            );
+            recoveryResult.Succeeded.Should().BeFalse();
+            recoveryResult.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+        }
+
+        await store.DidNotReceiveWithAnyArgs().GetAsync(default!, AbortToken);
+        await store.DidNotReceiveWithAnyArgs().TryConsumeRecoveryCodeAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_sub_microsecond_store_lifetimes_in_options_validators()
+    {
+        static async Task AssertOptionsFailsAsync<TOptions>(Action<HeadlessAuthenticationSetupBuilder> register)
+            where TOptions : class
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                register(auth);
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<TOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        await AssertOptionsFailsAsync<TotpOptions>(static auth =>
+            auth.AddTotp(t => t.SetupLifetime = TimeSpan.FromTicks(1))
+        );
+        await AssertOptionsFailsAsync<ChallengeOptions>(static auth =>
+            auth.AddChallenges(c =>
+            {
+                c.Pepper = "challenge-pepper-at-least-32-characters-long-001";
+                c.DefaultTimeToLive = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.StandardIdleLifetime = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.PersistentIdleLifetime = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.ShortLivedIdleLifetime = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.DefaultImpersonationLifetime = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.GraceWindow = TimeSpan.FromTicks(1);
+            })
+        );
+        await AssertOptionsFailsAsync<SessionOptions>(static auth =>
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.AccountTypeLifetimes["staff"] = new Dictionary<SessionLifetimeClass, SessionLifetimePolicy>
+                {
+                    [SessionLifetimeClass.Standard] = new()
+                    {
+                        IdleLifetime = TimeSpan.FromTicks(1),
+                        AbsoluteLifetime = TimeSpan.FromMinutes(1),
+                    },
+                };
+            })
+        );
+
+        var identityServices = new ServiceCollection();
+        identityServices.AddLogging();
+        identityServices.AddHeadlessAuthentication(auth =>
+            auth.AddIdentityVerifiers<IdentityUser>(o => o.TotpReplayWindow = TimeSpan.FromTicks(1))
+        );
+        await using var identitySp = identityServices.BuildServiceProvider();
+        var identityAct = () => identitySp.GetRequiredService<IOptions<IdentityVerifierOptions>>().Value;
+        identityAct.Should().Throw<OptionsValidationException>();
+
+        // Exactly 1 microsecond (and GraceWindow = TimeSpan.Zero) remain valid.
+        var validServices = new ServiceCollection();
+        validServices.AddLogging();
+        validServices.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+        validServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddTotp(t => t.SetupLifetime = TimeSpan.FromMicroseconds(1));
+            auth.AddChallenges(c =>
+            {
+                c.Pepper = "challenge-pepper-at-least-32-characters-long-001";
+                c.DefaultTimeToLive = TimeSpan.FromMicroseconds(1);
+            });
+            auth.AddSessions(s =>
+            {
+                s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                s.StandardIdleLifetime = TimeSpan.FromMicroseconds(1);
+                s.GraceWindow = TimeSpan.Zero;
+            });
+            auth.AddIdentityVerifiers<IdentityUser>(o => o.TotpReplayWindow = TimeSpan.FromMicroseconds(1));
+        });
+        await using var validSp = validServices.BuildServiceProvider();
+        validSp
+            .GetRequiredService<IOptions<TotpOptions>>()
+            .Value.SetupLifetime.Should()
+            .Be(TimeSpan.FromMicroseconds(1));
+        validSp
+            .GetRequiredService<IOptions<ChallengeOptions>>()
+            .Value.DefaultTimeToLive.Should()
+            .Be(TimeSpan.FromMicroseconds(1));
+        validSp.GetRequiredService<IOptions<SessionOptions>>().Value.GraceWindow.Should().Be(TimeSpan.Zero);
+        validSp
+            .GetRequiredService<IOptions<IdentityVerifierOptions>>()
+            .Value.TotpReplayWindow.Should()
+            .Be(TimeSpan.FromMicroseconds(1));
     }
 
     private sealed class TotpPrecedenceDbContext(DbContextOptions<TotpPrecedenceDbContext> options)

@@ -7,7 +7,6 @@ namespace Headless.Sms;
 /// Each request targets one recipient in <see cref="Destination"/>. To send the same text to multiple recipients in
 /// one provider call, use <see cref="IBulkSmsSender"/> with <see cref="SendBulkSmsRequest"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class SendSingleSmsRequest
 {
     /// <summary>
@@ -36,7 +35,6 @@ public sealed class SendSingleSmsRequest
 /// <summary>Represents a single SMS recipient identified by a dial code and a subscriber number.</summary>
 /// <param name="Code">The international dial code without a leading plus sign, such as 20 or 1.</param>
 /// <param name="Number">The local subscriber number without country code or leading zeros.</param>
-[PublicAPI]
 public sealed record SmsRequestDestination(int Code, string Number)
 {
     /// <summary>Returns the E.164-style number without a leading plus sign, for example <c>201234567890</c>.</summary>

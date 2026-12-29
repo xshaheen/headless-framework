@@ -109,38 +109,56 @@ internal sealed class MembershipService(
     /// </summary>
     internal Action? RegisterLossCheckedHookForTest { get; set; }
 
-    public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        Task<NodeIdentity> registration;
-
-        lock (_gate)
+        while (true)
         {
-            // Without Rejoin, a process whose membership was lost must restart: its workers were told to stop for good,
-            // and registering again would hand them an identity while LocalMembershipLostToken stays cancelled.
-            if (Volatile.Read(ref _membershipLost) != 0)
+            cancellationToken.ThrowIfCancellationRequested();
+
+            MembershipLease? expired = null;
+            Task<NodeIdentity>? registration = null;
+
+            lock (_gate)
             {
-                throw _MembershipLostException();
+                // Without Rejoin, a process whose membership was lost must restart: its workers were told to stop for good,
+                // and registering again would hand them an identity while LocalMembershipLostToken stays cancelled.
+                if (Volatile.Read(ref _membershipLost) != 0)
+                {
+                    throw _MembershipLostException();
+                }
+
+                RegisterLossCheckedHookForTest?.Invoke();
+
+                if (_lease is { } current && _IsPastFence(current))
+                {
+                    expired = current;
+                }
+                else
+                {
+                    // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
+                    // concurrent allocations would leave this process holding an incarnation the store already superseded.
+                    // A failed attempt, or a lease given up by LeaveAsync, lets the next caller register afresh.
+                    if (
+                        _registration is null or { IsFaulted: true } or { IsCanceled: true }
+                        || (_registration.IsCompletedSuccessfully && _lease is null)
+                    )
+                    {
+                        _registration = _RegisterCoreAsync(_registrationLifetime.Token);
+                    }
+
+                    registration = _registration;
+                }
             }
 
-            RegisterLossCheckedHookForTest?.Invoke();
-
-            // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
-            // concurrent allocations would leave this process holding an incarnation the store already superseded.
-            // A failed attempt, or a lease given up by LeaveAsync, lets the next caller register afresh.
-            if (
-                _registration is null or { IsFaulted: true } or { IsCanceled: true }
-                || (_registration.IsCompletedSuccessfully && _lease is null)
-            )
+            if (expired is not null)
             {
-                _registration = _RegisterCoreAsync(_registrationLifetime.Token);
+                await _FailStopLeaseAsync(expired).ConfigureAwait(false);
+
+                continue;
             }
 
-            registration = _registration;
+            return await registration!.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        return new ValueTask<NodeIdentity>(registration.WaitAsync(cancellationToken));
     }
 
     public async ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
@@ -149,23 +167,33 @@ internal sealed class MembershipService(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            Task held;
+            MembershipLease? expired = null;
+            Task? held = null;
             lock (_lossGate)
             {
                 if (_lease is { } lease)
                 {
-                    return lease.Identity;
-                }
+                    if (!_IsPastFence(lease))
+                    {
+                        return lease.Identity;
+                    }
 
-                if (_membershipLost != 0)
+                    expired = lease;
+                }
+                else
                 {
-                    throw _MembershipLostException();
+                    held = _membershipLost != 0 ? throw _MembershipLostException() : _held.Task;
                 }
-
-                held = _held.Task;
             }
 
-            await held.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (expired is not null)
+            {
+                await _FailStopLeaseAsync(expired).ConfigureAwait(false);
+
+                continue;
+            }
+
+            await held!.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -276,13 +304,16 @@ internal sealed class MembershipService(
             throw new MembershipRegistrationRejectedException(identity);
         }
 
-        if (_TryPublishLease(identity, anchor) is not { } lease)
+        var outcome = _TryPublishLease(identity, anchor, out var lease);
+        if (outcome != PublishOutcome.Published || lease is null)
         {
-            // The store calls above are not cancelled by the stop: one abandoned midway can still land, and would leave
-            // an incarnation alive that nothing beats or removes.
+            // The store calls above are not cancelled by a stop or a racing loss: one that already landed would
+            // leave an incarnation alive in the store that nothing beats or removes.
             await _LeaveStoppedRegistrationAsync(identity, cancellationToken).ConfigureAwait(false);
 
-            throw new OperationCanceledException("The host is stopping, so the node does not register.");
+            throw outcome == PublishOutcome.MembershipLost
+                ? _MembershipLostException()
+                : new OperationCanceledException("The host is stopping, so the node does not register.");
         }
 
         _ArmFence(lease);
@@ -290,21 +321,23 @@ internal sealed class MembershipService(
         return identity;
     }
 
-    // Makes a registration the store accepted visible, or returns null once the host is stopping.
-    private MembershipLease? _TryPublishLease(NodeIdentity identity, long anchor)
+    // Makes a registration the store accepted visible, or reports why it was rejected so the caller can leave it.
+    private PublishOutcome _TryPublishLease(NodeIdentity identity, long anchor, out MembershipLease? lease)
     {
         lock (_lossGate)
         {
             if (_registrationStopped)
             {
-                return null;
+                lease = null;
+                return PublishOutcome.RegistrationStopped;
             }
 
             // RegisterAsync can start this registration after a fail-stop dropped the previous lease but before the
             // loss was visible to it. Publishing then would hand out an identity after LocalMembershipLostToken fired.
             if (_membershipLost != 0)
             {
-                throw _MembershipLostException();
+                lease = null;
+                return PublishOutcome.MembershipLost;
             }
 
             if (_lostSourceSpent)
@@ -315,14 +348,14 @@ internal sealed class MembershipService(
             }
 
             _fencedAnchor = null;
-            var lease = new MembershipLease(identity, anchor, _membershipLostSource);
+            lease = new MembershipLease(identity, anchor, _membershipLostSource);
             _lease = lease;
             _held.TrySetResult();
 
             // Inside the lock, so no loss of this lease is ever seen before HasRegistered is true.
             _firstRegistration.TrySetResult();
 
-            return lease;
+            return PublishOutcome.Published;
         }
     }
 
@@ -417,9 +450,17 @@ internal sealed class MembershipService(
 
         await store.LeaveAsync(lease.Identity, cancellationToken).ConfigureAwait(false);
 
+        // A concurrent heartbeat for the same incarnation may have replaced _lease with a renewed record while
+        // store.LeaveAsync was in flight. Drop by identity so the departed incarnation is never kept locally.
         lock (_lossGate)
         {
-            _TryDropLease(lease);
+            while (_lease is { } current && current.Identity == lease.Identity)
+            {
+                if (_TryDropLease(current))
+                {
+                    break;
+                }
+            }
         }
     }
 
@@ -493,23 +534,35 @@ internal sealed class MembershipService(
     /// </summary>
     internal bool TryGetFence(out NodeIdentity identity, out TimeSpan remaining)
     {
+        return TryGetFence(out identity, out _, out remaining);
+    }
+
+    internal bool TryGetFence(out NodeIdentity identity, out long anchorTimestamp, out TimeSpan remaining)
+    {
         if (_lease is not { } lease)
         {
             identity = default;
+            anchorTimestamp = 0;
             remaining = TimeSpan.Zero;
 
             return false;
         }
 
         identity = lease.Identity;
+        anchorTimestamp = lease.AnchorTimestamp;
         remaining = _FenceRemaining(lease);
 
         return true;
     }
 
-    internal async ValueTask FailStopAsync(NodeIdentity identity)
+    internal async ValueTask FailStopAsync(NodeIdentity identity, long? expectedAnchor = null)
     {
-        if (_lease is not { } lease || lease.Identity != identity)
+        if (
+            _lease is not { } lease
+            || lease.Identity != identity
+            || (expectedAnchor is { } anchor && lease.AnchorTimestamp != anchor)
+            || !_IsPastFence(lease)
+        )
         {
             return;
         }
@@ -864,6 +917,13 @@ internal sealed class MembershipService(
         _registrationLifetime.Dispose();
         _registrationStop.Dispose();
         _membershipLostSource.Dispose();
+    }
+
+    private enum PublishOutcome
+    {
+        Published,
+        RegistrationStopped,
+        MembershipLost,
     }
 
     /// <summary>A held incarnation, its fence anchor, and the source its loss cancels.</summary>

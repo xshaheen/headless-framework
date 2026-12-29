@@ -76,15 +76,52 @@ public sealed class UserSettingValueProviderTests : TestBase
         // given
         var setting = new SettingDefinition("user.setting");
         _user.UserId.Returns((UserId?)null);
-        _store
-            .GetOrDefaultAsync("user.setting", SettingValueProviderNames.User, null, AbortToken)
-            .Returns((string?)null);
 
         // when
         var result = await _sut.GetOrDefaultAsync(setting, cancellationToken: AbortToken);
+        var all = await _sut.GetAllAsync([setting], cancellationToken: AbortToken);
 
         // then
         result.Should().BeNull();
+        all.Should().ContainSingle().Which.Should().Be(new SettingValue(setting.Name, Value: null));
+        await _store.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default!, default, AbortToken);
+        await _store.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_refuse_writes_clears_and_deletes_without_active_user()
+    {
+        // given
+        var setting = new SettingDefinition("user.setting");
+        _user.UserId.Returns((UserId?)null);
+        var unit = Substitute.For<Headless.UnitOfWork.IUnitOfWork>();
+
+        Func<Task>[] calls =
+        [
+            () => _sut.SetAsync(setting, "v", providerKey: null, AbortToken),
+            () => _sut.SetAllAsync([new(setting, "v")], providerKey: null, AbortToken),
+            () => _sut.ClearAsync(setting, providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllAsync(providerKey: null, AbortToken),
+            () => _sut.SetAllEnlistedAsync(unit, [new(setting, "v")], providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
+            async () => _ = await _sut.SetAllVersionedAsync([new(setting, "v")], providerKey: null, "v1", AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedEnlistedAsync(
+                    unit,
+                    [new(setting, "v")],
+                    providerKey: null,
+                    "v1",
+                    AbortToken
+                ),
+        ];
+
+        // when / then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<InvalidOperationException>().WithMessage("*user*provider key*");
+        }
+
+        _store.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]

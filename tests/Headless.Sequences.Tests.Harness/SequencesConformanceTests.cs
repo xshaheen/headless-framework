@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Sequences;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -86,6 +87,36 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         values.Should().OnlyHaveUniqueItems().And.OnlyContain(v => v >= 1 && v <= stored);
         (stored % blockSize).Should().Be(0);
         stored.Should().BeLessThanOrEqualTo(100 + (2 * blockSize));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public virtual async Task should_never_issue_a_value_twice_when_a_callers_transaction_scope_rolls_back(
+        int blockSize
+    )
+    {
+        var name = CreateName("scoped");
+        await using var hostA = await Fixture.CreateHostAsync(
+            setup => setup.Policy(name, new SequencePolicy { BlockSize = blockSize }),
+            AbortToken
+        );
+        await using var hostB = await Fixture.CreateHostAsync(
+            setup => setup.Policy(name, new SequencePolicy { BlockSize = blockSize }),
+            AbortToken
+        );
+        List<long> values = [];
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            values.Add(await hostA.Generator.NextAsync(name, cancellationToken: AbortToken));
+        }
+
+        // With blocks, host A still serves the block it reserved inside the scope, while host B asks the database.
+        values.Add(await hostA.Generator.NextAsync(name, cancellationToken: AbortToken));
+        values.Add(await hostB.Generator.NextAsync(name, cancellationToken: AbortToken));
+
+        values.Should().OnlyHaveUniqueItems();
     }
 
     [Fact]
@@ -374,25 +405,35 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
 
         // A committed first number puts a row in place, so a unit that ran its increment autonomously would move
         // the stored value and the next unit would receive 3 instead of 2.
-        await using (var first = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await first.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
-            await first.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
+            },
+            AbortToken
+        );
 
-        await using (var unitA = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
-            await unitA.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
 
-        await using (var unitB = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await unitB.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
-            await unitB.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(2);
     }
@@ -403,26 +444,35 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
 
-        await using (var seed = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await seed.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-            await seed.CommitAsync(AbortToken);
-        }
-
-        await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
-        var taken = await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-
-        // On a thread of its own: SQLite's driver waits for the write lock synchronously.
-        var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
-        var first = await Task.WhenAny(
-            pending,
-            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-            Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+            },
+            AbortToken
         );
 
-        first.Should().NotBeSameAs(pending, "the second unit waits on the row the first unit holds");
+        long taken = default;
+        Task<(SequencesUnit Unit, long Value)> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                taken = await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
 
-        await unitA.CommitAsync(AbortToken);
+                // On a thread of its own: SQLite's driver waits for the write lock synchronously.
+                pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
+                var first = await Task.WhenAny(
+                    pending,
+                    // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                    Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                );
+
+                first.Should().NotBeSameAs(pending, "the second unit waits on the row the first unit holds");
+            },
+            AbortToken
+        );
         var (unitB, next) = await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
         await using var ownedB = unitB;
         await unitB.CommitAsync(AbortToken);
@@ -437,20 +487,29 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
-        await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
+        long taken = default;
+        Task<(SequencesUnit Unit, long Value)> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                taken = await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+                // On a thread of its own: SQLite's driver waits for the write lock synchronously.
+                pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
+                var first = await Task.WhenAny(
+                    pending,
+                    // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                    Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                );
 
-        var taken = await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-        // On a thread of its own: SQLite's driver waits for the write lock synchronously.
-        var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
-        var first = await Task.WhenAny(
-            pending,
-            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-            Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                first
+                    .Should()
+                    .NotBeSameAs(pending, "first use of a key the first unit is creating waits for that unit");
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
         );
-
-        first.Should().NotBeSameAs(pending, "first use of a key the first unit is creating waits for that unit");
-
-        await unitA.RollbackAsync();
         var (unitB, next) = await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
         await using var ownedB = unitB;
         await unitB.CommitAsync(AbortToken);
@@ -466,11 +525,14 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
 
-        await using (var seed = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await seed.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-            await seed.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+            },
+            AbortToken
+        );
 
         await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
         await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
@@ -533,12 +595,16 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
                 ),
             AbortToken
         );
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-
-        (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(100);
-        (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(102);
-        (await unit.Unit.Sequences.NextAsync(name, "2026", AbortToken)).Should().Be(100);
-        await unit.CommitAsync(AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(100);
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(102);
+                (await unit.Sequences.NextAsync(name, "2026", AbortToken)).Should().Be(100);
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(102);
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "2026"), AbortToken)).Should().Be(100);
@@ -549,20 +615,23 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                using (host.CurrentTenant.Change("tenant-a"))
+                {
+                    (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
+                    (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
+                }
 
-        using (host.CurrentTenant.Change("tenant-a"))
-        {
-            (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
-            (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
-        }
-
-        using (host.CurrentTenant.Change("tenant-b"))
-        {
-            (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
-        }
-
-        await unit.CommitAsync(AbortToken);
+                using (host.CurrentTenant.Change("tenant-b"))
+                {
+                    (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
+                }
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("tenant-a", name, ""), AbortToken)).Should().Be(2);
         (await Fixture.ReadValueAsync(new SequenceKey("tenant-b", name, ""), AbortToken)).Should().Be(1);
@@ -573,13 +642,17 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
 
-        await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-
-        unit.Unit.IsRetryPrevented.Should()
-            .BeFalse("replaying an owned unit rolls the increment back and takes it again");
-        await unit.CommitAsync(AbortToken);
+                unit.IsRetryPrevented.Should()
+                    .BeFalse("replaying an owned unit rolls the increment back and takes it again");
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -612,13 +685,19 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
 
-        await using (var owned = await Fixture.BeginUnitOnOtherDatabaseAsync(host, AbortToken))
-        {
-            var act = async () => await owned.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+        await Fixture.RunUnitOnOtherDatabaseAsync(
+            host,
+            async unit =>
+            {
+                var act = async () => await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
 
-            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database*");
-            owned.Unit.State.Should().Be(UnitOfWorkState.Active, "a refusal leaves the unit usable");
-        }
+                await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database*");
+                unit.State.Should().Be(UnitOfWorkState.Active, "a refusal leaves the unit usable");
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         await using (var observed = await Fixture.EnlistUnitOnOtherDatabaseAsync(host, AbortToken))
         {
@@ -636,9 +715,15 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        var sequences = unit.Unit.Sequences;
-        await unit.CommitAsync(AbortToken);
+        UnitOfWorkSequences sequences = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                sequences = unit.Sequences;
+            },
+            AbortToken
+        );
 
         var act = async () => await sequences.NextAsync(name, cancellationToken: AbortToken);
 
@@ -652,11 +737,14 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var name = CreateName("invoice");
         await using var host = await CreateGapFreeHostAsync(name);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+            },
+            AbortToken
+        );
 
         var next = async () => await host.Generator.NextAsync(name, cancellationToken: AbortToken);
         var reserve = async () => await host.Generator.ReserveAsync(name, 5, cancellationToken: AbortToken);
@@ -671,14 +759,18 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var name = CreateName("receipt");
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var act = async () => await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
 
-        var act = async () => await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ISequenceGenerator*");
-        unit.Unit.State.Should().Be(UnitOfWorkState.Active);
-        unit.Unit.IsRetryPrevented.Should().BeFalse();
-        await unit.CommitAsync(AbortToken);
+                await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ISequenceGenerator*");
+                unit.State.Should().Be(UnitOfWorkState.Active);
+                unit.IsRetryPrevented.Should().BeFalse();
+            },
+            AbortToken
+        );
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().BeNull();
     }
 
@@ -695,31 +787,33 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             AbortToken
         );
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var sequences = unit.Unit.Sequences;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var sequences = unit.Sequences;
 
-            (await sequences.AdvanceToAsync(name, 1, "terminal-1", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
-            (await sequences.AdvanceToAsync(name, 2, "terminal-1", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, 1));
-            (await sequences.AdvanceToAsync(name, 5, "terminal-1", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Skipped, 2));
-            (await sequences.AdvanceToAsync(name, 5, "terminal-1", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, 5), "a replayed value changes nothing");
-            (await sequences.AdvanceToAsync(name, 3, "terminal-1", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, 5), "an older value never lowers the counter");
-            (await sequences.AdvanceToAsync(name, 1, "terminal-2", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null), "each partition counts alone");
-
-            await unit.CommitAsync(AbortToken);
-        }
+                (await sequences.AdvanceToAsync(name, 1, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+                (await sequences.AdvanceToAsync(name, 2, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, 1));
+                (await sequences.AdvanceToAsync(name, 5, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Skipped, 2));
+                (await sequences.AdvanceToAsync(name, 5, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, 5), "a replayed value changes nothing");
+                (await sequences.AdvanceToAsync(name, 3, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, 5), "an older value never lowers the counter");
+                (await sequences.AdvanceToAsync(name, 1, "terminal-2", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null), "each partition counts alone");
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-1"), AbortToken)).Should().Be(5);
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-2"), AbortToken)).Should().Be(1);
@@ -734,27 +828,39 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             AbortToken
         );
 
-        await using (var first = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await first.Unit.Sequences.AdvanceToAsync(name, 1, cancellationToken: AbortToken);
-            await first.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Sequences.AdvanceToAsync(name, 1, cancellationToken: AbortToken);
+            },
+            AbortToken
+        );
 
-        await using (var rolledBack = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await rolledBack.Unit.Sequences.AdvanceToAsync(name, 2, cancellationToken: AbortToken))
-                .Status.Should()
-                .Be(SequenceAdvanceStatus.Next);
-            await rolledBack.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 2, cancellationToken: AbortToken))
+                    .Status.Should()
+                    .Be(SequenceAdvanceStatus.Next);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
 
-        await using var retry = await Fixture.BeginUnitAsync(host, AbortToken);
-        (await retry.Unit.Sequences.AdvanceToAsync(name, 2, cancellationToken: AbortToken))
-            .Should()
-            .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, 1), "the device may send the same value again");
-        await retry.CommitAsync(AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 2, cancellationToken: AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, 1), "the device may send the same value again");
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -775,15 +881,18 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             AbortToken
         );
 
-        SequenceNumber first;
-        SequenceNumber second;
+        SequenceNumber first = null!;
+        SequenceNumber second = null!;
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            first = await unit.Unit.Sequences.NextNumberAsync(name, AbortToken);
-            second = await unit.Unit.Sequences.NextNumberAsync(name, AbortToken);
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                first = await unit.Sequences.NextNumberAsync(name, AbortToken);
+                second = await unit.Sequences.NextNumberAsync(name, AbortToken);
+            },
+            AbortToken
+        );
 
         var year = first.IssuedOn.Year.ToString(CultureInfo.InvariantCulture);
         first.Value.Should().Be(1);
@@ -808,14 +917,21 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var generated = async () => await host.Generator.NextNumberAsync(reported, AbortToken);
         await generated.Should().ThrowAsync<InvalidOperationException>();
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        var taken = async () => await unit.Unit.Sequences.NextAsync(reported, cancellationToken: AbortToken);
-        var advanced = async () => await unit.Unit.Sequences.AdvanceToAsync(gapFree, 1, cancellationToken: AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var taken = async () => await unit.Sequences.NextAsync(reported, cancellationToken: AbortToken);
+                var advanced = async () =>
+                    await unit.Sequences.AdvanceToAsync(gapFree, 1, cancellationToken: AbortToken);
 
-        await taken.Should().ThrowAsync<InvalidOperationException>();
-        await advanced.Should().ThrowAsync<InvalidOperationException>();
-        unit.Unit.IsRetryPrevented.Should().BeFalse("a refused call runs no statement");
-        await unit.RollbackAsync();
+                await taken.Should().ThrowAsync<InvalidOperationException>();
+                await advanced.Should().ThrowAsync<InvalidOperationException>();
+                unit.IsRetryPrevented.Should().BeFalse("a refused call runs no statement");
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
     }
 
     #endregion
@@ -841,9 +957,14 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             await host.Generator.NextAsync(fast, "2026", AbortToken);
             await host.Generator.NextAsync(fast, "2026", AbortToken);
 
-            await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-            await unit.Unit.Sequences.NextAsync(gapFree, cancellationToken: AbortToken);
-            await unit.CommitAsync(AbortToken);
+            await Fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    await unit.Sequences.NextAsync(gapFree, cancellationToken: AbortToken);
+                },
+                AbortToken
+            );
         }
 
         var inspector = host.Inspector;
@@ -942,10 +1063,15 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             await host.Generator.NextAsync(searchable, cancellationToken: AbortToken);
             await host.Generator.NextAsync(accented, cancellationToken: AbortToken);
 
-            await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-            await unit.Unit.Sequences.NextAsync(gapFree, cancellationToken: AbortToken);
-            await unit.Unit.Sequences.AdvanceToAsync(reported, 5, "device-1", AbortToken);
-            await unit.CommitAsync(AbortToken);
+            await Fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    await unit.Sequences.NextAsync(gapFree, cancellationToken: AbortToken);
+                    await unit.Sequences.AdvanceToAsync(reported, 5, "device-1", AbortToken);
+                },
+                AbortToken
+            );
         }
 
         using (host.CurrentTenant.Change(otherTenant))
@@ -1017,10 +1143,15 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             await host.Generator.NextAsync(monthly, "2026-09", AbortToken);
             (await host.Generator.NextNumberAsync(monthly, AbortToken)).Partition.Should().Be("2026-10");
 
-            await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-            await unit.Unit.Sequences.AdvanceToAsync(device, 1, "dev-1", AbortToken);
-            await unit.Unit.Sequences.AdvanceToAsync(device, 1, "dev-2", AbortToken);
-            await unit.CommitAsync(AbortToken);
+            await Fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    await unit.Sequences.AdvanceToAsync(device, 1, "dev-1", AbortToken);
+                    await unit.Sequences.AdvanceToAsync(device, 1, "dev-2", AbortToken);
+                },
+                AbortToken
+            );
         }
 
         var all = await host.Inspector.ListCountersAsync(new SequenceCounterQuery { TenantId = tenant }, AbortToken);
@@ -1119,10 +1250,15 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             await host.Generator.NextAsync(fast, "a", AbortToken);
             await host.Generator.NextAsync(fast, "b", AbortToken);
 
-            await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-            await unit.Unit.Sequences.NextNumberAsync(gapFree, AbortToken);
-            await unit.Unit.Sequences.AdvanceToAsync(reported, 3, cancellationToken: AbortToken);
-            await unit.CommitAsync(AbortToken);
+            await Fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    await unit.Sequences.NextNumberAsync(gapFree, AbortToken);
+                    await unit.Sequences.AdvanceToAsync(reported, 3, cancellationToken: AbortToken);
+                },
+                AbortToken
+            );
         }
 
         var summary = await host.Inspector.GetSummaryAsync(new SequenceSummaryQuery { TenantId = tenant }, AbortToken);

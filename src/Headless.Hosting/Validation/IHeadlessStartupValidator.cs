@@ -26,7 +26,6 @@ namespace Headless.Hosting;
 /// most files that register services also import.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHeadlessStartupValidator
 {
     /// <summary>Checks the configuration this validator owns and throws when it is wrong.</summary>

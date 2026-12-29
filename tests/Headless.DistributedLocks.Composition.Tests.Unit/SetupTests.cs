@@ -93,6 +93,28 @@ public sealed class SetupTests : TestBase
     }
 
     [Fact]
+    public void should_run_only_the_last_release_signal_between_the_provider_and_the_cross_cutting_extensions()
+    {
+        // given
+        var services = new ServiceCollection();
+        var log = new List<string>();
+
+        // when - registered in the reverse of the order they apply in
+        services.AddHeadlessDistributedLocks(setup =>
+        {
+            setup.RegisterCrossCuttingExtension(_ => log.Add("cross-cutting"));
+            setup.RegisterReleaseSignal(_ => log.Add("replaced"));
+            setup.RegisterReleaseSignal(x =>
+                log.Add(x.Any(d => d.ServiceType == typeof(IDistributedLock)) ? "last, after the provider" : "last")
+            );
+            setup.UseInMemory();
+        });
+
+        // then
+        log.Should().Equal("last, after the provider", "cross-cutting");
+    }
+
+    [Fact]
     public async Task should_not_log_the_absent_cross_host_signal_when_the_provider_runs_in_one_process()
     {
         // given

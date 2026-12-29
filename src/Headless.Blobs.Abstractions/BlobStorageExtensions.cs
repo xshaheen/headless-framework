@@ -10,7 +10,6 @@ namespace Headless.Blobs;
 /// <summary>
 /// Extension methods on <see cref="IBlobStorage"/> for common listing, upload, and download convenience patterns.
 /// </summary>
-[PublicAPI]
 public static class BlobStorageExtensions
 {
     extension(IBlobStorage storage)

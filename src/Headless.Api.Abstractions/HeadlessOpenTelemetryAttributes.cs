@@ -11,7 +11,6 @@ namespace Headless.Api;
 /// <see cref="EndUser"/>) describe individual operations; <see cref="Resource"/> attributes describe the
 /// emitting service/host/environment and apply to every signal it produces.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessOpenTelemetryAttributes
 {
     /// <summary>

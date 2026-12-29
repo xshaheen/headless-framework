@@ -13,5 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.EntityFramework\Headless.AuditLog.Storage.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
   </ItemGroup>
 </Project>

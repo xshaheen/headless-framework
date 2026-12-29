@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Builder;
 namespace Headless.Captcha;
 
 /// <summary>Adds CAPTCHA verification to Minimal API endpoints, route groups, and controller conventions.</summary>
-[PublicAPI]
 public static class CaptchaEndpointRouteBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

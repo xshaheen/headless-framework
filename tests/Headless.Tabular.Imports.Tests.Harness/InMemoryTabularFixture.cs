@@ -25,6 +25,8 @@ public sealed class InMemoryTabularFixture : ITabularImportFixture
         services.AddSingleton<TimeProvider>(TimeProvider);
     }
 
+    public Task ResetAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task AdvanceStoreClockAsync(
         string tenantId,
         string importId,
@@ -36,11 +38,22 @@ public sealed class InMemoryTabularFixture : ITabularImportFixture
         return Task.CompletedTask;
     }
 
+    public Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    )
+    {
+        TimeProvider.Advance(by);
+        return Task.CompletedTask;
+    }
+
     public DbConnection? CreateConnection() => null;
 
-    public ValueTask<IUnitOfWork> BeginOwnedAsync(
+    public Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync(cancellationToken);
+    ) => factory.RunAsync((unit, _) => operation(unit), cancellationToken);
 }

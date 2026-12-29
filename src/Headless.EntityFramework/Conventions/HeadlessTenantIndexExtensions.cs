@@ -6,7 +6,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Selects individual unique indexes for tenant-scoped uniqueness.</summary>
-[PublicAPI]
 public static class HeadlessTenantIndexExtensions
 {
     /// <summary>Appends the owning tenant property at model finalization, preserving subsequent index configuration.</summary>

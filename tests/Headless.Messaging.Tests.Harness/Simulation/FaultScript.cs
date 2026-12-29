@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Tests.Simulation;
 
 /// <summary>A storage operation a <see cref="FaultScript"/> can fault, one per <c>IDataStorage</c> method family.</summary>
-[PublicAPI]
 public enum StorageOperation
 {
     AdmitReceivedMessage,
@@ -65,7 +64,6 @@ public enum StorageOperation
 }
 
 /// <summary>How a <see cref="FaultScript"/> faults one storage call.</summary>
-[PublicAPI]
 public enum StoreFaultKind
 {
     /// <summary>The call throws before it reaches the store, so nothing is written.</summary>
@@ -97,7 +95,6 @@ public enum StoreFaultKind
 }
 
 /// <summary>How a simulated consumer client closes, set by <see cref="FaultScript.SlowCloses"/> or <see cref="FaultScript.HangCloses"/>.</summary>
-[PublicAPI]
 public enum CloseFaultKind
 {
     None,
@@ -109,7 +106,6 @@ public enum CloseFaultKind
 /// How a publish to the simulated broker misbehaves, set by <see cref="FaultScript.FailPublishes"/>,
 /// <see cref="FaultScript.RejectPublishes"/>, or <see cref="FaultScript.HangPublishes"/>.
 /// </summary>
-[PublicAPI]
 public enum PublishFaultKind
 {
     /// <summary>The broker refuses the publish and reports a failed send; the message is not routed.</summary>
@@ -132,7 +128,6 @@ public enum PublishFaultKind
 /// <param name="Exception">The exception the caller sees, or <see langword="null"/> for a <see cref="SimulatedStoreException"/>.</param>
 /// <param name="Delay">How far the clock must move before a <see cref="StoreFaultKind.DelayCommit"/> call commits.</param>
 /// <param name="Rows">The storage ids a <see cref="StoreFaultKind.RefuseRows"/> fault refuses; otherwise null.</param>
-[PublicAPI]
 public sealed record StoreFault(
     StorageOperation Operation,
     StoreFaultKind Kind,
@@ -151,7 +146,6 @@ public sealed record StoreFault(
 /// test can arm a fault after startup without knowing how many calls bootstrap made. Arming a fault wakes the simulated
 /// broker, so an idle consumer client takes a receive fault on its next poll rather than on the next message.
 /// </remarks>
-[PublicAPI]
 public sealed class FaultScript
 {
     private readonly Lock _gate = new();

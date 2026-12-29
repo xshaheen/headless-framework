@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
 using Headless.Blobs;
 using Headless.UnitOfWork;
 
@@ -62,6 +63,12 @@ internal interface ITabularImportStore
         CancellationToken cancellationToken = default
     );
 
+    ValueTask ReleaseConfirmLeaseAsync(
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork? unitOfWork,
         TabularImportCheckpoint checkpoint,
@@ -72,7 +79,6 @@ internal interface ITabularImportStore
     ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     );
 
@@ -88,10 +94,34 @@ internal interface ITabularImportStore
 
     ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
         int batchSize,
+        bool includeCompleted,
         CancellationToken cancellationToken = default
     );
 
     ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default);
+
+    ValueTask MarkBlobsDeletedAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    );
+
+    ValueTask RecordBlobDeleteFailuresAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    );
+
+    ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
+        TimeSpan retentionWindow,
+        TabularRetentionCursor? afterCursor,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        TimeSpan retentionWindow,
+        CancellationToken cancellationToken = default
+    );
 }
 
 /// <summary>Composite primary key of a persisted tabular import run.</summary>
@@ -185,3 +215,19 @@ internal sealed record TabularConfirmLeaseAcquisition(
 
 /// <summary>An expired or cancelled run whose staged blob still needs deletion.</summary>
 internal sealed record TabularExpiredRunCandidate(TabularImportRunKey Key, BlobLocation StagedBlob, bool NewlyExpired);
+
+/// <summary>Keyset cursor advancing retention candidate scans past runs whose blob deletion failed transiently.</summary>
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct TabularRetentionCursor(DateTimeOffset UpdatedAt, string TenantId, string ImportId);
+
+/// <summary>A terminal, unleased run past the retention window selected for blob cleanup and row deletion.</summary>
+internal sealed record TabularRetentionCandidate(
+    TabularImportRunKey Key,
+    BlobLocation StagedBlob,
+    bool BlobDeleted,
+    DateTimeOffset UpdatedAt
+);
+
+/// <summary>Parent and child counts removed by a single transactional retention delete batch.</summary>
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct TabularRetentionDeleteResult(int DeletedRuns, int DeletedRowResults);

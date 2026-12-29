@@ -28,7 +28,6 @@ namespace Headless.EntityFramework.Testing;
 /// write check fails, because the tenant write guard covers only tenant-owned entities.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class TenantIsolationDbAssertions
 {
     /// <summary>

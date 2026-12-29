@@ -6,7 +6,6 @@
     "if_match_invalid": "قيمة If-Match مش صالحة. ابعت ETag واحدة بس، ومينفعش تكون ضعيفة.",
     "if_none_match_invalid": "عشان تنشئ المورد بس لو مش موجود، ابعت If-None-Match بالقيمة * لوحدها، من غير If-Match.",
     "unknown_error": "حصل خطأ غير معروف.",
-    "invalid_request_type": "نوع الطلب المتحدد لنقطة النهاية دي مش صالح.",
     "invalid_parameter_value": "تعذّرت قراءة قيمة '{@parameter}': صيغتها مش صحيحة أو مش من القيم المقبولة."
   }
 }

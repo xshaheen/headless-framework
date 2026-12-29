@@ -19,10 +19,14 @@ internal sealed class TusSnapshotRefreshingLockProvider(ITusFileLockProvider inn
 {
     public async Task<ITusFileLock> AquireLock(string fileId)
     {
-        return new Lock(await inner.AquireLock(fileId).ConfigureAwait(false), store, fileId);
+        var acquired = await inner.AquireLock(fileId).ConfigureAwait(false);
+
+        return acquired is ITusLeasedFileLock leased
+            ? new LeasedLock(leased, store, fileId)
+            : new Lock(acquired, store, fileId);
     }
 
-    private sealed class Lock(ITusFileLock inner, ITusRequestSnapshotStore store, string fileId) : ITusFileLock
+    private class Lock(ITusFileLock inner, ITusRequestSnapshotStore store, string fileId) : ITusFileLock
     {
         async Task<bool> ITusFileLock.Lock()
         {
@@ -40,5 +44,12 @@ internal sealed class TusSnapshotRefreshingLockProvider(ITusFileLockProvider inn
         {
             return inner.ReleaseIfHeld();
         }
+    }
+
+    private sealed class LeasedLock(ITusLeasedFileLock inner, ITusRequestSnapshotStore store, string fileId)
+        : Lock(inner, store, fileId),
+            ITusLeasedFileLock
+    {
+        public CancellationToken LockLostToken => inner.LockLostToken;
     }
 }

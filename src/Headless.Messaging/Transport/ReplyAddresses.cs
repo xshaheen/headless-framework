@@ -10,7 +10,6 @@ namespace Headless.Messaging.Transport;
 /// before any broker call. Keep application message names out of <see cref="Prefix"/>: a lane destination under it
 /// could receive a forged reply.
 /// </remarks>
-[PublicAPI]
 public static class ReplyAddresses
 {
     /// <summary>The prefix every reply address starts with. Value: <c>"headless.reply."</c>.</summary>

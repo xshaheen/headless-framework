@@ -16,7 +16,6 @@ namespace Headless.Sql.SqlServer;
 /// logged as a warning, and surfaced through the returned tuple rather than re-thrown.
 /// </remarks>
 /// <param name="logger">Logger used to record connection errors at warning level.</param>
-[PublicAPI]
 public sealed class SqlServerConnectionStringChecker(ILogger<SqlServerConnectionStringChecker> logger)
     : IConnectionStringChecker
 {
@@ -37,14 +36,22 @@ public sealed class SqlServerConnectionStringChecker(ILogger<SqlServerConnection
 
             await using var conn = new SqlConnection(connString.ConnectionString);
 
-            await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(conn.OpenAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
             connected = true;
 
-            await conn.ChangeDatabaseAsync(oldDatabaseName, cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(conn.ChangeDatabaseAsync(oldDatabaseName, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
 
             await conn.CloseAsync().ConfigureAwait(false);
 
             return new ConnectionCheckResult(Connected: true, DatabaseExists: true);
+        }
+        catch (Exception e) when (SqlCancellation.IsCancellation(e, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(e, cancellationToken);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

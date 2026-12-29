@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// Not sealed: storage providers may extend it with backend-specific row state
 /// (e.g., the in-memory provider's message row adds name/consumer identity/status columns).
 /// </remarks>
-[PublicAPI]
 public class MediumMessage
 {
     public required Guid StorageId { get; set; }
@@ -103,11 +102,41 @@ public class MediumMessage
     /// <summary>Whether persisted recovery currently has no matching stable consumer registration.</summary>
     public bool IsInboxOrphaned { get; set; }
 
+    private int _probeReleased;
+
     /// <summary>
     /// The circuit epoch assigned to the dispatch admission that owns a HalfOpen probe release.
     /// This is in-memory handoff state only; storage providers must not persist it.
     /// </summary>
-    public long ProbeEpoch { get; set; }
+    public long ProbeEpoch
+    {
+        get;
+        set
+        {
+            field = value;
+            Volatile.Write(ref _probeReleased, 0);
+        }
+    }
+
+    /// <summary>
+    /// Records that the leaf executor already released this delivery's half-open probe so outer dispatch/batcher
+    /// guards do not emit a second release on the same HalfOpen epoch.
+    /// </summary>
+    internal void MarkProbeReleased()
+    {
+        Volatile.Write(ref _probeReleased, 1);
+    }
+
+    /// <summary>
+    /// Claims the single half-open probe release for this delivery, returning <see langword="true"/> at most once
+    /// per assigned positive <see cref="ProbeEpoch"/>. Prevents a second release on the same HalfOpen epoch from
+    /// freeing another delivery's probe after the first release already opened the slot.
+    /// </summary>
+    internal bool TryClaimProbeRelease(out long epoch)
+    {
+        epoch = ProbeEpoch;
+        return epoch > 0 && Interlocked.Exchange(ref _probeReleased, 1) == 0;
+    }
 
     /// <summary>
     /// The additional outbox storage that holds this published row, or <see langword="null" /> for a row of the
@@ -150,4 +179,16 @@ public class MediumMessage
     /// the same statement; <see langword="null"/> on a row that has not failed.
     /// </summary>
     public string? FailureFingerprint { get; set; }
+
+    /// <summary>
+    /// Names <paramref name="exception"/> in the headers of a received row whose attempt failed, on a new
+    /// <see cref="Origin"/>. The failed attempt's context reads the old headers in place, and code it left running can
+    /// still hold them, so they must not change.
+    /// </summary>
+    internal void RecordReceiveFailure(Exception exception)
+    {
+        Origin = new Message(new Dictionary<string, string?>(Origin.Headers, StringComparer.Ordinal), Origin.Value);
+        Origin.AddOrUpdateException(exception);
+        HasUnpersistedOriginChanges = true;
+    }
 }

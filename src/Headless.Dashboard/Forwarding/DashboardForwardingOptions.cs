@@ -24,7 +24,6 @@ namespace Headless.Dashboard;
 /// The key is never written to the manifest, logs, errors, or responses.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DashboardForwardingOptions
 {
@@ -61,7 +60,8 @@ public sealed class DashboardForwardingOptions
     /// <summary>
     /// Gets or sets how far a signed call's timestamp may be from this node's clock, either way, before the call is
     /// refused. A peer also refuses a second call with the same nonce inside this window. Defaults to
-    /// <see cref="DefaultMaxClockSkew"/>; greater than zero and at most <see cref="MaximumClockSkew"/>. Keep the nodes'
+    /// <see cref="DefaultMaxClockSkew"/>; greater than zero and at most <see cref="MaximumClockSkew"/>. Fractional
+    /// seconds are rounded up to whole seconds, because the signature carries whole Unix seconds. Keep the nodes'
     /// clocks synchronized well inside it.
     /// </summary>
     public TimeSpan MaxClockSkew { get; set; } = DefaultMaxClockSkew;
@@ -70,7 +70,7 @@ public sealed class DashboardForwardingOptions
     /// Gets or sets the name of a host authorization policy that admits a calling node, used instead of
     /// <see cref="Key"/>. The policy authenticates the node through the host's own service-identity scheme, such as a
     /// client certificate or a workload token, and must not be the dashboard's view, operate, or payload policy. The
-    /// host configures the outbound client <c>Headless.Messaging.Dashboard.Forwarding</c> to present that identity.
+    /// host configures the outbound client <c>Headless.Dashboard.Forwarding</c> to present that identity.
     /// </summary>
     public string? Policy { get; set; }
 
@@ -108,7 +108,6 @@ public sealed class DashboardForwardingOptions
 }
 
 /// <summary>The most a peer lets a forwarded call do.</summary>
-[PublicAPI]
 public enum DashboardForwardedAccess
 {
     /// <summary>Forwarded calls read; every forwarded command is refused.</summary>

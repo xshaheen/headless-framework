@@ -17,7 +17,6 @@ using Extension = Headless.Fencing.RelationalFencingProviderExtension<
 namespace Headless.Fencing;
 
 /// <summary>Chooses SQL Server as the fencing provider.</summary>
-[PublicAPI]
 public static class SetupFencingSqlServer
 {
     extension(HeadlessFencingSetupBuilder setup)

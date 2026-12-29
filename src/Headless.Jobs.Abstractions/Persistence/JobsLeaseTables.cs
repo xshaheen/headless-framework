@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// The logical table names a Jobs <see cref="FencedRow{TKey}"/> carries. They name which kind of row a claim holds,
 /// not where it is stored: a persistence provider maps each one to its own table before it fences a write.
 /// </summary>
-[PublicAPI]
 public static class JobsLeaseTables
 {
     /// <summary>The logical table of time job rows.</summary>

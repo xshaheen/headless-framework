@@ -34,7 +34,6 @@ namespace Headless.Caching;
 /// internal resources. DI-registered singletons are disposed automatically on host shutdown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class HybridCache(
     IInMemoryCache l1Cache,
     IRemoteCache l2Cache,
@@ -89,6 +88,11 @@ public sealed partial class HybridCache(
     private long _invalidateCacheCalls;
     private int _isDisposed;
 
+    // Coordinates subscription-gap/peer-FlushAll L1 wipes with degraded L1-write + recovery admission so a flush
+    // cannot observe an empty queue and wipe a degraded L1 write before it is enqueued for replay. Only allocated
+    // when auto-recovery is enabled and never held across network I/O.
+    private readonly SemaphoreSlim? _recoveryFlushGate = cacheOptions.EnableAutoRecovery ? new(1, 1) : null;
+
     /// <inheritdoc />
     public CacheEntryOptions? DefaultEntryOptions { get; } = cacheOptions.DefaultEntryOptions;
 
@@ -126,7 +130,8 @@ public sealed partial class HybridCache(
     /// </summary>
     internal async ValueTask FlushLocalAfterSubscriptionGapAsync(long generation, CancellationToken ct)
     {
-        await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+        await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: true, flushBarrier: null, ct)
+            .ConfigureAwait(false);
         _logger.LogFlushedLocalCacheAfterSubscriptionGap(generation);
     }
 
@@ -164,7 +169,8 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Flush, CacheInvalidationDirection.Receive);
-            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow()).ConfigureAwait(false);
+            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), preservePendingRecovery: true)
+                .ConfigureAwait(false);
 
             return;
         }
@@ -328,6 +334,8 @@ public sealed partial class HybridCache(
     /// </summary>
     private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt)
     {
+        _BumpClearOrFlushGeneration();
+
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
         {
             l2Markers.SeedClearMarker(invalidatedAt);
@@ -335,6 +343,9 @@ public sealed partial class HybridCache(
 
         if (LocalCache is ISeedableTagMarkerCache l1Markers)
         {
+            // Bump the global L1 fill-ordering generation so an in-flight read from a non-IFactoryCacheStore L2
+            // (which has no birth-time metadata) drops its pre-clear fill instead of re-seeding L1 post-clear.
+            _ = _L1ForAll();
             l1Markers.SeedClearMarker(invalidatedAt);
         }
         else
@@ -347,7 +358,7 @@ public sealed partial class HybridCache(
     /// Applies a flush to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. The order matters most
     /// here: the physical L1 wipe leaves no marker behind, so nothing would reject an old entry that a read puts back.
     /// </summary>
-    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt)
+    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt, bool preservePendingRecovery = false)
     {
         // Providers whose flush is physical implement SeedRemoveMarker as a no-op.
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
@@ -355,13 +366,70 @@ public sealed partial class HybridCache(
             l2Markers.SeedRemoveMarker(invalidatedAt);
         }
 
+        if (preservePendingRecovery)
+        {
+            await _FlushLocalPreservingPendingRecoveryAsync(
+                    isSubscriptionGap: false,
+                    flushBarrier: invalidatedAt,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        _BumpClearOrFlushGeneration();
         await _L1ForAll().FlushAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private ValueTask _FlushLocalEntriesAsync(DateTimeOffset? flushBarrier, CancellationToken ct)
+    {
+        var l1 = _L1ForAll();
+
+        return l1 is IHybridTagHistory history ? history.FlushLocalEntriesAsync(flushBarrier, ct) : l1.FlushAsync(ct);
+    }
+
+    private async ValueTask _FlushLocalPreservingPendingRecoveryAsync(
+        bool isSubscriptionGap,
+        DateTimeOffset? flushBarrier,
+        CancellationToken ct
+    )
+    {
+        if (RecoveryQueue is null)
+        {
+            await _FlushLocalEntriesAsync(flushBarrier, ct).ConfigureAwait(false);
+            return;
+        }
+
+        await _recoveryFlushGate!.WaitAsync(ct).ConfigureAwait(false);
+
+        try
+        {
+            if (isSubscriptionGap)
+            {
+                _BumpSubscriptionGapFlushGeneration();
+            }
+
+            if (RecoveryQueue.IsEmpty)
+            {
+                await _FlushLocalEntriesAsync(flushBarrier, ct).ConfigureAwait(false);
+                return;
+            }
+
+            await RecoveryQueue
+                .FlushPreservingPendingAsync(token => _FlushLocalEntriesAsync(flushBarrier, token), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _recoveryFlushGate.Release();
+        }
     }
 
     private async ValueTask _PublishInvalidationAsync(
         CacheInvalidationMessage message,
         CancellationToken ct,
-        bool queueOnFailure = false
+        bool queueOnFailure = false,
+        long? writeGeneration = null
     )
     {
         // Stamp the publish time so receivers can run the auto-recovery conflict check against it. Replayed
@@ -396,7 +464,7 @@ public sealed partial class HybridCache(
             // every other path keeps today's fire-and-forget behavior.
             if (queueOnFailure && RecoveryQueue is not null && message.Key is not null)
             {
-                _QueuePublishRecovery(message);
+                _QueuePublishRecovery(message, writeGeneration);
             }
 
             // Fail loud after the log + recovery queueing: self-healing still happens (the queued item replays),
@@ -511,10 +579,11 @@ public sealed partial class HybridCache(
 
         if (RecoveryQueue is not null)
         {
-            // Cancel the timer before draining so no new ProcessAsync pass starts after we await the active one.
-            RecoveryQueue.Dispose();
-            await RecoveryQueue.DrainAsync(CancellationToken.None).ConfigureAwait(false);
+            // Stop the timer and await any in-flight recovery pass before disposing the queue's token source.
+            await RecoveryQueue.DisposeAsync().ConfigureAwait(false);
         }
+
+        _recoveryFlushGate?.Dispose();
     }
 
     #endregion

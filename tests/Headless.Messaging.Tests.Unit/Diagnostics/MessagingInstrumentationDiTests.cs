@@ -60,7 +60,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         // then — the enricher captured at setup time reached the DI-resolved MessagingTelemetry instance.
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().Be("from-di");
-        telemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, DateTimeOffset.FromUnixTimeMilliseconds(120), elapsedMs: 20);
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         // then
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().BeNull();
-        telemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, DateTimeOffset.FromUnixTimeMilliseconds(120), elapsedMs: 20);
     }
 
     [Fact]

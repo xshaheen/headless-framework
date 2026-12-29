@@ -296,29 +296,36 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
                     )
                     .Unwrap();
                 state.ActiveTask = task;
-
-                _ = task.ContinueWith(
-                    completed =>
-                    {
-                        if (completed.IsFaulted)
-                        {
-                            if (state.Key.Direction == MessageType.Publish)
-                            {
-                                _logger.PublishedRetryProcessingUnhandled(completed.Exception);
-                            }
-                            else
-                            {
-                                _logger.ReceivedRetryProcessingUnhandled(completed.Exception);
-                            }
-                        }
-
-                        state.ClearActiveTask(completed);
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
+                _ = _ObserveQuadrantAsync(state, task, context);
             }
+        }
+    }
+
+    /// <summary>Logs the failure that ended a cycle, if one did, and frees the quadrant for its next cycle.</summary>
+    private async Task _ObserveQuadrantAsync(RetryQuadrantState state, Task cycle, ProcessingContext context)
+    {
+        try
+        {
+            await cycle.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.IsStopping)
+        {
+            // Expected during shutdown. A store client's own timeout has the same type and is logged below.
+        }
+        catch (Exception ex)
+        {
+            if (state.Key.Direction == MessageType.Publish)
+            {
+                _logger.PublishedRetryProcessingUnhandled(ex);
+            }
+            else
+            {
+                _logger.ReceivedRetryProcessingUnhandled(ex);
+            }
+        }
+        finally
+        {
+            state.ClearActiveTask(cycle);
         }
     }
 
@@ -413,7 +420,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
             return lease;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (context.IsStopping)
         {
             throw;
         }
@@ -998,7 +1005,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
             var result = await getMessagesAsync(cancellationToken).ConfigureAwait(false);
             return new RetryPickupResult<T>(result, Succeeded: true);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

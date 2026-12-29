@@ -16,7 +16,6 @@ using tusdotnet;
 namespace Headless.Tus;
 
 /// <summary>Maps the upload endpoints declared inside <c>AddHeadlessTus</c>.</summary>
-[PublicAPI]
 public static class TusEndpointRouteBuilderExtensions
 {
     extension(IEndpointRouteBuilder endpoints)

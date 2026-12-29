@@ -12,7 +12,6 @@ namespace Headless.UnitOfWork;
 /// Runs an owned EF Core unit of work whose constraint violation is resolved after the rollback, when the caller can
 /// read the row that won a lost race.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkFactoryConflictExtensions
 {
     extension(IUnitOfWorkFactory factory)
@@ -85,7 +84,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
             TContext db,
             Func<IUnitOfWork, CancellationToken, Task> operation,
             string constraintName,
-            Func<TContext, CancellationToken, Task<ErrorDescriptor?>> resolve,
+            Func<TContext, CancellationToken, Task<ConflictError?>> resolve,
             CancellationToken cancellationToken = default
         )
             where TContext : DbContext
@@ -159,7 +158,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
             TContext db,
             Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
             string constraintName,
-            Func<TContext, CancellationToken, Task<ErrorDescriptor?>> resolve,
+            Func<TContext, CancellationToken, Task<ConflictError?>> resolve,
             CancellationToken cancellationToken = default
         )
             where TContext : DbContext
@@ -173,9 +172,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                 operation,
                 violation => string.Equals(violation.ConstraintName, constraintName, StringComparison.Ordinal),
                 async (context, _, ct) =>
-                    await resolve(context, ct).ConfigureAwait(false) is { } conflict
-                        ? new(Error.Conflict(conflict))
-                        : null,
+                    await resolve(context, ct).ConfigureAwait(false) is { } conflict ? new(conflict) : null,
                 cancellationToken
             );
         }
@@ -223,10 +220,8 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                 && matches(violation)
             )
         {
-            // RunAsync refused a context that tracked entities, so only the block's own are dropped here.
-            db.ChangeTracker.Clear();
-
-            // The entries expose the losing entities, which the rollback undid.
+            // RunAsync emptied the change tracker after the rollback, so the resolver reads committed rows only. The
+            // entries expose the losing entities, which the rollback undid.
             var answer = await resolve(db, violation with { Entries = [] }, cancellationToken).ConfigureAwait(false);
 
             if (answer is null)

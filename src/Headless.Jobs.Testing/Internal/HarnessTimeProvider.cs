@@ -11,19 +11,61 @@ namespace Headless.Jobs.Testing.Internal;
 /// </summary>
 internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTimeProvider(startDateTime)
 {
-    private Action<TimeSpan, DateTimeOffset>? _onTimerCreated;
+    private Func<TimeSpan, DateTimeOffset, Action?>? _onTimerCreated;
 
-    internal void AttachTimerObserver(Action<TimeSpan, DateTimeOffset> observer) => _onTimerCreated = observer;
+    internal void AttachTimerObserver(Func<TimeSpan, DateTimeOffset, Action?> observer) => _onTimerCreated = observer;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        var timer = base.CreateTimer(callback, state, dueTime, period);
-
-        if (dueTime > TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan)
+        if (dueTime <= TimeSpan.Zero || dueTime == Timeout.InfiniteTimeSpan || _onTimerCreated is null)
         {
-            _onTimerCreated?.Invoke(dueTime, GetUtcNow() + dueTime);
+            return base.CreateTimer(callback, state, dueTime, period);
         }
 
-        return timer;
+        Action? onFinished = null;
+
+        void wrappedCallback(object? s)
+        {
+            onFinished?.Invoke();
+            callback(s);
+        }
+
+        var timer = base.CreateTimer(wrappedCallback, state, dueTime, period);
+        var cleanup = _onTimerCreated.Invoke(dueTime, GetUtcNow() + dueTime);
+        if (cleanup is null)
+        {
+            return timer;
+        }
+
+        var tracked = new TrackedTimer(timer, cleanup);
+        onFinished = tracked.NotifyFired;
+        return tracked;
+    }
+
+    private sealed class TrackedTimer(ITimer inner, Action onFinished) : ITimer
+    {
+        private int _completed;
+
+        public void NotifyFired()
+        {
+            if (Interlocked.Exchange(ref _completed, 1) == 0)
+            {
+                onFinished();
+            }
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+        public void Dispose()
+        {
+            NotifyFired();
+            inner.Dispose();
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            NotifyFired();
+            return inner.DisposeAsync();
+        }
     }
 }

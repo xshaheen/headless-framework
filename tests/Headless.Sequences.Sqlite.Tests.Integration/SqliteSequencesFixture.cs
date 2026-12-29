@@ -16,7 +16,6 @@ namespace Tests;
 /// one used to prove that a unit on another database is refused. Tests run serially because the blocking scenarios
 /// measure how long a call waits.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqliteSequencesFixture
     : ICollectionFixture<SqliteSequencesFixture>,
@@ -57,6 +56,16 @@ public sealed class SqliteSequencesFixture
     public DbConnection CreateOtherDatabaseConnection()
     {
         return new SqliteConnection(_other.ConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqliteConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

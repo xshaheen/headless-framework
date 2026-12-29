@@ -14,23 +14,23 @@ namespace MyApp.Orders.Resources;
 public static partial class OrderErrors
 {
     /// <summary>Machine-readable wire codes for <see cref="OrderErrors"/>.</summary>
-    public static class Codes
+    public static partial class Codes
     {
         /// <summary>Wire code <c>order:already_cancelled</c>: Order is already cancelled.</summary>
         public const string AlreadyCancelled = "order:already_cancelled";
 
-        public static class Payment
+        public static partial class Payment
         {
             /// <summary>Wire code <c>order:payment:retry_limit_exceeded</c>: Too many attempts ({@maxAttempts}). Try again in {wait}.</summary>
             public const string RetryLimitExceeded = "order:payment:retry_limit_exceeded";
         }
     }
 
-    private static readonly global::Headless.Primitives.ErrorDescriptor _AlreadyCancelled_Ar = new(Codes.AlreadyCancelled, "الطلب ملغى بالفعل.");
-    private static readonly global::Headless.Primitives.ErrorDescriptor _AlreadyCancelled_Neutral = new(Codes.AlreadyCancelled, "Order is already cancelled.");
+    private static readonly global::Headless.Primitives.ConflictError _AlreadyCancelled_Ar = new(Codes.AlreadyCancelled, "الطلب ملغى بالفعل.");
+    private static readonly global::Headless.Primitives.ConflictError _AlreadyCancelled_Neutral = new(Codes.AlreadyCancelled, "Order is already cancelled.");
 
-    /// <summary>Looks up localized descriptor for <c>order:already_cancelled</c> (similar to "Order is already cancelled.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor AlreadyCancelled(global::System.Globalization.CultureInfo? uiCulture = null)
+    /// <summary>Gets <c>order:already_cancelled</c> with a localized message similar to "Order is already cancelled.".</summary>
+    public static global::Headless.Primitives.ConflictError AlreadyCancelled(global::System.Globalization.CultureInfo? uiCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
         return __ui.TwoLetterISOLanguageName switch
@@ -42,18 +42,18 @@ public static partial class OrderErrors
 
     public static partial class Payment
     {
-        /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        public static global::Headless.Primitives.ErrorDescriptor RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
+        /// <summary>Gets <c>order:payment:retry_limit_exceeded</c> with a localized message similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.".</summary>
+        public static global::Headless.Primitives.RateLimitedError RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
             var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-            var description = __ui.TwoLetterISOLanguageName switch
+            var __message = __ui.TwoLetterISOLanguageName switch
             {
                 "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
                 _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
             };
 
-            return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, description, ("maxAttempts", (object?)maxAttempts));
+            return new global::Headless.Primitives.RateLimitedError(Codes.Payment.RetryLimitExceeded, __message, retryAfter, ("maxAttempts", (object?)maxAttempts));
         }
     }
 }
@@ -62,7 +62,7 @@ public static partial class OrderErrors
 public static partial class OrderMessages
 {
     /// <summary>Machine-readable wire codes for <see cref="OrderMessages"/>.</summary>
-    public static class Codes
+    public static partial class Codes
     {
         /// <summary>Wire code <c>order:cancelled</c>: Order cancelled.</summary>
         public const string Cancelled = "order:cancelled";
@@ -71,7 +71,7 @@ public static partial class OrderMessages
     private static readonly global::Headless.Primitives.MessageDescriptor _Cancelled_Ar = new(Codes.Cancelled, "تم إلغاء الطلب.");
     private static readonly global::Headless.Primitives.MessageDescriptor _Cancelled_Neutral = new(Codes.Cancelled, "Order cancelled.");
 
-    /// <summary>Looks up localized descriptor for <c>order:cancelled</c> (similar to "Order cancelled.").</summary>
+    /// <summary>Gets <c>order:cancelled</c> with a localized message similar to "Order cancelled.".</summary>
     public static global::Headless.Primitives.MessageDescriptor Cancelled(global::System.Globalization.CultureInfo? uiCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;

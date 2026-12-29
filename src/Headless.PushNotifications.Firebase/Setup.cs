@@ -27,7 +27,6 @@ namespace Headless.PushNotifications;
 /// side effects, and several hosts can coexist in one process with different credentials.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupFirebasePushNotifications
 {
     extension(HeadlessPushNotificationsSetupBuilder setup)
@@ -193,7 +192,6 @@ public static class SetupFirebasePushNotifications
 /// <see cref="IFcmMessageSender"/>, and keyed service; it never shares them with the default service or other
 /// named instances.
 /// </summary>
-[PublicAPI]
 public static class SetupFirebasePushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)

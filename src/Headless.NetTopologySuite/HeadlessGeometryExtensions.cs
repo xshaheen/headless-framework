@@ -20,7 +20,6 @@ namespace NetTopologySuite.Geometries;
 /// <c>geography</c> sanitization. Declared in the <c>NetTopologySuite.Geometries</c> namespace so they are
 /// available wherever NTS geometries are in scope.
 /// </summary>
-[PublicAPI]
 public static class HeadlessGeometryExtensions
 {
     /// <summary>Creates a <see cref="Point"/> at (<paramref name="x"/>, <paramref name="y"/>) using <paramref name="factory"/>.</summary>
@@ -29,7 +28,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="y">The Y ordinate (latitude for SRID 4326).</param>
     /// <returns>A new <see cref="Point"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Point CreatePoint(this GeometryFactory factory, double x, double y)
     {
         Argument.IsNotNull(factory);
@@ -44,7 +42,6 @@ public static class HeadlessGeometryExtensions
     /// because <see cref="Geometry.Coordinate"/> is <see langword="null"/> for empty geometries.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="points"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Coordinate[] ToCoordinates(this IEnumerable<Point> points)
     {
         Argument.IsNotNull(points);
@@ -68,7 +65,6 @@ public static class HeadlessGeometryExtensions
     /// re-wrapped (a single reduced <see cref="Polygon"/> is automatically re-wrapped when <typeparamref name="T"/>
     /// is <see cref="MultiPolygon"/>).
     /// </exception>
-    [Pure]
     public static T ChangePrecision<T>(this GeometryFactory geometryFactory, T geometry)
         where T : Geometry
     {
@@ -110,7 +106,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The precision-reduced geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry"/> or <paramref name="precision"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The reduction fails for an invalid input geometry.</exception>
-    [Pure]
     public static Geometry ChangePrecision(this Geometry geometry, PrecisionModel precision)
     {
         Argument.IsNotNull(geometry);
@@ -133,7 +128,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The overlapping region, or <see langword="null"/> when the geometries do not overlap.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon1"/> or <paramref name="polygon2"/> is <see langword="null"/>.</exception>
     /// <exception cref="TopologyException">The overlap test or the intersection fails even after the reduced-precision retry.</exception>
-    [Pure]
     public static Geometry? ComputeOverlap(this Geometry polygon1, Geometry polygon2)
     {
         Argument.IsNotNull(polygon1);
@@ -157,7 +151,6 @@ public static class HeadlessGeometryExtensions
     /// <returns><see langword="true"/> when the geometries overlap; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry1"/> or <paramref name="geometry2"/> is <see langword="null"/>.</exception>
     /// <exception cref="TopologyException">The overlap test fails again after the reduced-precision retry.</exception>
-    [Pure]
     public static bool PermissiveOverlaps(this Geometry geometry1, Geometry geometry2)
     {
         Argument.IsNotNull(geometry1);
@@ -189,7 +182,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The intersection geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry1"/> or <paramref name="geometry2"/> is <see langword="null"/>.</exception>
     /// <exception cref="TopologyException">The intersection fails again after the reduced-precision retry.</exception>
-    [Pure]
     public static Geometry PermissiveIntersection(this Geometry geometry1, Geometry geometry2)
     {
         Argument.IsNotNull(geometry1);
@@ -221,7 +213,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The union geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry1"/> or <paramref name="geometry2"/> is <see langword="null"/>.</exception>
     /// <exception cref="TopologyException">The union fails again after the reduced-precision retry.</exception>
-    [Pure]
     public static Geometry PermissiveUnion(this Geometry geometry1, Geometry geometry2)
     {
         Argument.IsNotNull(geometry1);
@@ -253,7 +244,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The difference geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry1"/> or <paramref name="geometry2"/> is <see langword="null"/>.</exception>
     /// <exception cref="TopologyException">The difference fails again after the reduced-precision retry.</exception>
-    [Pure]
     public static Geometry PermissiveDifference(this Geometry geometry1, Geometry geometry2)
     {
         Argument.IsNotNull(geometry1);
@@ -277,8 +267,8 @@ public static class HeadlessGeometryExtensions
 
     /// <summary>
     /// Prepares <paramref name="geometry"/> for storage as a SQL Server <c>geography</c> value: validates the SRID
-    /// and coordinate ranges, snaps coordinates to <see cref="GeoConstants.SqlServerGeographyPrecision"/>, orients
-    /// rings the way SQL Server expects (exterior counter-clockwise, holes clockwise), and repairs any invalidity.
+    /// and coordinate ranges, snaps coordinates to <see cref="GeoConstants.SqlServerGeographyPrecision"/>, repairs
+    /// any invalidity, and orients rings the way SQL Server expects (exterior counter-clockwise, holes clockwise).
     /// </summary>
     /// <param name="geometry">
     /// The geometry to sanitize; must be non-empty, use SRID <see cref="GeoConstants.GoogleMapsSrid"/>, and contain
@@ -289,9 +279,8 @@ public static class HeadlessGeometryExtensions
     /// <exception cref="InvalidOperationException">
     /// <paramref name="geometry"/> is empty; its SRID is not <see cref="GeoConstants.GoogleMapsSrid"/>; it contains a
     /// coordinate outside the WGS84 longitude/latitude bounds or a non-finite (NaN/Infinity) ordinate; or it remains
-    /// invalid after the repair attempt.
+    /// invalid or collapses to empty after the repair attempt.
     /// </exception>
-    [Pure]
     public static Geometry SanitizeForSqlGeography(this Geometry geometry)
     {
         Argument.IsNotNull(geometry);
@@ -329,13 +318,11 @@ public static class HeadlessGeometryExtensions
         // Must use a fixed-scale model: reducing to the (floating) HighPrecision model is a no-op
         // because the geometry already carries it and GeometryFactory never snapped the coordinates.
         // Use pointwise reduction (not topology-preserving) so it never runs OverlayNG and cannot
-        // throw on an invalid input; any invalidity introduced by snapping is repaired in step 5.
+        // throw on an invalid input; any invalidity introduced by snapping is repaired in step 4.
         geometry = GeometryPrecisionReducer.ReducePointwise(geometry, GeoConstants.SqlServerGeographyPrecision);
 
-        // 4 Fix polygon orientation for SQL Server (outer ring CCW, holes CW)
-        geometry = geometry.EnsureIsOrientedCounterClockwise();
-
-        // 5 Validate geometry (SQL Server stricter than NTS)
+        // 4 Validate and repair geometry before orienting rings (Buffer(0) and GeometryFixer emit
+        // CW shells and CCW holes, which would undo any earlier orientation).
         var validator = new IsValidOp(geometry);
 
         if (!validator.IsValid)
@@ -354,6 +341,14 @@ public static class HeadlessGeometryExtensions
             throw new InvalidOperationException($"Invalid geometry: {reason}");
         }
 
+        if (geometry.IsEmpty)
+        {
+            throw new InvalidOperationException("Geometry collapsed to empty after repair.");
+        }
+
+        // 5 Fix polygon orientation for SQL Server (outer ring CCW, holes CW)
+        geometry = geometry.EnsureIsOrientedCounterClockwise();
+
         return geometry;
     }
 
@@ -365,7 +360,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="geometry">The geometry to orient.</param>
     /// <returns>The oriented geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometry"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Geometry EnsureIsOrientedCounterClockwise(this Geometry geometry)
     {
         Argument.IsNotNull(geometry);
@@ -376,8 +370,15 @@ public static class HeadlessGeometryExtensions
                 return polygon.EnsureIsOrientedCounterClockwise();
             case MultiPolygon multiPolygon:
                 return multiPolygon.EnsureIsOrientedCounterClockwise();
+            case MultiPoint or MultiLineString:
+                return geometry;
             case GeometryCollection collection:
             {
+                if (collection.IsEmpty)
+                {
+                    return geometry;
+                }
+
                 var geom = new Geometry[collection.NumGeometries];
 
                 for (var i = 0; i < collection.NumGeometries; i++)
@@ -401,7 +402,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="polygons">The multi-polygon to orient.</param>
     /// <returns>The oriented multi-polygon; the same instance when it is empty.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygons"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static MultiPolygon EnsureIsOrientedCounterClockwise(this MultiPolygon polygons)
     {
         Argument.IsNotNull(polygons);
@@ -422,12 +422,16 @@ public static class HeadlessGeometryExtensions
     /// as SQL Server <c>geography</c> requires. Rings that are already correctly oriented are kept as-is.
     /// </summary>
     /// <param name="polygon">The polygon to orient.</param>
-    /// <returns>The oriented polygon.</returns>
+    /// <returns>The oriented polygon; the same instance when it is empty.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Polygon EnsureIsOrientedCounterClockwise(this Polygon polygon)
     {
         Argument.IsNotNull(polygon);
+
+        if (polygon.IsEmpty)
+        {
+            return polygon;
+        }
 
         // SQL Server's geography type requires:
         // - The exterior ring (shell) must be counter-clockwise
@@ -443,19 +447,23 @@ public static class HeadlessGeometryExtensions
         return polygon.Factory.CreatePolygon(shell, holes);
     }
 
-    /// <summary>Returns a valid version of <paramref name="geom"/>, repairing it when necessary.</summary>
+    /// <summary>
+    /// Returns a valid version of <paramref name="geom"/>, repairing it when necessary and orienting repaired
+    /// polygonal rings for SQL Server <c>geography</c> (exterior counter-clockwise, holes clockwise).
+    /// </summary>
     /// <param name="geom">The geometry to validate and, if needed, repair.</param>
     /// <returns>The input geometry when it is already valid or empty; otherwise a repaired geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geom"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Repairing <paramref name="geom"/> failed or collapsed it to an empty geometry.</exception>
     /// <seealso cref="Fix(Geometry, out bool)"/>
-    [Pure]
     public static Geometry Fix(this Geometry geom)
     {
         return geom.Fix(out _);
     }
 
     /// <summary>
-    /// Returns a valid version of <paramref name="geom"/>, repairing it when necessary.
+    /// Returns a valid version of <paramref name="geom"/>, repairing it when necessary and orienting repaired
+    /// polygonal rings for SQL Server <c>geography</c> (exterior counter-clockwise, holes clockwise).
     /// <paramref name="wasRepaired"/> is <see langword="true"/> when the input was invalid and a
     /// repair (Buffer(0) / <see cref="GeometryFixer"/>) was applied — a repair may silently alter
     /// or drop parts of the geometry, so callers that care about fidelity should inspect the result.
@@ -467,7 +475,7 @@ public static class HeadlessGeometryExtensions
     /// </param>
     /// <returns>The input geometry when it is already valid or empty; otherwise a repaired geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geom"/> is <see langword="null"/>.</exception>
-    [Pure]
+    /// <exception cref="ArgumentException">Repairing <paramref name="geom"/> failed or collapsed it to an empty geometry.</exception>
     public static Geometry Fix(this Geometry geom, out bool wasRepaired)
     {
         Argument.IsNotNull(geom);
@@ -479,9 +487,19 @@ public static class HeadlessGeometryExtensions
             return geom;
         }
 
+        var repaired = _FixKnownInvalid(geom);
+
+        if (repaired.IsEmpty || !repaired.IsValid)
+        {
+            throw new ArgumentException(
+                "Geometry could not be repaired into a valid non-empty geometry.",
+                nameof(geom)
+            );
+        }
+
         wasRepaired = true;
 
-        return _FixKnownInvalid(geom);
+        return repaired.EnsureIsOrientedCounterClockwise();
     }
 
     /// <summary>
@@ -491,7 +509,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="polygon">The polygon to inspect.</param>
     /// <returns><see langword="true"/> when the exterior ring is CCW and all holes are CW; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static bool IsOrientedCounterClockwise(this Polygon polygon)
     {
         Argument.IsNotNull(polygon);
@@ -501,28 +518,34 @@ public static class HeadlessGeometryExtensions
 
     /// <summary>
     /// Simplifies <paramref name="polygon"/> with <see cref="TopologyPreservingSimplifier"/>, repairing the result
-    /// when simplification leaves it invalid.
+    /// when simplification leaves it invalid and orienting polygonal rings for SQL Server <c>geography</c>
+    /// (exterior counter-clockwise, holes clockwise). Empty geometries are returned unchanged.
     /// </summary>
     /// <param name="polygon">The geometry to simplify.</param>
     /// <param name="distanceTolerance">
     /// Maximum point-displacement distance in the geometry's units (degrees for SRID 4326). Defaults to
     /// <see cref="GeoConstants.Around1MDegrees"/> (~1 m at the equator).
     /// </param>
-    /// <returns>The simplified, and if necessary repaired, geometry.</returns>
+    /// <returns>The simplified, repaired, and oriented geometry.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon"/> is <see langword="null"/>.</exception>
-    [Pure]
+    /// <exception cref="ArgumentException">
+    /// Simplifying or repairing a non-empty <paramref name="polygon"/> failed or collapsed it to an empty geometry.
+    /// </exception>
     public static Geometry Simplify(this Geometry polygon, double distanceTolerance = GeoConstants.Around1MDegrees)
     {
         Argument.IsNotNull(polygon);
 
-        var simple = TopologyPreservingSimplifier.Simplify(polygon, distanceTolerance);
+        if (polygon.IsEmpty)
+        {
+            return polygon;
+        }
 
-        return simple.IsValid ? simple : simple.Fix();
+        return _SimplifyAndRepair(polygon, distanceTolerance).EnsureIsOrientedCounterClockwise();
     }
 
     /// <summary>
-    /// Simplifies <paramref name="polygon"/>, re-orients it for SQL Server <c>geography</c>, and repairs it when
-    /// needed. Empty polygons are returned unchanged.
+    /// Simplifies <paramref name="polygon"/>, repairs it when needed, and orients its rings for SQL Server
+    /// <c>geography</c> (exterior counter-clockwise, holes clockwise). Empty polygons are returned unchanged.
     /// </summary>
     /// <param name="polygon">The polygon to simplify.</param>
     /// <param name="distanceTolerance">
@@ -531,11 +554,13 @@ public static class HeadlessGeometryExtensions
     /// </param>
     /// <returns>The simplified polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Simplifying or repairing a non-empty <paramref name="polygon"/> failed or collapsed it to an empty geometry.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     /// Simplification or the subsequent repair turned the polygon into a non-polygonal geometry; use
     /// <see cref="Simplify(Geometry, double)"/> instead and inspect the result.
     /// </exception>
-    [Pure]
     public static Polygon Simplify(this Polygon polygon, double distanceTolerance = GeoConstants.Around1MDegrees)
     {
         Argument.IsNotNull(polygon);
@@ -545,31 +570,17 @@ public static class HeadlessGeometryExtensions
             return polygon;
         }
 
-        // Simplification or the subsequent Fix() (Buffer(0) / GeometryFixer) can turn a polygon
+        // Simplification or the subsequent repair (Buffer(0) / GeometryFixer) can turn a polygon
         // into a MultiPolygon. Surface a descriptive error instead of a raw InvalidCastException;
         // callers that may hit this case should use Simplify(Geometry) and inspect the result.
-        if (((Geometry)polygon).Simplify(distanceTolerance) is not Polygon simplified)
+        if (_SimplifyAndRepair(polygon, distanceTolerance) is not Polygon simplified)
         {
             throw new InvalidOperationException(
                 "Simplification changed the polygon into a non-polygonal geometry; use Simplify(Geometry) instead."
             );
         }
 
-        simplified = simplified.EnsureIsOrientedCounterClockwise();
-
-        if (simplified.IsValid)
-        {
-            return simplified;
-        }
-
-        if (simplified.Fix() is not Polygon fixedPolygon)
-        {
-            throw new InvalidOperationException(
-                "Fixing the simplified polygon produced a non-polygonal geometry; use Simplify(Geometry) instead."
-            );
-        }
-
-        return fixedPolygon;
+        return simplified.EnsureIsOrientedCounterClockwise();
     }
 
     /// <summary>Simplifies each member polygon of <paramref name="polygons"/>. Empty inputs are returned unchanged.</summary>
@@ -580,8 +591,10 @@ public static class HeadlessGeometryExtensions
     /// </param>
     /// <returns>The simplified multi-polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygons"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Simplifying or repairing a non-empty member polygon failed or collapsed it to an empty geometry.
+    /// </exception>
     /// <exception cref="InvalidOperationException">Simplifying a member polygon produced a non-polygonal geometry.</exception>
-    [Pure]
     public static MultiPolygon Simplify(
         this MultiPolygon polygons,
         double distanceTolerance = GeoConstants.Around1MDegrees
@@ -609,7 +622,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The created, counter-clockwise-oriented polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> or <paramref name="points"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="points"/> do not form a valid linear ring (not closed, or too few points).</exception>
-    [Pure]
     public static Polygon CreatePolygon(this GeometryFactory factory, IEnumerable<Point> points)
     {
         Argument.IsNotNull(factory);
@@ -627,7 +639,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The created, counter-clockwise-oriented polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> or <paramref name="coordinates"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="coordinates"/> do not form a valid linear ring (not closed, or too few points).</exception>
-    [Pure]
     public static Polygon CreatePolygon(this GeometryFactory factory, IEnumerable<Coordinate> coordinates)
     {
         Argument.IsNotNull(factory);
@@ -645,7 +656,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The created multi-polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> or <paramref name="coordinates"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Any element of <paramref name="coordinates"/> does not form a valid linear ring.</exception>
-    [Pure]
     public static MultiPolygon CreateMultiPolygon(this GeometryFactory factory, Coordinate[][] coordinates)
     {
         Argument.IsNotNull(factory);
@@ -660,7 +670,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="geometries">The geometries to wrap.</param>
     /// <returns>A <see cref="FeatureCollection"/> containing one feature per geometry, in order.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geometries"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static FeatureCollection ToFeatureCollection(this IEnumerable<Geometry> geometries)
     {
         Argument.IsNotNull(geometries);
@@ -684,7 +693,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The geometry as a <see cref="MultiPolygon"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> or <paramref name="geom"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="geom"/> is neither a <see cref="Polygon"/> nor a <see cref="MultiPolygon"/>.</exception>
-    [Pure]
     public static MultiPolygon AsMultiPolygon(this GeometryFactory factory, Geometry geom)
     {
         Argument.IsNotNull(factory);
@@ -705,7 +713,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>The geometry as a <see cref="MultiPolygon"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geom"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="geom"/> is neither a <see cref="Polygon"/> nor a <see cref="MultiPolygon"/>.</exception>
-    [Pure]
     public static MultiPolygon AsMultiPolygon(this Geometry geom)
     {
         Argument.IsNotNull(geom);
@@ -722,7 +729,6 @@ public static class HeadlessGeometryExtensions
     /// <returns>A <see cref="Polygon"/> or <see cref="MultiPolygon"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="geom"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="geom"/> contains no polygonal geometry to extract.</exception>
-    [Pure]
     public static Geometry EnsurePolygonOrMulti(this Geometry geom)
     {
         Argument.IsNotNull(geom);
@@ -753,38 +759,40 @@ public static class HeadlessGeometryExtensions
 
     /// <summary>
     /// Determines whether <paramref name="overlap"/> is, or contains, empty or lower-dimensional content — an empty
-    /// geometry, a bare <see cref="Point"/> or <see cref="LineString"/>, or a <see cref="GeometryCollection"/> with
-    /// any empty, point, or line member.
+    /// geometry, a bare <see cref="Point"/> or <see cref="LineString"/>, or a <see cref="GeometryCollection"/>
+    /// (including <see cref="MultiPoint"/>, <see cref="MultiLineString"/>, and nested collections) with any empty,
+    /// point, or line member.
     /// </summary>
     /// <param name="overlap">The geometry to inspect.</param>
     /// <returns><see langword="true"/> when empty or lower-dimensional content is present; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="overlap"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static bool ContainsEmpties(this Geometry overlap)
     {
         Argument.IsNotNull(overlap);
 
         return overlap.IsEmpty
             || overlap is LineString or Point
-            || (overlap is GeometryCollection c && c.Geometries.Any(g => g.IsEmpty || g is Point or LineString));
+            || (overlap is GeometryCollection c && c.Geometries.Any(ContainsEmpties));
     }
 
-    /// <summary>Returns a new <see cref="Envelope"/> expanded outward by <paramref name="distance"/> on all four sides.</summary>
+    /// <summary>
+    /// Returns a new <see cref="Envelope"/> copied from <paramref name="envelope"/> and expanded outward by
+    /// <paramref name="distance"/> on all four sides via <see cref="Envelope.ExpandBy(double)"/>. A null envelope
+    /// stays null, negative distances shrink the copy (collapsing to null when shrunk past zero), and
+    /// <paramref name="envelope"/> is not modified.
+    /// </summary>
     /// <param name="envelope">The source envelope.</param>
     /// <param name="distance">The amount to expand on each side, in the envelope's units.</param>
     /// <returns>A new, expanded <see cref="Envelope"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="envelope"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Envelope CreateExpandBy(this Envelope envelope, double distance)
     {
         Argument.IsNotNull(envelope);
 
-        return new Envelope(
-            envelope.MinX - distance,
-            envelope.MaxX + distance,
-            envelope.MinY - distance,
-            envelope.MaxY + distance
-        );
+        var expanded = new Envelope(envelope);
+        expanded.ExpandBy(distance);
+
+        return expanded;
     }
 
     /// <summary>Recursively flattens <paramref name="g"/> into its non-collection leaf geometries.</summary>
@@ -793,7 +801,6 @@ public static class HeadlessGeometryExtensions
     /// An array of leaf geometries; a single-element array holding <paramref name="g"/> when it is not a collection.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="g"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Geometry[] Flatten(this Geometry g)
     {
         Argument.IsNotNull(g);
@@ -809,7 +816,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="g">The geometry to search.</param>
     /// <returns>An array of the contained polygons; empty when none are found.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="g"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Geometry[] GetPolygonsOrEmpty(this Geometry g)
     {
         Argument.IsNotNull(g);
@@ -829,7 +835,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="g">The geometry to search.</param>
     /// <returns>An array of the contained points and line strings; empty when none are found.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="g"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static Geometry[] GetSimpleGeometryOrEmpty(this Geometry g)
     {
         Argument.IsNotNull(g);
@@ -846,7 +851,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="g">The geometry to test.</param>
     /// <returns><see langword="true"/> for polygonal geometries; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="g"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static bool IsPolygonLikeGeometry(this Geometry g)
     {
         Argument.IsNotNull(g);
@@ -861,7 +865,6 @@ public static class HeadlessGeometryExtensions
     /// <param name="g">The geometry to test.</param>
     /// <returns><see langword="true"/> for point/line geometries; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="g"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static bool IsSimpleGeometry(this Geometry g)
     {
         Argument.IsNotNull(g);
@@ -870,6 +873,30 @@ public static class HeadlessGeometryExtensions
     }
 
     #region Helpers
+
+    // Every Simplify overload checks its result here, so that the same polygon fails with the same exception whether
+    // the caller's variable is typed as Polygon or as Geometry.
+    private static Geometry _SimplifyAndRepair(Geometry polygon, double distanceTolerance)
+    {
+        var simplified = TopologyPreservingSimplifier.Simplify(polygon, distanceTolerance);
+        var isValid = simplified.IsValid;
+
+        if (!isValid)
+        {
+            simplified = _FixKnownInvalid(simplified);
+            isValid = simplified.IsValid;
+        }
+
+        if (!isValid || simplified.IsEmpty)
+        {
+            throw new ArgumentException(
+                "Geometry could not be simplified into a valid non-empty geometry.",
+                nameof(polygon)
+            );
+        }
+
+        return simplified;
+    }
 
     // Precondition: geom is already known to be invalid and non-empty.
     private static Geometry _FixKnownInvalid(Geometry geom)

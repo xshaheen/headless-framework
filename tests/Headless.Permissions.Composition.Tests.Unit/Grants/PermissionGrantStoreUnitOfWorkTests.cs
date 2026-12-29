@@ -265,7 +265,7 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_register_nothing_when_an_enlisted_delete_finds_no_grants()
+    public async Task should_settle_cache_after_commit_without_deleting_when_an_enlisted_delete_finds_no_grants()
     {
         // given
         _repository.GetListEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken).Returns([]);
@@ -273,10 +273,24 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
         // when
         var removed = await _sut.DeleteEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken);
 
-        // then
+        // then no repository delete runs, and post-commit settlement is registered to repair any stale cached entries
         removed.Should().BeEmpty();
-        _afterCommit.Should().BeEmpty();
+        _afterCommit.Should().ContainSingle();
         await _repository.DidNotReceiveWithAnyArgs().DeleteManyEnlistedAsync(default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_touch_cache_when_empty_enlisted_delete_unit_is_never_completed()
+    {
+        // given an enlisted delete that finds no rows
+        _repository.GetListEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken).Returns([]);
+
+        // when the unit is never completed
+        var removed = await _sut.DeleteEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken);
+
+        // then the cache receives no call
+        removed.Should().BeEmpty();
+        _cache.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -329,7 +343,7 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
             .Should()
             .Equal(new Dictionary<string, bool?>(StringComparer.Ordinal) { [_CacheKey("Users.Create")] = null });
 
-        // given — enlisted unset with no matching rows is a no-op
+        // given — enlisted unset with no matching rows deletes nothing in storage and still syncs the cache on commit
         _repository
             .GetListEnlistedAsync(
                 _unit,
@@ -348,7 +362,11 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
             AbortToken
         );
         emptyRemoved.Should().BeEmpty();
-        _afterCommit.Should().BeEmpty();
+        await _repository.DidNotReceiveWithAnyArgs().DeleteManyEnlistedAsync(default!, default!, AbortToken);
+        _afterCommit.Should().ContainSingle();
+        await _CommitAsync();
+        _InsertedStatuses().Should().ContainKey(_CacheKey("Users.Delete")).WhoseValue.Should().BeNull();
+        _afterCommit.Clear();
 
         // given — enlisted unset with matching row deletes inside the unit and refreshes cache after commit
         List<PermissionGrantRecord> enlistedGrants =
@@ -505,6 +523,42 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
 
         // then
         await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*cannot run inside a unit of work*");
+    }
+
+    [Fact]
+    public async Task should_skip_repository_and_callbacks_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given — even when the repository returns an empty list, it must never be called
+        _repository
+            .GetListEnlistedAsync(_unit, _ProviderName, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteEnlistedAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given
+        _repository
+            .GetListEnlistedAsync(_unit, _ProviderName, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([]);
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteEnlistedAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
     }
 
     /// <summary>The status each cache key was inserted with, read from the calls the cache received.</summary>

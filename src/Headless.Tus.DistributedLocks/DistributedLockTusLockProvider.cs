@@ -18,7 +18,6 @@ namespace Headless.Tus;
 /// give each its own <paramref name="resourcePrefix"/> so equal file ids on different endpoints
 /// cannot contend for the same lock.
 /// </remarks>
-[PublicAPI]
 public sealed class DistributedLockTusLockProvider(
     IDistributedLock distributedLockProvider,
     string resourcePrefix = DistributedLockTusFileLock.DefaultResourcePrefix

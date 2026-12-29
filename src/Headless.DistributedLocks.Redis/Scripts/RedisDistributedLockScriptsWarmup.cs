@@ -26,6 +26,7 @@ internal sealed class RedisDistributedLockScriptsWarmup(
         ReplaceIfEqualScriptDefinition.Instance,
         TryAcquireReadLockScriptDefinition.Instance,
         TryExtendReadLockScriptDefinition.Instance,
+        ValidateReadLockScriptDefinition.Instance,
         ReleaseReadLockScriptDefinition.Instance,
         TryAcquireWriteLockScriptDefinition.Instance,
         TryExtendWriteLockScriptDefinition.Instance,

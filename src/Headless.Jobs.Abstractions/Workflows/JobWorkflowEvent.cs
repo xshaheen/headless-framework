@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <see cref="Revision"/>.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> properties.</remarks>
-[PublicAPI]
 public sealed record JobWorkflowEvent
 {
     /// <summary>Workflow identifier.</summary>

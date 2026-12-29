@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Settings;
 
 /// <summary>Configuration options for the settings storage layer (schema name, table names, and startup behaviour).</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SettingsStorageOptions
 {
@@ -138,6 +137,13 @@ internal static class SettingsStorageOptionsRules
     /// valid on each database.
     /// </summary>
     private const int _ColumnMaxLength = 4000;
+
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(SettingsStorageOptions)}.{nameof(SettingsStorageOptions.SettingValuesProviderNameMaxLength)}",
+        $"{nameof(SettingsStorageOptions)}.{nameof(SettingsStorageOptions.SettingValuesProviderKeyMaxLength)}",
+    ];
 
     public static void AddColumnLengthRules(this AbstractValidator<SettingsStorageOptions> validator)
     {

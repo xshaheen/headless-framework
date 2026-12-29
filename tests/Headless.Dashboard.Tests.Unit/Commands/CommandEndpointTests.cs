@@ -3,7 +3,9 @@
 using System.Net;
 using Headless.Dashboard;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Authentication;
 using static Tests.Commands.CommandTestHost;
@@ -652,6 +654,108 @@ public sealed class CommandEndpointTests : TestBase
         _log.Entries.Should().BeEmpty();
         Module(app).Executed.Should().BeEmpty();
         Module(app).Chunks.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_not_call_module_get_allowed_commands_when_every_command_is_refused_by_permission()
+    {
+        await using var app = await CommandTestHost.StartAsync(
+            new CommandTestHostOptions
+            {
+                Store = _store,
+                Time = _time,
+                Gate = _gate,
+                Log = _log,
+            },
+            AbortToken
+        );
+        Module(app).AllowedFailure = new InvalidOperationException("store unavailable");
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Viewer, AbortToken);
+
+        using var allowed = await GetAsync(client, $"{Base}/allowed?kind=run&id=run-000001", cookie, AbortToken);
+
+        allowed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var answer = _Availability(await ReadAsync(allowed, AbortToken), "run-000001", FakeCommandModule.Requeue);
+        answer.GetProperty("allowed").GetBoolean().Should().BeFalse();
+        answer.GetProperty("disabledReason").GetString().Should().Be("Needs operate permission");
+    }
+
+    [Theory]
+    [InlineData("""{"ids":["run-000001"],"reason":"\ud800","confirmed":true}""")]
+    [InlineData("""{"ids":["\ud800"],"reason":"ok","confirmed":true}""")]
+    [InlineData("""{"ids":["run-000001"],"reason":"ok","confirmed":true,"arguments":{"note":"\ud800"}}""")]
+    public async Task should_answer_400_instead_of_500_when_command_body_contains_lone_utf16_surrogate(string rawJson)
+    {
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{Base}/{FakeCommandModule.Requeue}")
+        {
+            Content = new StringContent(rawJson, System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        request.Headers.Add(CommandEndpoints.ChannelHeader, "ui");
+
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await ReadAsync(response, AbortToken);
+        problem.GetProperty("rules").GetProperty("body").GetString().Should().Be("json");
+        Module(app).Executed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_fall_back_to_operate_policy_when_capability_is_not_explicitly_registered_even_with_catch_all_policy_provider()
+    {
+        await using var app = await CommandTestHost.StartAsync(
+            new CommandTestHostOptions
+            {
+                Store = _store,
+                Time = _time,
+                Gate = _gate,
+                Log = _log,
+                ConfigureServices = services =>
+                    services.AddSingleton<IAuthorizationPolicyProvider, CatchAllDynamicPolicyProvider>(),
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+        var operatorCookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+        var viewerCookie = await ShellTestHost.SignInAsync(client, _Viewer, AbortToken);
+
+        // Capability "diag.unmapped" is not explicitly registered in AuthorizationOptions, even though
+        // CatchAllDynamicPolicyProvider synthesizes a denying policy for any unknown name.
+        using var operatorResponse = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.UnmappedCapability}",
+            new { ids = new[] { "run-000001" }, confirmed = true },
+            operatorCookie,
+            AbortToken
+        );
+        using var viewerResponse = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.UnmappedCapability}",
+            new { ids = new[] { "run-000001" }, confirmed = true },
+            viewerCookie,
+            AbortToken
+        );
+
+        operatorResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        viewerResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    private sealed class CatchAllDynamicPolicyProvider(
+        Microsoft.Extensions.Options.IOptions<AuthorizationOptions> options
+    ) : DefaultAuthorizationPolicyProvider(options)
+    {
+        public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
+        {
+            return await base.GetPolicyAsync(policyName).ConfigureAwait(false)
+                ?? new AuthorizationPolicyBuilder().RequireRole("impossible-dynamic-role").Build();
+        }
     }
 
     private Task<WebApplication> _StartAsync(string[]? disabled = null)

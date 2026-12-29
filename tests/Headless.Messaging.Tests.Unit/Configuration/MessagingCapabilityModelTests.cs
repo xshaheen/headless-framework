@@ -50,7 +50,9 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<SharedContract>("orders", MessageLanes.Bus).OnBus(route => route.RequireRoutingAffinity())
+            messaging
+                .Message(SignalTopic.FromRuntimeName<SharedContract>("orders"), MessageLanes.Bus)
+                .OnBus(route => route.RequireRoutingAffinity())
         );
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(_Transport("Unsupported", [MessageLane.Bus], true));
@@ -86,7 +88,9 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var sideEffects = 0;
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SharedContract>("orders", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<SharedContract>("orders"), MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Transport(
@@ -118,13 +122,9 @@ public sealed class MessagingCapabilityModelTests : TestBase
 
         var act = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<SharedContract>("dynamic-unknown"),
                 new SharedContract(),
-                new PublishOptions
-                {
-                    MessageName = "dynamic-unknown",
-                    RoutingAffinityKey = "order-42",
-                    DeliveryMode = mode,
-                },
+                new PublishOptions { RoutingAffinityKey = "order-42", DeliveryMode = mode },
                 AbortToken
             );
 
@@ -391,7 +391,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<SharedContract>("orders.changed", MessageLanes.Both)
+            messaging.Message(SignalTopic.FromRuntimeName<SharedContract>("orders.changed"), MessageLanes.Both)
         );
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(
@@ -431,6 +431,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
         var act = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<SharedContract>("orders"),
                 new SharedContract(),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -462,6 +463,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var queue = provider.GetRequiredService<IQueue>();
         var act = () =>
             queue.EnqueueAsync(
+                SignalTopic.FromRuntimeName<SharedContract>("orders"),
                 new SharedContract(),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -495,6 +497,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
         var act = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<SharedContract>("orders"),
                 new SharedContract(),
                 new PublishOptions { DeliveryMode = DeliveryMode.Durable },
                 AbortToken
@@ -539,6 +542,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
                 provider
                     .GetRequiredService<IBus>()
                     .PublishAsync(
+                        SignalTopic.FromRuntimeName<SharedContract>("orders"),
                         new SharedContract(),
                         new PublishOptions { Delay = TimeSpan.FromSeconds(1), DeliveryMode = DeliveryMode.Durable },
                         AbortToken
@@ -547,6 +551,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
                 provider
                     .GetRequiredService<IQueue>()
                     .EnqueueAsync(
+                        SignalTopic.FromRuntimeName<SharedContract>("orders"),
                         new SharedContract(),
                         new QueueOptions { Delay = TimeSpan.FromSeconds(1), DeliveryMode = DeliveryMode.Durable },
                         AbortToken
@@ -699,7 +704,10 @@ public sealed class MessagingCapabilityModelTests : TestBase
         );
     }
 
-    private sealed record SharedContract;
+    private sealed record SharedContract
+    {
+        public static readonly SignalTopic<SharedContract> Topic = new("SharedContract");
+    }
 
     private sealed record OtherContract;
 

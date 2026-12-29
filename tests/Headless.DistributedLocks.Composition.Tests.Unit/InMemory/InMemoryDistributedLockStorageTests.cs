@@ -145,4 +145,32 @@ public sealed class InMemoryDistributedLockStorageTests : TestBase
         lastToken.Should().BePositive();
         storage.EntryCount.Should().Be(0);
     }
+
+    [Fact]
+    public async Task should_not_shorten_live_finite_lease_when_replaced_with_shorter_ttl()
+    {
+        // given
+        var fakeTime = new FakeTimeProvider();
+        var storage = new InMemoryDistributedLockStorage(fakeTime);
+        var key = Faker.Random.AlphaNumeric(10);
+        var inserted = await storage.InsertAsync(key, "lease-1", TimeSpan.FromMinutes(10), AbortToken);
+        inserted.Acquired.Should().BeTrue();
+
+        // when — renew requests a shorter 5-second TTL
+        var replaced = await storage.ReplaceIfEqualAsync(
+            key,
+            "lease-1",
+            "lease-1",
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
+        fakeTime.Advance(TimeSpan.FromSeconds(6));
+
+        // then — existing 10-minute deadline is preserved
+        replaced.Should().BeTrue();
+        (await storage.ExistsAsync(key, AbortToken)).Should().BeTrue();
+        var remaining = await storage.GetExpirationAsync(key, AbortToken);
+        remaining.Should().NotBeNull();
+        remaining!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
+    }
 }

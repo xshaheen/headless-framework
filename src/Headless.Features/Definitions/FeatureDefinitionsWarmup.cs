@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Features;
@@ -15,17 +16,46 @@ namespace Headless.Features;
 /// gates itself: with <see cref="FeatureManagementOptions.IsDynamicFeatureStoreEnabled"/> off it neither holds readiness
 /// nor resolves the store, whose dependencies such a host may never have registered.
 /// </remarks>
-internal sealed class FeatureDefinitionsWarmup(
+internal sealed partial class FeatureDefinitionsWarmup(
     IServiceProvider services,
-    IOptions<FeatureManagementOptions> optionsAccessor
+    IStaticFeatureDefinitionStore staticStore,
+    IEnumerable<DeclaredKeys<Feature>> declaredKeys,
+    IOptions<FeatureManagementOptions> optionsAccessor,
+    IServiceScopeFactory scopes,
+    ILogger<FeatureDefinitionsWarmup> logger
 ) : IWarmup
 {
     public string Name => "FeatureDefinitions";
 
     public bool GatesReadiness => optionsAccessor.Value.IsDynamicFeatureStoreEnabled;
 
-    public Task WarmUpAsync(CancellationToken cancellationToken) =>
-        GatesReadiness
-            ? services.GetRequiredService<IDynamicFeatureDefinitionStore>().GetGroupsAsync(cancellationToken)
-            : Task.CompletedTask;
+    public async Task WarmUpAsync(CancellationToken cancellationToken)
+    {
+        if (!GatesReadiness)
+        {
+            return;
+        }
+
+        var stored = await services
+            .GetRequiredService<IDynamicFeatureDefinitionStore>()
+            .GetFeaturesAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var definitions = await staticStore.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
+
+        // The start could not decide this without the stored definitions. A warning and not a failure: the application
+        // that defines the key may be deployed after this one.
+        var problem = declaredKeys.DescribeUndefined<Feature, IFeatureDefinitionProvider>(
+            definitions.Concat(stored).Select(static definition => definition.Name),
+            "feature",
+            scopes
+        );
+
+        if (problem is not null)
+        {
+            LogUndefinedKeys(logger, problem);
+        }
+    }
+
+    [LoggerMessage(EventId = 1, EventName = "UndefinedFeatureKeys", Level = LogLevel.Warning, Message = "{Problem}")]
+    private static partial void LogUndefinedKeys(ILogger logger, string problem);
 }

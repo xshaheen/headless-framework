@@ -14,7 +14,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyMessagingModule = Headless.Features.Tests.Unit.MessagingModule;
+using TestAssemblyModule = Headless.Features.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 
@@ -42,7 +42,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                         conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
-                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
             },
             AbortToken
         );
@@ -55,7 +55,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         };
 
         // when
-        await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(FeatureTopics.Changed, message, cancellationToken: AbortToken);
 
         // then
         var published = await harness.WaitForPublishedAsync<FeatureChangedMessage>(cancellationToken: AbortToken);
@@ -135,8 +135,8 @@ public sealed class FeatureChangedMessageContractTests : TestBase
 
         await provider
             .GetRequiredService<IFeatureManager>()
-            .SetAsync(
-                "App.Reports",
+            .SetAndCommitAsync(
+                Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
@@ -159,7 +159,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         describedNames.Should().NotContain(FeatureChangedMessage.MessageName);
         await spyBus
             .DidNotReceiveWithAnyArgs()
-            .PublishAsync(default(FeatureChangedMessage), default, CancellationToken.None);
+            .PublishAsync(FeatureTopics.Changed, default, default, CancellationToken.None);
         unit.DidNotReceiveWithAnyArgs().OnCompleted(default!);
     }
 
@@ -173,7 +173,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
         services.ConfigureMessaging(static messaging =>
-            messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
+            messaging.Message(FeatureTopics.Changed, MessageLanes.Bus, "1")
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -201,7 +201,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
-        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
         services.AddHeadlessMessaging(static setup =>
         {
             setup.UseInMemory();
@@ -241,8 +241,8 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         // when
         await provider
             .GetRequiredService<IFeatureManager>()
-            .SetAsync(
-                "App.Reports",
+            .SetAndCommitAsync(
+                Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
@@ -253,6 +253,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         await spyBus
             .Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m => m.FeatureNames.SequenceEqual(new[] { "App.Reports" })),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
@@ -336,7 +337,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
     private sealed class ContractFeatureDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context) =>
-            context.AddGroup("App").AddChild(new() { Name = "App.Reports", DefaultValue = "false" });
+            context.AddGroup("App").AddChild(Feature.FromRuntimeName<string?>("App.Reports"), "false");
     }
 
     private sealed class RecordingProvisioner : ITransportTopologyProvisioner

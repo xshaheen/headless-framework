@@ -88,8 +88,8 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Bus, "2");
-                    messaging.Message<DescribedOrderCancelled>(_OrderCancelled, MessageLanes.Bus, "1");
+                    messaging.Message(DescribedOrderPlaced.Topic, MessageLanes.Bus, "2");
+                    messaging.Message(DescribedOrderCancelled.Topic, MessageLanes.Bus, "1");
                 })
         );
 
@@ -334,7 +334,7 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                     messaging
-                        .Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "2")
+                        .Message(DescribedOrderPlaced.Topic, MessageLanes.Both, "2")
                         .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Direct))
                 )
         );
@@ -344,6 +344,7 @@ public sealed class MessagingHostManifestTests : TestBase
         var message = section.GetProperty("messages").EnumerateArray().Should().ContainSingle().Subject;
         message.GetProperty("name").GetString().Should().Be(_OrderPlaced);
         message.GetProperty("contractVersion").GetString().Should().Be("2");
+        message.GetProperty("capture").GetString().Should().Be("signal");
         var bus = message
             .GetProperty("lanes")
             .EnumerateArray()
@@ -371,19 +372,19 @@ public sealed class MessagingHostManifestTests : TestBase
                 {
                     if (useInlineSingleLanes)
                     {
-                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Queue, "1");
-                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Bus, "2");
+                        messaging.Message(DescribedShipOrder.Topic, MessageLanes.Queue, "1");
+                        messaging.Message(DescribedOrderCancelled.Topic, MessageLanes.Bus, "2");
                     }
                     else
                     {
-                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Both, "1");
+                        messaging.Message(DescribedShipOrder.Topic, MessageLanes.Both, "1");
                         messaging.RestrictTo<DescribedShipOrder>(MessageLane.Queue);
 
-                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Both, "2");
+                        messaging.Message(DescribedOrderCancelled.Topic, MessageLanes.Both, "2");
                         messaging.RestrictTo<DescribedOrderCancelled>(MessageLane.Bus);
                     }
 
-                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "3");
+                    messaging.Message(DescribedOrderPlaced.Topic, MessageLanes.Both, "3");
                 })
         );
 
@@ -403,7 +404,7 @@ public sealed class MessagingHostManifestTests : TestBase
 
         // then
         messages["workers.ship"].Should().Equal("queue");
-        messages["events.cancelled"].Should().Equal("bus");
+        messages[_OrderCancelled].Should().Equal("bus");
         messages[_OrderPlaced].Should().Equal("bus", "queue");
     }
 
@@ -462,11 +463,20 @@ public sealed class MessagingHostManifestTests : TestBase
 
     private sealed record SecretProviderConfig(string Address);
 
-    public sealed record DescribedOrderPlaced(string OrderId);
+    public sealed record DescribedOrderPlaced(string OrderId)
+    {
+        public static readonly SignalTopic<DescribedOrderPlaced> Topic = new("orders.order-placed");
+    }
 
-    public sealed record DescribedOrderCancelled(string OrderId);
+    public sealed record DescribedOrderCancelled(string OrderId)
+    {
+        public static readonly SignalTopic<DescribedOrderCancelled> Topic = new(_OrderCancelled);
+    }
 
-    public sealed record DescribedShipOrder(string OrderId);
+    public sealed record DescribedShipOrder(string OrderId)
+    {
+        public static readonly SignalTopic<DescribedShipOrder> Topic = new("workers.ship");
+    }
 
     public sealed class DescribedOrdersProjection : IConsume<DescribedOrderPlaced>, IConsume<DescribedOrderCancelled>
     {
@@ -494,11 +504,15 @@ public sealed class MessagingHostManifestTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(DescribedOrderPlaced.Topic);
+            catalog.AddTopic(DescribedShipOrder.Topic);
+
             catalog.AddBusConsumer<DescribedOrdersProjection, DescribedOrderPlaced>(
                 _Orders,
                 everyInstance: false,
                 TestConsumers.Dispatch<DescribedOrdersProjection, DescribedOrderPlaced>()
             );
+            catalog.AddTopic(DescribedOrderCancelled.Topic);
             catalog.AddBusConsumer<DescribedOrdersProjection, DescribedOrderCancelled>(
                 _Orders,
                 everyInstance: false,
@@ -511,7 +525,10 @@ public sealed class MessagingHostManifestTests : TestBase
         }
     }
 
-    public sealed record DescribedQuoteRequest(string Sku);
+    public sealed record DescribedQuoteRequest(string Sku)
+    {
+        public static readonly SignalTopic<DescribedQuoteRequest> Topic = new("DescribedQuoteRequest");
+    }
 
     public sealed record DescribedQuote(decimal Price);
 
@@ -528,6 +545,8 @@ public sealed class MessagingHostManifestTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(DescribedQuoteRequest.Topic);
+
             catalog.AddQueueResponder<DescribedQuoteDesk, DescribedQuoteRequest, DescribedQuote>(
                 _QuoteDesk,
                 static (_, _, _) => ValueTask.CompletedTask

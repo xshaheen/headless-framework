@@ -158,4 +158,128 @@ public sealed partial class PaymobCashInAuthenticatorTests
         var act = () => authenticator.GetAuthenticationTokenAsync().AsTask();
         await act.Should().ThrowAsync<ObjectDisposedException>();
     }
+
+    [Fact]
+    public async Task should_throw_object_disposed_even_when_token_was_cached_and_allow_idempotent_dispose()
+    {
+        // given - populate cache before disposing
+        var timeProvider = new FakeTimeProvider(_ClockStart);
+        var apiKey = CashInTestData.Text(Faker);
+        var token = CashInTestData.Text(Faker);
+        var config = fixture.CashInOptions with { ApiKey = apiKey };
+        fixture.OptionsAccessor.CurrentValue.Returns(config);
+        var requestJson = JsonSerializer.Serialize(new CashInAuthenticationTokenRequest { ApiKey = apiKey });
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/auth/tokens").UsingPost().WithBody(requestJson))
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(JsonSerializer.Serialize(new CashInAuthenticationTokenResponse { Token = token }))
+            );
+
+        var authenticator = new PaymobCashInAuthenticator(
+            fixture.HttpClientFactory,
+            timeProvider,
+            fixture.OptionsAccessor
+        );
+        (await authenticator.GetAuthenticationTokenAsync(AbortToken)).IsSucceeded.Should().BeTrue();
+
+        // when
+        authenticator.Dispose();
+        authenticator.Dispose();
+
+        // then - fast path must not return the cached token after disposal
+        var getAct = () => authenticator.GetAuthenticationTokenAsync(AbortToken).AsTask();
+        var requestAct = () => authenticator.RequestAuthenticationTokenAsync(AbortToken);
+        await getAct.Should().ThrowAsync<ObjectDisposedException>();
+        await requestAct.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task should_not_cache_stale_token_when_options_change_during_in_flight_fetch()
+    {
+        // given
+        var timeProvider = new FakeTimeProvider(_ClockStart);
+        var keyV1 = CashInTestData.Text(Faker);
+        var keyV2 = CashInTestData.Text(Faker);
+        var optionsV1 = fixture.CashInOptions with { ApiKey = keyV1 };
+        var optionsV2 = fixture.CashInOptions with { ApiKey = keyV2 };
+        var monitor = new ChangeableCashInOptionsMonitor(optionsV1);
+        using var requestReceived = new ManualResetEventSlim();
+        using var releaseV1 = new ManualResetEventSlim();
+
+        fixture
+            .Server.Given(
+                Request
+                    .Create()
+                    .WithPath("/auth/tokens")
+                    .UsingPost()
+                    .WithBody(JsonSerializer.Serialize(new CashInAuthenticationTokenRequest { ApiKey = keyV1 }))
+            )
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(request =>
+                    {
+                        requestReceived.Set();
+                        _ = releaseV1.Wait(TimeSpan.FromSeconds(30));
+                        return JsonSerializer.Serialize(new CashInAuthenticationTokenResponse { Token = "stale-v1" });
+                    })
+            );
+
+        fixture
+            .Server.Given(
+                Request
+                    .Create()
+                    .WithPath("/auth/tokens")
+                    .UsingPost()
+                    .WithBody(JsonSerializer.Serialize(new CashInAuthenticationTokenRequest { ApiKey = keyV2 }))
+            )
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(JsonSerializer.Serialize(new CashInAuthenticationTokenResponse { Token = "fresh-v2" }))
+            );
+
+        // when - rotate credentials while v1 token fetch is still in flight
+        using var authenticator = new PaymobCashInAuthenticator(fixture.HttpClientFactory, timeProvider, monitor);
+        var firstTask = authenticator.GetAuthenticationTokenAsync(AbortToken).AsTask();
+        requestReceived.Wait(TimeSpan.FromSeconds(30), AbortToken).Should().BeTrue();
+        monitor.Change(optionsV2);
+        releaseV1.Set();
+        _ = await firstTask;
+
+        var afterRotation = await authenticator.GetAuthenticationTokenAsync(AbortToken);
+
+        // then - cache must not serve stale-v1 after rotation
+        afterRotation.IsSucceeded.Should().BeTrue();
+        afterRotation.Value.Should().Be("fresh-v2");
+    }
+
+    private sealed class ChangeableCashInOptionsMonitor(PaymobCashInOptions initial)
+        : Microsoft.Extensions.Options.IOptionsMonitor<PaymobCashInOptions>
+    {
+        private readonly List<Action<PaymobCashInOptions, string?>> _listeners = [];
+
+        public PaymobCashInOptions CurrentValue { get; private set; } = initial;
+
+        public PaymobCashInOptions Get(string? name) => CurrentValue;
+
+        public IDisposable? OnChange(Action<PaymobCashInOptions, string?> listener)
+        {
+            _listeners.Add(listener);
+            return null;
+        }
+
+        public void Change(PaymobCashInOptions value)
+        {
+            CurrentValue = value;
+
+            foreach (var listener in _listeners)
+            {
+                listener(value, null);
+            }
+        }
+    }
 }

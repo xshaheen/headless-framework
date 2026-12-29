@@ -96,10 +96,20 @@ internal static class CommandTestHost
 
     public static FakeCommandModule Module(WebApplication app) => app.Services.GetRequiredService<FakeCommandModule>();
 
-    public static async Task<HttpResponseMessage> PostAsync(
+    public static Task<HttpResponseMessage> PostAsync(
         HttpClient client,
         string path,
         object body,
+        string? cookie,
+        CancellationToken cancellationToken,
+        bool ui = true,
+        bool requestedWith = true
+    ) => PostAsync(client, path, JsonContent.Create(body), cookie, cancellationToken, ui, requestedWith);
+
+    public static async Task<HttpResponseMessage> PostAsync(
+        HttpClient client,
+        string path,
+        HttpContent content,
         string? cookie,
         CancellationToken cancellationToken,
         bool ui = true,
@@ -108,7 +118,7 @@ internal static class CommandTestHost
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(path, UriKind.Relative))
         {
-            Content = JsonContent.Create(body),
+            Content = content,
         };
         _AddHeaders(request, cookie, ui, requestedWith);
 

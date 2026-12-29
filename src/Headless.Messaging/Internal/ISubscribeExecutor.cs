@@ -66,13 +66,7 @@ internal sealed class SubscribeExecutor(
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
     private readonly string? _hostName = HostIdentity.GetInstanceHostname();
 
-    private readonly Lazy<string?> _busMessagingSystem = new(() =>
-        provider.GetService<IBusTransport>()?.BrokerAddress.Name
-    );
-
-    private readonly Lazy<string?> _queueMessagingSystem = new(() =>
-        provider.GetService<IQueueTransport>()?.BrokerAddress.Name
-    );
+    private readonly Lazy<MessagingTransports?> _transports = new(provider.GetService<MessagingTransports>);
 
     private readonly MessagingOptions _options = options.Value;
 
@@ -107,6 +101,9 @@ internal sealed class SubscribeExecutor(
     // MethodMatcherCache never changes over the executor's lifetime, so the per-message GetRequiredService was a
     // dictionary lookup repeated on every dispatch.
     private readonly MethodMatcherCache _methodMatcherCache = provider.GetRequiredService<MethodMatcherCache>();
+
+    // Decided once per host, so an attempt that does not rehearse pays one check.
+    private readonly bool _rehearses = InboxRehearsal.IsOn(provider);
 
     private readonly IConsumerHostOwnership? _hostOwnership = provider.GetService<IConsumerHostOwnership>();
     private readonly IRuntimeConsumerRegistry? _runtimeConsumers = provider.GetService<IRuntimeConsumerRegistry>();
@@ -180,60 +177,76 @@ internal sealed class SubscribeExecutor(
     {
         Argument.IsNotNull(dispatchServices);
 
-        // An operator replays a request long after its caller stopped waiting, so the replay runs for the operator,
-        // not the caller: with no reply address and no deadline it is a plain Queue message that gets the host's whole
-        // failure policy and answers nobody. The delivery deadline comes off too: an operator replaying a row works
-        // past the deadline the publisher set, or the replay could only ever fail. Only this generation's envelope
-        // changes; the parent row keeps the original headers.
-        if (message.InboxKey is { Generation: > 0 } replayKey)
+        try
         {
-            if (RequestEnvelope.IsRequest(message.Lane, message.Origin.Headers))
+            // An operator replays a request long after its caller stopped waiting, so the replay runs for the
+            // operator, not the caller: with no reply address and no deadline it is a plain Queue message that gets
+            // the host's whole failure policy and answers nobody. The delivery deadline comes off too: an operator
+            // replaying a row works past the deadline the publisher set, or the replay could only ever fail. Only
+            // this generation's envelope changes; the parent row keeps the original headers.
+            if (message.InboxKey is { Generation: > 0 } replayKey)
             {
-                message.Origin.Headers.Remove(Headers.ReplyTo);
-                message.Origin.Headers.Remove(Headers.RequestDeadline);
-                message.HasUnpersistedOriginChanges = true;
-                logger.ReplayedRequestRunsWithoutCaller(message.StorageId, replayKey.Generation);
+                if (RequestEnvelope.IsRequest(message.Lane, message.Origin.Headers))
+                {
+                    message.Origin.Headers.Remove(Headers.ReplyTo);
+                    message.Origin.Headers.Remove(Headers.RequestDeadline);
+                    message.HasUnpersistedOriginChanges = true;
+                    logger.ReplayedRequestRunsWithoutCaller(message.StorageId, replayKey.Generation);
+                }
+
+                if (message.Origin.Headers.Remove(Headers.DeliverBy))
+                {
+                    message.HasUnpersistedOriginChanges = true;
+                }
             }
 
-            if (message.Origin.Headers.Remove(Headers.DeliverBy))
+            if (!_TryResolveConsumer(message, ref descriptor, out _))
             {
+                return await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            // The receive path stored the envelope already naming this host; only a row picked up by another host (a
+            // retry or a lease takeover) changes the stamp, and only then does the stored envelope go stale.
+            if (
+                !message.Origin.Headers.TryGetValue(Headers.ExecutionInstanceId, out var storedInstanceId)
+                || !string.Equals(storedInstanceId, _hostName, StringComparison.Ordinal)
+            )
+            {
+                message.Origin.Headers[Headers.ExecutionInstanceId] = _hostName;
                 message.HasUnpersistedOriginChanges = true;
             }
-        }
 
-        if (!_TryResolveConsumer(message, ref descriptor, out _))
-        {
-            return await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+            var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
+
+            return await _retryPipeline
+                .ExecuteAsync(
+                    (_, ct) =>
+                        _ExecuteWithoutRetryAsync(message, descriptor, budget, dispatchServices, executionState, ct),
+                    // The dispatch token, not the pipeline's linked one: a linked token learns of a host stop only
+                    // when the dispatch token's cancellation callbacks run, which CancelAsync defers, so a shutdown
+                    // failure could otherwise be judged before its token shows the stop and be recorded as a consumer
+                    // failure.
+                    (_, exception, _, _) =>
+                        _HandleRetryAsync(
+                            message,
+                            exception,
+                            dispatchServices,
+                            budget,
+                            executionState,
+                            cancellationToken
+                        ),
+                    (_, exception, ct) =>
+                        _HandleNonRetryableAsync(message, exception, dispatchServices, budget, executionState, ct),
+                    exception => _outcomes.IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
-
-        // The receive path stored the envelope already naming this host; only a row picked up by another host (a
-        // retry or a lease takeover) changes the stamp, and only then does the stored envelope go stale.
-        if (
-            !message.Origin.Headers.TryGetValue(Headers.ExecutionInstanceId, out var storedInstanceId)
-            || !string.Equals(storedInstanceId, _hostName, StringComparison.Ordinal)
-        )
+        finally
         {
-            message.Origin.Headers[Headers.ExecutionInstanceId] = _hostName;
-            message.HasUnpersistedOriginChanges = true;
+            _ReleaseHalfOpenProbe(message);
         }
-
-        var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
-
-        return await _retryPipeline
-            .ExecuteAsync(
-                (_, ct) => _ExecuteWithoutRetryAsync(message, descriptor, budget, dispatchServices, executionState, ct),
-                // The dispatch token, not the pipeline's linked one: a linked token learns of a host stop only when the
-                // dispatch token's cancellation callbacks run, which CancelAsync defers, so a shutdown failure could
-                // otherwise be judged before its token shows the stop and be recorded as a consumer failure.
-                (_, exception, _, _) =>
-                    _HandleRetryAsync(message, exception, dispatchServices, budget, executionState, cancellationToken),
-                (_, exception, ct) =>
-                    _HandleNonRetryableAsync(message, exception, dispatchServices, budget, executionState, ct),
-                exception => _outcomes.IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -305,7 +318,6 @@ internal sealed class SubscribeExecutor(
             && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false)
         )
         {
-            _ReleaseHalfOpenProbe(message);
             return OperateResult.Failed(exception);
         }
 
@@ -373,7 +385,6 @@ internal sealed class SubscribeExecutor(
         var safeConsumer = LogSanitizer.Sanitize(consumerIdentity);
         logger.MessageWaitsForSubscription(message.StorageId, safeConsumer);
         _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
-        _ReleaseHalfOpenProbe(message);
 
         return true;
     }
@@ -411,7 +422,6 @@ internal sealed class SubscribeExecutor(
             // lease — take a plain lease (no fresh reservation; the crashed reservation is spent).
             if (needsLease && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false))
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
 
@@ -468,8 +478,10 @@ internal sealed class SubscribeExecutor(
             {
                 if (!_rateLimiters.TryAcquire(selected))
                 {
-                    return await _DeferForRateLimitAsync(message, rateLimit, deferralStorage, executionState)
+                    await _outcomes
+                        .DeferForRateLimitAsync(message, rateLimit, deferralStorage, executionState)
                         .ConfigureAwait(false);
+                    return MessagingRetryAttempt.Completed(OperateResult.Success);
                 }
             }
             else
@@ -498,7 +510,6 @@ internal sealed class SubscribeExecutor(
                 && !await _ExtendFirstAttemptLeaseAsync(message, cancellationToken).ConfigureAwait(false)
             )
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
 
@@ -510,13 +521,11 @@ internal sealed class SubscribeExecutor(
             // one statement instead of two sequential writes (lease + reserve) on the same row.
             if (!await _LeaseAndReserveAttemptAsync(message, cancellationToken).ConfigureAwait(false))
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
         }
         else if (!await _ReserveAttemptAsync(message, cancellationToken).ConfigureAwait(false))
         {
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Success);
         }
 
@@ -584,8 +593,23 @@ internal sealed class SubscribeExecutor(
                     var transactionRunner = attemptServices.GetRequiredService<IInboxTransactionRunner>();
                     renewal = _StartLeaseRenewal(message, cancellationToken);
                     var leaseRenewal = renewal;
+                    var rehearsed = false;
                     try
                     {
+                        if (_rehearses && descriptor.Rehearse)
+                        {
+                            await _RehearseAsync(
+                                    message,
+                                    descriptor,
+                                    runtimeHandler,
+                                    dispatchServices,
+                                    resolvedCulture,
+                                    leaseRenewal
+                                )
+                                .ConfigureAwait(false);
+                            rehearsed = true;
+                        }
+
                         await transactionRunner
                             .ExecuteAsync(
                                 message,
@@ -624,6 +648,12 @@ internal sealed class SubscribeExecutor(
                         // Past the pre-entry bound (or a request, whose caller waits on its deadline) the fault is
                         // counted as it always was, so the consumer's fail rules see the fault itself.
                         ExceptionDispatchInfo.Throw(notStarted.Fault);
+                    }
+                    catch (Exception exception)
+                        when (rehearsed && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken))
+                    {
+                        logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
+                        throw;
                     }
 
                     executionState?.RecordLeaseTransition(affected: true, keepLease: false);
@@ -716,7 +746,6 @@ internal sealed class SubscribeExecutor(
                 message.StorageId,
                 message.Origin.GetExecutionInstanceId()
             );
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
         catch (Exception ex) when (ex is StaleInboxAttemptException or IndeterminateInboxCommitException)
@@ -727,7 +756,6 @@ internal sealed class SubscribeExecutor(
                 message.StorageId,
                 message.Origin.GetExecutionInstanceId()
             );
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
         catch (UncommittedInboxCommitException ex)
@@ -819,6 +847,44 @@ internal sealed class SubscribeExecutor(
         }
     }
 
+    /// <summary>
+    /// Runs the consumer once in a scope of its own and rolls it back. A fault is the attempt's outcome, as if the
+    /// consumer had run only once. The caller's tenant and culture are ambient, so this pass sees them too.
+    /// </summary>
+    private async Task _RehearseAsync(
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
+        IServiceProvider dispatchServices,
+        ResolvedCulture resolvedCulture,
+        MessageLeaseRenewal leaseRenewal
+    )
+    {
+        await using var scope = dispatchServices.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+
+        await services
+            .GetRequiredService<IInboxTransactionRunner>()
+            .RehearseAsync(
+                message.StorageId,
+                async (unitOfWork, ct) =>
+                    _ = await _InvokeConsumerMethodAsync(
+                            message,
+                            descriptor,
+                            runtimeHandler,
+                            services,
+                            unitOfWork,
+                            resolvedCulture,
+                            ct
+                        )
+                        .ConfigureAwait(false),
+                leaseRenewal.AttemptToken
+            )
+            .ConfigureAwait(false);
+
+        leaseRenewal.ThrowIfLost();
+    }
+
     private MessageLeaseRenewal _StartLeaseRenewal(MediumMessage message, CancellationToken cancellationToken)
     {
         return MessageLeaseRenewal.Start(
@@ -884,44 +950,6 @@ internal sealed class SubscribeExecutor(
             var circuitKey = CircuitBreakerKeys.For(message);
             await circuitBreakerStateManager.ReportSuccessAsync(circuitKey, message.ProbeEpoch).ConfigureAwait(false);
         }
-    }
-
-    /// <summary>
-    /// Ends this dispatch without running the handler and puts the row back unleased, due again once the rate adds
-    /// permits. The attempt is not reserved yet, so the row keeps its retry budget and a later pickup goes on with the
-    /// immediate retries it has left.
-    /// </summary>
-    private async Task<MessagingRetryAttempt> _DeferForRateLimitAsync(
-        MediumMessage message,
-        ConsumerRateLimit rateLimit,
-        ICircuitRetryDeferralStorage deferralStorage,
-        RetryExecutionState executionState
-    )
-    {
-        logger.RetryAttemptDeferredForRateLimit(message.StorageId);
-        _ReleaseHalfOpenProbe(message);
-
-        var identity = new MessageLeaseIdentity(
-            message.StorageId,
-            message.Lease.Generation,
-            message.Lane,
-            message.InboxAttemptFence
-        );
-        var delay = ConsumerRateLimiters.DeferralFor(rateLimit, _retryPolicy.InitialDispatchGrace);
-
-        // Not cancellable: a deferral cut off by shutdown would leave the row leased for the whole dispatch timeout.
-        var deferred = await deferralStorage
-            .DeferReceivedRetryAsync(new CircuitRetryDeferral(identity, delay), CancellationToken.None)
-            .ConfigureAwait(false);
-
-        // A refused deferral means the lease is no longer this attempt's, so there is nothing left to release either.
-        executionState.RecordLeaseTransition(affected: true, keepLease: false);
-        if (deferred)
-        {
-            _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
-        }
-
-        return MessagingRetryAttempt.Completed(OperateResult.Success);
     }
 
     private async Task<bool> _HandleRetryAsync(
@@ -1095,8 +1123,7 @@ internal sealed class SubscribeExecutor(
         );
 
         message.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
-        message.Origin.AddOrUpdateException(fault);
-        message.HasUnpersistedOriginChanges = true;
+        message.RecordReceiveFailure(fault);
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
         // The transactional branch stamped the success expiry before the attempt; a rescheduled row keeps a failure's.
@@ -1121,8 +1148,6 @@ internal sealed class SubscribeExecutor(
         {
             _outcomes.StateObservers.Notify(MessageType.Subscribe, message, StatusName.Scheduled, isTerminal: false);
         }
-
-        _ReleaseHalfOpenProbe(message);
     }
 
     private async Task<MessagingRetryDecision> _SetFailedState(
@@ -1143,7 +1168,6 @@ internal sealed class SubscribeExecutor(
         if (RetryHelper.IsCancellation(ex, cancellationToken))
         {
             logger.StoredMessageExecutionCanceled(message.StorageId);
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryDecision.Stop;
         }
 
@@ -1193,7 +1217,6 @@ internal sealed class SubscribeExecutor(
 
         if (!affected)
         {
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryDecision.Stop;
         }
 
@@ -1217,14 +1240,10 @@ internal sealed class SubscribeExecutor(
         }
 
         // Report the original (inner) exception to the circuit breaker so transient-classification predicates see the
-        // real exception type, not the SubscriberExecutionFailedException wrapper.
-        if (decision.IsSilentExpiry || ex is SubscriberNotFoundException)
-        {
-            // An expired request is no consumer failure, and a message no handler ran for says nothing about the
-            // consumers that share its identity, so neither counts toward, closes, nor holds the circuit.
-            _ReleaseHalfOpenProbe(message);
-        }
-        else if (circuitBreakerStateManager is not null)
+        // real exception type, not the SubscriberExecutionFailedException wrapper. An expired request is no consumer
+        // failure, and a message no handler ran for says nothing about the consumers that share its identity, so
+        // neither counts toward or closes the circuit; _ExecuteAsync's finally releases any half-open probe.
+        if (!decision.IsSilentExpiry && ex is not SubscriberNotFoundException && circuitBreakerStateManager is not null)
         {
             await circuitBreakerStateManager
                 .ReportFailureAsync(
@@ -1246,6 +1265,7 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
+        message.MarkProbeReleased();
         circuitBreakerStateManager.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), message.ProbeEpoch);
     }
 
@@ -1336,8 +1356,12 @@ internal sealed class SubscribeExecutor(
     )
     {
         var consumerContext = new ConsumerContext(descriptor, message, unitOfWork, resolvedCulture, runtimeHandler);
-        // Resolved only when observed, so an unobserved host never touches the transport registrations here.
-        var messagingSystem = _telemetry.IsEnabled ? _MessagingSystem(message.Lane) : null;
+        // The process phase runs from the inbox, away from the transport that delivered the message, so its
+        // messaging.system comes from the transport the consumer is bound to. It is resolved only when observed, so an
+        // unobserved host never touches the transport registrations here.
+        var messagingSystem = _telemetry.IsEnabled
+            ? _transports.Value?.FindSystemName(descriptor.TransportName, message.Lane)
+            : null;
         var traceHandle = _TracingBefore(
             message.Origin,
             message.Lane,
@@ -1363,62 +1387,41 @@ internal sealed class SubscribeExecutor(
                     ret.CallbackHeader[Headers.TraceParent] = traceParent;
                 }
 
-                var callbackCorrelationId =
-                    message.Origin.Headers.TryGetValue(Headers.CorrelationId, out var correlationId)
-                    && !string.IsNullOrWhiteSpace(correlationId)
-                        ? correlationId
-                        : message.Origin.Id;
+                // Match ambient publish lineage: without an id the callback response can carry, it correlates to the
+                // consumed message's own id instead of failing after the handler ran.
+                message.Origin.Headers.TryGetValue(Headers.CorrelationId, out var incomingCorrelationId);
+                var callbackCorrelationId = InheritedCorrelation.Resolve(incomingCorrelationId) ?? message.Origin.Id;
                 var callbackCausationId = message.Origin.Id;
                 var callbackSequence = message.Origin.GetCorrelationSequence() + 1;
 
-                if (unitOfWork is not null)
-                {
-                    // Transactional tier: publish through the unit the inbox transaction runner enlisted and handed
-                    // down, so the callback response joins the handler's transaction and is discarded when it
-                    // rolls back. The autonomous IBus would leave the response behind.
-                    await unitOfWork
-                        .Outbox.PublishAsync(
-                            ret.Result,
-                            new OutboxOptions
-                            {
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                // Chain the next hop: the published response carries this callback name so its
-                                // consumer can react and publish a further response.
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    // Non-transactional tier: no unit of work is bound here, and the bus publishes autonomously,
-                    // so the callback response is a standalone durable write that outlives the dispatch scope.
-                    await provider
-                        .GetRequiredService<IBus>()
-                        .PublishAsync(
-                            ret.Result,
-                            new PublishOptions
-                            {
-                                DeliveryMode = DeliveryMode.Durable,
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
+                var callbackOptions = unitOfWork is null
+                    ? (MessageOptions)new PublishOptions { DeliveryMode = DeliveryMode.Durable }
+                    : new OutboxOptions();
+
+                // Transactional tier: the response joins the unit the inbox transaction runner enlisted and handed down,
+                // so it is discarded when the handler's transaction rolls back. Non-transactional tier: no unit is bound
+                // here, so the response is a standalone durable write that outlives the dispatch scope.
+                await provider
+                    .GetRequiredService<MessagePublisher>()
+                    .PublishCallbackAsync(
+                        ret.CallbackName,
+                        ret.Result,
+                        callbackOptions with
+                        {
+                            Headers = ret.CallbackHeader,
+                            MessageType = ret.ResultMessageType,
+                            CorrelationId = callbackCorrelationId,
+                            CausationId = callbackCausationId,
+                            CorrelationSequence = callbackSequence,
+                            // Chain the next hop: the published response carries this callback name so its
+                            // consumer can react and publish a further response.
+                            CallbackName = ret.ResponseCallbackName,
+                        },
+                        unitOfWork,
+                        // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
             }
 
             var pendingReply = _ResolveReply(message, descriptor, ret, traceHandle);
@@ -1470,30 +1473,18 @@ internal sealed class SubscribeExecutor(
             return default;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var startedAt = timeProvider.GetTimestamp();
         var activity = _telemetry.SubscriberInvokeStart(
             message,
             message.Name,
             lane,
             method,
             retryCount,
-            now,
+            timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
             messagingSystem
         );
 
-        return new MessagingTraceHandle(activity, now);
-    }
-
-    // The process phase runs from the inbox, away from the transport that delivered the message, so its
-    // messaging.system comes from the transport registered for the message's lane.
-    private string? _MessagingSystem(MessageLane lane)
-    {
-        return lane switch
-        {
-            MessageLane.Bus => _busMessagingSystem.Value,
-            MessageLane.Queue => _queueMessagingSystem.Value,
-            _ => null,
-        };
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private void _TracingAfter(
@@ -1510,14 +1501,13 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         _telemetry.SubscriberInvokeStop(
             traceHandle.Activity,
             message,
             method,
             messagingSystem,
-            traceHandle.StartTimestampMs!.Value,
-            now
+            timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(timeProvider)!.Value
         );
     }
 
@@ -1534,7 +1524,6 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         _telemetry.SubscriberInvokeError(
             traceHandle.Activity,
             message,
@@ -1542,7 +1531,7 @@ internal sealed class SubscribeExecutor(
             messagingSystem,
             ex,
             _telemetry.Masker,
-            now - traceHandle.StartTimestampMs!.Value
+            traceHandle.ElapsedMs(timeProvider)!.Value
         );
     }
 

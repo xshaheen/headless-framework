@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Generator.Resources.Diagnostics;
+using Headless.Generator.Resources.Emitting;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -35,6 +36,386 @@ internal static class CatalogModelBuilder
 
     private static readonly HashSet<string> _SectionKeys = [with(StringComparer.Ordinal), "errors", "messages", "text"];
 
+    // Reserved as the last level above an errors entry. An entry may still carry one of these names.
+    private static readonly Dictionary<string, CatalogErrorKind> _ErrorKinds = new(StringComparer.Ordinal)
+    {
+        ["invalid_request"] = CatalogErrorKind.InvalidRequest,
+        ["validation"] = CatalogErrorKind.Validation,
+        ["unauthenticated"] = CatalogErrorKind.Unauthenticated,
+        ["forbidden"] = CatalogErrorKind.Forbidden,
+        ["not_found"] = CatalogErrorKind.NotFound,
+        ["conflict"] = CatalogErrorKind.Conflict,
+        ["precondition_failed"] = CatalogErrorKind.PreconditionFailed,
+        ["rate_limited"] = CatalogErrorKind.RateLimited,
+        ["unavailable"] = CatalogErrorKind.Unavailable,
+    };
+
+    // Checked-in ISO 639-1 (plus legacy aliases) and standard BCP-47 / CLDR 3-letter primary language subtags so
+    // culture-tag detection is deterministic across platforms and under DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1.
+    private static readonly HashSet<string> _KnownLanguageSubtags =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+        // ISO 639-1 two-letter language codes
+        "aa",
+        "ab",
+        "ae",
+        "af",
+        "ak",
+        "am",
+        "an",
+        "ar",
+        "as",
+        "av",
+        "ay",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bh",
+        "bi",
+        "bm",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "ce",
+        "ch",
+        "co",
+        "cr",
+        "cs",
+        "cu",
+        "cv",
+        "cy",
+        "da",
+        "de",
+        "dv",
+        "dz",
+        "ee",
+        "el",
+        "en",
+        "eo",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "ff",
+        "fi",
+        "fj",
+        "fo",
+        "fr",
+        "fy",
+        "ga",
+        "gd",
+        "gl",
+        "gn",
+        "gu",
+        "gv",
+        "ha",
+        "he",
+        "hi",
+        "ho",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "hz",
+        "ia",
+        "id",
+        "ie",
+        "ig",
+        "ii",
+        "ik",
+        "io",
+        "is",
+        "it",
+        "iu",
+        "ja",
+        "jv",
+        "ka",
+        "kg",
+        "ki",
+        "kj",
+        "kk",
+        "kl",
+        "km",
+        "kn",
+        "ko",
+        "kr",
+        "ks",
+        "ku",
+        "kv",
+        "kw",
+        "ky",
+        "la",
+        "lb",
+        "lg",
+        "li",
+        "ln",
+        "lo",
+        "lt",
+        "lu",
+        "lv",
+        "mg",
+        "mh",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "na",
+        "nb",
+        "nd",
+        "ne",
+        "ng",
+        "nl",
+        "nn",
+        "no",
+        "nr",
+        "nv",
+        "ny",
+        "oc",
+        "oj",
+        "om",
+        "or",
+        "os",
+        "pa",
+        "pi",
+        "pl",
+        "ps",
+        "pt",
+        "qu",
+        "rm",
+        "rn",
+        "ro",
+        "ru",
+        "rw",
+        "sa",
+        "sc",
+        "sd",
+        "se",
+        "sg",
+        "si",
+        "sk",
+        "sl",
+        "sm",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "ss",
+        "st",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "ti",
+        "tk",
+        "tl",
+        "tn",
+        "to",
+        "tr",
+        "ts",
+        "tt",
+        "tw",
+        "ty",
+        "ug",
+        "uk",
+        "ur",
+        "uz",
+        "ve",
+        "vi",
+        "vo",
+        "wa",
+        "wo",
+        "xh",
+        "yi",
+        "yo",
+        "za",
+        "zh",
+        "zu",
+        // Legacy ISO 639-1 aliases
+        "iw",
+        "in",
+        "ji",
+        "jw",
+        "mo",
+        "sh",
+        // Standard BCP-47 / CLDR three-letter primary language subtags
+        "agq",
+        "ain",
+        "akz",
+        "ann",
+        "arn",
+        "arp",
+        "ars",
+        "asa",
+        "ast",
+        "azb",
+        "bal",
+        "ban",
+        "bas",
+        "bem",
+        "bez",
+        "bgc",
+        "bgn",
+        "bho",
+        "blo",
+        "blt",
+        "brx",
+        "bss",
+        "byn",
+        "cad",
+        "cch",
+        "ccp",
+        "ceb",
+        "cgg",
+        "cho",
+        "chr",
+        "cic",
+        "ckb",
+        "cop",
+        "crh",
+        "csb",
+        "dav",
+        "dje",
+        "doi",
+        "dsb",
+        "dua",
+        "dyo",
+        "ebu",
+        "efi",
+        "ewo",
+        "fil",
+        "frr",
+        "fur",
+        "gaa",
+        "gez",
+        "gsw",
+        "guz",
+        "haw",
+        "hmn",
+        "hsb",
+        "ibb",
+        "ilo",
+        "jbo",
+        "jgo",
+        "jmc",
+        "kaa",
+        "kab",
+        "kaj",
+        "kam",
+        "kcg",
+        "kde",
+        "kea",
+        "ken",
+        "kge",
+        "kgp",
+        "khq",
+        "kkj",
+        "kln",
+        "kok",
+        "kpe",
+        "krc",
+        "ksb",
+        "ksf",
+        "ksh",
+        "kxv",
+        "lag",
+        "lij",
+        "lkt",
+        "lmo",
+        "lou",
+        "lrc",
+        "luo",
+        "luy",
+        "mai",
+        "mas",
+        "mdf",
+        "mer",
+        "mfe",
+        "mgh",
+        "mgo",
+        "mic",
+        "mni",
+        "moh",
+        "mos",
+        "mua",
+        "mus",
+        "mzn",
+        "naq",
+        "nds",
+        "nmg",
+        "nnh",
+        "nqo",
+        "nso",
+        "nus",
+        "nyn",
+        "osa",
+        "pap",
+        "pcd",
+        "pcm",
+        "pis",
+        "pms",
+        "prg",
+        "quc",
+        "quz",
+        "raj",
+        "rhg",
+        "rif",
+        "rof",
+        "rwk",
+        "sah",
+        "saq",
+        "sat",
+        "sbp",
+        "scn",
+        "sdh",
+        "seh",
+        "ses",
+        "sgs",
+        "shi",
+        "shn",
+        "sid",
+        "skr",
+        "sma",
+        "smj",
+        "smn",
+        "sms",
+        "syr",
+        "szl",
+        "teo",
+        "tig",
+        "tkl",
+        "tok",
+        "tpi",
+        "trv",
+        "twq",
+        "tyv",
+        "tzm",
+        "vai",
+        "vec",
+        "vmw",
+        "vun",
+        "wae",
+        "wal",
+        "wbp",
+        "wuu",
+        "xnr",
+        "xog",
+        "yav",
+        "yrl",
+        "yue",
+        "zgh",
+        "zlm",
+    ];
+
     public static CatalogBuildResult Build(
         EquatableArray<CatalogFileInput> files,
         ResourceCatalogGlobalOptions globalOptions,
@@ -46,6 +427,10 @@ internal static class CatalogModelBuilder
         var allWireCodes = new List<CatalogWireCodeRegistration>();
         var wireCodeOwners = new Dictionary<string, CatalogWireCodeRegistration>(StringComparer.Ordinal);
         var usedHintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emittedSectionVisibility = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usedMembersByType = new Dictionary<string, Dictionary<string, (bool IsGroup, string Source)>>(
+            StringComparer.Ordinal
+        );
 
         // Group files by (normalized directory, stem).
         var groups = new Dictionary<(string Directory, string Stem), List<ParsedFileEntry>>(GroupKeyComparer.Instance);
@@ -109,7 +494,32 @@ internal static class CatalogModelBuilder
         )
         {
             var groupStem = entry.Key.Stem;
-            var groupFiles = entry.Value;
+            var orderedGroupFiles = entry.Value.OrderBy(f => f.Input.Path, StringComparer.Ordinal).ToList();
+            var groupFiles = new List<ParsedFileEntry>(orderedGroupFiles.Count);
+            var seenCultures = new Dictionary<string, ParsedFileEntry>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var fileEntry in orderedGroupFiles)
+            {
+                if (seenCultures.TryGetValue(fileEntry.Culture, out var prior))
+                {
+                    var cultureLabel = fileEntry.Culture.Length == 0 ? "neutral" : fileEntry.Culture;
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidJson,
+                            fileEntry.Root.Location,
+                            new[]
+                            {
+                                Path.GetFileName(fileEntry.Input.Path),
+                                $"Duplicate culture '{cultureLabel}' in catalog group '{groupStem}'; already defined by '{Path.GetFileName(prior.Input.Path)}'.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    continue;
+                }
+
+                seenCultures.Add(fileEntry.Culture, fileEntry);
+                groupFiles.Add(fileEntry);
+            }
 
             var neutralCultureSetting = groupFiles
                 .Select(f => f.Input.NeutralCulture)
@@ -148,6 +558,8 @@ internal static class CatalogModelBuilder
                 globalOptions,
                 environment,
                 usedHintNames,
+                emittedSectionVisibility,
+                usedMembersByType,
                 allWireCodes,
                 wireCodeOwners,
                 diagnostics
@@ -173,14 +585,13 @@ internal static class CatalogModelBuilder
         ResourceCatalogGlobalOptions globalOptions,
         CompilationEnvironment environment,
         HashSet<string> usedHintNames,
+        Dictionary<string, string> emittedSectionVisibility,
+        Dictionary<string, Dictionary<string, (bool IsGroup, string Source)>> usedMembersByType,
         List<CatalogWireCodeRegistration> allWireCodes,
         Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
         List<DiagnosticInfo> diagnostics
     )
     {
-        // Check metadata consistency across siblings (learned from Meziantou MFRG0004).
-        _CheckSiblingMetadataConsistency(neutralFile, siblings, diagnostics);
-
         // Read catalog settings from neutral JSON, then MSBuild item metadata, then project defaults.
         var jsonName = _ReadOptionalStringProperty(neutralFile.Root, "name", neutralFile.Input.Path, diagnostics);
         var jsonPrefix = _ReadOptionalStringProperty(neutralFile.Root, "prefix", neutralFile.Input.Path, diagnostics);
@@ -190,6 +601,7 @@ internal static class CatalogModelBuilder
             neutralFile.Input.Path,
             diagnostics
         );
+        var jsonVisibilityProp = _GetProperty(neutralFile.Root, "visibility");
         var jsonVisibility = _ReadOptionalStringProperty(
             neutralFile.Root,
             "visibility",
@@ -208,6 +620,18 @@ internal static class CatalogModelBuilder
         {
             _ValidateRootProperties(sibling, isNeutral: false, diagnostics);
         }
+
+        // Check metadata consistency across siblings (JSON and MSBuild) against neutral effective explicit values.
+        _CheckSiblingMetadataConsistency(
+            neutralFile,
+            jsonNamespace,
+            jsonName,
+            jsonPrefix,
+            jsonVisibility,
+            jsonSeparator,
+            siblings,
+            diagnostics
+        );
 
         var rawBaseName =
             !string.IsNullOrWhiteSpace(jsonName) ? jsonName!.Trim()
@@ -242,25 +666,53 @@ internal static class CatalogModelBuilder
             : !string.IsNullOrWhiteSpace(neutralFile.Input.Visibility) ? neutralFile.Input.Visibility!.Trim()
             : globalOptions.Visibility;
 
-        var visibility = string.Equals(visibilityRaw, "internal", StringComparison.OrdinalIgnoreCase)
-            ? "internal"
-            : "public";
+        string visibility;
+        if (string.Equals(visibilityRaw, "internal", StringComparison.OrdinalIgnoreCase))
+        {
+            visibility = "internal";
+        }
+        else if (string.Equals(visibilityRaw, "public", StringComparison.OrdinalIgnoreCase))
+        {
+            visibility = "public";
+        }
+        else
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidJson,
+                    jsonVisibilityProp?.Value.Location ?? neutralFile.Root.Location,
+                    new[]
+                    {
+                        Path.GetFileName(neutralFile.Input.Path),
+                        $"Invalid visibility '{visibilityRaw}'; expected 'public' or 'internal'.",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
 
         var ns = _ComputeNamespace(jsonNamespace, neutralFile.Input, globalOptions, environment.AssemblyName);
 
         var siblingCultureSet = new HashSet<string>(siblings.Select(s => s.Culture), StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(neutralFile.Culture))
+        {
+            siblingCultureSet.Add(neutralFile.Culture);
+        }
 
         var errorsSection = _BuildSection(
             CatalogSectionKind.Errors,
             "errors",
             baseName + "Errors",
             ns,
+            visibility,
             prefix,
             separator,
             neutralFile,
             siblings,
             siblingCultureSet,
             environment,
+            emittedSectionVisibility,
+            usedMembersByType,
             allWireCodes,
             wireCodeOwners,
             diagnostics
@@ -271,12 +723,15 @@ internal static class CatalogModelBuilder
             "messages",
             baseName + "Messages",
             ns,
+            visibility,
             prefix,
             separator,
             neutralFile,
             siblings,
             siblingCultureSet,
             environment,
+            emittedSectionVisibility,
+            usedMembersByType,
             allWireCodes,
             wireCodeOwners,
             diagnostics
@@ -287,12 +742,15 @@ internal static class CatalogModelBuilder
             "text",
             baseName + "Text",
             ns,
+            visibility,
             prefix,
             separator,
             neutralFile,
             siblings,
             siblingCultureSet,
             environment,
+            emittedSectionVisibility,
+            usedMembersByType,
             allWireCodes,
             wireCodeOwners,
             diagnostics
@@ -323,12 +781,15 @@ internal static class CatalogModelBuilder
         string sectionKey,
         string rootClassName,
         string ns,
+        string visibility,
         string prefix,
         string separator,
         ParsedFileEntry neutralFile,
         List<ParsedFileEntry> siblings,
         HashSet<string> siblingCultureSet,
         CompilationEnvironment environment,
+        Dictionary<string, string> emittedSectionVisibility,
+        Dictionary<string, Dictionary<string, (bool IsGroup, string Source)>> usedMembersByType,
         List<CatalogWireCodeRegistration> allWireCodes,
         Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
         List<DiagnosticInfo> diagnostics
@@ -411,13 +872,15 @@ internal static class CatalogModelBuilder
             }
         }
 
-        var fullRootCodesType = string.IsNullOrEmpty(ns) ? $"{rootClassName}.Codes" : $"{ns}.{rootClassName}.Codes";
+        var fullSectionType = string.IsNullOrEmpty(ns) ? rootClassName : $"{ns}.{rootClassName}";
+        var fullRootCodesType = $"{fullSectionType}.Codes";
         var firstWireCode = allWireCodes.Count;
 
         var rootNode = _BuildNode(
             kind,
             rootClassName,
             enclosingClassName: rootClassName,
+            fullTypePath: fullSectionType,
             codesTypePath: fullRootCodesType,
             keyPathPrefix: sectionKey,
             wireCodePrefix: prefix,
@@ -425,6 +888,7 @@ internal static class CatalogModelBuilder
             neutralCulture: neutralFile.Culture,
             neutralObject: neutralSection.Value,
             siblingObjects: siblingSections,
+            usedMembersByType: usedMembersByType,
             allWireCodes: allWireCodes,
             wireCodeOwners: wireCodeOwners,
             diagnostics: diagnostics,
@@ -447,13 +911,39 @@ internal static class CatalogModelBuilder
             return null;
         }
 
-        return new CatalogSectionModel(kind, rootClassName, rootNode);
+        var emitGeneratedCodeAttribute = true;
+        if (emittedSectionVisibility.TryGetValue(fullSectionType, out var existingVisibility))
+        {
+            emitGeneratedCodeAttribute = false;
+            if (!string.Equals(existingVisibility, visibility, StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.CollidingMemberName,
+                        neutralSection.NameLocation,
+                        new[]
+                        {
+                            rootClassName,
+                            rootClassName,
+                            $"Catalog partial declaration visibility '{visibility}' conflicts with '{existingVisibility}' in another catalog.",
+                        }.ToEquatableArray()
+                    )
+                );
+            }
+        }
+        else
+        {
+            emittedSectionVisibility.Add(fullSectionType, visibility);
+        }
+
+        return new CatalogSectionModel(kind, rootClassName, rootNode, emitGeneratedCodeAttribute);
     }
 
     private static CatalogNodeModel _BuildNode(
         CatalogSectionKind kind,
         string catalogDisplayName,
         string enclosingClassName,
+        string fullTypePath,
         string codesTypePath,
         string keyPathPrefix,
         string wireCodePrefix,
@@ -461,6 +951,7 @@ internal static class CatalogModelBuilder
         string neutralCulture,
         JsonNode neutralObject,
         List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
+        Dictionary<string, Dictionary<string, (bool IsGroup, string Source)>> usedMembersByType,
         List<CatalogWireCodeRegistration> allWireCodes,
         Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
         List<DiagnosticInfo> diagnostics,
@@ -470,12 +961,29 @@ internal static class CatalogModelBuilder
         var entries = new List<CatalogEntryModel>();
         var children = new List<CatalogNodeModel>();
         var usedMembers = new Dictionary<string, string>(StringComparer.Ordinal);
-        var neutralProps = neutralObject.Properties ?? [];
-        var neutralKeys = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var prop in neutralProps)
+        if (!usedMembersByType.TryGetValue(fullTypePath, out var globalTypeMembers))
         {
-            neutralKeys.Add(prop.Name);
+            globalTypeMembers = [with(StringComparer.Ordinal)];
+            usedMembersByType.Add(fullTypePath, globalTypeMembers);
+        }
+
+        var neutralKeys = new HashSet<string>(StringComparer.Ordinal);
+        var neutralMembers = _ReadNeutralMembers(kind, keyPathPrefix, neutralObject, neutralKeys, diagnostics);
+
+        if (kind == CatalogSectionKind.Errors)
+        {
+            siblingObjects = _RemoveSiblingKinds(
+                keyPathPrefix,
+                siblingObjects,
+                neutralMembers,
+                neutralKeys,
+                diagnostics
+            );
+        }
+
+        foreach (var (prop, neutralPath, errorKind) in neutralMembers)
+        {
+            // The path every language file shares: a translation has no kind level.
             var keyPath = $"{keyPathPrefix}.{prop.Name}";
             var memberName = TemplateParser.ToPascalCase(prop.Name);
 
@@ -546,7 +1054,32 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            usedMembers.Add(memberName, prop.Name);
+            var isGroup = prop.Value.Kind == JsonNodeKind.Object && !_IsPluralObject(prop.Value);
+            if (globalTypeMembers.TryGetValue(memberName, out var existingGlobal))
+            {
+                if (!existingGlobal.IsGroup || !isGroup)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.CollidingMemberName,
+                            prop.NameLocation,
+                            new[]
+                            {
+                                catalogDisplayName,
+                                memberName,
+                                $"Conflicts with '{existingGlobal.Source}' declared in another catalog for '{fullTypePath}'.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    continue;
+                }
+            }
+            else
+            {
+                globalTypeMembers.Add(memberName, (isGroup, neutralPath));
+            }
+
+            usedMembers.Add(memberName, neutralPath);
 
             var nextWireCode = string.IsNullOrEmpty(wireCodePrefix)
                 ? prop.Name
@@ -571,7 +1104,7 @@ internal static class CatalogModelBuilder
 
                 if (entry is not null)
                 {
-                    entries.Add(entry);
+                    entries.Add(entry with { ErrorKind = errorKind });
                 }
             }
             else if (prop.Value.Kind == JsonNodeKind.Object && _IsPluralObject(prop.Value))
@@ -593,7 +1126,7 @@ internal static class CatalogModelBuilder
 
                 if (entry is not null)
                 {
-                    entries.Add(entry);
+                    entries.Add(entry with { ErrorKind = errorKind });
                 }
             }
             else if (prop.Value.Kind == JsonNodeKind.Object)
@@ -627,6 +1160,7 @@ internal static class CatalogModelBuilder
                     kind,
                     catalogDisplayName,
                     enclosingClassName: memberName,
+                    fullTypePath: $"{fullTypePath}.{memberName}",
                     codesTypePath: $"{codesTypePath}.{memberName}",
                     keyPathPrefix: keyPath,
                     wireCodePrefix: nextWireCode,
@@ -634,6 +1168,7 @@ internal static class CatalogModelBuilder
                     neutralCulture: neutralCulture,
                     neutralObject: prop.Value,
                     siblingObjects: childSiblings,
+                    usedMembersByType: usedMembersByType,
                     allWireCodes: allWireCodes,
                     wireCodeOwners: wireCodeOwners,
                     diagnostics: diagnostics,
@@ -654,7 +1189,13 @@ internal static class CatalogModelBuilder
                         new[]
                         {
                             catalogDisplayName,
-                            $"Key '{keyPath}' must be a string, plural object, or nested object.",
+                            (kind, errorKind) switch
+                            {
+                                (_, not null) => $"Key '{neutralPath}' must be a string or plural object.",
+                                (CatalogSectionKind.Errors, _) =>
+                                    $"Key '{neutralPath}' must be a JSON object: an error kind or a group.",
+                                _ => $"Key '{neutralPath}' must be a string, plural object, or nested object.",
+                            },
                         }.ToEquatableArray()
                     )
                 );
@@ -690,6 +1231,154 @@ internal static class CatalogModelBuilder
         }
 
         return new CatalogNodeModel(enclosingClassName, entries.ToEquatableArray(), children.ToEquatableArray());
+    }
+
+    /// <summary>
+    /// Lists the entries and groups one neutral object declares. In <c>errors</c> an entry sits one level deeper, under
+    /// its kind, so the kind reaches neither the generated member nor the wire code.
+    /// </summary>
+    /// <param name="neutralKeys">Receives every declared name, rejected ones included, so a translation of a rejected
+    /// entry is not also reported as an orphan.</param>
+    private static List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)> _ReadNeutralMembers(
+        CatalogSectionKind kind,
+        string keyPathPrefix,
+        JsonNode neutralObject,
+        HashSet<string> neutralKeys,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        var members = new List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)>();
+
+        foreach (var prop in neutralObject.Properties ?? [])
+        {
+            var path = $"{keyPathPrefix}.{prop.Name}";
+
+            if (kind == CatalogSectionKind.Errors && _IsEntry(prop.Value))
+            {
+                neutralKeys.Add(prop.Name);
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.MissingErrorKind,
+                        prop.NameLocation,
+                        new[] { path, string.Join(", ", _ErrorKinds.Keys) }.ToEquatableArray()
+                    )
+                );
+                continue;
+            }
+
+            if (
+                kind != CatalogSectionKind.Errors
+                || prop.Value.Kind != JsonNodeKind.Object
+                || !_ErrorKinds.TryGetValue(prop.Name, out var errorKind)
+            )
+            {
+                neutralKeys.Add(prop.Name);
+                members.Add((prop, path, ErrorKind: null));
+
+                if (kind == CatalogSectionKind.Errors)
+                {
+                    // An entry directly in a group usually means the group is a misspelled kind, and a correct
+                    // translation then holds that entry at this level.
+                    neutralKeys.UnionWith(
+                        (prop.Value.Properties ?? []).Where(p => _IsEntry(p.Value)).Select(p => p.Name)
+                    );
+                }
+
+                continue;
+            }
+
+            foreach (var entry in prop.Value.Properties ?? [])
+            {
+                neutralKeys.Add(entry.Name);
+                var entryPath = $"{path}.{entry.Name}";
+
+                if (entry.Value.Kind == JsonNodeKind.Object && !_IsPluralObject(entry.Value))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.ErrorKindUsedAsGroup,
+                            entry.NameLocation,
+                            new[] { prop.Name, entryPath }.ToEquatableArray()
+                        )
+                    );
+
+                    // A correct translation of a kind inside a kind holds the entries at this level.
+                    neutralKeys.UnionWith((entry.Value.Properties ?? []).Select(p => p.Name));
+                    continue;
+                }
+
+                members.Add((entry, entryPath, errorKind));
+            }
+        }
+
+        return members;
+    }
+
+    /// <summary>
+    /// Reports each kind level in a translation and lifts what it holds, so the author gets one error that names the
+    /// fix instead of a missing key and an orphan key per entry.
+    /// </summary>
+    private static List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> _RemoveSiblingKinds(
+        string keyPathPrefix,
+        List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
+        List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)> neutralMembers,
+        HashSet<string> neutralKeys,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        // A translated plural entry may omit "$plural", so a plural entry named like a kind is told from a kind level by
+        // the neutral catalog and by what it holds: a kind level holds a declared entry or an object. Anything else is
+        // left to the plural check, which names a misspelled or missing category.
+        bool isKindLevel(JsonProperty prop) =>
+            _ErrorKinds.ContainsKey(prop.Name)
+            && prop.Value.Kind == JsonNodeKind.Object
+            && !_IsPluralObject(prop.Value)
+            && !neutralMembers.Exists(m =>
+                string.Equals(m.Property.Name, prop.Name, StringComparison.Ordinal)
+                && _IsPluralObject(m.Property.Value)
+                && prop.Value.Properties?.Exists(child =>
+                    child.Value.Kind == JsonNodeKind.Object
+                    || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
+                )
+                    is not true
+            );
+
+        var result = new List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)>(siblingObjects.Count);
+
+        foreach (var sibling in siblingObjects)
+        {
+            var (file, node, isRegionalOverride) = sibling;
+            if (node?.Properties is null || !node.Properties.Exists(isKindLevel))
+            {
+                result.Add(sibling);
+                continue;
+            }
+
+            var lifted = new List<JsonProperty>();
+            foreach (var prop in node.Properties)
+            {
+                if (!isKindLevel(prop))
+                {
+                    lifted.Add(prop);
+                    continue;
+                }
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.ErrorKindInTranslation,
+                        prop.NameLocation,
+                        new[] { file.Culture, $"{keyPathPrefix}.{prop.Name}", keyPathPrefix }.ToEquatableArray()
+                    )
+                );
+                lifted.AddRange(prop.Value.Properties ?? []);
+            }
+
+            result.Add(
+                (file, new JsonNode(JsonNodeKind.Object, node.Location, properties: lifted), isRegionalOverride)
+            );
+        }
+
+        return result;
     }
 
     private static CatalogEntryModel? _BuildStringEntry(
@@ -968,8 +1657,11 @@ internal static class CatalogModelBuilder
             neutralProp.Value,
             keyPath,
             neutralLocaleLabel,
+            pluralCulture: neutralCulture,
+            isNeutral: true,
             pluralParamName,
             pluralIsParam,
+            neutralPluralDeclaredWithAt: pluralIsParam,
             allowParamCapture,
             expectedPluralParamName: pluralParamName,
             diagnostics
@@ -989,7 +1681,8 @@ internal static class CatalogModelBuilder
             TemplateParser.EscapeParameterName(pluralParamName),
             "T" + TemplateParser.ToPascalCase(pluralParamName),
             IsParam: pluralIsParam,
-            IsPluralCount: true
+            IsPluralCount: true,
+            RawName: rawPluralParam
         );
         paramList.Add(countParam);
         paramMap.Add(pluralParamName, countParam);
@@ -1000,6 +1693,27 @@ internal static class CatalogModelBuilder
             {
                 if (paramMap.TryGetValue(p.Name, out var existing))
                 {
+                    if (
+                        !string.IsNullOrEmpty(existing.RawName)
+                        && !string.IsNullOrEmpty(p.RawName)
+                        && !string.Equals(existing.RawName, p.RawName, StringComparison.Ordinal)
+                    )
+                    {
+                        diagnostics.Add(
+                            new DiagnosticInfo(
+                                DiagnosticDescriptors.InvalidPlaceholder,
+                                neutralProp.Value.Location,
+                                new[]
+                                {
+                                    $"{keyPath}.{form.Category}",
+                                    neutralLocaleLabel,
+                                    $"Placeholders '{{{existing.RawName}}}' and '{{{p.RawName}}}' both normalize to parameter '{p.Name}'.",
+                                }.ToEquatableArray()
+                            )
+                        );
+                        return null;
+                    }
+
                     if (existing.IsParam != p.IsParam)
                     {
                         if (existing.IsPluralCount && p.IsParam)
@@ -1092,8 +1806,11 @@ internal static class CatalogModelBuilder
                 sibProp.Value,
                 keyPath,
                 sibFile.Culture,
+                pluralCulture: sibFile.Culture,
+                isNeutral: false,
                 pluralParamName,
                 paramList[0].IsParam,
+                neutralPluralDeclaredWithAt: pluralIsParam,
                 allowParamCapture,
                 expectedPluralParamName: pluralParamName,
                 diagnostics
@@ -1162,6 +1879,8 @@ internal static class CatalogModelBuilder
         List<DiagnosticInfo> diagnostics
     )
     {
+        var seenNonPlural = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var form in siblingForms)
         {
             foreach (var p in form.Template.Parameters)
@@ -1171,12 +1890,26 @@ internal static class CatalogModelBuilder
                 {
                     mismatch = $"Unexpected placeholder '{{{p.Name}}}' in plural form '{form.Category}'.";
                 }
+                else if (
+                    !string.IsNullOrEmpty(expected.RawName)
+                    && !string.IsNullOrEmpty(p.RawName)
+                    && !string.Equals(expected.RawName, p.RawName, StringComparison.Ordinal)
+                )
+                {
+                    mismatch =
+                        $"Placeholder '{{{p.RawName}}}' in plural form '{form.Category}' does not match neutral '{{{expected.RawName}}}'.";
+                }
                 else if (expected.IsParam != p.IsParam && !(expected.IsPluralCount && !p.IsParam))
                 {
                     mismatch = $"Placeholder '{p.Name}' capture ('@') does not match the neutral catalog.";
                 }
                 else
                 {
+                    if (!expected.IsPluralCount)
+                    {
+                        seenNonPlural.Add(expected.Name);
+                    }
+
                     continue;
                 }
 
@@ -1191,6 +1924,26 @@ internal static class CatalogModelBuilder
             }
         }
 
+        foreach (var expected in neutralParameters.Values)
+        {
+            if (!expected.IsPluralCount && !seenNonPlural.Contains(expected.Name))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.PlaceholderMismatch,
+                        location,
+                        new[]
+                        {
+                            culture,
+                            keyPath,
+                            $"missing placeholder '{{{expected.Name}}}' in all plural forms",
+                        }.ToEquatableArray()
+                    )
+                );
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -1198,8 +1951,11 @@ internal static class CatalogModelBuilder
         JsonNode pluralObject,
         string keyPath,
         string localeLabel,
+        string pluralCulture,
+        bool isNeutral,
         string pluralParamName,
         bool pluralIsParam,
+        bool neutralPluralDeclaredWithAt,
         bool allowParamCapture,
         string expectedPluralParamName,
         List<DiagnosticInfo> diagnostics
@@ -1212,10 +1968,64 @@ internal static class CatalogModelBuilder
         {
             if (string.Equals(prop.Name, "$plural", StringComparison.Ordinal))
             {
-                if (prop.Value.Kind == JsonNodeKind.String)
+                if (!isNeutral)
                 {
-                    var declared = prop.Value.StringValue!.Trim().TrimStart('@');
-                    var declaredCamel = TemplateParser.ToCamelCase(declared);
+                    if (prop.Value.Kind != JsonNodeKind.String || string.IsNullOrWhiteSpace(prop.Value.StringValue))
+                    {
+                        diagnostics.Add(
+                            new DiagnosticInfo(
+                                DiagnosticDescriptors.InvalidPluralEntry,
+                                prop.Value.Location,
+                                new[]
+                                {
+                                    keyPath,
+                                    localeLabel,
+                                    "'$plural' must be a non-empty parameter name string.",
+                                }.ToEquatableArray()
+                            )
+                        );
+                        hasError = true;
+                        continue;
+                    }
+
+                    var rawDeclared = prop.Value.StringValue!.Trim();
+                    var declaredIsParam = rawDeclared.StartsWith("@", StringComparison.Ordinal);
+                    if (declaredIsParam)
+                    {
+                        rawDeclared = rawDeclared.Substring(1);
+                        if (!allowParamCapture)
+                        {
+                            diagnostics.Add(
+                                new DiagnosticInfo(
+                                    DiagnosticDescriptors.ParamPlaceholderOutsideErrors,
+                                    prop.Value.Location,
+                                    new[] { rawDeclared, keyPath, localeLabel }.ToEquatableArray()
+                                )
+                            );
+                            hasError = true;
+                            continue;
+                        }
+                    }
+
+                    if (!TemplateParser.IsValidPlaceholderIdentifier(rawDeclared))
+                    {
+                        diagnostics.Add(
+                            new DiagnosticInfo(
+                                DiagnosticDescriptors.InvalidPluralEntry,
+                                prop.Value.Location,
+                                new[]
+                                {
+                                    keyPath,
+                                    localeLabel,
+                                    $"'$plural' value '{rawDeclared}' is not a valid identifier.",
+                                }.ToEquatableArray()
+                            )
+                        );
+                        hasError = true;
+                        continue;
+                    }
+
+                    var declaredCamel = TemplateParser.ToCamelCase(rawDeclared);
                     if (!string.Equals(declaredCamel, expectedPluralParamName, StringComparison.Ordinal))
                     {
                         diagnostics.Add(
@@ -1226,7 +2036,25 @@ internal static class CatalogModelBuilder
                                 {
                                     localeLabel,
                                     keyPath,
-                                    $"'$plural' parameter '{declared}' does not match neutral '{expectedPluralParamName}'.",
+                                    $"'$plural' parameter '{rawDeclared}' does not match neutral '{expectedPluralParamName}'.",
+                                }.ToEquatableArray()
+                            )
+                        );
+                        hasError = true;
+                        continue;
+                    }
+
+                    if ((declaredIsParam && !pluralIsParam) || (!declaredIsParam && neutralPluralDeclaredWithAt))
+                    {
+                        diagnostics.Add(
+                            new DiagnosticInfo(
+                                DiagnosticDescriptors.PlaceholderMismatch,
+                                prop.Value.Location,
+                                new[]
+                                {
+                                    localeLabel,
+                                    keyPath,
+                                    $"'$plural' capture ('@') for '{rawDeclared}' does not match the neutral catalog.",
                                 }.ToEquatableArray()
                             )
                         );
@@ -1248,6 +2076,24 @@ internal static class CatalogModelBuilder
                             keyPath,
                             localeLabel,
                             $"Unknown CLDR plural category '{prop.Name}'; allowed categories are zero, one, two, few, many, other.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            if (!CldrPluralEmitter.IsSupportedCategory(pluralCulture, prop.Name))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidPluralEntry,
+                        prop.NameLocation,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"CLDR plural category '{prop.Name}' is not supported for locale '{localeLabel}' and would never match.",
                         }.ToEquatableArray()
                     )
                 );
@@ -1386,6 +2232,15 @@ internal static class CatalogModelBuilder
                 return $"missing placeholder '{{{p.Name}}}'";
             }
 
+            if (
+                !string.IsNullOrEmpty(p.RawName)
+                && !string.IsNullOrEmpty(loc.RawName)
+                && !string.Equals(p.RawName, loc.RawName, StringComparison.Ordinal)
+            )
+            {
+                return $"placeholder '{{{loc.RawName}}}' does not match neutral '{{{p.RawName}}}'";
+            }
+
             if (p.IsParam != loc.IsParam)
             {
                 return p.IsParam
@@ -1441,41 +2296,107 @@ internal static class CatalogModelBuilder
 
     private static void _CheckSiblingMetadataConsistency(
         ParsedFileEntry neutralFile,
+        string? neutralJsonNamespace,
+        string? neutralJsonName,
+        string? neutralJsonPrefix,
+        string? neutralJsonVisibility,
+        string? neutralJsonSeparator,
         List<ParsedFileEntry> siblings,
         List<DiagnosticInfo> diagnostics
     )
     {
+        var neutralNamespace = !string.IsNullOrWhiteSpace(neutralJsonNamespace)
+            ? neutralJsonNamespace
+            : neutralFile.Input.Namespace;
+        var neutralClassName = !string.IsNullOrWhiteSpace(neutralJsonName)
+            ? neutralJsonName
+            : neutralFile.Input.ClassName;
+        var neutralPrefix = neutralJsonPrefix is not null ? neutralJsonPrefix : neutralFile.Input.Prefix;
+        var neutralVisibility = !string.IsNullOrWhiteSpace(neutralJsonVisibility)
+            ? neutralJsonVisibility
+            : neutralFile.Input.Visibility;
+        var neutralSeparator = !string.IsNullOrEmpty(neutralJsonSeparator)
+            ? neutralJsonSeparator
+            : neutralFile.Input.CodeSeparator;
+
         foreach (var sibling in siblings)
         {
-            _CheckMetadataField(
-                sibling,
-                "Namespace",
-                neutralFile.Input.Namespace,
-                sibling.Input.Namespace,
+            var sibJsonName = _ReadOptionalStringProperty(sibling.Root, "name", sibling.Input.Path, diagnostics);
+            var sibJsonPrefix = _ReadOptionalStringProperty(sibling.Root, "prefix", sibling.Input.Path, diagnostics);
+            var sibJsonNamespace = _ReadOptionalStringProperty(
+                sibling.Root,
+                "namespace",
+                sibling.Input.Path,
                 diagnostics
             );
-            _CheckMetadataField(
-                sibling,
-                "ClassName",
-                neutralFile.Input.ClassName,
-                sibling.Input.ClassName,
+            var sibJsonVisibilityProp = _GetProperty(sibling.Root, "visibility");
+            var sibJsonVisibility = _ReadOptionalStringProperty(
+                sibling.Root,
+                "visibility",
+                sibling.Input.Path,
                 diagnostics
             );
-            _CheckMetadataField(sibling, "Prefix", neutralFile.Input.Prefix, sibling.Input.Prefix, diagnostics);
+            var sibJsonSeparator = _ReadOptionalStringProperty(
+                sibling.Root,
+                "separator",
+                sibling.Input.Path,
+                diagnostics
+            );
+
+            var siblingVisibilityValid =
+                string.IsNullOrWhiteSpace(sibJsonVisibility)
+                || string.Equals(sibJsonVisibility!.Trim(), "public", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sibJsonVisibility.Trim(), "internal", StringComparison.OrdinalIgnoreCase);
+
+            if (!siblingVisibilityValid)
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidJson,
+                        sibJsonVisibilityProp?.Value.Location ?? sibling.Root.Location,
+                        new[]
+                        {
+                            Path.GetFileName(sibling.Input.Path),
+                            $"Invalid visibility '{sibJsonVisibility!.Trim()}'; expected 'public' or 'internal'.",
+                        }.ToEquatableArray()
+                    )
+                );
+            }
+
+            _CheckMetadataField(sibling, "Namespace", neutralNamespace, sibling.Input.Namespace, diagnostics);
+            _CheckMetadataField(sibling, "Namespace", neutralNamespace, sibJsonNamespace, diagnostics);
+            _CheckMetadataField(sibling, "ClassName", neutralClassName, sibling.Input.ClassName, diagnostics);
+            _CheckMetadataField(sibling, "ClassName", neutralClassName, sibJsonName, diagnostics);
+            _CheckMetadataField(
+                sibling,
+                "Prefix",
+                neutralPrefix,
+                sibling.Input.Prefix,
+                diagnostics,
+                allowEmptyValue: true
+            );
+            _CheckMetadataField(sibling, "Prefix", neutralPrefix, sibJsonPrefix, diagnostics, allowEmptyValue: true);
             _CheckMetadataField(
                 sibling,
                 "Visibility",
-                neutralFile.Input.Visibility,
+                neutralVisibility,
                 sibling.Input.Visibility,
-                diagnostics
+                diagnostics,
+                comparison: StringComparison.OrdinalIgnoreCase
             );
-            _CheckMetadataField(
-                sibling,
-                "CodeSeparator",
-                neutralFile.Input.CodeSeparator,
-                sibling.Input.CodeSeparator,
-                diagnostics
-            );
+            if (siblingVisibilityValid)
+            {
+                _CheckMetadataField(
+                    sibling,
+                    "Visibility",
+                    neutralVisibility,
+                    sibJsonVisibility,
+                    diagnostics,
+                    comparison: StringComparison.OrdinalIgnoreCase
+                );
+            }
+            _CheckMetadataField(sibling, "CodeSeparator", neutralSeparator, sibling.Input.CodeSeparator, diagnostics);
+            _CheckMetadataField(sibling, "CodeSeparator", neutralSeparator, sibJsonSeparator, diagnostics);
         }
     }
 
@@ -1484,15 +2405,17 @@ internal static class CatalogModelBuilder
         string propertyName,
         string? neutralValue,
         string? siblingValue,
-        List<DiagnosticInfo> diagnostics
+        List<DiagnosticInfo> diagnostics,
+        StringComparison comparison = StringComparison.Ordinal,
+        bool allowEmptyValue = false
     )
     {
-        if (string.IsNullOrWhiteSpace(siblingValue))
+        if (allowEmptyValue ? siblingValue is null : string.IsNullOrWhiteSpace(siblingValue))
         {
             return;
         }
 
-        if (!string.Equals(neutralValue?.Trim(), siblingValue!.Trim(), StringComparison.Ordinal))
+        if (!string.Equals(neutralValue?.Trim(), siblingValue!.Trim(), comparison))
         {
             diagnostics.Add(
                 new DiagnosticInfo(
@@ -1561,6 +2484,11 @@ internal static class CatalogModelBuilder
         }
 
         return prop.Value.StringValue;
+    }
+
+    private static bool _IsEntry(JsonNode node)
+    {
+        return node.Kind == JsonNodeKind.String || (node.Kind == JsonNodeKind.Object && _IsPluralObject(node));
     }
 
     private static bool _IsPluralObject(JsonNode node)
@@ -1708,9 +2636,10 @@ internal static class CatalogModelBuilder
     }
 
     /// <summary>
-    /// Recognizes standard BCP-47 culture tags (two-letter ISO-639 language with optional 4-letter script and/or
-    /// 2-letter / 3-digit region, such as <c>en</c>, <c>ar</c>, <c>ar-EG</c>, <c>zh-Hans-CN</c>, <c>es-419</c>), or
-    /// an exact match for the configured neutral culture. Avoids misclassifying dotted stems like <c>My.App.res.json</c>.
+    /// Recognizes standard BCP-47 culture tags (known two- or three-letter ISO-639 primary language with optional
+    /// 4-letter script and/or 2-letter / 3-digit region, such as <c>en</c>, <c>ar</c>, <c>ar-EG</c>, <c>fil</c>,
+    /// <c>ckb</c>, <c>zh-Hans-CN</c>, <c>es-419</c>), or an exact match for the configured neutral culture. Avoids
+    /// misclassifying dotted stems like <c>My.App.res.json</c> or <c>Order.UI.res.json</c>.
     /// </summary>
     public static bool IsCultureTag(string candidate, string neutralCulture)
     {
@@ -1733,7 +2662,11 @@ internal static class CatalogModelBuilder
             return false;
         }
 
-        if (parts[0].Length != 2 || !_IsAllAsciiLetters(parts[0]))
+        if (
+            parts[0].Length is not (2 or 3)
+            || !_IsAllAsciiLetters(parts[0])
+            || !_KnownLanguageSubtags.Contains(parts[0])
+        )
         {
             return false;
         }

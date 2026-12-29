@@ -12,7 +12,7 @@ public sealed class KafkaMessageBuilderExtensionsTests
     [Fact]
     public void should_store_partition_key_header_contribution()
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.kafka.message", MessageLanes.Queue, "v1");
+        var builder = new MessageContractBuilder<TestMessage>(TestMessage.Topic, MessageLanes.Queue, "v1");
 
         builder.OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(static message => message.TenantId)));
         var contribution = (
@@ -37,5 +37,8 @@ public sealed class KafkaMessageBuilderExtensionsTests
             .BeEquivalentTo(new KafkaConsumerConfig(IsolationLevel.ReadCommitted));
     }
 
-    private sealed record TestMessage(string TenantId);
+    private sealed record TestMessage(string TenantId)
+    {
+        public static readonly SignalTopic<TestMessage> Topic = new("tests.kafka.message");
+    }
 }

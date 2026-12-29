@@ -6,7 +6,6 @@ using Headless.Generator.Primitives;
 namespace Headless.Primitives;
 
 /// <summary>A strongly-typed user identifier backed by a non-empty <see cref="string"/> value.</summary>
-[PublicAPI]
 [ComplexType]
 #pragma warning disable CA1036  // Override methods on comparable types
 public sealed partial class UserId : IPrimitive<string>

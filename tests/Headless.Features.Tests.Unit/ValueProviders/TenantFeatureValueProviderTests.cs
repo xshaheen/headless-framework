@@ -100,4 +100,50 @@ public sealed class TenantFeatureValueProviderTests : TestBase
         forOtherTenant.Should().BeNull();
         forAmbientTenant.Should().Be("false");
     }
+
+    [Fact]
+    public async Task should_short_circuit_reads_and_refuse_mutations_without_active_tenant()
+    {
+        // given
+        var feature = new FeatureDefinition("Reporting.Enabled");
+        _currentTenant.Id.Returns((string?)null);
+        _store.Seed(feature.Name, _sut.Name, null, "leaked-null-row");
+        _store.Seed(feature.Name, _sut.Name, _AmbientTenantId, "kept");
+        var unit = Substitute.For<Headless.UnitOfWork.IUnitOfWork>();
+
+        // when - reads short-circuit instead of reading a null-keyed row
+        var read = await _sut.GetOrDefaultAsync(feature, providerKey: null, AbortToken);
+        var readAll = await _sut.GetAllAsync([feature], providerKey: null, AbortToken);
+
+        // then
+        read.Should().BeNull();
+        readAll.Should().ContainSingle().Which.Should().Be(new FeatureValue(feature.Name, Value: null));
+
+        Func<Task>[] calls =
+        [
+            () => _sut.SetAsync(feature, "true", providerKey: null, AbortToken),
+            () => _sut.SetAllAsync([new(feature, "true")], providerKey: null, AbortToken),
+            () => _sut.ClearAsync(feature, providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllAsync(providerKey: null, AbortToken),
+            () => _sut.SetAllEnlistedAsync(unit, [new(feature, "true")], providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedAsync([new(feature, "true")], providerKey: null, "v1", AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedEnlistedAsync(
+                    unit,
+                    [new(feature, "true")],
+                    providerKey: null,
+                    "v1",
+                    AbortToken
+                ),
+        ];
+
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<MissingTenantContextException>();
+        }
+
+        _store.Find(feature.Name, _sut.Name, _AmbientTenantId).Should().Be("kept");
+    }
 }

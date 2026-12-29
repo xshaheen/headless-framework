@@ -6,10 +6,9 @@ using Headless.UnitOfWork;
 namespace Headless.Tabular;
 
 /// <summary>
-/// Plumbing behind <c>unit.Tabular</c>: the enlisted checkpointing feature registered by <c>AddHeadlessTabular</c>
+/// Plumbing behind <c>unit.Tabular</c>: the enlisted checkpointing feature registered by <c>AddHeadlessTabularImports</c>
 /// and resolved through <see cref="IUnitOfWork.GetFeature{TFeature}" />.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkTabular : IUnitOfWorkFeature
 {
@@ -25,7 +24,6 @@ public interface IUnitOfWorkTabular : IUnitOfWorkFeature
 }
 
 /// <summary>Unit-of-work receiver exposed by <c>unit.Tabular</c> for atomic tabular import checkpoints.</summary>
-[PublicAPI]
 public sealed class UnitOfWorkTabular
 {
     private readonly IUnitOfWork _unitOfWork;

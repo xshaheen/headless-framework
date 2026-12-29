@@ -259,6 +259,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
+            if (job.JoinId is not null || job.JoinPolicy is not null)
+            {
+                return Task.FromResult(false);
+            }
+
             if (job.ChangedAt != expectedChangedAt || job.Status == JobStatus.InProgress)
             {
                 return Task.FromResult(false);
@@ -395,17 +400,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var finished = runs.Where(run => run.ExecutedAt >= from && run.ExecutedAt < to).ToArray();
         var late = 0;
 
-        foreach (var run in runs)
+        if (lateAfter >= TimeSpan.Zero)
         {
-            if (
-                run.ScheduledAt is { } due
-                && _FirstAttemptStart(kind, run.Id) is { } started
-                && started >= from
-                && started < to
-                && started > due + lateAfter
-            )
+            foreach (var run in runs)
             {
-                late++;
+                if (
+                    run.ScheduledAt is { } due
+                    && _FirstAttemptStart(kind, run.Id) is { } started
+                    && started >= from
+                    && started < to
+                    && started > JobContract.SafeAddOffset(due, lateAfter)
+                )
+                {
+                    late++;
+                }
             }
         }
 
@@ -532,6 +540,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.ChangedAt <= scope.HighWaterMark
                 && run.Status != JobStatus.InProgress
                 && run.BusinessKey is null
+                && run.JoinId is null
+                && run.JoinPolicy is null
                 && !(_timeJobs.TryGetValue(run.Id, out var rawDelete) && rawDelete.IsCompensationJob)
                 && (
                     run.WorkflowId is null
@@ -767,7 +777,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(boundaries);
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (boundaries.Count < 2)
+        {
+            throw new ArgumentException("A bucketed count needs at least two edges.", nameof(boundaries));
+        }
+
         var edges = boundaries.ToArray();
+        for (var index = 1; index < edges.Length; index++)
+        {
+            if (edges[index] <= edges[index - 1])
+            {
+                throw new ArgumentException("The bucket edges must be strictly ascending.", nameof(boundaries));
+            }
+        }
+
         var counts = new Dictionary<JobStatus, int>[edges.Length - 1];
 
         for (var index = 0; index < counts.Length; index++)

@@ -8,7 +8,6 @@ namespace Headless;
 /// Database identifier rules (validation pattern and maximum length) for the supported SQL
 /// providers, used to validate schema/table/column names before they are emitted into raw DDL.
 /// </summary>
-[PublicAPI]
 public static partial class StorageIdentifier
 {
     /// <summary>Returns the identifier pattern and length cap for <paramref name="provider" />.</summary>

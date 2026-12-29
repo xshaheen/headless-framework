@@ -43,6 +43,7 @@ public sealed class InMemoryCache
 
     private readonly AsyncLock _lock = new();
     private readonly Lock _tagHistoryGate = new();
+    private readonly Lock _lifecycleLock = new();
     private int _tagHistoryUsers;
     private IDurableTagMarkerReader? _durableTagMarkerReader;
     private bool _durableTagMarkerReaderConfigured;
@@ -50,6 +51,7 @@ public sealed class InMemoryCache
     private readonly CacheEventsHub _events;
     private readonly string _cacheName;
     private readonly CancellationTokenSource _disposedCts = new();
+    private readonly CancellationToken _disposedToken;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
     private readonly string _keyPrefix;
@@ -72,7 +74,9 @@ public sealed class InMemoryCache
     private readonly bool _tracksAccess;
     private long _lastMaintenanceTicks;
     private int _maintenanceRunning;
+    private TaskCompletionSource? _activeMaintenanceTcs;
     private int _isDisposed;
+    private int _ctsDisposed;
 
     /// <summary>Gets the current memory size in bytes used by the cache.</summary>
     public long CurrentMemorySize => Interlocked.Read(ref CurrentState.CurrentMemorySize);
@@ -107,9 +111,15 @@ public sealed class InMemoryCache
             TrackFactoryPublication = _TrackTagHistoryUse,
         };
         _events = _coordinator.EventsHub;
+        _disposedToken = _disposedCts.Token;
         _timeProvider = timeProvider;
         DefaultEntryOptions = options.DefaultEntryOptions;
         _keyPrefix = options.KeyPrefix ?? "";
+        Argument.IsFalse(
+            _keyPrefix.Contains('\0', StringComparison.Ordinal),
+            "Cache key prefixes must not contain NUL ('\\0') bytes.",
+            nameof(options)
+        );
         _maxItems = options.MaxItems;
         _shouldClone = options.CloneValues;
         _maxMemorySize = options.MaxMemorySize;
@@ -176,15 +186,15 @@ public sealed class InMemoryCache
         key = _GetKey(key);
 
         // Only re-arm an entry a value-returning read would actually serve: skip entries that are expired,
-        // logically expired, or tag/clear-invalidated. Without these guards Refresh would push the TTL out on a
-        // miss, diverging from the Redis provider (which gates the same way) and from the read path here.
-        if (
-            state.Entries.TryGetValue(key, out var existingEntry)
-            && existingEntry is { IsExpired: false, IsLogicallyExpired: false }
-            && !_IsTagInvalidated(state, existingEntry)
-        )
+        // logically expired, or tag/clear-invalidated. Read the clock once so expiry checks and re-arming agree.
+        if (state.Entries.TryGetValue(key, out var existingEntry))
         {
-            _TryRearmSlidingEntry(state, key, existingEntry, _timeProvider.GetUtcNow().UtcDateTime);
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            if (_IsServableAt(state, existingEntry, now))
+            {
+                _TryRearmSlidingEntry(state, key, existingEntry, now);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -293,6 +303,12 @@ public sealed class InMemoryCache
         if (value.Count is 0)
         {
             return 0;
+        }
+
+        foreach (var k in value.Keys)
+        {
+            Argument.IsNotNullOrEmpty(k);
+            _ = _GetKey(k);
         }
 
         if (expiration is { Ticks: <= 0 })
@@ -447,6 +463,12 @@ public sealed class InMemoryCache
         if (value.Count is 0)
         {
             return 0;
+        }
+
+        foreach (var k in value.Keys)
+        {
+            Argument.IsNotNullOrEmpty(k);
+            _ = _GetKey(k);
         }
 
         // Batch all inserts: read the clock once and schedule maintenance once after the loop.
@@ -632,7 +654,12 @@ public sealed class InMemoryCache
             }
         }
 
-        await _StartMaintenanceAsync().ConfigureAwait(false);
+        if (_ShouldCompact(state, exactCount: false))
+        {
+            await _CompactAsync(state).ConfigureAwait(false);
+        }
+
+        _ScheduleMaintenance(nowTicks);
 
         return wasReplaced;
     }
@@ -690,7 +717,10 @@ public sealed class InMemoryCache
                     return existingEntry;
                 }
 
-                var currentValue = existingEntry.GetValue<T>(_tracksAccess);
+                if (!_TryGetTypedValue<T>(existingEntry, out var currentValue))
+                {
+                    return existingEntry;
+                }
 
                 if (!_EqualsExpected(currentValue, expected))
                 {
@@ -726,7 +756,12 @@ public sealed class InMemoryCache
             }
         }
 
-        await _StartMaintenanceAsync().ConfigureAwait(false);
+        if (_ShouldCompact(state, exactCount: false))
+        {
+            await _CompactAsync(state).ConfigureAwait(false);
+        }
+
+        _ScheduleMaintenance(nowTicks);
 
         return wasExpectedValue;
     }
@@ -738,6 +773,10 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(amount), "The increment amount must be a finite number.", nameof(amount));
+
         return _RunNumericOpAsync(
             key,
             amount,
@@ -780,14 +819,19 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
+
         return _RunNumericOpAsync(
             key,
             value,
             expiration,
             static (current, input) =>
-                current < input
+                !current.HasValue ? new NumericOpResult<double>(Replace: true, NewValue: input, Result: input)
+                : current.Value < input
                     ? new NumericOpResult<double>(Replace: true, NewValue: input, Result: input - current.Value)
-                    : new NumericOpResult<double>(Replace: false, NewValue: 0, Result: 0),
+                : new NumericOpResult<double>(Replace: false, NewValue: 0, Result: 0),
             keepsExpirationWhenUnset: false,
             cancellationToken
         );
@@ -805,9 +849,10 @@ public sealed class InMemoryCache
             value,
             expiration,
             static (current, input) =>
-                current < input
+                !current.HasValue ? new NumericOpResult<long>(Replace: true, NewValue: input, Result: input)
+                : current.Value < input
                     ? new NumericOpResult<long>(Replace: true, NewValue: input, Result: input - current.Value)
-                    : new NumericOpResult<long>(Replace: false, NewValue: 0, Result: 0),
+                : new NumericOpResult<long>(Replace: false, NewValue: 0, Result: 0),
             keepsExpirationWhenUnset: false,
             cancellationToken
         );
@@ -820,14 +865,19 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
+
         return _RunNumericOpAsync(
             key,
             value,
             expiration,
             static (current, input) =>
-                current > input
+                !current.HasValue ? new NumericOpResult<double>(Replace: true, NewValue: input, Result: input)
+                : current.Value > input
                     ? new NumericOpResult<double>(Replace: true, NewValue: input, Result: current.Value - input)
-                    : new NumericOpResult<double>(Replace: false, NewValue: 0, Result: 0),
+                : new NumericOpResult<double>(Replace: false, NewValue: 0, Result: 0),
             keepsExpirationWhenUnset: false,
             cancellationToken
         );
@@ -845,9 +895,10 @@ public sealed class InMemoryCache
             value,
             expiration,
             static (current, input) =>
-                current > input
+                !current.HasValue ? new NumericOpResult<long>(Replace: true, NewValue: input, Result: input)
+                : current.Value > input
                     ? new NumericOpResult<long>(Replace: true, NewValue: input, Result: current.Value - input)
-                    : new NumericOpResult<long>(Replace: false, NewValue: 0, Result: 0),
+                : new NumericOpResult<long>(Replace: false, NewValue: 0, Result: 0),
             keepsExpirationWhenUnset: false,
             cancellationToken
         );
@@ -891,87 +942,120 @@ public sealed class InMemoryCache
         var now = new DateTime(nowTicks, DateTimeKind.Utc);
         var expiresAt = expiration.HasValue ? _ExpiresAt(now, expiration.Value) : (DateTime?)null;
 
-        long sizeDelta = 0;
-        var inserted = false;
         TNumeric result = default;
-
-        // Starts the counter over from the input value, as if the key were absent. Shared by the add factory and
-        // by the update factory's absent-entry branch so both produce an identical fresh entry.
-        CacheEntry _CreateFreshEntry(string? replacing, long replacedSize)
-        {
-            var size = _CalculateEntrySize(inputValue);
-            sizeDelta = size - replacedSize;
-            result = inputValue;
-            _EnsureCapacity(state, replacing, sizeDelta, nowTicks);
-
-            return _CreateCounterOrSetEntry(state, source: null, inputValue, expiresAt, size, nowTicks);
-        }
 
         using (_EnterWriteGate(state))
         {
-            var committed = state.Entries.AddOrUpdate(
-                key,
-                _ =>
+            while (true)
+            {
+                if (!state.Entries.TryGetValue(key, out var existingEntry))
                 {
-                    inserted = true;
-                    return _CreateFreshEntry(replacing: null, replacedSize: 0);
-                },
-                (existingKey, existingEntry) =>
-                {
-                    inserted = false;
+                    var size = _CalculateEntrySize(inputValue);
 
-                    // An entry no read would serve is a MISS, not a baseline: it is expired, or a clear or tag marker
-                    // invalidated it. It stays resident, because eviction here is lazy (a value read, or a maintenance
-                    // sweep that only runs off cache activity) and a marker deletes nothing, so reading it would revive
-                    // the old count and a rate-limit window would never reset. Redis, the cross-provider reference,
-                    // also restarts a counter from absent once it expired or was cleared.
-                    if (!_IsServableAt(state, existingEntry, now))
+                    if (!_ValidateEntrySize(size))
                     {
-                        return _CreateFreshEntry(existingKey, existingEntry.Size);
+                        return default;
                     }
 
-                    TNumeric? currentValue = null;
+                    _EnsureCapacity(state, replacing: null, size, nowTicks);
+                    var fresh = _CreateCounterOrSetEntry(state, source: null, inputValue, expiresAt, size, nowTicks);
 
-                    try
+                    if (state.Entries.TryAdd(key, fresh))
                     {
-                        currentValue = existingEntry.GetValue<TNumeric?>(_tracksAccess);
-                    }
-                    catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException)
-                    {
-                        // Type conversion failed - treat as if no current value
-                    }
-
-                    var op = apply(currentValue, inputValue);
-                    result = op.Result;
-
-                    if (!op.Replace)
-                    {
-                        // No-op (e.g. SetIfHigher/Lower when the value is not higher/lower): leave the entry — including
-                        // its TTL — untouched, matching Redis, which issues no pexpire on the no-replace path.
-                        sizeDelta = 0;
-                        return existingEntry;
+                        _AccountWrite(state, size, inserted: true);
+                        _TrackUpdate(state, fresh);
+                        result = inputValue;
+                        break;
                     }
 
-                    var computedSize = _CalculateEntrySize(op.NewValue);
-                    sizeDelta = computedSize - existingEntry.Size;
-                    _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
-
-                    return _CreateCounterOrSetEntry(
-                        state,
-                        existingEntry,
-                        op.NewValue,
-                        expiration is null && keepsExpirationWhenUnset ? existingEntry.PhysicalExpiresAt : expiresAt,
-                        computedSize,
-                        nowTicks
-                    );
+                    continue;
                 }
-            );
 
-            _AccountWrite(state, sizeDelta, inserted);
-            _TrackUpdate(state, committed);
+                // An entry no read would serve is a MISS, not a baseline: it is expired, or a clear or tag marker
+                // invalidated it. It stays resident, because eviction here is lazy (a value read, or a maintenance
+                // sweep that only runs off cache activity) and a marker deletes nothing, so reading it would revive
+                // the old count and a rate-limit window would never reset. Redis, the cross-provider reference,
+                // also restarts a counter from absent once it expired or was cleared.
+                if (!_IsServableAt(state, existingEntry, now))
+                {
+                    var size = _CalculateEntrySize(inputValue);
+
+                    if (!_ValidateEntrySize(size))
+                    {
+                        return default;
+                    }
+
+                    var delta = size - existingEntry.Size;
+                    _EnsureCapacity(state, replacing: key, delta, nowTicks);
+                    var fresh = _CreateCounterOrSetEntry(state, source: null, inputValue, expiresAt, size, nowTicks);
+
+                    if (state.Entries.TryUpdate(key, fresh, existingEntry))
+                    {
+                        _AccountWrite(state, delta, inserted: false);
+                        _TrackUpdate(state, fresh);
+                        result = inputValue;
+                        break;
+                    }
+
+                    continue;
+                }
+
+                TNumeric? currentValue = null;
+
+                try
+                {
+                    currentValue = existingEntry.GetValue<TNumeric?>(_tracksAccess);
+                }
+                catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException)
+                {
+                    // Type conversion failed - treat as if no current value
+                }
+
+                var op = apply(currentValue, inputValue);
+
+                if (!op.Replace)
+                {
+                    // No-op (e.g. SetIfHigher/Lower when the value is not higher/lower): leave the entry — including
+                    // its TTL — untouched, matching Redis, which issues no pexpire on the no-replace path.
+                    result = op.Result;
+                    break;
+                }
+
+                var computedSize = _CalculateEntrySize(op.NewValue);
+
+                if (!_ValidateEntrySize(computedSize))
+                {
+                    return default;
+                }
+
+                var sizeDelta = computedSize - existingEntry.Size;
+                _EnsureCapacity(state, replacing: key, sizeDelta, nowTicks);
+
+                var updated = _CreateCounterOrSetEntry(
+                    state,
+                    existingEntry,
+                    op.NewValue,
+                    expiration is null && keepsExpirationWhenUnset ? existingEntry.PhysicalExpiresAt : expiresAt,
+                    computedSize,
+                    nowTicks
+                );
+
+                if (state.Entries.TryUpdate(key, updated, existingEntry))
+                {
+                    _AccountWrite(state, sizeDelta, inserted: false);
+                    _TrackUpdate(state, updated);
+                    result = op.Result;
+                    break;
+                }
+            }
         }
 
-        await _StartMaintenanceAsync().ConfigureAwait(false);
+        if (_ShouldCompact(state, exactCount: false))
+        {
+            await _CompactAsync(state).ConfigureAwait(false);
+        }
+
+        _ScheduleMaintenance(nowTicks);
 
         return result;
     }
@@ -987,7 +1071,8 @@ public sealed class InMemoryCache
         object value,
         DateTime? expiresAt,
         long size,
-        long nowTicks
+        long nowTicks,
+        bool isSet = false
     )
     {
         var createdAt = source is null
@@ -1000,7 +1085,7 @@ public sealed class InMemoryCache
             physicalExpiresAt: expiresAt,
             slidingExpiration: null,
             _timeProvider,
-            _shouldClone,
+            shouldClone: !isSet && _shouldClone,
             _shouldThrowOnSerializationError,
             size,
             createdAt: createdAt,
@@ -1034,6 +1119,7 @@ public sealed class InMemoryCache
 
         key = _GetKey(key);
 
+        var state = CurrentState;
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         var expiresAt = expiration.HasValue ? _ExpiresAt(utcNow, expiration.Value) : (DateTime?)null;
 
@@ -1051,24 +1137,37 @@ public sealed class InMemoryCache
                 }
             }
 
-            result = _SetAddItems(key, newItems, expiresAt, StringComparer.Ordinal, utcNow);
+            result = _SetAddItems(state, key, newItems, expiresAt, StringComparer.Ordinal, utcNow);
         }
         else
         {
+            var cloneMembers = _shouldClone && CacheEntry.TypeRequiresCloning(typeof(T));
             var newItems = new Dictionary<object, DateTime?>();
 
             foreach (var v in value)
             {
-                if (v is not null)
+                if (v is null)
                 {
-                    newItems[v] = expiresAt;
+                    continue;
+                }
+
+                var storedMember = cloneMembers ? CacheEntry.DeepClone(v, _shouldThrowOnSerializationError) : v;
+
+                if (storedMember is not null)
+                {
+                    newItems[storedMember] = expiresAt;
                 }
             }
 
-            result = _SetAddItems(key, newItems, expiresAt, comparer: null, utcNow);
+            result = _SetAddItems(state, key, newItems, expiresAt, comparer: null, utcNow);
         }
 
-        await _StartMaintenanceAsync().ConfigureAwait(false);
+        if (_ShouldCompact(state, exactCount: false))
+        {
+            await _CompactAsync(state).ConfigureAwait(false);
+        }
+
+        _ScheduleMaintenance(utcNow.Ticks);
 
         return result;
     }
@@ -1077,6 +1176,7 @@ public sealed class InMemoryCache
     // The caller picks TKey + comparer at the typeof(T) dispatch; everything below — merge, expiry recomputation,
     // size bookkeeping, expiry tracking — is identical across both backings.
     private long _SetAddItems<TKey>(
+        CacheState state,
         string key,
         Dictionary<TKey, DateTime?> newItems,
         DateTime? expiresAt,
@@ -1085,102 +1185,133 @@ public sealed class InMemoryCache
     )
         where TKey : notnull
     {
-        var state = CurrentState;
-
         if (newItems.Count is 0)
         {
             return 0;
         }
 
         var entrySize = _CalculateEntrySize(newItems);
-        long sizeDelta = 0;
-        // Count only members that were not already present, so the return matches the documented contract ("number
-        // of members actually added") and Redis (whose ZADD reply counts only previously-absent members).
-        long addedCount = 0;
-        var inserted = false;
-
-        // Starts the set over from the new members, as if the key were absent.
-        CacheEntry createFreshEntry(string? replacing, long replacedSize)
-        {
-            sizeDelta = entrySize - replacedSize;
-            addedCount = newItems.Count;
-            _EnsureCapacity(state, replacing, sizeDelta, utcNow.Ticks);
-
-            return _CreateCounterOrSetEntry(state, source: null, newItems, expiresAt, entrySize, utcNow.Ticks);
-        }
 
         using (_EnterWriteGate(state))
         {
-            var committed = state.Entries.AddOrUpdate(
-                key,
-                _ =>
+            while (true)
+            {
+                if (!state.Entries.TryGetValue(key, out var existingEntry))
                 {
-                    inserted = true;
-                    return createFreshEntry(replacing: null, replacedSize: 0);
-                },
-                (existingKey, existingEntry) =>
-                {
-                    inserted = false;
-
-                    // AddOrUpdate may invoke this factory multiple times under contention; reset the captured counter
-                    // so a retried invocation does not accumulate counts from a discarded attempt.
-                    addedCount = 0;
-
-                    // An entry no read would serve (expired, or invalidated by a clear or tag marker) is a MISS:
-                    // replace it outright instead of merging into it, which would bring its members back, or
-                    // type-checking it, which would throw when the old value was not a set at all. Redis also starts a
-                    // fresh set once the old one expired or was cleared.
-                    if (!_IsServableAt(state, existingEntry, utcNow))
+                    if (!_ValidateEntrySize(entrySize))
                     {
-                        return createFreshEntry(existingKey, existingEntry.Size);
+                        return 0;
                     }
 
-                    if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> dictionary)
-                    {
-                        throw new InvalidOperationException(
-                            $"Unable to add value for key: {existingKey}. Cache value does not contain a set"
-                        );
-                    }
-
-                    var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
-                    var currentMax = _ExpireAndGetMaxExpiration(updatedDict);
-
-                    foreach (var kvp in newItems)
-                    {
-                        // A member already live in the (post-expiry-prune) set is not newly added; an absent or
-                        // expired-and-pruned member is. Mirrors Redis ZADD new-member counting.
-                        if (!updatedDict.ContainsKey(kvp.Key))
-                        {
-                            addedCount++;
-                        }
-
-                        updatedDict[kvp.Key] = kvp.Value;
-                    }
-
-                    var newExpiresAt =
-                        (expiresAt is null || currentMax is null) ? (DateTime?)null
-                        : expiresAt.Value > currentMax.Value ? expiresAt.Value
-                        : currentMax.Value;
-                    var newSize = _CalculateEntrySize(updatedDict);
-                    sizeDelta = newSize - existingEntry.Size;
-                    _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
-
-                    return _CreateCounterOrSetEntry(
+                    _EnsureCapacity(state, replacing: null, entrySize, utcNow.Ticks);
+                    var fresh = _CreateCounterOrSetEntry(
                         state,
-                        existingEntry,
-                        updatedDict,
-                        newExpiresAt,
-                        newSize,
-                        utcNow.Ticks
+                        source: null,
+                        newItems,
+                        expiresAt,
+                        entrySize,
+                        utcNow.Ticks,
+                        isSet: true
+                    );
+
+                    if (state.Entries.TryAdd(key, fresh))
+                    {
+                        _AccountWrite(state, entrySize, inserted: true);
+                        _TrackUpdate(state, fresh);
+                        return newItems.Count;
+                    }
+
+                    continue;
+                }
+
+                // An entry no read would serve (expired, or invalidated by a clear or tag marker) is a MISS:
+                // replace it outright instead of merging into it, which would bring its members back, or
+                // type-checking it, which would throw when the old value was not a set at all. Redis also starts a
+                // fresh set once the old one expired or was cleared.
+                if (!_IsServableAt(state, existingEntry, utcNow))
+                {
+                    if (!_ValidateEntrySize(entrySize))
+                    {
+                        return 0;
+                    }
+
+                    var delta = entrySize - existingEntry.Size;
+                    _EnsureCapacity(state, replacing: key, delta, utcNow.Ticks);
+                    var fresh = _CreateCounterOrSetEntry(
+                        state,
+                        source: null,
+                        newItems,
+                        expiresAt,
+                        entrySize,
+                        utcNow.Ticks,
+                        isSet: true
+                    );
+
+                    if (state.Entries.TryUpdate(key, fresh, existingEntry))
+                    {
+                        _AccountWrite(state, delta, inserted: false);
+                        _TrackUpdate(state, fresh);
+                        return newItems.Count;
+                    }
+
+                    continue;
+                }
+
+                if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> dictionary)
+                {
+                    throw new InvalidOperationException(
+                        $"Unable to add value for key: {key}. Cache value does not contain a set"
                     );
                 }
-            );
 
-            _AccountWrite(state, sizeDelta, inserted);
-            _TrackUpdate(state, committed);
+                var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
+                _PruneExpiredSetMembers(updatedDict, utcNow);
+
+                long addedCount = 0;
+
+                foreach (var kvp in newItems)
+                {
+                    // A member already live in the (post-expiry-prune) set is not newly added; an absent or
+                    // expired-and-pruned member is. Mirrors Redis ZADD new-member counting.
+                    if (!updatedDict.ContainsKey(kvp.Key))
+                    {
+                        addedCount++;
+                    }
+
+                    updatedDict[kvp.Key] = kvp.Value;
+                }
+
+                // Recompute the outer entry expiry from the post-update dictionary so shortening an existing member's
+                // TTL (including replacing an infinite TTL with a finite one) shortens the outer entry too.
+                var newExpiresAt = _GetMaxSetExpiration(updatedDict);
+                var newSize = _CalculateEntrySize(updatedDict);
+
+                if (!_ValidateEntrySize(newSize))
+                {
+                    return 0;
+                }
+
+                var sizeDelta = newSize - existingEntry.Size;
+                _EnsureCapacity(state, replacing: key, sizeDelta, utcNow.Ticks);
+
+                var updated = _CreateCounterOrSetEntry(
+                    state,
+                    existingEntry,
+                    updatedDict,
+                    newExpiresAt,
+                    newSize,
+                    utcNow.Ticks,
+                    isSet: true
+                );
+
+                if (state.Entries.TryUpdate(key, updated, existingEntry))
+                {
+                    _AccountWrite(state, sizeDelta, inserted: false);
+                    _TrackUpdate(state, updated);
+                    return addedCount;
+                }
+            }
         }
-
-        return addedCount;
     }
 
     #endregion
@@ -1223,15 +1354,24 @@ public sealed class InMemoryCache
         Argument.IsNotNull(cacheKeys);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var map = new Dictionary<string, CacheValue<T>>(StringComparer.Ordinal);
+        var distinctKeys = new List<string>();
+
+        foreach (var key in cacheKeys.Distinct(StringComparer.Ordinal))
+        {
+            Argument.IsNotNullOrEmpty(key);
+            _ = _GetKey(key);
+            distinctKeys.Add(key);
+        }
+
+        var map = new Dictionary<string, CacheValue<T>>(distinctKeys.Count, StringComparer.Ordinal);
         long hits = 0;
         long misses = 0;
 
-        foreach (var key in cacheKeys)
+        foreach (var key in distinctKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var value = _GetCore<T>(key);
+            var value = _GetCore<T>(key, rearmSliding: false);
             map[key] = value;
 
             if (value.HasValue)
@@ -1265,10 +1405,10 @@ public sealed class InMemoryCache
         return new ValueTask<IDictionary<string, CacheValue<T>>>(map);
     }
 
-    // Shared, uninstrumented read core for the single-key hit path (expiry, logical expiry, Family-2 tag/clear
-    // invalidation, sliding re-arm). GetAsync and GetAllAsync both funnel through this so GetAllAsync can record
-    // one aggregated hit/miss pair (operation get_all) instead of N per-key "get" records.
-    private CacheValue<T> _GetCore<T>(string key)
+    // Shared, uninstrumented read core for direct reads (expiry, logical expiry, Family-2 tag/clear
+    // invalidation, and optional single-key sliding re-arm). Single-key GetAsync re-arms sliding expiration;
+    // bulk reads (GetAllAsync, GetByPrefixAsync) pass rearmSliding: false to stay O(1) read-only across providers.
+    private CacheValue<T> _GetCore<T>(string key, bool rearmSliding = true)
     {
         var state = CurrentState;
 
@@ -1309,7 +1449,11 @@ public sealed class InMemoryCache
         try
         {
             var value = existingEntry.GetValue<T>(_tracksAccess);
-            _TryRearmSlidingEntry(state, key, existingEntry, now);
+
+            if (rearmSliding)
+            {
+                _TryRearmSlidingEntry(state, key, existingEntry, now);
+            }
 
             return new CacheValue<T>(value, hasValue: true);
         }
@@ -1320,15 +1464,42 @@ public sealed class InMemoryCache
         }
     }
 
-    public async ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
+    public ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
         string prefix,
         CancellationToken cancellationToken = default
     )
     {
         _ThrowIfDisposed();
         Argument.IsNotNullOrEmpty(prefix);
+        cancellationToken.ThrowIfCancellationRequested();
+
         var keys = _GetKeys(prefix);
-        return await GetAllAsync<T>(keys, cancellationToken).ConfigureAwait(false);
+        var map = new Dictionary<string, CacheValue<T>>(StringComparer.Ordinal);
+        long hits = 0;
+
+        foreach (var key in keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var value = _GetCore<T>(key, rearmSliding: false);
+
+            if (value.HasValue)
+            {
+                map[key] = value;
+                hits++;
+                _events.OnHit(key, isStale: false);
+            }
+        }
+
+        CachingMetrics.RecordRequest(
+            _cacheName,
+            CachingMetrics.OperationGetAll,
+            CachingMetrics.OutcomeHit,
+            CachingMetrics.TierL1,
+            hits
+        );
+
+        return new ValueTask<IDictionary<string, CacheValue<T>>>(map);
     }
 
     public ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
@@ -1434,7 +1605,13 @@ public sealed class InMemoryCache
             return new ValueTask<TimeSpan?>((TimeSpan?)null);
         }
 
-        if (existingEntry.IsExpired || existingEntry.IsLogicallyExpired || _IsTagInvalidated(state, existingEntry))
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        if (
+            existingEntry.IsExpiredAt(now)
+            || existingEntry.IsLogicallyExpiredAt(now)
+            || _IsTagInvalidated(state, existingEntry)
+        )
         {
             return new ValueTask<TimeSpan?>((TimeSpan?)null);
         }
@@ -1444,9 +1621,7 @@ public sealed class InMemoryCache
             return new ValueTask<TimeSpan?>((TimeSpan?)null);
         }
 
-        return new ValueTask<TimeSpan?>(
-            existingEntry.LogicalExpiresAt.Value.Subtract(_timeProvider.GetUtcNow().UtcDateTime)
-        );
+        return new ValueTask<TimeSpan?>(existingEntry.LogicalExpiresAt.Value.Subtract(now));
     }
 
     public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
@@ -1509,7 +1684,7 @@ public sealed class InMemoryCache
     // Any empty result reads as CacheValue.NoValue (Value:null): an absent key, a set whose live members are all
     // expired, and a page past the last live member all read as a miss, matching Redis. HasValue reflects whether
     // the requested page has members, not whether the key exists.
-    private static CacheValue<ICollection<T>> _GetSetItems<TKey, T>(
+    private CacheValue<ICollection<T>> _GetSetItems<TKey, T>(
         CacheValue<IDictionary<TKey, DateTime?>> dictionaryCacheValue,
         long skip,
         int take,
@@ -1523,6 +1698,7 @@ public sealed class InMemoryCache
         }
 
         var dictionary = dictionaryCacheValue.Value!;
+        var cloneMembers = _shouldClone && CacheEntry.TypeRequiresCloning(typeof(T));
         var skipped = 0L;
         // The full read passes int.MaxValue, so size the buffer from the set rather than from the page bound.
         var page = new List<T>(Math.Min(take, dictionary.Count));
@@ -1540,7 +1716,10 @@ public sealed class InMemoryCache
                 continue;
             }
 
-            page.Add((T)(object)kvp.Key);
+            var member = cloneMembers
+                ? (T)CacheEntry.DeepClone(kvp.Key, _shouldThrowOnSerializationError)!
+                : (T)(object)kvp.Key;
+            page.Add(member);
 
             if (page.Count >= take)
             {
@@ -1699,11 +1878,17 @@ public sealed class InMemoryCache
             return new ValueTask<bool>(result: false);
         }
 
+        if (entry.ShouldRemoveAt(_timeProvider.GetUtcNow().UtcDateTime.Ticks))
+        {
+            _OnExpiredEntryRemoved(key);
+            return new ValueTask<bool>(result: false);
+        }
+
         CachingMetrics.RecordEviction(_cacheName, CachingMetrics.EvictRemoved, CachingMetrics.TierL1);
         CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationRemove, CachingMetrics.TierL1);
         _events.OnEviction(callerKey, CacheEvictionReason.Removed);
         _events.OnRemove(callerKey);
-        return new ValueTask<bool>(!entry.IsExpired);
+        return new ValueTask<bool>(result: true);
     }
 
     public ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default)
@@ -1721,13 +1906,20 @@ public sealed class InMemoryCache
             return new ValueTask<bool>(result: false);
         }
 
-        if (existingEntry.IsExpired)
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        if (existingEntry.ShouldRemoveAt(now.Ticks))
         {
             _TryRemoveExpiredEntry(state, key, existingEntry);
             return new ValueTask<bool>(result: false);
         }
 
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        // An entry already logically expired or invalidated by a tag/clear marker is not live: report false and
+        // leave its fail-safe reserve and active ThrottledUntil untouched, matching RedisCache.
+        if (existingEntry.IsLogicallyExpiredAt(now) || _IsTagInvalidated(state, existingEntry))
+        {
+            return new ValueTask<bool>(result: false);
+        }
 
         // Reserve-preservation fork. Physical > Logical is overloaded: it is produced both by a fail-safe write
         // (FailSafeMaxDuration extends physical) and by a sliding entry whose absolute Duration cap exceeds its
@@ -1793,7 +1985,7 @@ public sealed class InMemoryCache
                 break;
             }
 
-            if (!_EqualsExpected(existingEntry.GetValue<T>(_tracksAccess), expected))
+            if (!_TryGetTypedValue<T>(existingEntry, out var currentValue) || !_EqualsExpected(currentValue, expected))
             {
                 break;
             }
@@ -1821,19 +2013,30 @@ public sealed class InMemoryCache
         Argument.IsNotNull(cacheKeys);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var state = CurrentState;
-
-        var removed = 0;
+        var prefixedKeys = new List<string>();
 
         foreach (var key in cacheKeys.Distinct(StringComparer.Ordinal))
         {
             Argument.IsNotNullOrEmpty(key);
+            prefixedKeys.Add(_GetKey(key));
+        }
 
-            var prefixedKey = _GetKey(key);
+        var state = CurrentState;
+        var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
+        var removed = 0;
 
-            if (_TryRemoveEntry(state, prefixedKey, out _))
+        foreach (var prefixedKey in prefixedKeys)
+        {
+            if (_TryRemoveEntry(state, prefixedKey, out var entry))
             {
-                removed++;
+                if (entry.ShouldRemoveAt(nowTicks))
+                {
+                    _OnExpiredEntryRemoved(prefixedKey);
+                }
+                else
+                {
+                    removed++;
+                }
             }
         }
 
@@ -1850,7 +2053,7 @@ public sealed class InMemoryCache
         cancellationToken.ThrowIfCancellationRequested();
 
         var state = CurrentState;
-
+        var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
         var callerPrefix = prefix;
         prefix = _GetKey(prefix);
         var removed = 0;
@@ -1859,9 +2062,16 @@ public sealed class InMemoryCache
         {
             if (key.StartsWith(prefix, StringComparison.Ordinal))
             {
-                if (_TryRemoveEntry(state, key, out _))
+                if (_TryRemoveEntry(state, key, out var entry))
                 {
-                    removed++;
+                    if (entry.ShouldRemoveAt(nowTicks))
+                    {
+                        _OnExpiredEntryRemoved(key);
+                    }
+                    else
+                    {
+                        removed++;
+                    }
                 }
             }
         }
@@ -2033,7 +2243,10 @@ public sealed class InMemoryCache
 
     private static DateTime? _NewestMarkerFor(CacheState state, CacheEntry entry)
     {
-        var newestTicks = Volatile.Read(ref state.ClearGenerationTicks);
+        var newestTicks = CacheTagInvalidation.FloorMarkerTicks(
+            Volatile.Read(ref state.ClearGenerationTicks),
+            entry.TagTimestampResolutionTicks
+        );
 
         if (entry.Tags is { Count: > 0 } tags)
         {
@@ -2052,6 +2265,20 @@ public sealed class InMemoryCache
 
         return newestTicks == 0 ? null : new DateTime(newestTicks, DateTimeKind.Utc);
     }
+
+    private static bool _IsFlushed(CacheState state, DateTime? createdAt, long tagTimestampResolutionTicks)
+    {
+        var flushTicks = CacheTagInvalidation.FloorMarkerTicks(
+            Volatile.Read(ref state.FlushGenerationTicks),
+            tagTimestampResolutionTicks
+        );
+
+        return flushTicks != 0
+            && CacheTagInvalidation.IsInvalidated(createdAt, new DateTime(flushTicks, DateTimeKind.Utc));
+    }
+
+    private static bool _IsFlushed(CacheState state, CacheEntry entry) =>
+        _IsFlushed(state, entry.CreatedAt, entry.TagTimestampResolutionTicks);
 
     /// <summary>Returns whether <paramref name="entry"/> is logically invalidated by a tag or clear marker.</summary>
     private static bool _IsTagInvalidated(CacheState state, CacheEntry entry)
@@ -2145,6 +2372,10 @@ public sealed class InMemoryCache
 
                 var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
 
+                // Prune expired members before removing requested members so removing an already-expired member
+                // reports 0 (matching Redis ZREMRANGEBYSCORE-then-ZREM).
+                _PruneExpiredSetMembers(updatedDict, utcNow);
+
                 foreach (var v in valuesToRemove)
                 {
                     if (updatedDict.Remove(v))
@@ -2153,7 +2384,7 @@ public sealed class InMemoryCache
                     }
                 }
 
-                var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
+                var newExpiresAt = _GetMaxSetExpiration(updatedDict);
                 var newSize = _CalculateEntrySize(updatedDict);
                 sizeDelta = newSize - existingEntry.Size;
 
@@ -2163,7 +2394,8 @@ public sealed class InMemoryCache
                     updatedDict,
                     newExpiresAt,
                     newSize,
-                    utcNow.Ticks
+                    utcNow.Ticks,
+                    isSet: true
                 );
             });
 
@@ -2191,8 +2423,32 @@ public sealed class InMemoryCache
         _ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
-        // In-flight operations can finish against the retired entries without changing the new cache's accounting.
-        var state = Interlocked.Exchange(ref _state, new CacheState());
+        // Carry a monotone flush barrier onto the new state so an in-flight factory started before the flush cannot
+        // commit stale pre-flush data into the fresh cache. Preserve any newer clear generation as well.
+        return _FlushCore(_timeProvider.GetUtcNow().UtcDateTime.Ticks);
+    }
+
+    private ValueTask _FlushCore(long? flushBarrierTicks)
+    {
+        CacheState state;
+
+        while (true)
+        {
+            var previous = Volatile.Read(ref _state);
+            var previousFlush = Volatile.Read(ref previous.FlushGenerationTicks);
+            var previousClear = Volatile.Read(ref previous.ClearGenerationTicks);
+            var flushTicks = flushBarrierTicks.HasValue
+                ? Math.Max(previousFlush, flushBarrierTicks.Value)
+                : previousFlush;
+            var clearTicks = Math.Max(previousClear, flushTicks);
+            var next = new CacheState(flushTicks, clearTicks);
+
+            if (Interlocked.CompareExchange(ref _state, next, previous) == previous)
+            {
+                state = previous;
+                break;
+            }
+        }
 
         // Count the wiped entries only when a metrics listener is attached (Count is O(n)).
         if (CachingMetrics.EvictionsEnabled)
@@ -2226,15 +2482,51 @@ public sealed class InMemoryCache
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
+        TaskCompletionSource? activeMaintenance;
+
+        lock (_lifecycleLock)
         {
-            return;
+            if (_isDisposed != 0)
+            {
+                return;
+            }
+
+            _isDisposed = 1;
+            activeMaintenance = _activeMaintenanceTcs;
         }
 
         Interlocked.Exchange(ref _state, new CacheState());
         _coordinator.Dispose();
-        _disposedCts.Cancel();
-        _disposedCts.Dispose();
+
+        try
+        {
+            _disposedCts.Cancel();
+        }
+        finally
+        {
+            if (activeMaintenance is null || activeMaintenance.Task.IsCompleted)
+            {
+                _DisposeCtsOnce();
+            }
+            else
+            {
+                _ = activeMaintenance.Task.ContinueWith(
+                    static (_, state) => ((InMemoryCache)state!)._DisposeCtsOnce(),
+                    this,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
+        }
+    }
+
+    private void _DisposeCtsOnce()
+    {
+        if (Interlocked.Exchange(ref _ctsDisposed, 1) == 0)
+        {
+            _disposedCts.Dispose();
+        }
     }
 
     // Single-tier (L1 only): the per-tier readOptions have no meaning here and are ignored.
@@ -2257,7 +2549,9 @@ public sealed class InMemoryCache
             return new ValueTask<CacheStoreEntry<T>>(CacheStoreEntry<T>.NotFound);
         }
 
-        if (existingEntry.IsExpired)
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        if (existingEntry.ShouldRemoveAt(now.Ticks))
         {
             _TryRemoveExpiredEntry(state, key, existingEntry);
             return new ValueTask<CacheStoreEntry<T>>(CacheStoreEntry<T>.NotFound);
@@ -2286,7 +2580,6 @@ public sealed class InMemoryCache
 
         if (_IsTagInvalidated(state, existingEntry))
         {
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
             logicalExpiresAt = logicalExpiresAt < now ? logicalExpiresAt : now;
             slidingExpiration = null;
         }
@@ -2376,6 +2669,11 @@ public sealed class InMemoryCache
             if (expiresIn <= TimeSpan.Zero)
             {
                 var state = CurrentState;
+
+                if (_IsFlushed(state, entry.CreatedAt, entry.TagTimestampResolutionTicks))
+                {
+                    return false;
+                }
 
                 if (entry.ExpectedConcurrencyStamp is not { } expiredExpectedStamp)
                 {
@@ -2467,6 +2765,17 @@ public sealed class InMemoryCache
     }
 
     void IHybridTagHistory.TrackPublication(bool starting) => _TrackTagHistoryUse(starting);
+
+    ValueTask IHybridTagHistory.FlushLocalEntriesAsync(
+        DateTimeOffset? flushBarrier,
+        CancellationToken cancellationToken
+    )
+    {
+        _ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return _FlushCore(flushBarrier?.UtcTicks);
+    }
 
     void IHybridTagHistory.SetDurableMarkerReader(IDurableTagMarkerReader? reader)
     {
@@ -2641,7 +2950,7 @@ public sealed class InMemoryCache
         }
 
         var durableMarkers = await reader
-            .ReadDurableTagMarkersAsync(pending.ConvertAll(static pair => pair.Key), _disposedCts.Token)
+            .ReadDurableTagMarkersAsync(pending.ConvertAll(static pair => pair.Key), _disposedToken)
             .ConfigureAwait(false);
 
         lock (_tagHistoryGate)
@@ -2699,6 +3008,12 @@ public sealed class InMemoryCache
 
     private string _GetKey(string key)
     {
+        // Reject NUL bytes to keep keys portable across providers (Redis reserves leading-NUL keys for markers).
+        Argument.IsFalse(
+            key.Contains('\0', StringComparison.Ordinal),
+            "Cache keys must not contain NUL ('\\0') bytes."
+        );
+
         return string.IsNullOrEmpty(_keyPrefix) ? key : string.Concat(_keyPrefix, key);
     }
 
@@ -2775,12 +3090,12 @@ public sealed class InMemoryCache
             return;
         }
 
-        if (physicalExpiresAt <= now)
+        if (physicalExpiresAt <= now || logicalExpiresAt <= now)
         {
             return;
         }
 
-        var rearmedLogicalExpiresAt = _Min(now.Add(slidingExpiration), physicalExpiresAt);
+        var rearmedLogicalExpiresAt = _Min(now.SafeAdd(slidingExpiration), physicalExpiresAt);
 
         // Throttle: skip a move within the tolerance so a hot key does not swap its entry on every read, while
         // an idle entry still keeps at least its window minus the tolerance after its last read.
@@ -2806,6 +3121,11 @@ public sealed class InMemoryCache
     )
     {
         var state = CurrentState;
+
+        if (_IsFlushed(state, entry))
+        {
+            return false;
+        }
 
         if (entry.IsExpired)
         {
@@ -2909,7 +3229,7 @@ public sealed class InMemoryCache
     {
         var state = CurrentState;
 
-        if (entry.IsExpired)
+        if (entry.IsExpired || _IsFlushed(state, entry))
         {
             return false;
         }
@@ -2953,7 +3273,7 @@ public sealed class InMemoryCache
     // Write-path trigger: reads the approximate item counter instead of locking every bucket per write.
     private bool _ShouldCompact(CacheState state, bool exactCount) =>
         !_rejectsAtCapacity
-        && !_disposedCts.IsCancellationRequested
+        && !_disposedToken.IsCancellationRequested
         && (
             (_maxItems.HasValue && (exactCount ? state.Entries.Count : Volatile.Read(ref state.ItemCount)) > _maxItems)
             || (_maxMemorySize.HasValue && Interlocked.Read(ref state.CurrentMemorySize) > _maxMemorySize)
@@ -3113,7 +3433,7 @@ public sealed class InMemoryCache
 
     private async Task _StartMaintenanceAsync(bool compactImmediately = false)
     {
-        if (_disposedCts.IsCancellationRequested)
+        if (_disposedToken.IsCancellationRequested)
         {
             return;
         }
@@ -3133,7 +3453,7 @@ public sealed class InMemoryCache
     // awaits an async wrapper when no compaction is needed.
     private void _ScheduleMaintenance(long nowTicks)
     {
-        if (_disposedCts.IsCancellationRequested || Volatile.Read(ref _maintenanceRunning) != 0)
+        if (_disposedToken.IsCancellationRequested || Volatile.Read(ref _maintenanceRunning) != 0)
         {
             return;
         }
@@ -3152,7 +3472,35 @@ public sealed class InMemoryCache
 
         if (Interlocked.CompareExchange(ref _maintenanceRunning, 1, 0) == 0)
         {
-            _ = Task.Run(_DoMaintenanceAsync, _disposedCts.Token);
+            TaskCompletionSource completion;
+
+            lock (_lifecycleLock)
+            {
+                if (_isDisposed != 0)
+                {
+                    Volatile.Write(ref _maintenanceRunning, 0);
+                    return;
+                }
+
+                completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _activeMaintenanceTcs = completion;
+            }
+
+            // Omit _disposedToken from Task.Run so a racing Dispose cannot cancel the task before _RunMaintenanceAsync
+            // signals completion and releases _maintenanceRunning; _DoMaintenanceAsync observes _disposedToken directly.
+            _ = Task.Run(() => _RunMaintenanceAsync(completion));
+        }
+    }
+
+    private async Task _RunMaintenanceAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            await _DoMaintenanceAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            completion.TrySetResult();
         }
     }
 
@@ -3167,7 +3515,7 @@ public sealed class InMemoryCache
 
         try
         {
-            using (await _lock.LockAsync(_disposedCts.Token).ConfigureAwait(false))
+            using (await _lock.LockAsync(_disposedToken).ConfigureAwait(false))
             {
                 // Reap expired entries before evicting live ones: the LRU/size sample ignores expiry, so a cache full
                 // of expired entries would otherwise lose live keys while the expired ones stay resident until the
@@ -3283,6 +3631,10 @@ public sealed class InMemoryCache
                 // realistic #546 case where _CompactAsync would never fire.
                 await _PruneStaleTagMarkersAsync(state, nowTicks).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (_disposedToken.IsCancellationRequested)
+            {
+                return;
+            }
             catch (Exception e)
             {
                 _logger.LogMaintenanceTaskFailed(e);
@@ -3364,6 +3716,26 @@ public sealed class InMemoryCache
     /// bytes, so a caller that read an entry and hands the copy back must win the swap — which reference equality
     /// of a cloned byte array would refuse.
     /// </summary>
+    private bool _TryGetTypedValue<T>(CacheEntry entry, out T? value)
+    {
+        if (entry.PeekValue() is null && typeof(T).IsValueType && Nullable.GetUnderlyingType(typeof(T)) is null)
+        {
+            value = default;
+            return false;
+        }
+
+        try
+        {
+            value = entry.GetValue<T>(_tracksAccess);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException)
+        {
+            value = default;
+            return false;
+        }
+    }
+
     private static bool _EqualsExpected<T>(T? current, T? expected)
     {
         return current is byte[] currentBytes
@@ -3407,10 +3779,11 @@ public sealed class InMemoryCache
 
     private readonly record struct TagMarker(DateTime InvalidatedAt, bool AwaitingDurability);
 
-    private sealed class CacheState
+    private sealed class CacheState(long flushGenerationTicks = 0, long clearGenerationTicks = 0)
     {
         private long _maxObservedEntryLifetimeTicks;
-        private long _clearGenerationTicks;
+        private long _flushGenerationTicks = flushGenerationTicks;
+        private long _clearGenerationTicks = clearGenerationTicks;
         private long _currentMemorySize;
         private long _itemCount;
         private long _nextExpiryTicks = long.MaxValue;
@@ -3435,6 +3808,10 @@ public sealed class InMemoryCache
         // landed, and long.MaxValue means a tagged entry with no physical expiry was written.
         // Monotonically non-decreasing on the write path; reset only by the physical wipe in FlushAsync.
         public ref long MaxObservedEntryLifetimeTicks => ref _maxObservedEntryLifetimeTicks;
+
+        // Monotone flush-generation barrier (UTC ticks; 0 = never flushed). Carried forward across FlushAsync swaps so
+        // an in-flight factory started before the flush cannot commit stale pre-flush data into the fresh state.
+        public ref long FlushGenerationTicks => ref _flushGenerationTicks;
 
         // Global logical clear-generation marker (UTC ticks; 0 = never cleared). ClearAsync bumps it; every read
         // compares the entry's CreatedAt against it. Stored as ticks so it can be read/written atomically via
@@ -3804,7 +4181,9 @@ public sealed class InMemoryCache
             return underlying is not null && _IsNumeric(underlying);
         }
 
-        private object? _DeepClone(object? value)
+        internal static bool TypeRequiresCloning(Type? t) => _TypeRequiresCloning(t);
+
+        internal static object? DeepClone(object? value, bool shouldThrowOnSerializationError)
         {
             if (value is null)
             {
@@ -3817,60 +4196,66 @@ public sealed class InMemoryCache
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(value, value.GetType());
                 return JsonSerializer.Deserialize(bytes, value.GetType());
             }
-            catch (Exception) when (!_shouldThrowOnSerializationError)
+            catch (Exception) when (!shouldThrowOnSerializationError)
             {
                 // Cloning failed - return original value (no logging available in CacheEntry).
                 // This is less critical than deserialization failure since caller still gets data.
                 return value;
             }
         }
+
+        private object? _DeepClone(object? value) => DeepClone(value, _shouldThrowOnSerializationError);
     }
 
-    private DateTime? _ExpireAndGetMaxExpiration<T>(IDictionary<T, DateTime?> dictionary)
+    private static void _PruneExpiredSetMembers<T>(IDictionary<T, DateTime?> dictionary, DateTime utcNow)
         where T : notnull
     {
-        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        var max = DateTime.MinValue;
-        var hasInfinite = false;
-
-        // Collect keys to remove to avoid "Collection was modified" exception during iteration
+        // Collect keys to remove to avoid "Collection was modified" exception during iteration.
         List<T>? keysToRemove = null;
 
         foreach (var kvp in dictionary)
         {
-            if (kvp.Value.HasValue)
+            // Exclude.Start parity with Redis: a member whose expiry is exactly now counts as expired.
+            if (kvp.Value.HasValue && kvp.Value.Value <= utcNow)
             {
-                // Exclude.Start parity with Redis: a member whose expiry is exactly now counts as expired.
-                if (kvp.Value.Value <= utcNow)
-                {
-                    keysToRemove ??= [];
-                    keysToRemove.Add(kvp.Key);
-                }
-                else if (kvp.Value.Value > max)
-                {
-                    max = kvp.Value.Value;
-                }
-            }
-            else
-            {
-                hasInfinite = true;
+                keysToRemove ??= [];
+                keysToRemove.Add(kvp.Key);
             }
         }
 
-        if (keysToRemove != null)
+        if (keysToRemove is not null)
         {
             foreach (var key in keysToRemove)
             {
                 dictionary.Remove(key);
             }
         }
+    }
 
+    private static DateTime? _GetMaxSetExpiration<T>(IDictionary<T, DateTime?> dictionary)
+        where T : notnull
+    {
         if (dictionary.Count == 0)
         {
             return DateTime.MinValue;
         }
 
-        return hasInfinite ? null : max;
+        var max = DateTime.MinValue;
+
+        foreach (var kvp in dictionary)
+        {
+            if (!kvp.Value.HasValue)
+            {
+                return null;
+            }
+
+            if (kvp.Value.Value > max)
+            {
+                max = kvp.Value.Value;
+            }
+        }
+
+        return max;
     }
 
     private static DateTime _Min(DateTime left, DateTime right)

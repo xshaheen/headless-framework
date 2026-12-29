@@ -14,7 +14,6 @@ namespace Headless.Notifications;
 /// side effect that a repeat would double. With <c>NotificationsOptions.RecheckPolicyBeforeSend</c> it also runs
 /// before each send attempt, to stop a send whose reason has gone; see <see cref="NotificationChannelPolicyContext.SendId"/>.
 /// </remarks>
-[PublicAPI]
 public interface INotificationChannelPolicy
 {
     /// <summary>Evaluates candidate channels for <paramref name="context"/>.</summary>
@@ -28,7 +27,6 @@ public interface INotificationChannelPolicy
 }
 
 /// <summary>The channel-policy decision for one candidate channel and recipient.</summary>
-[PublicAPI]
 public sealed record NotificationChannelDecision
 {
     private NotificationChannelDecision() { }
@@ -74,7 +72,6 @@ public sealed record NotificationChannelDecision
 }
 
 /// <summary>Input context for evaluating which channels should be attempted or denied for one recipient.</summary>
-[PublicAPI]
 public sealed record NotificationChannelPolicyContext
 {
     /// <summary>

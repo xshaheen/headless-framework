@@ -8,7 +8,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="IEndpointConventionBuilder"/> for applying Headless tenancy
 /// metadata to Minimal-API endpoints and route groups.
 /// </summary>
-[PublicAPI]
 public static class EndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

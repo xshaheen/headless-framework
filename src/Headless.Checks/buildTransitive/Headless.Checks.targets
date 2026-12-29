@@ -1,0 +1,27 @@
+<Project>
+  <!--
+    NuGet adds analyzers/ only to a project that references the package directly, because a package's dependencies are
+    packed with exclude="Build,Analyzers". It imports buildTransitive/ once in every project that reaches the package,
+    so the assemblies are added here and packed outside analyzers/, or a direct reference would load them twice.
+  -->
+  <ItemGroup>
+    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\roslyn\*.dll" />
+  </ItemGroup>
+  <!--
+    A project that must not get a generated AppModule, such as one with private role classes, sets this to false. The
+    generator still runs there, because the build of the host reads what the project adds, sends, and handles. A shared
+    library sets it to internal, so its module never takes the name AppModule from the application that imports it.
+  -->
+  <PropertyGroup>
+    <GenerateHeadlessAppModule Condition="'$(GenerateHeadlessAppModule)' == ''">true</GenerateHeadlessAppModule>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="GenerateHeadlessAppModule" />
+    <!-- The host checks leave out a test project, which adds the modules it tests and never all of them. -->
+    <CompilerVisibleProperty Include="IsTestProject;IsTestingPlatformApplication" />
+  </ItemGroup>
+  <PropertyGroup>
+    <HeadlessAppMapTool>$(MSBuildThisFileDirectory)..\tools\app-map\Headless.AppMap.Generator.dll</HeadlessAppMapTool>
+  </PropertyGroup>
+  <Import Project="Headless.AppMap.targets" />
+</Project>

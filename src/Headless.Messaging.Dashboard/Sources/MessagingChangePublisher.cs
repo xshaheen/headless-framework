@@ -101,11 +101,11 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
         CancellationToken cancellationToken
     )
     {
-        var view = await MessagingViews
-            .ReadViewAsync(store, type, storageId, messageId, cancellationToken)
+        var read = await MessagingViews
+            .ReadViewWithExceptionAsync(store, type, storageId, messageId, cancellationToken)
             .ConfigureAwait(false);
 
-        if (view is not { ChangedAt: { } changedAt } row)
+        if (read is not { View: { ChangedAt: { } changedAt } row, ExceptionInfo: var exceptionInfo })
         {
             return;
         }
@@ -116,7 +116,7 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
             MessagingViews.Change(
                 type,
                 id,
-                MessagingRowView.From(id, row),
+                MessagingRowView.From(id, row, exceptionInfo),
                 MessagingViews.VersionOf(changedAt),
                 MessagingViews.AffectsAttention(row.StatusName)
             )

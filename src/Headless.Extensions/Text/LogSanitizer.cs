@@ -19,7 +19,6 @@ namespace Headless;
 /// text.
 /// </para>
 /// </summary>
-[PublicAPI]
 public static class LogSanitizer
 {
     /// <summary>

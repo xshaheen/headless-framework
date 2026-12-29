@@ -21,7 +21,6 @@ namespace Tests;
 /// <see cref="AwsFaultCollection"/> and <see cref="AwsConnectivityCollection"/>, whose tests never reach this
 /// LocalStack.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollectionFixture<LocalStackTestFixture>
 {

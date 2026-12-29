@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// Thrown by <see cref="JobContext.Fail(string)"/> to end the current job attempt immediately as
 /// <see cref="JobStatus.Failed"/> without consulting retry predicates.
 /// </summary>
-[PublicAPI]
 public sealed class JobFailedException : Exception
 {
     /// <summary>Initializes a new instance with the intentional failure <paramref name="reason"/>.</summary>

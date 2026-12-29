@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "BytePrimitive"/></summary>
-public sealed class BytePrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<BytePrimitive, byte>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.BytePrimitive"/></summary>
+public sealed class BytePrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.BytePrimitive, byte>
 {
-    public BytePrimitiveValueConverter() : base(v => (byte)v, v => (BytePrimitive)v) { }
+    public BytePrimitiveValueConverter() : base(v => (byte)v, v => (global::Headless.Primitives.BytePrimitive)v) { }
 
-    public BytePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (byte)v, v => (BytePrimitive)v, mappingHints) { }
+    public BytePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (byte)v, v => (global::Headless.Primitives.BytePrimitive)v, mappingHints) { }
 }

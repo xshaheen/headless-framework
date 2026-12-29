@@ -9,7 +9,6 @@ namespace Headless.Coordination;
 /// (PostgreSQL, SQL Server, Redis) and consumed by the coordination core; application code registers a
 /// provider via <c>AddHeadlessCoordination(setup =&gt; setup.Use…())</c> and never calls this directly.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IMembershipStore
 {

@@ -14,7 +14,6 @@ namespace Headless.Sequences;
 /// through <see cref="SequenceModeNames" />. Each call runs one statement with no transaction that does not wait on a
 /// row lock another transaction holds. A provider package registers the implementation; application code never calls it.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface ISequenceCounterReader
 {
@@ -59,12 +58,10 @@ public interface ISequenceCounterReader
 /// <param name="Key">The counter's key.</param>
 /// <param name="Value">The stored value.</param>
 /// <param name="UpdatedAt">When the row last changed, by the database clock.</param>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterRecord(SequenceKey Key, long Value, DateTimeOffset UpdatedAt);
 
 /// <summary>The rows <see cref="ISequenceCounterReader.ListAsync" /> reads.</summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterReadRequest
 {
@@ -79,7 +76,6 @@ public sealed record SequenceCounterReadRequest
 }
 
 /// <summary>The rows <see cref="ISequenceCounterReader.ListPartitionsAsync" /> reads.</summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequencePartitionReadRequest
 {
@@ -97,7 +93,6 @@ public sealed record SequencePartitionReadRequest
 }
 
 /// <summary>The rows <see cref="ISequenceCounterReader.CountAsync" /> counts.</summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterCountRequest
 {
@@ -117,12 +112,10 @@ public sealed record SequenceCounterCountRequest
 /// <param name="GapFree">The counted rows whose mode is <see cref="SequenceMode.GapFree" />.</param>
 /// <param name="Reported">The counted rows whose mode is <see cref="SequenceMode.Reported" />.</param>
 /// <param name="Capped">Whether more rows than the cap matched.</param>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterCounts(int Total, int Fast, int GapFree, int Reported, bool Capped);
 
 /// <summary>What a counter row must match: every set part, together.</summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterFilter
 {
@@ -148,7 +141,6 @@ public sealed record SequenceCounterFilter
 /// <see cref="RegisteredNames" /> in <see cref="UnregisteredNamePartition" /> or any partition when that is
 /// <see langword="null" />.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceCounterSelection
 {
@@ -173,14 +165,12 @@ public sealed record SequenceCounterSelection
 /// <summary>A counter name and one of its partitions.</summary>
 /// <param name="Name">The counter name.</param>
 /// <param name="Partition">The stored partition.</param>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceNamePartition(string Name, string Partition);
 
 /// <summary>
 /// The registered names of each mode, and the mode of every other name, which the default policy decides.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record SequenceModeNames
 {

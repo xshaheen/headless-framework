@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>Thrown when a scheduling request cannot be mapped to generated <c>[Job]</c> metadata.</summary>
-[PublicAPI]
 public sealed class JobFunctionNotFoundException : Exception
 {
     /// <summary>Creates an exception for an unmapped argument type or job class.</summary>

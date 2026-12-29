@@ -14,7 +14,7 @@ public sealed class IConsumeIntegrationTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<OrderPlacedConsumer>();
@@ -44,7 +44,7 @@ public sealed class IConsumeIntegrationTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<OrderPlacedConsumer>();
@@ -73,7 +73,10 @@ public sealed class IConsumeIntegrationTests
 }
 
 // Test messages
-public sealed record OrderPlaced(string OrderId, decimal Amount);
+public sealed record OrderPlaced(string OrderId, decimal Amount)
+{
+    public static readonly SignalTopic<OrderPlaced> Topic = new("orders.placed");
+}
 
 public sealed record OrderCancelled(string OrderId, string Reason);
 

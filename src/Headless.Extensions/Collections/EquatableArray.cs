@@ -6,10 +6,14 @@ namespace Headless.Collections;
 
 /// <summary>An immutable, equatable array. This is equivalent to <see cref="Array"/> but with value equality support.</summary>
 /// <typeparam name="T">The type of values in the array.</typeparam>
-/// <remarks>Initializes a new instance of the <see cref="EquatableArray{T}"/> struct.</remarks>
+/// <remarks>
+/// Initializes a new instance of the <see cref="EquatableArray{T}"/> struct. Two non-empty arrays are equal only when
+/// their element comparers are equal (<see langword="null"/> means <see cref="EqualityComparer{T}.Default"/>). Any two
+/// empty arrays (including <see langword="default"/> and a <see langword="null"/> backing array) are equal and have hash
+/// code <c>0</c>.
+/// </remarks>
 /// <param name="array">The underlying array to wrap. The instance keeps a reference to it rather than copying it.</param>
 /// <param name="equalityComparer">The comparer used for element equality and hashing, or <see langword="null"/> to use the default comparer for <typeparamref name="T"/>.</param>
-[PublicAPI]
 public readonly struct EquatableArray<T>(T[] array, IEqualityComparer<T>? equalityComparer = null)
     : IEquatable<EquatableArray<T>>,
         IEnumerable<T>
@@ -19,6 +23,8 @@ public readonly struct EquatableArray<T>(T[] array, IEqualityComparer<T>? equali
     /// The underlying <typeparamref name="T"/> array.
     /// </summary>
     private readonly T[] _array = array;
+
+    private readonly IEqualityComparer<T>? _equalityComparer = equalityComparer;
 
     /// <summary>Gets the number of elements in the array, or <c>0</c> if the underlying array is <see langword="null"/>.</summary>
     public int Count => _array?.Length ?? 0;
@@ -44,7 +50,28 @@ public readonly struct EquatableArray<T>(T[] array, IEqualityComparer<T>? equali
     /// <inheritdoc/>
     public bool Equals(EquatableArray<T> other)
     {
-        return AsSpan().SequenceEqual(other.AsSpan(), equalityComparer);
+        var left = AsSpan();
+        var right = other.AsSpan();
+
+        if (left.IsEmpty && right.IsEmpty)
+        {
+            return true;
+        }
+
+        if (left.Length != right.Length)
+        {
+            return false;
+        }
+
+        var leftComparer = _equalityComparer ?? EqualityComparer<T>.Default;
+        var rightComparer = other._equalityComparer ?? EqualityComparer<T>.Default;
+
+        if (!leftComparer.Equals(rightComparer))
+        {
+            return false;
+        }
+
+        return left.SequenceEqual(right, leftComparer);
     }
 
     /// <inheritdoc/>
@@ -56,26 +83,16 @@ public readonly struct EquatableArray<T>(T[] array, IEqualityComparer<T>? equali
     /// <inheritdoc/>
     public override int GetHashCode()
     {
-        if (_array is not { } array)
+        if (_array is not { Length: > 0 } array)
         {
             return 0;
         }
 
         HashCode hashCode = default;
 
-        if (equalityComparer is null)
+        foreach (var item in array)
         {
-            foreach (var item in array)
-            {
-                hashCode.Add(item);
-            }
-        }
-        else
-        {
-            foreach (var item in array)
-            {
-                hashCode.Add(equalityComparer.GetHashCode(item));
-            }
+            hashCode.Add(item, _equalityComparer);
         }
 
         return hashCode.ToHashCode();

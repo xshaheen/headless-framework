@@ -57,7 +57,7 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
             return ValueTask.FromResult(current);
         }
 
-        return _MintAsync(entry, rejectedGeneration: null, cancellationToken);
+        return ValueTask.FromResult(_MintIfNeeded(entry, rejectedGeneration: null, cancellationToken));
     }
 
     /// <summary>
@@ -82,11 +82,13 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
     {
         Argument.IsNotNull(options);
 
-        return _MintAsync(_GetEntry(options), generation, cancellationToken);
+        return ValueTask.FromResult(_MintIfNeeded(_GetEntry(options), generation, cancellationToken));
     }
 
     public void Dispose()
     {
+        KeyEntry[] entries;
+
         lock (_entriesLock)
         {
             if (_disposed)
@@ -95,13 +97,15 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
             }
 
             _disposed = true;
-
-            foreach (var entry in _entries.Values)
-            {
-                entry.Dispose();
-            }
-
+            entries = [.. _entries.Values];
             _entries.Clear();
+        }
+
+        // Dispose each entry outside _entriesLock so an idempotent second Dispose does not wait behind an
+        // in-flight sign while every entry still synchronizes key disposal against its own signing lock.
+        foreach (var entry in entries)
+        {
+            entry.Dispose();
         }
     }
 
@@ -142,17 +146,17 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
         return entry;
     }
 
-    private async ValueTask<ApnsProviderToken> _MintAsync(
+    private ApnsProviderToken _MintIfNeeded(
         KeyEntry entry,
         long? rejectedGeneration,
         CancellationToken cancellationToken
     )
     {
-        await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        try
+        lock (entry.SyncLock)
         {
-            Ensure.NotDisposed(_disposed, this);
+            Ensure.NotDisposed(entry.IsDisposed || _disposed, this);
 
             var current = entry.Current;
 
@@ -167,25 +171,22 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
 
             return minted;
         }
-        finally
-        {
-            entry.Gate.Release();
-        }
     }
 
     private bool _IsStale(ApnsProviderToken token)
     {
-        return timeProvider.GetUtcNow() - token.MintedAt >= _RefreshAge;
+        return timeProvider.GetElapsedTime(token.MintedAtTimestamp) >= _RefreshAge;
     }
 
     private bool _ShouldRemint(ApnsProviderToken current, long? rejectedGeneration)
     {
         return rejectedGeneration == current.Generation
-            && timeProvider.GetUtcNow() - current.MintedAt >= _MinimumRemintAge;
+            && timeProvider.GetElapsedTime(current.MintedAtTimestamp) >= _MinimumRemintAge;
     }
 
     private ApnsProviderToken _Mint(KeyEntry entry, long generation)
     {
+        var mintedAtTimestamp = timeProvider.GetTimestamp();
         var now = timeProvider.GetUtcNow();
 
         var buffer = new ArrayBufferWriter<byte>(256);
@@ -214,7 +215,12 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
         // ECDsa.SignData emits the fixed-width IEEE P1363 r||s form by default, which is what JWS ES256 requires.
         var signature = entry.Key.SignData(Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256);
 
-        return new ApnsProviderToken($"{signingInput}.{Base64Url.EncodeToString(signature)}", generation, now);
+        return new ApnsProviderToken(
+            $"{signingInput}.{Base64Url.EncodeToString(signature)}",
+            generation,
+            now,
+            mintedAtTimestamp
+        );
     }
 
     private sealed class KeyEntry : IDisposable
@@ -244,10 +250,13 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
 
         public string PrivateKeyText { get; }
 
-        // Used only under Gate, since an ECDsa instance is not documented as safe for concurrent signing.
+        // Used only under SyncLock, since an ECDsa instance is not documented as safe for concurrent signing
+        // and must not be disposed while a sign is in flight.
         public ECDsa Key { get; }
 
-        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public Lock SyncLock { get; } = new();
+
+        public bool IsDisposed { get; private set; }
 
         // Replaced whole, never mutated, so a lock-free reader sees either the old or the new token.
         public ApnsProviderToken? Current
@@ -258,8 +267,16 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
 
         public void Dispose()
         {
-            Key.Dispose();
-            Gate.Dispose();
+            lock (SyncLock)
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+
+                IsDisposed = true;
+                Key.Dispose();
+            }
         }
     }
 }
@@ -270,4 +287,13 @@ internal sealed class ApnsTokenSource(TimeProvider timeProvider) : IDisposable
 /// Increases with every mint for one key identity; a caller passes it back to invalidate exactly the token it used.
 /// </param>
 /// <param name="MintedAt">The instant written into the <c>iat</c> claim.</param>
-internal sealed record ApnsProviderToken(string Value, long Generation, DateTimeOffset MintedAt);
+/// <param name="MintedAtTimestamp">
+/// The monotonic <see cref="TimeProvider.GetTimestamp"/> reading captured at mint time, used for refresh and
+/// minimum re-mint age checks so wall-clock steps cannot trigger premature re-mints or pin expired tokens.
+/// </param>
+internal sealed record ApnsProviderToken(
+    string Value,
+    long Generation,
+    DateTimeOffset MintedAt,
+    long MintedAtTimestamp
+);

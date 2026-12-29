@@ -3,6 +3,7 @@
 using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
 using Headless.Blobs;
 using Headless.Blobs.Azure;
 using Headless.IO;
@@ -44,6 +45,35 @@ public sealed class AzureStorageTests(AzureBlobStorageFixture fixture) : BlobSto
     // Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not
     // observable against the emulator; AzureBlobStorageDeleteMappingTests pins the 404-to-Ok(false) mapping.
     protected override bool SupportsBulkDeleteAbsentReporting => false;
+
+    protected override bool SupportsRefusedBlobDelete => true;
+
+    protected override async ValueTask<IAsyncDisposable> RefuseBlobDeleteAsync(
+        BlobLocation location,
+        CancellationToken cancellationToken
+    )
+    {
+        var (container, key) = BlobLocationResolver.Resolve(location, new AzureBlobNamingNormalizer());
+        var leaseClient = _CreateClient().GetBlobContainerClient(container).GetBlobClient(key).GetBlobLeaseClient();
+        await leaseClient.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: cancellationToken);
+
+        return new LeaseHandle(leaseClient);
+    }
+
+    private sealed class LeaseHandle(BlobLeaseClient leaseClient) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await leaseClient.ReleaseAsync();
+            }
+            catch (RequestFailedException e) when (e.Status is 404 or 409)
+            {
+                // Already deleted or released.
+            }
+        }
+    }
 
     #region Azure-specific: presigned URLs
 

@@ -153,6 +153,131 @@ public sealed class RequestLogEnricherTests : TestBase
     }
 
     [Fact]
+    public void should_not_mutate_http_context_items_when_caching_headers()
+    {
+        // given
+        var context = _Context(headers: new() { ["User-Agent"] = "agent/1.0", ["X-Client-Version"] = "2.3" });
+
+        // when
+        var tags = _Enrich(context);
+
+        // then
+        tags["UserAgent"].Should().Be("agent/1.0");
+        tags["XClientVersion"].Should().Be("2.3");
+        context.Items.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_still_enrich_request_tags_when_request_services_is_disposed()
+    {
+        // given: a disposed request scope (as occurs when a scoped service logs inside Dispose/DisposeAsync)
+        var rootServices = new ServiceCollection().BuildServiceProvider();
+        var scope = rootServices.CreateScope();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = scope.ServiceProvider,
+            User = new ClaimsPrincipal(
+                new ClaimsIdentity(
+                    [
+                        new Claim(UserClaimTypes.UserId, "u-disposing"),
+                        new Claim(UserClaimTypes.AccountId, "a-disposing"),
+                    ],
+                    authenticationType: "Test"
+                )
+            ),
+        };
+        context.Request.Headers[HttpHeaderNames.CorrelationId] = "corr-disposing";
+        context.Request.Headers[HttpHeaderNames.UserAgent] = "agent/2.0";
+        context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("203.0.113.9");
+        scope.Dispose();
+        rootServices.Dispose();
+
+        // when
+        var tags = _Enrich(context);
+
+        // then
+        tags.Should()
+            .BeEquivalentTo(
+                new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["UserId"] = "u-disposing",
+                    ["AccountId"] = "a-disposing",
+                    ["CorrelationId"] = "corr-disposing",
+                    ["ClientIp"] = "203.0.113.9",
+                    ["UserAgent"] = "agent/2.0",
+                }
+            );
+    }
+
+    [Fact]
+    public void should_enrich_multi_identity_principal_and_handle_null_user_when_request_services_is_disposed()
+    {
+        // given
+        var rootServices = new ServiceCollection().BuildServiceProvider();
+        var scope = rootServices.CreateScope();
+        var multiIdentityContext = new DefaultHttpContext
+        {
+            RequestServices = scope.ServiceProvider,
+            User = new ClaimsPrincipal([
+                new ClaimsIdentity(),
+                new ClaimsIdentity([new Claim(UserClaimTypes.UserId, "u-secondary")], authenticationType: "Test"),
+            ]),
+        };
+        var nullUserContext = Substitute.For<HttpContext>();
+        nullUserContext.RequestServices.Returns(scope.ServiceProvider);
+        nullUserContext.User.Returns((ClaimsPrincipal)null!);
+        nullUserContext.Request.Returns(new DefaultHttpContext().Request);
+        nullUserContext.Connection.Returns(new DefaultHttpContext().Connection);
+        scope.Dispose();
+        rootServices.Dispose();
+
+        // when
+        var multiTags = _Enrich(multiIdentityContext);
+        var nullTags = _Enrich(nullUserContext);
+
+        // then
+        multiTags.Should().ContainKey("UserId").WhoseValue.Should().Be("u-secondary");
+        nullTags.Should().NotContainKey("UserId");
+    }
+
+    [Fact]
+    public async Task should_enrich_concurrent_calls_on_one_http_context_without_mutating_items()
+    {
+        // given
+        var context = _Context(
+            userId: "u-concurrent",
+            headers: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [HttpHeaderNames.UserAgent] = "agent/3.0",
+            }
+        );
+        var enricher = new RequestLogEnricher(
+            new HttpContextAccessor { HttpContext = context },
+            new HeadlessLoggingOptions()
+        );
+
+        // when
+        var tasks = Enumerable
+            .Range(0, 16)
+            .Select(_ =>
+                Task.Run(
+                    () =>
+                    {
+                        var collector = new Collector();
+                        enricher.Enrich(collector);
+                        return collector.Tags;
+                    },
+                    AbortToken
+                )
+            );
+        var results = await Task.WhenAll(tasks);
+
+        // then
+        results.Should().AllSatisfy(tags => tags["UserAgent"].Should().Be("agent/3.0"));
+        context.Items.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_carry_request_fields_on_an_entry_written_by_an_endpoint_of_an_add_headless_host()
     {
         // given

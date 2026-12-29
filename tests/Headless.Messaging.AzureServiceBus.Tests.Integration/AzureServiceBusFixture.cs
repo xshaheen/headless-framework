@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class AzureServiceBusFixture : IAsyncLifetime
 {
     public const string ConnectionStringEnvironmentVariable = "HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING";

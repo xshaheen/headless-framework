@@ -128,6 +128,84 @@ public sealed class SerializerExtensionsTests
         _serializer.DidNotReceive().Deserialize<TestClass>(Arg.Any<ReadOnlyMemory<byte>>());
     }
 
+    [Fact]
+    public void should_pass_empty_sequence_when_memory_stream_is_positioned_past_length()
+    {
+        // given
+        var recording = new RecordingSerializer();
+        using var stream = new MemoryStream();
+        stream.Write("{\"name\":\"Test\",\"value\":42}"u8);
+        stream.TryGetBuffer(out _).Should().BeTrue();
+        var pastEnd = stream.Length + 10;
+        stream.Position = pastEnd;
+
+        // when
+        var genericResult = recording.Deserialize<TestClass>(stream);
+        var genericBytes = recording.LastBytes;
+#pragma warning disable CA2263 // Explicitly exercises the non-generic Type overload
+        var typedResult = recording.Deserialize(stream, typeof(TestClass));
+#pragma warning restore CA2263
+        var typedBytes = recording.LastBytes;
+
+        // then
+        genericResult.Should().BeNull();
+        genericBytes.Should().BeEmpty();
+        typedResult.Should().BeNull();
+        typedBytes.Should().BeEmpty();
+        stream.Position.Should().Be(pastEnd);
+    }
+
+    [Fact]
+    public void should_read_remaining_bytes_from_current_memory_stream_position()
+    {
+        // given
+        var recording = new RecordingSerializer();
+        using var stream = new MemoryStream();
+        stream.Write("prefix{\"name\":\"Test\",\"value\":42}"u8);
+        stream.TryGetBuffer(out _).Should().BeTrue();
+        stream.Position = "prefix".Length;
+
+        // when
+        _ = recording.Deserialize<TestClass>(stream);
+
+        // then
+        Encoding.UTF8.GetString(recording.LastBytes).Should().Be("{\"name\":\"Test\",\"value\":42}");
+        stream.Position.Should().Be(stream.Length);
+    }
+
+    private sealed class RecordingSerializer : ISerializer
+    {
+        public byte[] LastBytes { get; private set; } = [];
+
+        public void Serialize<T>(T value, IBufferWriter<byte> output) => throw new NotSupportedException();
+
+        public void Serialize(object? value, IBufferWriter<byte> output) => throw new NotSupportedException();
+
+        public T? Deserialize<T>(ReadOnlyMemory<byte> data)
+        {
+            LastBytes = data.ToArray();
+            return default;
+        }
+
+        public T? Deserialize<T>(in ReadOnlySequence<byte> data)
+        {
+            LastBytes = data.ToArray();
+            return default;
+        }
+
+        public object? Deserialize(ReadOnlyMemory<byte> data, Type type)
+        {
+            LastBytes = data.ToArray();
+            return null;
+        }
+
+        public object? Deserialize(in ReadOnlySequence<byte> data, Type type)
+        {
+            LastBytes = data.ToArray();
+            return null;
+        }
+    }
+
     private sealed class TestClass
     {
         public required string Name { get; init; }

@@ -14,12 +14,15 @@ internal interface IRuntimeConsumerRegistry
     IReadOnlyList<ConsumerExecutorDescriptor> GetDescriptors();
 
     RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
         where TMessage : class;
 
     bool Unregister(string subscriptionId);
+
+    bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null);
 
     bool TryGetInvoker(
         string messageName,
@@ -45,6 +48,7 @@ internal sealed class EmptyRuntimeConsumerRegistry : IRuntimeConsumerRegistry
     }
 
     public RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
@@ -54,6 +58,11 @@ internal sealed class EmptyRuntimeConsumerRegistry : IRuntimeConsumerRegistry
     }
 
     public bool Unregister(string subscriptionId)
+    {
+        return false;
+    }
+
+    public bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null)
     {
         return false;
     }
@@ -83,7 +92,8 @@ internal sealed record RuntimeConsumerRegistrationResult(
     string MessageName,
     string Identity,
     string HandlerId,
-    MessageLane Lane
+    MessageLane Lane,
+    RuntimeConsumerRegistration? ReplacedRegistration = null
 );
 
 internal sealed record RuntimeConsumerRegistration(
@@ -98,7 +108,6 @@ internal sealed record RuntimeConsumerRegistration(
 
 internal sealed class RuntimeConsumerRegistry(
     IOptions<MessagingOptions> options,
-    IConsumerRegistry consumerRegistry,
     ILogger<RuntimeConsumerRegistry> logger,
     IMessageCapabilityGate? capabilityGate = null,
     ConsumerRegistry? hostRegistry = null
@@ -124,11 +133,13 @@ internal sealed class RuntimeConsumerRegistry(
     }
 
     public RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
         where TMessage : class
     {
+        Argument.IsNotNull(topic);
         Argument.IsNotNull(handler);
 
         const MessageLane lane = MessageLane.Bus;
@@ -139,15 +150,16 @@ internal sealed class RuntimeConsumerRegistry(
 
         var method = handler.Method;
         var handlerId = _ResolveHandlerId(method, typeof(TMessage), options?.HandlerId);
-        var messageName = _ResolveMessageName(typeof(TMessage), lane, options?.MessageName);
+        var messageName = _options.ApplyMessageNamePrefix(topic.Name);
         lanePolicy.EnsureMessageNameAllowed(messageName, lane, "subscribe to");
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
             : options.Identity;
         var concurrency = Argument.IsPositive(options?.Concurrency ?? 1);
 
-        // Checked before the registration exists, so a transport without every-instance subscriptions rejects the
+        // Checked before the registration exists, so a transport without Bus or every-instance support rejects the
         // subscription before any consumer client, and so any broker object, is created for it.
+        capabilityGate?.EnsureDirectSupported(lane);
         if (everyInstance)
         {
             (
@@ -190,13 +202,6 @@ internal sealed class RuntimeConsumerRegistry(
                             Lane: lane
                         );
                     case RuntimeSubscriptionDuplicateBehavior.Replace:
-                        _PublishSnapshot(_registrations.Remove(existing));
-                        logger.DuplicateRuntimeSubscriptionReplaced(
-                            messageName,
-                            identity,
-                            existing.HandlerId,
-                            handlerId
-                        );
                         break;
                     default:
                         throw new InvalidOperationException(
@@ -218,7 +223,17 @@ internal sealed class RuntimeConsumerRegistry(
                 descriptor,
                 invoker
             );
-            _PublishSnapshot(_registrations.Add(registration));
+
+            if (existing != null)
+            {
+                // Swap in one published snapshot so lock-free readers never observe a gap without either handler.
+                _PublishSnapshot(_registrations.Replace(existing, registration));
+                logger.DuplicateRuntimeSubscriptionReplaced(messageName, identity, existing.HandlerId, handlerId);
+            }
+            else
+            {
+                _PublishSnapshot(_registrations.Add(registration));
+            }
 
             return new RuntimeConsumerRegistrationResult(
                 RuntimeConsumerRegistrationStatus.Attached,
@@ -226,7 +241,8 @@ internal sealed class RuntimeConsumerRegistry(
                 messageName,
                 identity,
                 handlerId,
-                lane
+                lane,
+                ReplacedRegistration: existing
             );
         }
     }
@@ -246,6 +262,29 @@ internal sealed class RuntimeConsumerRegistry(
             }
 
             _PublishSnapshot(_registrations.Remove(existing));
+            return true;
+        }
+    }
+
+    public bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null)
+    {
+        Argument.IsNotNullOrWhiteSpace(subscriptionId);
+
+        lock (_lock)
+        {
+            var current = _registrations.FirstOrDefault(x =>
+                string.Equals(x.SubscriptionId, subscriptionId, StringComparison.Ordinal)
+            );
+            if (current is null)
+            {
+                return false;
+            }
+
+            _PublishSnapshot(
+                replacedRegistration is not null
+                    ? _registrations.Replace(current, replacedRegistration)
+                    : _registrations.Remove(current)
+            );
             return true;
         }
     }
@@ -288,22 +327,6 @@ internal sealed class RuntimeConsumerRegistry(
             RuntimeInvokerKeyComparer.Instance
         );
         _registrations = registrations;
-    }
-
-    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitMessageName))
-        {
-            MessagingOptions.ValidateMessageName(explicitMessageName);
-            return _options.ApplyMessageNamePrefix(explicitMessageName);
-        }
-
-        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var mappedMessageName))
-        {
-            return _options.ApplyMessageNamePrefix(mappedMessageName);
-        }
-
-        return _options.ApplyMessageNamePrefix(_options.Conventions.GetMessageName(messageType));
     }
 
     private static string _ResolveHandlerId(

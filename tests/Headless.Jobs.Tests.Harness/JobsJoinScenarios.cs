@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -416,6 +417,7 @@ public sealed class JoinJobsModule : IJobsModule
                 static x => new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = x.Value.Run,
                     MaxConcurrency = 0,

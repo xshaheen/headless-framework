@@ -19,14 +19,18 @@ internal sealed class LogTemplate
     private static readonly ConcurrentDictionary<string, LogTemplate?> _Cache = new(StringComparer.Ordinal);
     private static int _cached;
 
-    private LogTemplate(string[] holes, CompositeFormat format)
+    private LogTemplate(string[] holes, string?[] holeSpecs, CompositeFormat format)
     {
         Holes = holes;
+        HoleSpecs = holeSpecs;
         Format = format;
     }
 
     /// <summary>The hole names in template order, each without its alignment and format.</summary>
     public string[] Holes { get; }
+
+    /// <summary>The alignment and format suffix (e.g. <c>,10:N2</c>) for each hole, or <see langword="null"/> when none.</summary>
+    public string?[] HoleSpecs { get; }
 
     /// <summary>The template with each hole replaced by its index, alignment and format kept.</summary>
     public CompositeFormat Format { get; }
@@ -53,6 +57,7 @@ internal sealed class LogTemplate
     {
         var composite = new StringBuilder(template.Length);
         List<string> holes = [];
+        List<string?> holeSpecs = [];
 
         for (var i = 0; i < template.Length; i++)
         {
@@ -91,19 +96,24 @@ internal sealed class LogTemplate
 
             composite.Append('{').Append(holes.Count.ToString(CultureInfo.InvariantCulture));
 
+            string? spec = null;
+
             if (delimiter >= 0)
             {
-                composite.Append(body[delimiter..]);
+                var suffix = body[delimiter..];
+                composite.Append(suffix);
+                spec = suffix.ToString();
             }
 
             composite.Append('}');
             holes.Add((delimiter < 0 ? body : body[..delimiter]).ToString());
+            holeSpecs.Add(spec);
             i = close;
         }
 
         try
         {
-            return new LogTemplate([.. holes], CompositeFormat.Parse(composite.ToString()));
+            return new LogTemplate([.. holes], [.. holeSpecs], CompositeFormat.Parse(composite.ToString()));
         }
         catch (FormatException)
         {

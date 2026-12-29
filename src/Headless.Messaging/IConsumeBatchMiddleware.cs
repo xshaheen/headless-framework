@@ -17,7 +17,6 @@ namespace Headless.Messaging;
 /// <c>MessagingBuilder.AddBusConsumeBatchMiddleware&lt;T&gt;</c>, <c>AddQueueConsumeBatchMiddleware&lt;T&gt;</c>, or
 /// <c>AddConsumeBatchMiddlewareFor&lt;TMiddleware, TMessage&gt;</c>.
 /// </remarks>
-[PublicAPI]
 public interface IConsumeBatchMiddleware<in TContext>
     where TContext : ConsumeBatchContext
 {

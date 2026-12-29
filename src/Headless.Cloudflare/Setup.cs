@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Cloudflare;
 
 /// <summary>Registers the Cloudflare integration.</summary>
-[PublicAPI]
 public static class SetupCloudflare
 {
     extension(IServiceCollection services)

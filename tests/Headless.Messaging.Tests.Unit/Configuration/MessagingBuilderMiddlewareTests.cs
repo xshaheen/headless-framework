@@ -206,6 +206,7 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options: null,
@@ -242,6 +243,7 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options: null,
@@ -276,6 +278,7 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OtherOrderPlaced("order-2"),
             MessageLane.Bus,
             options: null,

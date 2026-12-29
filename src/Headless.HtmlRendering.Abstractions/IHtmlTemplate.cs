@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// can invoke <see cref="HtmlRendererExtensions.RenderAsync{TComponent, TModel}"/> with compile-time checking.
 /// </summary>
 /// <typeparam name="TModel">The model type required by the template component.</typeparam>
-[PublicAPI]
 public interface IHtmlTemplate<TModel> : IComponent
 {
     /// <summary>Gets or sets the strongly-typed model rendered by the template.</summary>
@@ -25,7 +24,6 @@ public interface IHtmlTemplate<TModel> : IComponent
 /// <c>@inherits</c>. When rendered outside <see cref="IHtmlRenderer"/>, culture properties fall back to the ambient
 /// <see cref="CultureInfo.CurrentCulture"/> and <see cref="CultureInfo.CurrentUICulture"/>.
 /// </remarks>
-[PublicAPI]
 public abstract class HtmlComponentBase : ComponentBase
 {
     /// <summary>Gets or sets the cascaded render context supplied by <see cref="IHtmlRenderer"/>.</summary>
@@ -59,7 +57,6 @@ public abstract class HtmlComponentBase : ComponentBase
 /// the component with <see cref="HtmlRendererExtensions.RenderAsync{TComponent, TModel}"/>.
 /// </remarks>
 /// <typeparam name="TModel">The model type passed to the template.</typeparam>
-[PublicAPI]
 public abstract class HtmlTemplateBase<TModel> : HtmlComponentBase, IHtmlTemplate<TModel>
 {
     /// <inheritdoc />

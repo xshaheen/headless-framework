@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="ModuleNameTakenTitle" xml:space="preserve">
+    <value>Generated module name taken</value>
+  </data>
+  <data name="ModuleNameTakenMessage" xml:space="preserve">
+    <value>The type '{0}' has the name of the module generated for this project, so nothing this project declares can be registered; rename the type, or set the MSBuild property GenerateHeadlessAppModule to false if the project needs no module</value>
+  </data>
+  <data name="UnresolvedDependencyTitle" xml:space="preserve">
+    <value>Constructor dependency not resolved</value>
+  </data>
+  <data name="UnresolvedDependencyMessage" xml:space="preserve">
+    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
+  </data>
+  <data name="UnknownModuleRequestTitle" xml:space="preserve">
+    <value>Unknown value of GenerateHeadlessAppModule</value>
+  </data>
+  <data name="UnknownModuleRequestMessage" xml:space="preserve">
+    <value>The MSBuild property GenerateHeadlessAppModule does not accept '{0}'; set it to true for a public module, to internal for a module that only this project can name, or to false for no module</value>
+  </data>
+  <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
+    <value>Two handlers for one request</value>
+  </data>
+  <data name="DuplicateRequestHandlerMessage" xml:space="preserve">
+    <value>The request '{1}' already has the handler '{2}' in this project, so '{0}' cannot handle it too; delete one of them, make it abstract if it is only a base class, or give it a request of its own</value>
+  </data>
+  <data name="GenericRequestHandlerTitle" xml:space="preserve">
+    <value>Generic request handler</value>
+  </data>
+  <data name="GenericRequestHandlerMessage" xml:space="preserve">
+    <value>The request handler '{0}' is generic or nested in a generic type and no class in this project derives from it, so generated code has no type arguments to register it with; make it non-generic, or make it abstract and derive one non-generic handler from it for each request</value>
+  </data>
+  <data name="InaccessibleRequestHandlerTitle" xml:space="preserve">
+    <value>Inaccessible request handler</value>
+  </data>
+  <data name="InaccessibleRequestHandlerMessage" xml:space="preserve">
+    <value>The request handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+  </data>
+  <data name="StructRequestTitle" xml:space="preserve">
+    <value>Struct as a request or a request handler</value>
+  </data>
+  <data name="StructRequestMessage" xml:space="preserve">
+    <value>The request handler '{0}' cannot be registered, because '{1}' is a struct; declare '{1}' as a class or a record class</value>
+  </data>
+  <data name="DecoratorDomainEventHandlerTitle" xml:space="preserve">
+    <value>Domain event handler left out of the module, because it takes the handler it implements</value>
+  </data>
+  <data name="DecoratorDomainEventHandlerMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' is left out of the module and does not run for '{1}', because its constructor takes the IDomainEventHandler&lt;{1}&gt; that it implements; if it wraps other handlers, register it by hand after the module with a factory that replaces them, such as services.TryDecorateWith&lt;IDomainEventHandler&lt;{1}&gt;&gt;(...) of Headless.Hosting, and suppress this warning on the class; if it does not, take the parameter away</value>
+  </data>
+  <data name="GenericDomainEventHandlerTitle" xml:space="preserve">
+    <value>Generic domain event handler</value>
+  </data>
+  <data name="GenericDomainEventHandlerMessage" xml:space="preserve">
+    <value>The generic domain event handler '{0}' cannot be registered, because {1}; make it abstract if it is only a base class, make it non-generic to handle one event, or give the class one type parameter T, implement IDomainEventHandler&lt;T&gt;, and derive nothing from it to handle every event</value>
+  </data>
+  <data name="InaccessibleDomainEventHandlerTitle" xml:space="preserve">
+    <value>Inaccessible domain event handler</value>
+  </data>
+  <data name="InaccessibleDomainEventHandlerMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+  </data>
+  <data name="StructDomainEventTitle" xml:space="preserve">
+    <value>Struct as a domain event or a domain event handler</value>
+  </data>
+  <data name="StructDomainEventMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' cannot be registered, because '{1}' is a struct; declare '{1}' as a class or a record class</value>
+  </data>
+  <data name="AbstractDomainEventTitle" xml:space="preserve">
+    <value>Handler of a type that no domain event has</value>
+  </data>
+  <data name="AbstractDomainEventMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' never runs, because an event reaches only the handlers of its exact type, and no event is exactly '{1}'; implement IDomainEventHandler for each concrete event, or give the class one type parameter T and implement IDomainEventHandler&lt;T&gt; to handle every event</value>
+  </data>
+  <data name="AbstractEndpointGroupTitle" xml:space="preserve">
+    <value>Abstract endpoint group</value>
+  </data>
+  <data name="AbstractEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is abstract and no class in this project derives from it, so its endpoints are mapped nowhere; make it a concrete class, derive one from it, or suppress HE001 on it if only other projects derive from it</value>
+  </data>
+  <data name="GenericEndpointGroupTitle" xml:space="preserve">
+    <value>Generic endpoint group</value>
+  </data>
+  <data name="GenericEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is generic or nested in a generic type and no class in this project derives from it, so generated code has no type arguments to map it with; make it non-generic, derive a non-generic group from it, or suppress HE002 on it if only other projects derive from it</value>
+  </data>
+  <data name="InaccessibleEndpointGroupTitle" xml:space="preserve">
+    <value>Inaccessible endpoint group</value>
+  </data>
+  <data name="InaccessibleEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project maps its groups by hand</value>
+  </data>
+  <data name="BorrowedEndpointGroupMapTitle" xml:space="preserve">
+    <value>Endpoint group runs the Map method of another type</value>
+  </data>
+  <data name="BorrowedEndpointGroupMapMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' runs the Map method of '{1}', {2}; add IEndpointGroup to the base list of '{0}' and give it a Map method of its own</value>
+  </data>
+</root>

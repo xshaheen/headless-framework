@@ -23,8 +23,7 @@ namespace Headless.Messaging;
 internal sealed class ConsumerRegistry : IConsumerRegistry
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<Type, string> _messageNameMappings = [];
-    private readonly Dictionary<(Type MessageType, MessageLane Lane), string> _laneMessageNameMappings = [];
+    private readonly Dictionary<Type, MessageTopicDeclaration> _topics = [];
     private List<ConsumerMetadata>? _consumers = [];
 
     // volatile is required by the double-checked locking in GetAll: the unsynchronized first
@@ -71,65 +70,51 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
         }
     }
 
-    /// <summary>
-    /// Registers a raw message-name mapping for a message type.
-    /// </summary>
-    internal void RegisterMessageName(Type messageType, string messageName)
+    /// <summary>Records the one topic of a message type.</summary>
+    /// <exception cref="InvalidOperationException">A different topic already carries the message type.</exception>
+    internal void RegisterTopic(MessageTopicDeclaration topic)
     {
-        Argument.IsNotNull(messageType);
-        MessagingOptions.ValidateMessageName(messageName);
+        Argument.IsNotNull(topic);
 
         lock (_lock)
         {
             if (_frozen != null)
             {
                 throw new InvalidOperationException(
-                    "Cannot register message-name mappings after the registry has been frozen. "
-                        + "Ensure all mappings are registered during configuration before the application starts."
+                    "Cannot register topics after the registry has been frozen. "
+                        + "Ensure all topics are registered during configuration before the application starts."
                 );
             }
 
-            if (
-                _messageNameMappings.TryGetValue(messageType, out var existingMessageName)
-                && !string.Equals(existingMessageName, messageName, StringComparison.OrdinalIgnoreCase)
-            )
+            if (_topics.TryGetValue(topic.MessageType, out var existing) && !existing.IsSameTopicAs(topic))
             {
                 throw new InvalidOperationException(
-                    $"Message type {messageType.Name} is already mapped to messageName '{existingMessageName}'. Cannot map to '{messageName}'."
+                    $"Message type {topic.MessageType.FullName ?? topic.MessageType.Name} has two topics: "
+                        + $"{existing.Describe()} and {topic.Describe()}. A message type has exactly one topic; keep one, "
+                        + "and use it to publish, to consume, and to declare the contract."
                 );
             }
 
-            _messageNameMappings[messageType] = messageName;
+            _topics.TryAdd(topic.MessageType, topic);
         }
     }
 
-    internal void RegisterMessageName(Type messageType, MessageLane lane, string messageName)
+    /// <summary>The topic of every message type this host knows, once the registry is frozen.</summary>
+    internal IReadOnlyCollection<MessageTopicDeclaration> Topics => _topics.Values;
+
+    /// <summary>Finds the topic of a message type.</summary>
+    internal bool TryGetTopic(Type messageType, [NotNullWhen(true)] out MessageTopicDeclaration? topic)
     {
         Argument.IsNotNull(messageType);
-        MessagingOptions.ValidateMessageName(messageName);
+
+        if (_frozen != null)
+        {
+            return _topics.TryGetValue(messageType, out topic);
+        }
 
         lock (_lock)
         {
-            if (_frozen != null)
-            {
-                throw new InvalidOperationException(
-                    "Cannot register message-name mappings after the registry has been frozen. "
-                        + "Ensure all mappings are registered during configuration before the application starts."
-                );
-            }
-
-            var key = (messageType, lane);
-            if (
-                _laneMessageNameMappings.TryGetValue(key, out var existingMessageName)
-                && !string.Equals(existingMessageName, messageName, StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                throw new InvalidOperationException(
-                    $"Message type {messageType.Name} is already mapped on lane {lane} to messageName '{existingMessageName}'. Cannot map to '{messageName}'."
-                );
-            }
-
-            _laneMessageNameMappings[key] = messageName;
+            return _topics.TryGetValue(messageType, out topic);
         }
     }
 
@@ -246,72 +231,19 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
 
     public bool TryGetRawMessageName(Type messageType, [NotNullWhen(true)] out string? messageName)
     {
-        Argument.IsNotNull(messageType);
-
-        if (_frozen != null)
-        {
-            return _messageNameMappings.TryGetValue(messageType, out messageName);
-        }
-
-        lock (_lock)
-        {
-            return _messageNameMappings.TryGetValue(messageType, out messageName);
-        }
+        messageName = TryGetTopic(messageType, out var topic) ? topic.Name : null;
+        return messageName is not null;
     }
 
     public bool TryGetRawMessageName(Type messageType, MessageLane lane, [NotNullWhen(true)] out string? messageName)
     {
-        Argument.IsNotNull(messageType);
-
-        if (_frozen != null)
+        if (LanePolicy.IsLaneAllowed(messageType, lane))
         {
-            if (!LanePolicy.IsLaneAllowed(messageType, lane))
-            {
-                messageName = null;
-                return false;
-            }
-
-            return _laneMessageNameMappings.TryGetValue((messageType, lane), out messageName)
-                || _messageNameMappings.TryGetValue(messageType, out messageName);
+            return TryGetRawMessageName(messageType, out messageName);
         }
 
-        lock (_lock)
-        {
-            if (!LanePolicy.IsLaneAllowed(messageType, lane))
-            {
-                messageName = null;
-                return false;
-            }
-
-            return _laneMessageNameMappings.TryGetValue((messageType, lane), out messageName)
-                || _messageNameMappings.TryGetValue(messageType, out messageName);
-        }
-    }
-
-    internal IReadOnlyDictionary<Type, string> GetMessageNameMappings()
-    {
-        if (_frozen != null)
-        {
-            return _messageNameMappings;
-        }
-
-        lock (_lock)
-        {
-            return new Dictionary<Type, string>(_messageNameMappings);
-        }
-    }
-
-    internal IReadOnlyDictionary<(Type MessageType, MessageLane Lane), string> GetLaneMessageNameMappings()
-    {
-        if (_frozen != null)
-        {
-            return _laneMessageNameMappings;
-        }
-
-        lock (_lock)
-        {
-            return new Dictionary<(Type MessageType, MessageLane Lane), string>(_laneMessageNameMappings);
-        }
+        messageName = null;
+        return false;
     }
 
     /// <summary>Finds a consumer by consumer type and message type without freezing the registry.</summary>

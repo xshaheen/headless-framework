@@ -257,6 +257,156 @@ public sealed class SequentialActiveHostTests : TestBase
         (await _IntakeLocksAsync(locks)).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_use_distributed_lock_for_named_transport_sequential_consumer_when_default_supports_single_active_consumer()
+    {
+        // given: default transport supports single active consumer, named transport does not
+        var partnerBroker = new SimulatedBroker(new SimulationClock());
+        await using var locks = _CreateLocks(partnerBroker.Clock);
+
+        // when: two hosts bind a sequential consumer to the named transport
+        var (first, firstRequests) = await _StartNamedSequentialHostAsync(
+            partnerBroker,
+            locks,
+            defaultSupportsSingleActiveConsumer: true,
+            partnerSupportsSingleActiveConsumer: false,
+            AbortToken
+        );
+        await using var _first = first;
+        var (second, secondRequests) = await _StartNamedSequentialHostAsync(
+            partnerBroker,
+            locks,
+            defaultSupportsSingleActiveConsumer: true,
+            partnerSupportsSingleActiveConsumer: false,
+            AbortToken
+        );
+        await using var _second = second;
+
+        // then: the named transport uses the distributed lock, so only one host listens and SingleActiveConsumer is false
+        partnerBroker.ClientsOf(NamedSequentialOrder.Name).Should().ContainSingle();
+        (await _IntakeLocksAsync(locks)).Should().ContainSingle();
+        firstRequests.Concat(secondRequests).Should().ContainSingle().Which.SingleActiveConsumer.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_enable_single_active_consumer_for_named_transport_when_named_supports_it_and_default_does_not()
+    {
+        // given: default transport lacks single active consumer, named transport supports it
+        var partnerBroker = new SimulatedBroker(new SimulationClock());
+        await using var locks = _CreateLocks(partnerBroker.Clock);
+
+        // when
+        var (host, requests) = await _StartNamedSequentialHostAsync(
+            partnerBroker,
+            locks,
+            defaultSupportsSingleActiveConsumer: false,
+            partnerSupportsSingleActiveConsumer: true,
+            AbortToken
+        );
+        await using var _host = host;
+
+        // then: the named transport uses broker single active consumer without acquiring a distributed lock
+        partnerBroker.ClientsOf(NamedSequentialOrder.Name).Should().ContainSingle();
+        requests.Should().ContainSingle().Which.SingleActiveConsumer.Should().BeTrue();
+        (await _IntakeLocksAsync(locks)).Should().BeEmpty();
+    }
+
+    private static async Task<(
+        ServiceProvider Provider,
+        ConcurrentQueue<ConsumerClientRequest> Requests
+    )> _StartNamedSequentialHostAsync(
+        SimulatedBroker partnerBroker,
+        ServiceProvider locks,
+        bool defaultSupportsSingleActiveConsumer,
+        bool partnerSupportsSingleActiveConsumer,
+        CancellationToken cancellationToken
+    )
+    {
+        var requests = new ConcurrentQueue<ConsumerClientRequest>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(partnerBroker.Clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, partnerBroker.Clock);
+        _UseLock(services, locks);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<NamedSequentialConsumer>();
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport("partner").UseInMemory();
+            setup.Tune(NamedSequentialConsumer.Identity, static consumer =>
+                consumer.Concurrency(4).Sequential().Transport("partner")
+            );
+        });
+        services.ConfigureMessaging(static m => m.Message(NamedSequentialOrder.Topic, MessageLanes.Queue));
+        services.AddSingleton<NamedSequentialConsumer>();
+
+        TransportCapabilityOverrides.Replace(
+            services,
+            transportName: null,
+            MessagingProviderCapabilities.Transport(
+                "DefaultTest",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsIndependentLaneTopology: true,
+                supportsEveryInstance: true,
+                supportsRequestReply: true,
+                supportsSingleActiveConsumer: defaultSupportsSingleActiveConsumer
+            )
+        );
+        TransportCapabilityOverrides.Replace(
+            services,
+            transportName: "partner",
+            MessagingProviderCapabilities.Transport(
+                "PartnerTest",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsIndependentLaneTopology: true,
+                supportsEveryInstance: true,
+                supportsSingleActiveConsumer: partnerSupportsSingleActiveConsumer
+            )
+        );
+        services.AddKeyedSingleton<IConsumerClientFactory>(
+            "partner",
+            new RecordingConsumerClientFactory(partnerBroker, requests)
+        );
+
+        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(cancellationToken);
+        return (provider, requests);
+    }
+
+    private sealed record NamedSequentialOrder(string Id)
+    {
+        public const string Name = "tests.named.sequential.order";
+
+        public static readonly SignalTopic<NamedSequentialOrder> Topic = new(Name);
+    }
+
+    [QueueConsumer(Identity)]
+    private sealed class NamedSequentialConsumer : IConsume<NamedSequentialOrder>
+    {
+        public const string Identity = "tests.named.sequential.orders";
+
+        public ValueTask ConsumeAsync(
+            ConsumeContext<NamedSequentialOrder> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    private sealed class RecordingConsumerClientFactory(
+        SimulatedBroker broker,
+        ConcurrentQueue<ConsumerClientRequest> requests
+    ) : IConsumerClientFactory
+    {
+        public Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            requests.Enqueue(request);
+            return Task.FromResult<IConsumerClient>(broker.CreateConsumerClient(request));
+        }
+    }
+
     // Retry pickup polls rarely, so moving the clock releases only lock renewals and lock retries.
     private static void _Sequential(MessagingSetupBuilder setup)
     {

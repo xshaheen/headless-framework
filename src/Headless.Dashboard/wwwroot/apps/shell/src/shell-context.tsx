@@ -7,6 +7,7 @@ import { useNavigate } from '@headless/dashboard-sdk/router'
 import type { BootstrapModule, BootstrapState } from './bootstrap.ts'
 import type { ModuleLoader } from './module-loader.ts'
 import type { PausableStream } from './pause.ts'
+import type { SessionGate } from './session-gate.ts'
 
 /** One object of any module, as the shell's aggregation endpoints name it. */
 export interface ObjectRef {
@@ -22,6 +23,8 @@ interface ShellContextValue {
   signOut: () => Promise<void>
   /** The stream as this tab's views read it, with the tab's pause. */
   live: PausableStream
+  /** Coordinates session expiry with mounted Operation panels so progress is preserved. */
+  sessionGate?: SessionGate
 }
 
 const ShellContext = createContext<ShellContextValue | null>(null)

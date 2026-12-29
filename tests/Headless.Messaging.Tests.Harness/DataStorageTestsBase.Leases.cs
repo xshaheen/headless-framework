@@ -239,6 +239,74 @@ public abstract partial class DataStorageTestsBase
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public virtual async Task should_refuse_fenced_retry_state_write_after_the_same_generation_lease_was_released(
+        bool published
+    )
+    {
+        // given: a holder leases a row, then releases that generation so it is no longer active
+        var storage = GetStorage();
+        NodeMembership.SetIdentity($"released-gen-owner-{published}");
+        var message = await _StoreRetryDueAsync(storage, published, "released-gen");
+        (await _LeaseAsync(storage, published, message, _BatchLease)).Should().BeTrue();
+        var staleCopy = _CopyLease(message);
+
+        var releaseIdentity = new MessageLeaseIdentity(
+            message.StorageId,
+            message.Lease.Generation,
+            message.Lane,
+            message.InboxAttemptFence
+        );
+        var released = published
+            ? await ((IGracefulLeaseReleaseStorage)storage).ReleasePublishedLeaseAsync(releaseIdentity, AbortToken)
+            : await ((IGracefulLeaseReleaseStorage)storage).ReleaseReceivedLeaseAsync(releaseIdentity, AbortToken);
+        released.Should().BeTrue();
+
+        // when: a late write arrives carrying that already-released generation
+        staleCopy.Retries = 1;
+        staleCopy.ExceptionInfo = "late-write";
+        var retryUpdated = published
+            ? await storage.ChangePublishRetryStateAsync(
+                staleCopy,
+                StatusName.Failed,
+                MessageContentWrite.Preserve,
+                RetryDelay.Exactly(TimeSpan.FromHours(1)),
+                keepLease: false,
+                originalRetries: 0,
+                originalInlineAttempts: 0,
+                cancellationToken: AbortToken
+            )
+            : await storage.ChangeReceiveRetryStateAsync(
+                staleCopy,
+                StatusName.Failed,
+                MessageContentWrite.Preserve,
+                RetryDelay.Exactly(TimeSpan.FromHours(1)),
+                keepLease: false,
+                originalRetries: 0,
+                originalInlineAttempts: 0,
+                cancellationToken: AbortToken
+            );
+
+        // then: the late write is refused and leaves the stored row untouched
+        retryUpdated.Should().BeFalse();
+        var stored = published
+            ? await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)
+            : await storage.GetMonitoringApi().GetReceivedMessageAsync(message.StorageId, AbortToken);
+        stored!.Retries.Should().Be(0);
+        stored.ExceptionInfo.Should().BeNull();
+
+        if (published)
+        {
+            // and: a late ChangePublishStateToDelayedAsync with the same released generation also writes nothing
+            await storage.ChangePublishStateToDelayedAsync([staleCopy], AbortToken);
+            var afterDelayed = await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken);
+            afterDelayed!.StatusName.Should().NotBe(StatusName.Delayed);
+        }
+    }
+
+    [Guarantee("MSG-LEASE-02")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_refuse_every_write_from_a_holder_whose_lease_was_granted_again(bool published)
     {
         // given: holder A's lease lapsed and holder B leased the row again

@@ -12,7 +12,6 @@ namespace Headless.HtmlRendering;
 /// <see cref="Href"/>, and required <see cref="Alt"/> attribute (pass <see cref="string.Empty"/> for purely
 /// decorative images).
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailImage : ComponentBase
 {
     /// <summary>
@@ -96,12 +95,28 @@ public sealed partial class EmailImage : ComponentBase
         }
     }
 
+    private string CellStyle => ResolvedAlign is not null ? $"padding:0;text-align:{ResolvedAlign};" : "padding:0;";
+
     private string ImageStyle
     {
         get
         {
             var sb = new StringBuilder();
             sb.Append("display:block;border:0;outline:none;text-decoration:none;max-width:100%;height:auto;");
+
+            if (ResolvedHref is null && ResolvedAlign is not null)
+            {
+                // Block-level <img> ignores td text-align in CSS-driven clients (especially inside RTL layouts).
+                sb.Append(
+                    ResolvedAlign switch
+                    {
+                        "center" => "margin:0 auto;",
+                        "left" => "margin:0 auto 0 0;",
+                        "right" => "margin:0 0 0 auto;",
+                        _ => string.Empty,
+                    }
+                );
+            }
 
             if (ResolvedWidthPx is not null)
             {

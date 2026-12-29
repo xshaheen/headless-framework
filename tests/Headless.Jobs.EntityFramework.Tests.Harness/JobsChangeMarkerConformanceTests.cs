@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -36,7 +37,9 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             var after = await fixture.ReadStoreUtcNowAsync(ct);
             var stamped = await _TimeJobMarkerAsync(id, ct);
             stamped.Should().BeAfter(seeded);
-            stamped.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
+            stamped.Should().BeOnOrAfter(before);
+            // A write in the clock tick of the write before it goes one step past that write, and so past the clock.
+            stamped.Should().BeOnOrBefore(after > seeded ? after : seeded.AddMicroseconds(1));
         });
 
     [Fact]
@@ -512,6 +515,139 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             await enlistedSeen.Task.Bounded(TimeSpan.FromSeconds(15));
 
             seen.Should().ContainKey(enlisted.Id);
+        }
+        finally
+        {
+            await readerStop.CancelAsync();
+            await readLoop.ContinueWith(static _ => { }, TaskScheduler.Default);
+        }
+    }
+
+    [Fact]
+    public virtual async Task enlisted_keyed_replacement_held_open_past_the_window_reaches_change_read_for_superseded_row()
+    {
+        var ct = AbortToken;
+        await using var writerHost = await fixture.StartCoordinatedEnqueueHostAsync(
+            "change-keyed-writer",
+            cancellationToken: ct
+        );
+        await using var readerHost = await fixture.StartPeerHostAsync("change-keyed-reader", ct);
+
+        using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var overlap = TimeSpan.FromMilliseconds(300);
+        var reader = readerHost.Persistence;
+        var key = new JobKey("change-keyed-replace");
+        var first = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Request = [],
+            ScheduledAt = FixedInstants.FarFuture,
+        };
+        var writerManager = writerHost.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var created = await writerManager.ScheduleKeyedAsync(key, first, cancellationToken: ct);
+        created.Disposition.Should().Be(JobScheduleDisposition.Created);
+        var firstId = created.RunId!.Value;
+
+        // Age the first generation past the overlap window and advance the store marker with an unrelated write so
+        // the reader's start cursor lies past generation 1's creation stamp.
+        // real-wait: the overlap window is measured on the database's change-stamp clock; no host clock moves it
+        await Task.Delay(overlap * 2, ct);
+        var baseline = _TimeJob(null);
+        (await reader.AddTimeJobsAsync([baseline], ct)).Should().Be(1);
+
+        var second = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Request = [],
+            ScheduledAt = FixedInstants.FarFuture.AddMinutes(1),
+        };
+        var autonomous = _TimeJob(null);
+        var seen = new ConcurrentDictionary<Guid, byte>();
+        var autonomousSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cursor = await reader.GetChangeStartCursorAsync(ct);
+        var readLoop = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    while (!readerStop.IsCancellationRequested)
+                    {
+                        var page = await reader.ReadChangesAsync(cursor, pageSize: 50, overlap, readerStop.Token);
+                        foreach (var change in page.Changes)
+                        {
+                            seen.TryAdd(change.Id, 0);
+                        }
+
+                        if (seen.ContainsKey(autonomous.Id))
+                        {
+                            autonomousSeen.TrySetResult();
+                        }
+
+                        if (seen.ContainsKey(firstId))
+                        {
+                            firstSeen.TrySetResult();
+                        }
+
+                        if (seen.ContainsKey(second.Id))
+                        {
+                            secondSeen.TrySetResult();
+                        }
+
+                        cursor = page.Cursor;
+                        await Task.Yield();
+                    }
+                }
+                catch (OperationCanceledException) when (readerStop.IsCancellationRequested)
+                {
+                    // The test finished and stopped the reader.
+                }
+                catch (Exception e)
+                {
+                    autonomousSeen.TrySetException(e);
+                    firstSeen.TrySetException(e);
+                    secondSeen.TrySetException(e);
+                }
+            },
+            ct
+        );
+
+        try
+        {
+            await fixture.RunCoordinatedTransactionAsync(
+                writerHost.Services,
+                async (_, unitOfWork, _, _, innerCt) =>
+                {
+                    var replaced = await unitOfWork
+                        .TimeJobs<TimeJobEntity>()
+                        .ScheduleKeyedAsync(key, second, expectedGeneration: 1, cancellationToken: innerCt);
+                    replaced.Disposition.Should().Be(JobScheduleDisposition.Replaced);
+                    replaced.RunId.Should().Be(second.Id);
+
+                    // real-wait: the overlap window is measured on the database's change-stamp clock, so the superseded row's in-transaction stamp has to age past it before another write moves readers on
+                    await Task.Delay(overlap * 3, innerCt);
+                    (await reader.AddTimeJobsAsync([autonomous], innerCt)).Should().Be(1);
+                    // Best effort: a store that locks rows on read blocks the reader until this transaction commits.
+                    try
+                    {
+                        await autonomousSeen.Task.WaitAsync(TimeSpan.FromSeconds(5), innerCt);
+                    }
+                    catch (TimeoutException) { }
+
+                    // real-wait: the reader must have moved past the overlap window of the in-transaction stamp before commit
+                    await Task.Delay(overlap * 3, innerCt);
+                },
+                ct
+            );
+
+            await Task.WhenAll(firstSeen.Task, secondSeen.Task).Bounded(TimeSpan.FromSeconds(15));
+
+            seen.Should().ContainKey(firstId);
+            seen.Should().ContainKey(second.Id);
+            (await reader.GetTimeJobByIdAsync(firstId, ct))!.Status.Should().Be(JobStatus.Skipped);
         }
         finally
         {

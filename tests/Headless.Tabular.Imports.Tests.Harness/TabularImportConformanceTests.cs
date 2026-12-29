@@ -3,11 +3,13 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using System.Transactions;
 using AwesomeAssertions;
 using Headless.Blobs;
 using Headless.Hosting.Schema;
 using Headless.MultiTenancy;
 using Headless.Tabular;
+using Headless.Tabular.Storage;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,7 +20,7 @@ namespace Tests;
 /// <summary>
 /// Shared provider conformance suite for <c>Headless.Tabular</c> ledger stores (InMemory, PostgreSQL, SQL Server).
 /// </summary>
-public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) : TestBase
+public abstract partial class TabularImportConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, ITabularImportFixture
 {
     protected TFixture Fixture { get; } = fixture;
@@ -117,6 +119,24 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
     }
 
     [Fact]
+    public async Task should_keep_a_staged_import_when_a_callers_transaction_scope_rolls_back()
+    {
+        var (sp, _, _) = await _CreateHostAsync();
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        TabularImportRun staged;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            staged = await _StageAndPreviewAsync(pipeline, "sku,price\nSKU-1,5.50\n");
+        }
+
+        var stored = await sp.GetRequiredService<ITabularImportInspector>().GetAsync(staged.ImportId, AbortToken);
+        stored.Should().NotBeNull();
+        stored!.Status.Should().Be(TabularImportStatus.Previewed);
+    }
+
+    [Fact]
     public async Task should_resume_after_crash_at_chunk_three_without_duplicate_rows()
     {
         var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, leaseDuration: TimeSpan.FromMinutes(2));
@@ -175,6 +195,170 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
 
         // Zero duplicate rows: chunks 1 and 2 were skipped on resume; only chunk 3 (A5, A6) executed.
         state.CommittedSkus.Should().Equal("A1", "A2", "A3", "A4", "A5", "A6");
+    }
+
+    [Fact]
+    public async Task should_reject_concurrent_execute_confirm_on_same_host_with_lease_conflict()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, leaseDuration: TimeSpan.FromMinutes(2));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nC1,1.00\nC2,2.00\n");
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.AfterDomainWrite = async chunkNumber =>
+        {
+            if (chunkNumber == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(AbortToken).ConfigureAwait(false);
+            }
+        };
+
+        var firstTask = pipeline
+            .ConfirmAsync(
+                staged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            )
+            .AsTask();
+
+        await entered.Task.WaitAsync(AbortToken);
+
+        try
+        {
+            var actSecond = () => pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
+            var conflict = await actSecond.Should().ThrowAsync<TabularException>();
+            conflict.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var first = await firstTask;
+        first.Run.Status.Should().Be(TabularImportStatus.Completed);
+        state.CommittedSkus.Should().Equal("C1", "C2");
+    }
+
+    [Fact]
+    public async Task should_resume_immediately_after_crash_without_advancing_clock()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, leaseDuration: TimeSpan.FromMinutes(5));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var staged = await _StageAndPreviewAsync(
+            pipeline,
+            "sku,price\nI1,1.00\nI2,2.00\nI3,3.00\nI4,4.00\nI5,5.00\nI6,6.00\n"
+        );
+
+        state.FailOnChunkNumber = 3;
+        var actCrash = () => _ConfirmInlineAsync(pipeline, staged);
+        await actCrash.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Simulated crash*");
+
+        // The failed attempt released its lease, so the next worker resumes at once without advancing the clock.
+        state.FailOnChunkNumber = null;
+        var resumed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+
+        resumed.Status.Should().Be(TabularImportStatus.Completed);
+        resumed.Progress.LastCommittedRow.Should().Be(6);
+        resumed.Progress.CommittedNewCount.Should().Be(6);
+        state.CommittedSkus.Should().Equal("I1", "I2", "I3", "I4", "I5", "I6");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_complete_when_caller_token_cancels_right_after_last_chunk(bool enlistInUnitOfWork)
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 10, enlistInUnitOfWork: enlistInUnitOfWork);
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nL1,1.00\nL2,2.00\n");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        state.AfterDomainWrite = _ =>
+        {
+            cts.Cancel();
+            return ValueTask.CompletedTask;
+        };
+
+        var confirmed = await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+            },
+            cts.Token
+        );
+
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        confirmed.Run.Progress.LastCommittedRow.Should().Be(2);
+        confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
+
+        var persisted = await inspector.GetAsync(staged.ImportId, AbortToken);
+        persisted!.Status.Should().Be(TabularImportStatus.Completed);
+        persisted.Progress.LastCommittedRow.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_persist_autonomous_checkpoint_and_release_lease_when_cancelled_between_chunks()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 1, enlistInUnitOfWork: false);
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nP1,1.00\nP2,2.00\n");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        state.AfterDomainWrite = chunkNumber =>
+        {
+            if (chunkNumber == 1)
+            {
+                cts.Cancel();
+            }
+
+            return ValueTask.CompletedTask;
+        };
+
+        var actCancelled = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    cts.Token
+                )
+                .AsTask();
+
+        await actCancelled.Should().ThrowAsync<OperationCanceledException>();
+
+        var mid = await inspector.GetAsync(staged.ImportId, AbortToken);
+        mid!.Status.Should().Be(TabularImportStatus.Confirming);
+        mid.Progress.LastCommittedRow.Should().Be(1);
+        mid.Progress.CommittedNewCount.Should().Be(1);
+
+        // Lease was released on cancellation, so retry resumes immediately at row 2 without advancing the clock.
+        state.AfterDomainWrite = null;
+        var completed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        completed.Status.Should().Be(TabularImportStatus.Completed);
+        completed.Progress.LastCommittedRow.Should().Be(2);
+        completed.Progress.CommittedNewCount.Should().Be(2);
+        state.CommittedSkus.Should().Equal("P1", "P2");
     }
 
     [Fact]
@@ -291,6 +475,78 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
     }
 
     [Fact]
+    public async Task should_complete_when_delete_on_complete_fails_and_let_sweep_delete_the_blob()
+    {
+        var (sp, blobs, _) = await _CreateHostAsync(configureOptions: static options =>
+            options.DeleteStagedBlobOnComplete = true
+        );
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nD1,1.00\n");
+
+        // Blob deletion fails transiently on completion -> run still settles as Completed with BlobDeleted = false.
+        blobs.FailDeletes = true;
+        var confirmed = await _ConfirmInlineAsync(pipeline, staged);
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        confirmed.Run.BlobDeleted.Should().BeFalse();
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+
+        // While deletes still fail, sweep retries and counts it under FailedBlobDeletes, never ExpiredRuns.
+        var sweepFailed = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+        sweepFailed.ExpiredRuns.Should().Be(0);
+        sweepFailed.DeletedBlobs.Should().Be(0);
+        sweepFailed.FailedBlobDeletes.Should().BeGreaterThanOrEqualTo(1);
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+
+        // Once blob storage recovers, the next sweep deletes the file while keeping status Completed.
+        blobs.FailDeletes = false;
+        var sweepRecovered = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+        sweepRecovered.ExpiredRuns.Should().Be(0);
+        sweepRecovered.DeletedBlobs.Should().BeGreaterThanOrEqualTo(1);
+        sweepRecovered.FailedBlobDeletes.Should().Be(0);
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeFalse();
+
+        var persisted = await inspector.GetAsync(staged.ImportId, AbortToken);
+        persisted!.Status.Should().Be(TabularImportStatus.Completed);
+        persisted.BlobDeleted.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_leave_completed_blobs_alone_when_delete_staged_blob_on_complete_is_off()
+    {
+        var (sp, blobs, _) = await _CreateHostAsync(
+            previewTtl: TimeSpan.FromMinutes(10),
+            configureOptions: static options => options.DeleteStagedBlobOnComplete = false
+        );
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nK1,1.00\n");
+        var confirmed = await _ConfirmInlineAsync(pipeline, staged);
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        confirmed.Run.BlobDeleted.Should().BeFalse();
+
+        await Fixture.AdvanceStoreClockAsync(staged.TenantId, staged.ImportId, TimeSpan.FromMinutes(20), AbortToken);
+
+        var sweep = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+        sweep.ExpiredRuns.Should().Be(0);
+        sweep.DeletedBlobs.Should().Be(0);
+        sweep.FailedBlobDeletes.Should().Be(0);
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+
+        var persisted = await inspector.GetAsync(staged.ImportId, AbortToken);
+        persisted!.Status.Should().Be(TabularImportStatus.Completed);
+        persisted.BlobDeleted.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_isolate_tenants_and_support_inspector_filtering_and_cancel()
     {
         var (sp, _, _) = await _CreateHostAsync();
@@ -361,6 +617,227 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
             );
             cancelledOnly.Items.Should().ContainSingle(r => r.ImportId == runA2.ImportId);
         }
+    }
+
+    [Fact]
+    public async Task should_isolate_staged_blobs_when_two_tenants_stage_same_import_id()
+    {
+        var (sp, blobs, state) = await _CreateHostAsync();
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+        var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+        var tenantA = $"t-a-{Guid.NewGuid():N}";
+        var tenantB = $"t-b-{Guid.NewGuid():N}";
+        var sharedImportId = $"shared-{Guid.NewGuid():N}";
+        var cancelImportId = $"cancel-{Guid.NewGuid():N}";
+
+        TabularImportRun runA;
+        TabularImportRun runB;
+        using (currentTenant.Change(tenantA))
+        {
+            await using var msA = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nA-SKU-1,10.00\n"));
+            runA = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportId = sharedImportId,
+                    ImportType = "catalog.products",
+                    Format = TabularFormat.Csv,
+                    FileName = "a.csv",
+                    Content = msA,
+                },
+                AbortToken
+            );
+        }
+
+        using (currentTenant.Change(tenantB))
+        {
+            await using var msB = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nB-SKU-1,20.00\n"));
+            runB = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportId = sharedImportId,
+                    ImportType = "catalog.products",
+                    Format = TabularFormat.Csv,
+                    FileName = "b.csv",
+                    Content = msB,
+                },
+                AbortToken
+            );
+        }
+
+        runA.StagedBlob.Path.Should().NotBe(runB.StagedBlob.Path);
+        runA.StagedBlob.Path.Should().NotContain(sharedImportId).And.NotContain(tenantA);
+        runB.StagedBlob.Path.Should().NotContain(sharedImportId).And.NotContain(tenantB);
+
+        using (currentTenant.Change(tenantA))
+        {
+            var previewA = await pipeline.PreviewAsync(
+                sharedImportId,
+                new TabularImportPreviewRequest { IncludeCellValues = true },
+                AbortToken
+            );
+            previewA.SampleRows.Should().ContainSingle(static r => r.Key == "A-SKU-1");
+
+            var confirmA = await pipeline.ConfirmAsync(
+                sharedImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = runA.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+            confirmA.Run.Status.Should().Be(TabularImportStatus.Completed);
+        }
+
+        using (currentTenant.Change(tenantB))
+        {
+            var previewB = await pipeline.PreviewAsync(
+                sharedImportId,
+                new TabularImportPreviewRequest { IncludeCellValues = true },
+                AbortToken
+            );
+            previewB.SampleRows.Should().ContainSingle(static r => r.Key == "B-SKU-1");
+
+            var confirmB = await pipeline.ConfirmAsync(
+                sharedImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = runB.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+            confirmB.Run.Status.Should().Be(TabularImportStatus.Completed);
+        }
+
+        state.CommittedSkus.Should().Equal("A-SKU-1", "B-SKU-1");
+
+        // Cancelling and sweeping Tenant B's run with the same ImportId must leave Tenant A's blob intact.
+        TabularImportRun keepRunA;
+        using (currentTenant.Change(tenantA))
+        {
+            await using var msA2 = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nA-SKU-2,11.00\n"));
+            keepRunA = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportId = cancelImportId,
+                    ImportType = "catalog.products",
+                    Format = TabularFormat.Csv,
+                    FileName = "a2.csv",
+                    Content = msA2,
+                },
+                AbortToken
+            );
+        }
+
+        using (currentTenant.Change(tenantB))
+        {
+            await using var msB2 = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nB-SKU-2,22.00\n"));
+            await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportId = cancelImportId,
+                    ImportType = "catalog.products",
+                    Format = TabularFormat.Csv,
+                    FileName = "b2.csv",
+                    Content = msB2,
+                },
+                AbortToken
+            );
+            (await pipeline.CancelAsync(cancelImportId, AbortToken)).Should().BeTrue();
+        }
+
+        await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+        (await blobs.ExistsAsync(keepRunA.StagedBlob, AbortToken)).Should().BeTrue();
+
+        using (currentTenant.Change(tenantA))
+        {
+            var previewA2 = await pipeline.PreviewAsync(
+                cancelImportId,
+                new TabularImportPreviewRequest { IncludeCellValues = true },
+                AbortToken
+            );
+            previewA2.SampleRows.Should().ContainSingle(static r => r.Key == "A-SKU-2");
+
+            var confirmA2 = await pipeline.ConfirmAsync(
+                cancelImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = keepRunA.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+            confirmA2.Run.Status.Should().Be(TabularImportStatus.Completed);
+        }
+
+        state.CommittedSkus.Should().Equal("A-SKU-1", "B-SKU-1", "A-SKU-2");
+    }
+
+    [Fact]
+    public async Task should_keep_existing_staged_blob_when_duplicate_import_id_stage_fails()
+    {
+        var (sp, blobs, state) = await _CreateHostAsync();
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var importId = $"dup-{Guid.NewGuid():N}";
+
+        await using var firstContent = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nORIG-1,10.00\n"));
+        var first = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportId = importId,
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "first.csv",
+                Content = firstContent,
+            },
+            AbortToken
+        );
+
+        await using var duplicateContent = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nDUP-1,99.00\n"));
+        var actDuplicate = () =>
+            pipeline
+                .StageAsync(
+                    new TabularImportStageRequest
+                    {
+                        ImportId = importId,
+                        ImportType = "catalog.products",
+                        Format = TabularFormat.Csv,
+                        FileName = "duplicate.csv",
+                        Content = duplicateContent,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        var duplicateEx = await actDuplicate.Should().ThrowAsync<TabularException>();
+        duplicateEx.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportInvalidState);
+
+        (await blobs.ExistsAsync(first.StagedBlob, AbortToken)).Should().BeTrue();
+
+        var preview = await pipeline.PreviewAsync(
+            importId,
+            new TabularImportPreviewRequest { IncludeCellValues = true },
+            AbortToken
+        );
+        preview.SampleRows.Should().ContainSingle(static r => r.Key == "ORIG-1");
+
+        var confirmed = await pipeline.ConfirmAsync(
+            importId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = first.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+            },
+            AbortToken
+        );
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        state.CommittedSkus.Should().Equal("ORIG-1");
     }
 
     [Theory]
@@ -547,12 +1024,306 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         page.Items.Select(static r => r.RowNumber).Should().Equal(Enumerable.Range(2, 1_000));
     }
 
-    private async Task<TabularImportRun> _StageAndPreviewAsync(ITabularImportPipeline pipeline, string csv)
+    [Fact]
+    public async Task should_lock_run_row_across_enlisted_confirm_and_checkpoint_units()
+    {
+        var (sp, _, _) = await _CreateHostAsync(leaseDuration: TimeSpan.FromMinutes(2));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+        var unitOfWorkFactory = sp.GetRequiredService<IUnitOfWorkFactory>();
+
+        // 1. Enlisted TryBeginConfirmAsync holds row lock and reflects read-your-own-writes inside the unit.
+        var staged1 = await _StageAndPreviewAsync(pipeline, "sku,price\nL1,1.00\n");
+        var key1 = new TabularImportRunKey(staged1.TenantId, staged1.ImportId);
+
+        await using (var conn1 = Fixture.CreateConnection())
+        {
+            if (conn1 is not null)
+            {
+                await conn1.OpenAsync(AbortToken);
+            }
+
+            Task<TabularConfirmTransitionResult>? concurrentConfirmTask = null;
+            Task<bool>? concurrentCancelTask = null;
+
+            await Fixture.RunOwnedAsync(
+                unitOfWorkFactory,
+                conn1,
+                async unit1 =>
+                {
+                    var first = await store.TryBeginConfirmAsync(
+                        unit1,
+                        key1,
+                        staged1.ContentSha256,
+                        TabularConfirmMode.Job,
+                        allowInvalidRows: false,
+                        AbortToken
+                    );
+                    first.NewlyConfirmed.Should().BeTrue();
+                    first.Run.Status.Should().Be(TabularImportStatus.Confirming);
+
+                    // Second call inside the same unit sees Confirming and returns NewlyConfirmed = false.
+                    var sameUnitRepeat = await store.TryBeginConfirmAsync(
+                        unit1,
+                        key1,
+                        staged1.ContentSha256,
+                        TabularConfirmMode.Job,
+                        allowInvalidRows: false,
+                        AbortToken
+                    );
+                    sameUnitRepeat.NewlyConfirmed.Should().BeFalse();
+
+                    // Concurrent confirm and cancel must wait for unit1 to commit instead of racing it.
+                    concurrentConfirmTask = store
+                        .TryBeginConfirmAsync(
+                            unitOfWork: null,
+                            key1,
+                            staged1.ContentSha256,
+                            TabularConfirmMode.Job,
+                            allowInvalidRows: false,
+                            AbortToken
+                        )
+                        .AsTask();
+                    concurrentCancelTask = store.CancelAsync(key1, AbortToken).AsTask();
+                },
+                AbortToken
+            );
+
+            var concurrentConfirm = await concurrentConfirmTask!;
+            concurrentConfirm.NewlyConfirmed.Should().BeFalse();
+            (await concurrentCancelTask!).Should().BeFalse();
+        }
+
+        var afterConfirm = await inspector.GetAsync(staged1.ImportId, AbortToken);
+        afterConfirm!.Status.Should().Be(TabularImportStatus.Confirming);
+
+        // 2. Enlisted RecordChunkCheckpointAsync renews the lease inside the transaction so clock advance before
+        // commit never crashes post-commit with TabularImportLeaseConflict.
+        var lease = await store.AcquireConfirmLeaseAsync(key1, "worker-1", TimeSpan.FromMinutes(2), AbortToken);
+        lease.Status.Should().Be(TabularConfirmLeaseStatus.Acquired);
+
+        await using (var conn2 = Fixture.CreateConnection())
+        {
+            if (conn2 is not null)
+            {
+                await conn2.OpenAsync(AbortToken);
+            }
+
+            await Fixture.RunOwnedAsync(
+                unitOfWorkFactory,
+                conn2,
+                async unit2 =>
+                {
+                    var checkpoint = new TabularImportCheckpoint
+                    {
+                        TenantId = key1.TenantId,
+                        ImportId = key1.ImportId,
+                        LeaseGeneration = lease.LeaseGeneration!.Value,
+                        LastCommittedRow = 1,
+                        DeltaNewCount = 1,
+                        DeltaUpdateCount = 0,
+                        DeltaSkipCount = 0,
+                        DeltaInvalidCount = 0,
+                    };
+
+                    await store.RecordChunkCheckpointAsync(unit2, checkpoint, TimeSpan.FromMinutes(2), AbortToken);
+
+                    // Only advance the in-memory fake clock while unit2 holds the row lock (relational AdvanceStoreClockAsync
+                    // would block on the row lock held by unit2).
+                    if (!Fixture.IsRelational)
+                    {
+                        await Fixture.AdvanceStoreClockAsync(
+                            key1.TenantId,
+                            key1.ImportId,
+                            TimeSpan.FromMinutes(5),
+                            AbortToken
+                        );
+                    }
+                },
+                AbortToken
+            );
+        }
+
+        var afterCheckpoint = await inspector.GetAsync(staged1.ImportId, AbortToken);
+        afterCheckpoint!.Progress.LastCommittedRow.Should().Be(1);
+        afterCheckpoint.Progress.CommittedNewCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_throw_lease_conflict_when_settling_a_missing_run()
+    {
+        var (sp, _, _) = await _CreateHostAsync();
+        await using var _ = sp;
+
+        var store = sp.GetRequiredService<ITabularImportStore>();
+        var missingKey = new TabularImportRunKey(string.Empty, $"missing-{Guid.NewGuid():N}");
+
+        var actComplete = () => store.CompleteConfirmAsync(missingKey, leaseGeneration: 1, AbortToken).AsTask();
+        (await actComplete.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
+
+        var actFail = () =>
+            store.FailConfirmAsync(missingKey, leaseGeneration: 1, "code", "message", AbortToken).AsTask();
+        (await actFail.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
+    }
+
+    [Fact]
+    public async Task should_sanitize_and_truncate_failure_code_and_message_without_splitting_surrogates_or_leaking_nul()
+    {
+        var (sp, _, _) = await _CreateHostAsync();
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nF1,1.00\n");
+        var key = new TabularImportRunKey(staged.TenantId, staged.ImportId);
+
+        await store.TryBeginConfirmAsync(
+            unitOfWork: null,
+            key,
+            staged.ContentSha256,
+            TabularConfirmMode.Inline,
+            allowInvalidRows: false,
+            AbortToken
+        );
+        var lease = await store.AcquireConfirmLeaseAsync(key, "worker-fail", TimeSpan.FromMinutes(2), AbortToken);
+
+        // Surrogate pair straddling 128-char boundary after NUL removal, and straddling 1024-char raw boundary with NUL.
+        var rawCode = "err\0" + new string('c', TabularImportFieldLimits.FailureCodeMaxLength - 4) + "\U0001F600tail";
+        var rawMessage =
+            "bad\0msg-" + new string('m', TabularImportFieldLimits.FailureMessageMaxLength - 9) + "\U0001F600tail";
+
+        var failed = await store.FailConfirmAsync(key, lease.LeaseGeneration!.Value, rawCode, rawMessage, AbortToken);
+
+        failed.Status.Should().Be(TabularImportStatus.Failed);
+        failed.FailureCode.Should().NotBeNull();
+        failed.FailureCode!.Length.Should().BeLessThanOrEqualTo(TabularImportFieldLimits.FailureCodeMaxLength);
+        failed.FailureCode.Should().NotContain("\0");
+        _HasUnpairedSurrogate(failed.FailureCode).Should().BeFalse();
+
+        failed.FailureMessage.Should().NotBeNull();
+        failed.FailureMessage!.Length.Should().BeLessThanOrEqualTo(TabularImportFieldLimits.FailureMessageMaxLength);
+        failed.FailureMessage.Should().NotContain("\0");
+        _HasUnpairedSurrogate(failed.FailureMessage).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_starve_newer_expired_runs_behind_batch_size_failing_blob_deletes()
+    {
+        var (sp, blobs, _) = await _CreateHostAsync(previewTtl: TimeSpan.FromMinutes(10));
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        var prefix = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
+        var runA = await _StageAndPreviewAsync(pipeline, "sku,price\nP1,1.00\n", $"{prefix}-a-poison-1");
+        var runB = await _StageAndPreviewAsync(pipeline, "sku,price\nP2,2.00\n", $"{prefix}-b-poison-2");
+        var runC = await _StageAndPreviewAsync(pipeline, "sku,price\nP3,3.00\n", $"{prefix}-c-healthy");
+
+        // Age A, B, C so all three are expired and A, B sort ahead of C.
+        await Fixture.AdvanceStoreClockAsync(runA.TenantId, runA.ImportId, TimeSpan.FromMinutes(40), AbortToken);
+        await Fixture.AdvanceStoreClockAsync(runB.TenantId, runB.ImportId, TimeSpan.FromMinutes(30), AbortToken);
+        await Fixture.AdvanceStoreClockAsync(runC.TenantId, runC.ImportId, TimeSpan.FromMinutes(20), AbortToken);
+
+        var poisonPaths = new HashSet<string>(StringComparer.Ordinal) { runA.StagedBlob.Path, runB.StagedBlob.Path };
+        blobs.ShouldFailDelete = loc => poisonPaths.Contains(loc.Path);
+
+        // Batch 1 claims the two earliest poison runs (A and B); both blob deletes fail.
+        var sweep1 = await sweeper.SweepExpiredAsync(batchSize: 2, AbortToken);
+        sweep1.ExpiredRuns.Should().Be(2);
+        sweep1.DeletedBlobs.Should().Be(0);
+        sweep1.FailedBlobDeletes.Should().Be(2);
+
+        // Batch 2 must reach C instead of starving forever behind A and B.
+        var sweep2 = await sweeper.SweepExpiredAsync(batchSize: 2, AbortToken);
+        sweep2.ExpiredRuns.Should().Be(1);
+        sweep2.DeletedBlobs.Should().Be(1);
+        sweep2.FailedBlobDeletes.Should().Be(1);
+
+        (await blobs.ExistsAsync(runC.StagedBlob, AbortToken)).Should().BeFalse();
+        var persistedC = await inspector.GetAsync(runC.ImportId, AbortToken);
+        persistedC!.Status.Should().Be(TabularImportStatus.Expired);
+        persistedC.BlobDeleted.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_compare_owner_id_ordinally_and_validate_owner_id_filter()
+    {
+        var (sp, _, _) = await _CreateHostAsync();
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nO1,1.00\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "owner.csv",
+                Content = ms,
+                OwnerId = "user-1",
+            },
+            AbortToken
+        );
+
+        var exact = await inspector.ListAsync(new TabularImportQuery { OwnerId = "user-1" }, AbortToken);
+        exact.Items.Should().ContainSingle(r => r.ImportId == staged.ImportId);
+
+        var differentCase = await inspector.ListAsync(new TabularImportQuery { OwnerId = "USER-1" }, AbortToken);
+        differentCase.Items.Should().BeEmpty();
+
+        var trailingSpace = () =>
+            inspector.ListAsync(new TabularImportQuery { OwnerId = "user-1 " }, AbortToken).AsTask();
+        await trailingSpace.Should().ThrowAsync<ArgumentException>();
+
+        var nulOwner = () => inspector.ListAsync(new TabularImportQuery { OwnerId = "a\0b" }, AbortToken).AsTask();
+        await nulOwner.Should().ThrowAsync<ArgumentException>();
+    }
+
+    private static bool _HasUnpairedSurrogate(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                {
+                    return true;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(value[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<TabularImportRun> _StageAndPreviewAsync(
+        ITabularImportPipeline pipeline,
+        string csv,
+        string? importId = null
+    )
     {
         await using var content = new MemoryStream(Encoding.UTF8.GetBytes(csv));
         var staged = await pipeline.StageAsync(
             new TabularImportStageRequest
             {
+                ImportId = importId,
                 ImportType = "catalog.products",
                 Format = TabularFormat.Csv,
                 FileName = "rows.csv",
@@ -580,6 +1351,20 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
             AbortToken
         );
 
+    protected Task<(
+        ServiceProvider Provider,
+        InMemoryTestBlobStorage Blobs,
+        TestProductHandlerState State
+    )> CreateHostAsync(
+        int chunkSize = 100,
+        TimeSpan? previewTtl = null,
+        TimeSpan? leaseDuration = null,
+        bool enlistInUnitOfWork = false,
+        Action<TabularImportsOptions>? configureOptions = null,
+        Action<IServiceCollection>? configureServices = null
+    ) =>
+        _CreateHostAsync(chunkSize, previewTtl, leaseDuration, enlistInUnitOfWork, configureOptions, configureServices);
+
     private async Task<(
         ServiceProvider Provider,
         InMemoryTestBlobStorage Blobs,
@@ -588,7 +1373,9 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         int chunkSize = 100,
         TimeSpan? previewTtl = null,
         TimeSpan? leaseDuration = null,
-        bool enlistInUnitOfWork = false
+        bool enlistInUnitOfWork = false,
+        Action<TabularImportsOptions>? configureOptions = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var services = new ServiceCollection();
@@ -620,9 +1407,13 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                 {
                     options.ConfirmLeaseDuration = lease;
                 }
+
+                configureOptions?.Invoke(options);
             });
             tabular.AddImportHandler<TestProductImportHandler, TestProductRow>("catalog.products");
         });
+
+        configureServices?.Invoke(services);
 
         var sp = services.BuildServiceProvider();
 
@@ -632,6 +1423,8 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         {
             await new SchemaRunner(contributions).ApplyAsync(AbortToken);
         }
+
+        await Fixture.ResetAsync(AbortToken);
 
         return (sp, blobs, state);
     }
@@ -752,28 +1545,32 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await using var unit = await state
-                    .Fixture.BeginOwnedAsync(unitOfWorkFactory, connection, cancellationToken)
+                await state
+                    .Fixture.RunOwnedAsync(
+                        unitOfWorkFactory,
+                        connection,
+                        async unit =>
+                        {
+                            if (state.RecordThroughUnitReceiver)
+                            {
+                                await unit
+                                    .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
+                            {
+                                await unit.RollbackAsync().ConfigureAwait(false);
+                                throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
+                            }
+                        },
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-
-                if (state.RecordThroughUnitReceiver)
-                {
-                    await unit
-                        .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
-                {
-                    await unit.RollbackAsync().ConfigureAwait(false);
-                    throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
-                }
-
-                await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var row in chunk.Rows.Where(row => !state.RefusedAtCommit.ContainsKey(row.MatchKey)))

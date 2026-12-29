@@ -14,7 +14,6 @@ namespace Headless.Hosting;
 /// consumer's lifetime; do not use it to back code that relies on reload notifications.
 /// </remarks>
 /// <typeparam name="TOptions">Options type.</typeparam>
-[PublicAPI]
 public sealed class OptionsMonitorWrapper<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions
 >(TOptions options) : IOptionsMonitor<TOptions>

@@ -63,6 +63,12 @@ internal interface INotificationLedgerStore
         CancellationToken cancellationToken
     );
 
+    /// <summary>
+    /// Deletes up to <paramref name="batchSize"/> terminal (<c>Sent</c>, <c>Failed</c>, <c>Unknown</c>, <c>Denied</c>),
+    /// non-leased rows whose <c>UpdatedAt</c> is older than <paramref name="retentionWindow"/> on the store clock.
+    /// </summary>
+    ValueTask<int> PurgeTerminalAsync(TimeSpan retentionWindow, int batchSize, CancellationToken cancellationToken);
+
     ValueTask<NotificationSendRecord?> GetByIdAsync(Guid id, CancellationToken cancellationToken);
 
     ValueTask<NotificationSendRecord?> GetByKeyAsync(NotificationLedgerKey key, CancellationToken cancellationToken);

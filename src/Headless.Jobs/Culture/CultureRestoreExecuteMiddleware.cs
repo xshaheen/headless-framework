@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// Runs inside the frame awaiting the handler so the <see cref="AsyncLocal{T}"/>-backed thread cultures flow into the
 /// handler and always revert on dispose.
 /// </summary>
-[PublicAPI]
 public sealed class CultureRestoreExecuteMiddleware(ILogger<CultureRestoreExecuteMiddleware>? logger = null)
     : IJobExecuteMiddleware
 {

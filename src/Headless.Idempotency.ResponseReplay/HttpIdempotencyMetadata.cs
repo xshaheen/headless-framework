@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// <c>HttpContext.RequestServices</c>. Capturing a service instance from a different scope
 /// produces incorrect behavior or <see cref="ObjectDisposedException"/> at runtime.
 /// </remarks>
-[PublicAPI]
 public sealed class HttpIdempotencyMetadata
 {
     /// <summary>Initializes a new instance with the given option-override delegate.</summary>

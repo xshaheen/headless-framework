@@ -198,7 +198,7 @@ public sealed partial class TusS3Store
             return true;
         }
 #pragma warning disable CA1031 // Whatever the callback threw, the contract is the same: keep the upload, go on.
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             _logger.LogS3ExpiredUploadKeptByCallback(e, fileId);
@@ -218,58 +218,64 @@ public sealed partial class TusS3Store
         var request = new ListObjectsV2Request { BucketName = _options.Bucket, Prefix = root };
         var removed = 0;
 
-        try
-        {
-            ListObjectsV2Response response;
+        ListObjectsV2Response response;
 
-            do
+        do
+        {
+            try
             {
                 response = await _s3.ListObjectsV2Async(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The cleanup job is shutting down; the next pass handles the rest.
+                break;
+            }
+            catch (Exception e)
+            {
+                _logger.LogS3ExpiredUploadsScanFailed(e);
 
-                foreach (var marker in response.S3Objects ?? [])
+                throw;
+            }
+
+            foreach (var marker in response.S3Objects ?? [])
+            {
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    // A key the store could not have built is another writer's object, and stays. So does a marker
-                    // that is not due, unread: a deadline is written marker first, and a marker judged against a
-                    // record that does not name it yet would be deleted as a leftover.
-                    if (
-                        TusS3Keys.TryParseExpiringMarker(
-                            root,
-                            marker.Key,
-                            out var markerTime,
-                            out var expiresAt,
-                            out var tenant,
-                            out var fileId
-                        )
-                        && expiresAt <= now
-                        && await _RemoveRetainedUploadAsync(
-                                marker.Key,
-                                markerTime,
-                                tenant is null ? _unscopedKeys : _unscopedKeys.ForTenant(tenant),
-                                fileId,
-                                now,
-                                beforeRemove,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false)
-                    )
-                    {
-                        removed++;
-                    }
+                    return removed;
                 }
 
-                request.ContinuationToken = response.NextContinuationToken;
-            } while (response.IsTruncated is true);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // The cleanup job is shutting down; the next pass handles the rest.
-        }
-        catch (Exception e)
-        {
-            _logger.LogS3ExpiredUploadsScanFailed(e);
+                // A key the store could not have built is another writer's object, and stays. So does a marker
+                // that is not due, unread: a deadline is written marker first, and a marker judged against a
+                // record that does not name it yet would be deleted as a leftover.
+                if (
+                    TusS3Keys.TryParseExpiringMarker(
+                        root,
+                        marker.Key,
+                        out var markerTime,
+                        out var expiresAt,
+                        out var tenant,
+                        out var fileId
+                    )
+                    && expiresAt <= now
+                    && await _RemoveRetainedUploadAsync(
+                            marker.Key,
+                            markerTime,
+                            tenant is null ? _unscopedKeys : _unscopedKeys.ForTenant(tenant),
+                            fileId,
+                            now,
+                            beforeRemove,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                {
+                    removed++;
+                }
+            }
 
-            throw;
-        }
+            request.ContinuationToken = response.NextContinuationToken;
+        } while (response.IsTruncated is true);
 
         return removed;
     }
@@ -373,7 +379,7 @@ public sealed partial class TusS3Store
             return !record.IsConsumed;
         }
 #pragma warning disable CA1031 // One upload's failure must not stop the pass; it is logged and retried next pass.
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             _logger.LogS3ExpiredUploadRemoveFailed(e, fileId);

@@ -13,6 +13,7 @@ internal static class SqlServerFeaturesSchemaContribution
     public const string StepVersion = "1";
     private const string _OrdinalScopeStepVersion = "2";
     private const string _ScopesStepVersion = "3";
+    private const string _OrdinalNamesStepVersion = "4";
 
     private static readonly RelationalFeaturesTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -125,6 +126,38 @@ internal static class SqlServerFeaturesSchemaContribution
             """
         );
 
+        // Feature, group, and provider names are compared ordinally in memory, in cache keys, and on PostgreSQL.
+        // Apply the same binary collation on SQL Server and rebuild the indexes and scope key around each column change.
+        var ordinalNamesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            DROP INDEX IF EXISTS [IX_{groupsName}_Name] ON {groupsTable};
+            ALTER TABLE {groupsTable} ALTER COLUMN [Name] nvarchar({lengths.FeatureGroupDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{groupsName}_Name] ON {groupsTable} ([Name] ASC);
+
+            DROP INDEX IF EXISTS [IX_{definitionsName}_GroupName] ON {definitionsTable};
+            DROP INDEX IF EXISTS [IX_{definitionsName}_Name] ON {definitionsTable};
+            ALTER TABLE {definitionsTable} ALTER COLUMN [GroupName] nvarchar({lengths.FeatureGroupDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {definitionsTable} ALTER COLUMN [Name] nvarchar({lengths.FeatureDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE NONCLUSTERED INDEX [IX_{definitionsName}_GroupName] ON {definitionsTable} ([GroupName] ASC);
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{definitionsName}_Name] ON {definitionsTable} ([Name] ASC);
+
+            DROP INDEX IF EXISTS [IX_{valuesName}_ProviderName_ProviderKey] ON {valuesTable};
+            DROP INDEX IF EXISTS [IX_{valuesName}_Name_ProviderName_ProviderKey] ON {valuesTable};
+            DROP INDEX IF EXISTS [IX_{valuesName}_Name_ProviderName_NullProviderKey] ON {valuesTable};
+            ALTER TABLE {valuesTable} ALTER COLUMN [Name] nvarchar({lengths.FeatureValuesNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {valuesTable} ALTER COLUMN [ProviderName] nvarchar({lengths.FeatureValuesProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE NONCLUSTERED INDEX [IX_{valuesName}_ProviderName_ProviderKey] ON {valuesTable} ([ProviderName] ASC, [ProviderKey] ASC);
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{valuesName}_Name_ProviderName_ProviderKey] ON {valuesTable} ([Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [ProviderKey] IS NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{valuesName}_Name_ProviderName_NullProviderKey] ON {valuesTable} ([Name] ASC, [ProviderName] ASC) WHERE [ProviderKey] IS NULL;
+
+            IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = N'PK_{tables.ScopesName}' AND parent_object_id = OBJECT_ID(N'{schema}.{tables.ScopesName}'))
+                ALTER TABLE {tables.Scopes} DROP CONSTRAINT [PK_{tables.ScopesName}];
+            ALTER TABLE {tables.Scopes} ALTER COLUMN [ProviderName] nvarchar({lengths.FeatureValuesProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {tables.Scopes} ADD CONSTRAINT [PK_{tables.ScopesName}] PRIMARY KEY NONCLUSTERED ([ProviderName] ASC, [ProviderKey] ASC);
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Features",
@@ -145,6 +178,11 @@ internal static class SqlServerFeaturesSchemaContribution
                     ordinalScopeSql
                 ),
                 new SchemaStep(_ScopesStepVersion, "Create the feature value scope lock table.", scopesSql),
+                new SchemaStep(
+                    _OrdinalNamesStepVersion,
+                    "Compare feature, group, and provider names ordinally.",
+                    ordinalNamesSql
+                ),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:

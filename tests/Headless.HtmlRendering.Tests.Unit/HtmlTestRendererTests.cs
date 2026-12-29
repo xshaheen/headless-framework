@@ -27,6 +27,19 @@ public sealed class HtmlTestRendererTests : TestBase
     }
 
     [Fact]
+    public void should_preserve_significant_whitespace_inside_pre_textarea_and_multiline_attributes()
+    {
+        const string preHtml = "<pre>line 1\r\n\r\n\r\nline 2 \r\n</pre>   \r\n\r\n\r\n<p>after</p>  ";
+        HtmlSnapshotNormalizer.Normalize(preHtml).Should().Be("<pre>line 1\n\n\nline 2 \n</pre>\n\n<p>after</p>");
+
+        const string textareaHtml = "<textarea>a\n\n\nb \n</textarea>  ";
+        HtmlSnapshotNormalizer.Normalize(textareaHtml).Should().Be("<textarea>a\n\n\nb \n</textarea>");
+
+        const string attrHtml = "<div title=\"a \n\n\nb\">Hi</div>   ";
+        HtmlSnapshotNormalizer.Normalize(attrHtml).Should().Be("<div title=\"a \n\n\nb\">Hi</div>");
+    }
+
+    [Fact]
     public async Task should_render_with_custom_di_services_in_standalone_test_renderer()
     {
         await using var renderer = new HtmlTestRenderer(

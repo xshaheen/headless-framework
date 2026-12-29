@@ -7,7 +7,6 @@ namespace Headless.DistributedLocks.SqlServer;
 /// Used by the distributed-lock provider to validate and truncate values before issuing
 /// <c>sp_getapplock</c> / <c>sp_releaseapplock</c> calls.
 /// </summary>
-[PublicAPI]
 public static class SqlServerDistributedLockFieldLimits
 {
     /// <summary>

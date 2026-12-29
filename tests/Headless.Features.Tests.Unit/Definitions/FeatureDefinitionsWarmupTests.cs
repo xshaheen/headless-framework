@@ -40,7 +40,7 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
         await sut.WarmUpAsync(AbortToken);
 
         sut.GatesReadiness.Should().BeTrue();
-        await _store.Received(1).GetGroupsAsync(AbortToken);
+        await _store.Received(1).GetFeaturesAsync(AbortToken);
     }
 
     [Fact]
@@ -58,10 +58,10 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
     public async Task should_hold_readiness_until_the_dynamic_store_has_loaded_when_enabled()
     {
         // given
-        var load = new TaskCompletionSource<IReadOnlyList<FeatureGroupDefinition>>(
+        var load = new TaskCompletionSource<IReadOnlyList<FeatureDefinition>>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        _store.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns(load.Task);
+        _store.GetFeaturesAsync(Arg.Any<CancellationToken>()).Returns(load.Task);
         using var host = _BuildHost(dynamicStore: true);
 
         // when
@@ -73,7 +73,7 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
 
         load.SetResult([]);
         await warm.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await _store.Received(1).GetGroupsAsync(Arg.Any<CancellationToken>());
+        await _store.Received(1).GetFeaturesAsync(Arg.Any<CancellationToken>());
 
         await host.StopAsync(AbortToken);
     }
@@ -90,11 +90,22 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
         // then
         await host.Services.WaitForWarmupAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
         await host.StopAsync(AbortToken);
-        await _store.DidNotReceive().GetGroupsAsync(Arg.Any<CancellationToken>());
+        await _store.DidNotReceive().GetFeaturesAsync(Arg.Any<CancellationToken>());
     }
 
-    private FeatureDefinitionsWarmup _CreateSut(bool dynamicStore) =>
-        new(_services, Options.Create(new FeatureManagementOptions { IsDynamicFeatureStoreEnabled = dynamicStore }));
+    private FeatureDefinitionsWarmup _CreateSut(bool dynamicStore)
+    {
+        using var others = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<IStaticFeatureDefinitionStore>())
+            .BuildServiceProvider();
+
+        return ActivatorUtilities.CreateInstance<FeatureDefinitionsWarmup>(
+            others,
+            _services,
+            Options.Create(new FeatureManagementOptions { IsDynamicFeatureStoreEnabled = dynamicStore })
+        );
+    }
 
     private IHost _BuildHost(bool dynamicStore)
     {

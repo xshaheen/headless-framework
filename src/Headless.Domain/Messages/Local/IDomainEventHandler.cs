@@ -10,7 +10,6 @@ namespace Headless.Domain;
 /// are registered for the same event type.
 /// </remarks>
 /// <typeparam name="TPayload">The concrete domain event payload type this handler processes.</typeparam>
-[PublicAPI]
 public interface IDomainEventHandler<TPayload>
     where TPayload : class
 {

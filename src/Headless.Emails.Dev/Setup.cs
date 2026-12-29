@@ -16,7 +16,6 @@ namespace Headless.Emails;
 /// Registers the development (capturing) or no-op email providers as the default (unkeyed) email sender on
 /// <see cref="HeadlessEmailsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevEmail
 {
     extension(HeadlessEmailsSetupBuilder setup)
@@ -143,7 +142,6 @@ public static class SetupDevEmail
 /// Registers the development (capturing) or no-op email providers as a named email sender on
 /// <see cref="HeadlessEmailInstanceBuilder"/>. The instance resolves as a keyed <see cref="IEmailSender"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevEmailNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)
@@ -289,9 +287,9 @@ internal sealed record DevEmailRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
-        services.AddProductionGuardRule(
-            ProductionGuardRules.EmailsDev,
-            "UseDevelopment() keeps emails in a local capture store and never delivers them. Register a real email provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.EmailsDev,
+            "UseDevelopment() keeps emails in a local capture store and never delivers them. Register a real email provider instead."
         );
         configureOptions(services, name);
         services.AddSingleton(new DevEmailRegistration(name));

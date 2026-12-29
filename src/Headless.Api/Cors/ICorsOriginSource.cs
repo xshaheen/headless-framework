@@ -16,7 +16,6 @@ namespace Headless.Api;
 /// <c>Origin: null</c>. Both the preflight and the actual request consult it, so cache lookups instead of querying a
 /// store on every call. An approved origin receives the policy's headers, methods, and credentials setting unchanged.
 /// </remarks>
-[PublicAPI]
 public interface ICorsOriginSource
 {
     /// <summary>Returns whether <paramref name="origin"/> may call the API under the policy this source serves.</summary>

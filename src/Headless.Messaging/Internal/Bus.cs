@@ -50,20 +50,28 @@ internal sealed class Bus : IBus
         );
     }
 
-    public Task<PublishReceipt> PublishAsync<T>(T? contentObj, CancellationToken cancellationToken = default)
+    public Task<PublishReceipt> PublishAsync<T>(
+        SignalTopic<T> topic,
+        T? message,
+        CancellationToken cancellationToken = default
+    )
+        where T : class
     {
-        return PublishAsync(contentObj, options: null, cancellationToken);
+        return PublishAsync(topic, message, options: null, cancellationToken);
     }
 
     public Task<PublishReceipt> PublishAsync<T>(
-        T? contentObj,
+        SignalTopic<T> topic,
+        T? message,
         PublishOptions? options,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
         return _publisher.PublishAsync(
             MessageLane.Bus,
-            contentObj,
+            topic,
+            message,
             options,
             unitOfWork: null,
             requireCoordination: false,

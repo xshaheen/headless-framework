@@ -84,6 +84,10 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         {
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
         catch (Exception e)
         {
             _logger.LogGetK8sNodeFailed(e, e.Message);
@@ -114,8 +118,7 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         catch (Exception ex)
         {
             _logger.LogGetK8sServicesFailed(ex);
-
-            return [];
+            throw;
         }
     }
 
@@ -149,16 +152,32 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
             .CoreV1.ListNamespacedServiceAsync(resolvedNamespace, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        if (services.Items is null)
+        {
+            return [];
+        }
+
         var result = new List<DashboardNode>();
         foreach (var service in services.Items)
         {
-            var node = _MapService(service, resolvedNamespace);
-            if (node == null)
+            if (service is null)
             {
                 continue;
             }
 
-            result.Add(node);
+            try
+            {
+                var node = _MapService(service, resolvedNamespace);
+                if (node is not null)
+                {
+                    result.Add(node);
+                }
+            }
+            catch (Exception ex)
+            {
+                // One malformed service must not hide the remaining healthy nodes in the namespace.
+                _logger.LogMapK8sServiceFailed(ex, service.Metadata?.Name);
+            }
         }
 
         return result;
@@ -185,6 +204,11 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
 
     private DashboardNode? _MapService(V1Service service, string ns)
     {
+        if (service.Metadata is null || string.IsNullOrWhiteSpace(service.Metadata.Name))
+        {
+            return null;
+        }
+
         var filterResult = _FilterNodesByTags(service.Labels());
         if (filterResult.HideNode)
         {
@@ -215,29 +239,24 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
     /// <returns></returns>
     private static int _GetPortByNameOrIndex(V1Service? service, string filterPortName, int filterPortIndex)
     {
-        if (service is null)
+        if (service?.Spec?.Ports is not { Count: > 0 } ports)
         {
             return 0;
         }
 
-        if (service.Spec.Ports is null)
-        {
-            return 0;
-        }
-
-        var result = _GetPortByName(service.Spec.Ports, filterPortName);
+        var result = _GetPortByName(ports, filterPortName);
         if (result > 0)
         {
             return result;
         }
 
-        result = _GetPortByIndex(service.Spec.Ports, filterPortIndex);
+        result = _GetPortByIndex(ports, filterPortIndex);
         if (result > 0)
         {
             return result;
         }
 
-        return service.Spec.Ports[0]?.Port ?? 0;
+        return ports[0]?.Port ?? 0;
     }
 
     /// <summary>
@@ -410,4 +429,12 @@ internal static partial class K8sNodeDiscoveryProviderLog
         Message = "Get k8s services raised an exception"
     )]
     internal static partial void LogGetK8sServicesFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "MapK8sServiceFailed",
+        Level = LogLevel.Warning,
+        Message = "Failed to map Kubernetes service {ServiceName}; skipping it"
+    )]
+    internal static partial void LogMapK8sServiceFailed(this ILogger logger, Exception exception, string? serviceName);
 }

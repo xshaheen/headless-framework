@@ -6,7 +6,6 @@ namespace Headless.Emails.Aws.Tracking;
 /// The string values Amazon SES uses for the <see cref="EmailTrackingNotification.EventType"/> field
 /// when publishing email sending events through a configuration set event destination.
 /// </summary>
-[PublicAPI]
 public static class EmailEventTypes
 {
     /// <summary>The recipient's mail server accepted the email.</summary>

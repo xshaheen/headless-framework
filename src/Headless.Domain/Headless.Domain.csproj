@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>Domain modeling primitives, domain event contracts, and the in-process domain event dispatcher for Headless Framework packages.</Description>
     <PackageTags>headless;domain;domain-events;dotnet</PackageTags>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

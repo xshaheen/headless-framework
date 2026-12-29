@@ -35,7 +35,7 @@ internal static class PostgresDataSourceFactory
         // string already opted in and we must not clobber the consumer's chosen interval.
         if (builder.KeepAlive == 0 && options.KeepAlive > TimeSpan.Zero)
         {
-            builder.KeepAlive = (int)options.KeepAlive.TotalSeconds;
+            builder.KeepAlive = PostgreSqlDistributedLockOptions.ToWholeSeconds(options.KeepAlive);
         }
 
         return NpgsqlDataSource.Create(builder);

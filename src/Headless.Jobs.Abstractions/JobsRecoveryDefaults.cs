@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>Framework-level defaults for cron misfire detection and recovery.</summary>
-[PublicAPI]
 public static class JobsRecoveryDefaults
 {
     /// <summary>

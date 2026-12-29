@@ -100,6 +100,40 @@ public sealed class NatsHostPrefixTests : TestBase
     }
 
     [Fact]
+    public void should_reject_host_prefix_when_owned_stream_name_collides_with_bound_stream()
+    {
+        var catalog = new NatsStreamCatalog()
+            .Own("ORDERS", stream => stream.Subjects("headless.bus.orders.>"))
+            .Bind("wt1_ORDERS", "acme.orders.>");
+
+        var act = () => catalog.ApplyHostPrefix("wt1");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*wt1_ORDERS*");
+    }
+
+    [Fact]
+    public void should_reject_host_prefix_when_prefixed_subjects_overlap_a_bound_stream()
+    {
+        var catalog = new NatsStreamCatalog()
+            .Own("ORDERS", stream => stream.Subjects("headless.bus.orders.>"))
+            .Bind("FOREIGN", "wt1.>");
+
+        var act = () => catalog.ApplyHostPrefix("wt1");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*overlap*");
+    }
+
+    [Fact]
+    public void should_reject_host_prefix_when_prefixed_owned_stream_name_exceeds_nats_limit()
+    {
+        var catalog = new NatsStreamCatalog().Own(new string('A', 253), stream => stream.Subjects("orders.>"));
+
+        var act = () => catalog.ApplyHostPrefix("wt1");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*255*");
+    }
+
+    [Fact]
     public async Task should_apply_the_host_prefix_and_state_it_at_startup()
     {
         // given

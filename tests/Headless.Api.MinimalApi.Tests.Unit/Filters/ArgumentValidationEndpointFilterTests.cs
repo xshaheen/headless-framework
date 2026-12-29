@@ -47,6 +47,44 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
     }
 
     [Theory]
+    [InlineData("group")]
+    [InlineData("typed")]
+    public async Task should_run_a_validator_once_when_the_module_and_the_host_register_it(string filter)
+    {
+        // given - the module registers a validator for its contract and as itself
+        var validator = new CountingValidator();
+        await using var services = MinimalApiTestHost.CreateServices(services =>
+        {
+            services.AddSingleton(validator);
+            services.AddSingleton<IValidator<ValidatorFilterTestRequest>>(validator);
+            services.AddSingleton<IValidator<ValidatorFilterTestRequest>>(validator);
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        var group = endpoints.MapGroup("/api");
+
+        if (string.Equals(filter, "group", StringComparison.Ordinal))
+        {
+            group.ValidateArguments();
+        }
+
+        var endpoint = group.MapPost("/users", (ValidatorFilterTestRequest request) => TypedResults.Ok(request.Name));
+
+        if (string.Equals(filter, "typed", StringComparison.Ordinal))
+        {
+            endpoint.Validate<ValidatorFilterTestRequest>();
+        }
+
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"Lamp","email":"a@example.com"}""");
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        validator.Calls.Should().Be(1);
+    }
+
+    [Theory]
     [InlineData("group", "{", "?page=1")]
     [InlineData("typed", "{", "?page=1")]
     [InlineData("group", """{"name":"","email":"not-an-email"}""", "?page=abc")]
@@ -90,7 +128,51 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         httpContext.Response.Body.Position = 0;
         using var reader = new StreamReader(httpContext.Response.Body, leaveOpen: true);
-        (await reader.ReadToEndAsync(AbortToken)).Should().NotContain("g:invalid_request_type");
+        (await reader.ReadToEndAsync(AbortToken)).Should().NotContain("\"errors\"", "no validator ran");
+    }
+
+    [Fact]
+    public async Task should_answer_400_when_a_typed_filter_gets_no_body_for_an_optional_request()
+    {
+        // given
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapPost("/users", (string? tag, ValidatorFilterTestRequest? request) =>
+                TypedResults.Ok(request?.Name + tag)
+            )
+            .Validate<ValidatorFilterTestRequest>();
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        httpContext.SetEndpoint(endpoint);
+
+        // when
+        await endpoint.RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
+    }
+
+    [Fact]
+    public async Task should_throw_when_the_handler_of_a_typed_filter_takes_no_such_request()
+    {
+        // given: the left-out tag is null too, and it must not pass for a left-out request
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints.MapPost("/users", (string? tag) => TypedResults.Ok(tag)).Validate<ValidatorFilterTestRequest>();
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        httpContext.SetEndpoint(endpoint);
+
+        // when
+        var act = () => endpoint.RequestDelegate!(httpContext);
+
+        // then
+        await act.Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(ValidatorFilterTestRequest)}*");
     }
 
     [Fact]
@@ -153,7 +235,7 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("errors")
             .GetProperty("name")[0]
-            .GetProperty("description")
+            .GetProperty("message")
             .GetString()
             .Should()
             .Be("Name is taken.");
@@ -304,6 +386,114 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
     private static string _Handler(ValidatorFilterTestRequest request) => request.Name;
 
     [Fact]
+    public async Task should_skip_injected_service_parameters_even_when_a_validator_is_registered()
+    {
+        // given: a DI service whose type also has a failing IValidator<T>
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddSingleton(new InjectedServiceOptions(""));
+            collection.AddKeyedSingleton("primary", new InjectedServiceOptions(""));
+            collection.AddScoped<IValidator<InjectedServiceOptions>, InjectedServiceOptionsValidator>();
+            collection.AddScoped<IValidator<ValidatorFilterTestRequest>, ValidatorFilterTestRequestValidator>();
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapGroup("/api")
+            .ValidateArguments()
+            .MapPost(
+                "/users",
+                (
+                    ValidatorFilterTestRequest request,
+                    InjectedServiceOptions inferredService,
+                    [FromServices] InjectedServiceOptions explicitService,
+                    [FromKeyedServices("primary")] InjectedServiceOptions keyedService
+                ) =>
+                    TypedResults.Ok(
+                        $"{request.Name}:{inferredService.Value}:{explicitService.Value}:{keyedService.Value}"
+                    )
+            );
+        var httpContext = MinimalApiTestHost.CreatePostContext(
+            services,
+            """{"name":"Ada","email":"ada@example.com"}"""
+        );
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+    }
+
+    [Fact]
+    public async Task should_validate_explicitly_bound_parameters_even_when_their_type_is_registered_in_di()
+    {
+        // given: a type registered in DI but explicitly bound from body / AsParameters
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddSingleton(new InjectedServiceOptions("from-di"));
+            collection.AddSingleton(new PageQuery(10));
+            collection.AddScoped<IValidator<InjectedServiceOptions>, InjectedServiceOptionsValidator>();
+            collection.AddScoped<IValidator<PageQuery>, PageQueryValidator>();
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapGroup("/api")
+            .ValidateArguments()
+            .MapPost("/explicit", ([FromBody] InjectedServiceOptions body, [AsParameters] PageQuery query) =>
+                TypedResults.Ok($"{body.Value}:{query.Size}")
+            );
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"value":""}""");
+        httpContext.Request.QueryString = new QueryString("?size=500");
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
+        var errors = (await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken)).GetProperty("errors");
+        errors.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(["value", "size"]);
+    }
+
+    [Fact]
+    public async Task should_skip_special_aspnetcore_parameters_even_when_validators_are_registered()
+    {
+        // given
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddScoped<IValidator<HttpContext>>(_ => new AlwaysFailingValidator<HttpContext>());
+            collection.AddScoped<IValidator<System.Security.Claims.ClaimsPrincipal>>(
+                _ => new AlwaysFailingValidator<System.Security.Claims.ClaimsPrincipal>()
+            );
+            collection.AddScoped<IValidator<CancellationToken>>(_ => new AlwaysFailingValidator<CancellationToken>());
+            collection.AddScoped<IValidator<Stream>>(_ => new AlwaysFailingValidator<Stream>());
+            collection.AddScoped<IValidator<System.IO.Pipelines.PipeReader>>(
+                _ => new AlwaysFailingValidator<System.IO.Pipelines.PipeReader>()
+            );
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapGroup("/api")
+            .ValidateArguments()
+            .MapPost(
+                "/special",
+                (
+                    HttpContext ctx,
+                    System.Security.Claims.ClaimsPrincipal user,
+                    CancellationToken ct,
+                    Stream body,
+                    System.IO.Pipelines.PipeReader reader
+                ) => TypedResults.Ok("ok")
+            );
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+    }
+
+    [Fact]
     public void should_reject_a_null_builder()
     {
         // when
@@ -327,6 +517,16 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         );
     }
 
+    private sealed class CountingValidator : AbstractValidator<ValidatorFilterTestRequest>
+    {
+        public CountingValidator()
+        {
+            RuleFor(x => x.Name).Must(_ => ++Calls > 0);
+        }
+
+        public int Calls { get; private set; }
+    }
+
     public sealed record PageQuery(int Size);
 
     public sealed class PageQueryValidator : AbstractValidator<PageQuery>
@@ -334,6 +534,24 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         public PageQueryValidator()
         {
             RuleFor(x => x.Size).LessThanOrEqualTo(50);
+        }
+    }
+
+    public sealed record InjectedServiceOptions(string Value);
+
+    public sealed class InjectedServiceOptionsValidator : AbstractValidator<InjectedServiceOptions>
+    {
+        public InjectedServiceOptionsValidator()
+        {
+            RuleFor(x => x.Value).NotEmpty();
+        }
+    }
+
+    private sealed class AlwaysFailingValidator<T> : AbstractValidator<T>
+    {
+        public AlwaysFailingValidator()
+        {
+            RuleFor(x => x).Must(_ => false).WithMessage("Should not run");
         }
     }
 }

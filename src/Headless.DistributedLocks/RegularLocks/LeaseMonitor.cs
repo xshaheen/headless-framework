@@ -228,9 +228,36 @@ internal sealed class LeaseMonitor : IAsyncDisposable
                 return;
             }
 
+            // Once a write lease becomes non-expiring, later auto-extend ticks must not re-arm a finite deadline.
+            if (_anchorTtl == Timeout.InfiniteTimeSpan)
+            {
+                return;
+            }
+
+            TimeSpan newDeadlineDelay;
+
+            if (ttl == Timeout.InfiniteTimeSpan)
+            {
+                newDeadlineDelay = Timeout.InfiniteTimeSpan;
+            }
+            else
+            {
+                var now = _timeProvider.GetTimestamp();
+                var currentRemaining = _GetTimeUntilDeadline(_anchorTimestamp, _anchorTtl, now);
+                var candidateRemaining = _GetTimeUntilDeadline(sendTimestamp, ttl, now);
+
+                // Storage never shortens a live lease; never move the loss deadline earlier either.
+                if (candidateRemaining <= currentRemaining)
+                {
+                    return;
+                }
+
+                newDeadlineDelay = candidateRemaining;
+            }
+
             _anchorTimestamp = sendTimestamp;
             _anchorTtl = ttl;
-            _deadlineTimer.Change(_GetTimeUntilDeadline(sendTimestamp, ttl), Timeout.InfiniteTimeSpan);
+            _deadlineTimer.Change(newDeadlineDelay, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -241,25 +268,28 @@ internal sealed class LeaseMonitor : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        // Decided once under _syncLock, before the first await: synchronizing _disposed with _SetState guarantees
+        // that any in-flight loss transition either sees _disposed and aborts without cancelling _handleLostSource,
+        // or publishes _handleLostCancellationTask before we read it so an external dispose always drains callbacks.
+        Task? handleLostCancellationTask;
+
+        lock (_syncLock)
         {
-            return;
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _disposed, 1);
+            _deadlineTimer.Dispose();
+            handleLostCancellationTask = Volatile.Read(ref _handleLostCancellationTask);
         }
 
-        // Decided once, before the first await: a continuation can resume on another thread, where Task.CurrentId no
-        // longer names the callback's task, and waiting for that task from inside its own callback never ends.
-        var handleLostCancellationTask = Volatile.Read(ref _handleLostCancellationTask);
         var isCalledFromLossCallback =
             handleLostCancellationTask is not null && Task.CurrentId == handleLostCancellationTask.Id;
 
         try
         {
-            // Under the lock so a concurrent OnLeaseRenewed never reschedules a disposed timer.
-            lock (_syncLock)
-            {
-                _deadlineTimer.Dispose();
-            }
-
             await _disposalSource.CancelAsync().ConfigureAwait(false);
             _nudgeSignal.Set();
             try
@@ -376,6 +406,11 @@ internal sealed class LeaseMonitor : IAsyncDisposable
 
     private TimeSpan _GetTimeUntilDeadline(long anchorTimestamp, TimeSpan ttl)
     {
+        return _GetTimeUntilDeadline(anchorTimestamp, ttl, _timeProvider.GetTimestamp());
+    }
+
+    private TimeSpan _GetTimeUntilDeadline(long anchorTimestamp, TimeSpan ttl, long nowTimestamp)
+    {
         if (ttl == Timeout.InfiniteTimeSpan)
         {
             return Timeout.InfiniteTimeSpan;
@@ -385,43 +420,45 @@ internal sealed class LeaseMonitor : IAsyncDisposable
         // between this process and the store, while staying a small slice of short leases.
         var tenthOfTtl = TimeSpan.FromTicks(ttl.Ticks / 10);
         var margin = tenthOfTtl < _storageDeadline ? tenthOfTtl : _storageDeadline;
-        var remaining = ttl - margin - _timeProvider.GetElapsedTime(anchorTimestamp);
+        var remaining = ttl - margin - _timeProvider.GetElapsedTime(anchorTimestamp, nowTimestamp);
 
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
     private void _SetState(LeaseState nextState)
     {
-        bool shouldCancel;
+        Task? cancellationTask = null;
         LeaseState previousState;
 
         lock (_syncLock)
         {
-            if (_state == LeaseState.Lost)
-            {
-                return;
-            }
-
-            if (_state == nextState)
+            if (Volatile.Read(ref _disposed) != 0 || _state == LeaseState.Lost || _state == nextState)
             {
                 return;
             }
 
             previousState = _state;
             _state = nextState;
-            shouldCancel = nextState == LeaseState.Lost;
+
+            if (nextState == LeaseState.Lost)
+            {
+                // Publish before releasing _syncLock so a concurrent DisposeAsync always sees the task and awaits
+                // running callbacks before disposing _handleLostSource.
+                cancellationTask = new Task(_CancelHandleLostSource);
+                Volatile.Write(ref _handleLostCancellationTask, cancellationTask);
+            }
         }
 
-        _logger.LogLeaseMonitorStateChanged(_leaseHandle.Resource, _leaseHandle.LeaseId, previousState, nextState);
-
-        if (!shouldCancel)
+        try
         {
-            return;
+            _logger.LogLeaseMonitorStateChanged(_leaseHandle.Resource, _leaseHandle.LeaseId, previousState, nextState);
         }
-
-        var cancellationTask = new Task(_CancelHandleLostSource);
-        Volatile.Write(ref _handleLostCancellationTask, cancellationTask);
-        cancellationTask.Start(TaskScheduler.Default);
+        finally
+        {
+            // Always start the published task even if the logger throws, so DisposeAsync can never deadlock
+            // awaiting an unstarted TaskStatus.Created task.
+            cancellationTask?.Start(TaskScheduler.Default);
+        }
     }
 
     private void _CancelHandleLostSource()

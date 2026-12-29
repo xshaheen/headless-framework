@@ -10,7 +10,7 @@ export interface ArgumentProperty {
   enum?: readonly (string | number | boolean)[]
   minimum?: number
   maximum?: number
-  /** Counted in UTF-16 units by the form; applies to text and to JSON text. */
+  /** Counted in Unicode code points (runes) to match the server; applies to text and to JSON text. */
   maxLength?: number
   /** `date-time`: an instant the form reads in the display time zone and sends as UTC ISO 8601. */
   format?: 'date-time'
@@ -136,6 +136,35 @@ export interface CommandsApi {
   chunk(commandId: string, call: OperationChunkCall): Promise<OperationChunk>
 }
 
+/** Maximum targets per `GET {module}/commands/allowed` call, staying well under both the server cap and Kestrel's 8 KB request line limit. */
+const maxAllowedTargetsPerRequest = 100
+const maxAllowedQueryBytes = 3_072
+
+function chunkAllowedIds(ids: readonly string[]): string[][] {
+  const chunks: string[][] = []
+  let current: string[] = []
+  let bytes = 0
+
+  for (const id of ids) {
+    const added = 4 + encodeURIComponent(id).length
+
+    if (current.length > 0 && (current.length >= maxAllowedTargetsPerRequest || bytes + added > maxAllowedQueryBytes)) {
+      chunks.push(current)
+      current = []
+      bytes = 0
+    }
+
+    current.push(id)
+    bytes += added
+  }
+
+  if (current.length > 0) {
+    chunks.push(current)
+  }
+
+  return chunks
+}
+
 /** The command endpoints of `module`. */
 export function createCommandsApi(api: DashboardApi, module: string): CommandsApi {
   const base = `${encodeURIComponent(module)}/commands`
@@ -147,13 +176,22 @@ export function createCommandsApi(api: DashboardApi, module: string): CommandsAp
       return (await api.request<{ commands: CommandDefinition[] }>({ method: 'GET', path: base })).commands
     },
     async allowed(kind, ids) {
-      const answer = await api.request<{ objects: ObjectAvailability[] }>({
-        method: 'GET',
-        path: `${base}/allowed`,
-        query: { kind, id: ids },
-      })
+      if (ids.length === 0) {
+        return []
+      }
 
-      return answer.objects
+      const chunks = chunkAllowedIds(ids)
+      const answers = await Promise.all(
+        chunks.map((batch) =>
+          api.request<{ objects: ObjectAvailability[] }>({
+            method: 'GET',
+            path: `${base}/allowed`,
+            query: { kind, id: batch },
+          }),
+        ),
+      )
+
+      return answers.flatMap((answer) => answer.objects)
     },
     async run(commandId, call) {
       return (await api.request<{ rows: RowResult[] }>({ method: 'POST', path: at(commandId), body: call })).rows

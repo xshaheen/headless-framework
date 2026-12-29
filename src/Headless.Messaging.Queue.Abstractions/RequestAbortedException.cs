@@ -8,6 +8,5 @@ namespace Headless.Messaging;
 /// <see cref="OperationCanceledException"/>, because the caller did not cancel the call.
 /// </remarks>
 /// <param name="requestId">The request's identifier.</param>
-[PublicAPI]
 public sealed class RequestAbortedException(string? requestId)
     : RequestReplyException($"The requester stopped before the reply to request '{requestId}' arrived.", requestId);

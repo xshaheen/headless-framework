@@ -12,12 +12,11 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-builder.Services.ConfigureMessaging(messaging => messaging.Message<Person>("test-message", MessageLanes.Queue));
+builder.Services.ConfigureMessaging(messaging => messaging.Message(Person.Topic, MessageLanes.Queue));
 
+builder.Services.AddModule<Headless.Messaging.Redis.SqlServer.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.Redis.SqlServer.Demo.MessagingModule>();
-
     setup.UseRedis(redis =>
     {
         redis.Configuration = ConfigurationOptions.Parse("redis-node-0:6379,password=headless");

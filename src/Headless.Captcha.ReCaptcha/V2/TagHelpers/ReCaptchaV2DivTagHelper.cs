@@ -8,7 +8,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Renders a <c>&lt;div&gt;</c> element configured with reCAPTCHA v2 widget attributes.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("recaptcha-div-v2", TagStructure = TagStructure.WithoutEndTag)]
 public sealed class ReCaptchaV2DivTagHelper(IOptionsSnapshot<ReCaptchaOptions> optionsAccessor) : TagHelper
 {

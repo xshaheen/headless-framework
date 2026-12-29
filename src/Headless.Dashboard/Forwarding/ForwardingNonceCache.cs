@@ -10,13 +10,17 @@ namespace Headless.Dashboard;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The cache is per node, which is enough: a replay has to reach the node the call was sent to, because the signature
-/// covers the request target, and that node is the one that remembers the nonce. Two instances of one node behind the
-/// same address do not share it.
+/// The cache is per process. Because the signature covers the target node name, an address added to discovery under a
+/// new name receives calls that no other node accepts. An address added under an existing node's name receives that
+/// node's calls and can pass each one on to it once, so it sees what that node answers; only access control on
+/// discovery, or policy mode with a credential such as mutual TLS, prevents that. Several instances of one node do not
+/// share their nonces, and a restart empties them, so within <see cref="DashboardForwardingOptions.MaxClockSkew"/> a
+/// call can be replayed once to each other instance of the same name or after a restart.
 /// </para>
 /// <para>
-/// Only a call whose signature matched is recorded, so filling the cache takes the key. A full cache refuses new calls
-/// rather than forget a nonce still inside its window.
+/// Only a call whose signature matched and whose target node name matches this node is recorded, so filling the cache
+/// takes the key and a call addressed to this node. A full cache refuses new calls rather than forget a nonce still
+/// inside its window.
 /// </para>
 /// </remarks>
 internal sealed class ForwardingNonceCache(TimeProvider time, int capacity = ForwardingNonceCache.DefaultCapacity)

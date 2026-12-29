@@ -307,6 +307,24 @@ public sealed class DependencyInjectionExtensionsTests
         replacementService.Greet().Should().Be("replacement");
     }
 
+    [Fact]
+    public void should_replace_all_unkeyed_registrations_and_preserve_winning_lifetime_when_replace()
+    {
+        var services = new ServiceCollection();
+        services.AddTransient<IMyService, MyService>();
+        services.AddSingleton<IMyService, FallbackService>();
+        services.AddKeyedSingleton<IMyService, MyService>("keep");
+
+        services.Replace<IMyService>(static _ => new ReplacementService());
+        using var provider = services.BuildServiceProvider();
+
+        var unkeyed = services.Where(static d => !d.IsKeyedService && d.ServiceType == typeof(IMyService)).ToList();
+        unkeyed.Should().ContainSingle().Which.Lifetime.Should().Be(ServiceLifetime.Singleton);
+        provider.GetRequiredService<IMyService>().Greet().Should().Be("replacement");
+        provider.GetServices<IMyService>().Select(static s => s.Greet()).Should().Equal("replacement");
+        provider.GetRequiredKeyedService<IMyService>("keep").Greet().Should().Be("original");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -320,6 +338,35 @@ public sealed class DependencyInjectionExtensionsTests
         }
 
         services.IsAdded<IMyService>().Should().Be(register);
+    }
+
+    [Fact]
+    public void should_return_false_for_is_added_when_only_keyed_registration_exists()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton<IMyService, MyService>("primary");
+
+        services.IsAdded<IMyService>().Should().BeFalse();
+#pragma warning disable CA2263 // False positive: explicitly testing the non-generic Type overload of IsAdded.
+        services.IsAdded(typeof(IMyService)).Should().BeFalse();
+#pragma warning restore CA2263
+    }
+
+    [Fact]
+    public void should_remove_all_unkeyed_registrations_when_remove_hosted_service()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IHostedService, MyInitializerService>();
+        services.AddSingleton<IHostedService, MyInitializerService>();
+        services.AddSingleton<IHostedService, AnotherInitializerService>();
+
+        services.RemoveHostedService<MyInitializerService>();
+
+        services
+            .Where(static d => d.ServiceType == typeof(IHostedService))
+            .Select(static d => d.ImplementationType)
+            .Should()
+            .Equal(typeof(AnotherInitializerService));
     }
 
     [Theory]

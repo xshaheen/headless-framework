@@ -16,7 +16,6 @@ namespace Headless.Jobs;
 /// <c>JobsManager</c> tree walk, which can reach the typed <c>Children</c> that this
 /// <see cref="BaseJobEntity"/>-typed context cannot.
 /// </summary>
-[PublicAPI]
 public sealed class TenantPropagationScheduleMiddleware(
     ICurrentTenant currentTenant,
     IOptions<JobsTenancyOptions> options,
@@ -70,7 +69,7 @@ public sealed class TenantPropagationScheduleMiddleware(
         // Explicit tenant wins over ambient, even when it differs (documented in-process trust model). Validate it.
         if (job.TenantId is { } explicitTenant)
         {
-            JobTenantValidation.ValidateExplicitTenantId(explicitTenant);
+            JobTenantValidation.ValidateTenantId(explicitTenant);
 
             // Lateral guard: an explicit tenant differing from the ambient one is rejected only when the seam
             // opted in; by default explicit wins and the mismatch is logged so accidental cross-tenant
@@ -92,15 +91,17 @@ public sealed class TenantPropagationScheduleMiddleware(
         // No explicit tenant: capture the ambient tenant when propagation is enabled.
         if (_options.PropagateTenant && _currentTenant.Id is { } ambientTenant)
         {
-            // Fail closed: a present-but-unusable ambient tenant (blank or over-length) rejects the enqueue rather than
-            // silently downgrading a tenant job to system scope. Log only the length, never the value.
-            if (string.IsNullOrWhiteSpace(ambientTenant) || ambientTenant.Length > JobsTenancyOptions.TenantIdMaxLength)
+            // Fail closed: a present-but-unusable ambient tenant (blank, over-length, surrounding white space, or
+            // non-portable characters) rejects the enqueue rather than silently downgrading a tenant job to system
+            // scope. Log only the length, never the value.
+            try
+            {
+                JobTenantValidation.ValidateTenantId(ambientTenant);
+            }
+            catch (JobValidationException)
             {
                 logger?.AmbientTenantRejected(ambientTenant.Length);
-
-                throw new JobValidationException(
-                    $"The ambient tenant identifier was rejected: its length ({ambientTenant.Length}) is blank or exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
-                );
+                throw;
             }
 
             job.TenantId = ambientTenant;
@@ -130,7 +131,7 @@ internal static partial class TenantPropagationScheduleMiddlewareLog
         EventId = 3401,
         EventName = "JobAmbientTenantRejected",
         Level = LogLevel.Warning,
-        Message = "The ambient tenant identifier was rejected by Jobs tenant propagation because its length ({Length}) is blank or exceeds JobsTenancyOptions.TenantIdMaxLength. The enqueue fails closed; investigate the ambient tenant source if this repeats."
+        Message = "The ambient tenant identifier (length {Length}) was rejected by Jobs tenant propagation because it is blank, exceeds JobsTenancyOptions.TenantIdMaxLength, has surrounding white space, or contains control characters or invalid Unicode. The enqueue fails closed; investigate the ambient tenant source if this repeats."
     )]
     internal static partial void AmbientTenantRejected(this ILogger logger, int length);
 

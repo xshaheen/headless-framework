@@ -19,6 +19,7 @@ internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabular
     {
         Argument.IsNotNull(stream);
         Argument.CanRead(stream);
+        TabularLimitsOptionsValidator.ValidateOrThrow(readOptions?.Limits, nameof(readOptions));
 
         var effectiveOptions = readOptions ?? new TabularReadOptions();
         var limits = effectiveOptions.Limits ?? options.Value.Limits;

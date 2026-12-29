@@ -19,7 +19,7 @@ What each workflow builds, tests, and reports. Read it before you change a workf
 - **A documentation-only pull request skips the .NET jobs.**
 - **Some breaks surface only after merge.** The project graph cannot see a reflection-only or runtime-discovered dependency, so only the full run on `main` catches it.
 - **Every CI run checks layering.** The `Lint · Scripts & invariants` job runs `make check-layering`: an Abstractions package references only Abstractions or foundation packages, a family's root package never references that family's providers, and no public namespace or source folder is named after a kind of type.
-- **Every CI run checks the documentation.** The `Lint · Scripts & invariants` job runs `make check-docs`: `AGENTS.md` fits what Codex loads, and every Markdown link, anchor, and section named in its task table resolves. A documentation-only pull request runs it too.
+- **Every CI run checks the documentation.** The `Lint · Scripts & invariants` job runs `make check-docs`: `AGENTS.md` fits what Codex loads, and every Markdown link, anchor, and section named in its task table resolves. The code in the feature card equals the demo it is copied from. A documentation-only pull request runs it too.
 - **CodeQL does not compile.** It uses build-mode none, so it does not analyze code that source generators emit.
 
 ## Integration workflows

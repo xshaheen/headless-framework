@@ -27,7 +27,6 @@ namespace Headless.Tus;
 /// compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadFinishHandler
 {
     /// <summary>Called once the upload's last byte is stored, before the response is written.</summary>

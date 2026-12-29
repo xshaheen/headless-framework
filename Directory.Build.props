@@ -20,9 +20,4 @@
     <!-- The regular bin/ and obj/ stay out of the default globs once the build no longer writes there. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
-  <ItemGroup Label="Package References">
-    <!-- TreatAsUsed: the annotation attributes are [Conditional], so the compiler drops them and sees the assembly as unused. -->
-    <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" TreatAsUsed="true" />
-    <Using Include="JetBrains.Annotations" />
-  </ItemGroup>
 </Project>

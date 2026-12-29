@@ -9,7 +9,6 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests;
 
 /// <summary>Base class for transport implementation tests.</summary>
-[PublicAPI]
 public abstract class TransportTestsBase : TestBase
 {
     /// <summary>Gets the transport instance for testing.</summary>

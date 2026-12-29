@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// <see cref="CacheFactoryContext{T}.Modified(T, string?, DateTime?)"/> rather than constructing them directly.
 /// </summary>
 /// <typeparam name="T">The cached value type.</typeparam>
-[PublicAPI]
 public readonly record struct CacheFactoryResult<T>
 {
     /// <summary>

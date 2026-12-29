@@ -28,9 +28,11 @@ internal partial class PaymobCashInBroker
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(transactionId);
+        Argument.IsNotNullOrWhiteSpace(transactionId);
 
-        var requestUrl = Url.Combine(Options.ApiBaseUrl, $"acceptance/transactions/{transactionId}");
+        var requestUrl = new Url(Options.ApiBaseUrl)
+            .AppendPathSegments("acceptance", "transactions")
+            .AppendPathSegment(transactionId, fullyEncode: true);
 
         return await _GetWithBearerAuthAsync<CashInTransaction>(requestUrl, cancellationToken).ConfigureAwait(false);
     }

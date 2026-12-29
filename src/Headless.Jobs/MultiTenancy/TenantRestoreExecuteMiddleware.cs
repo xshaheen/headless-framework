@@ -18,7 +18,6 @@ namespace Headless.Jobs;
 /// ambient so the attempt runs system scope; a genuinely tenant-free host (no persisted tenant, propagation off) is a
 /// pure pass-through.
 /// </summary>
-[PublicAPI]
 public sealed class TenantRestoreExecuteMiddleware(
     ICurrentTenant currentTenant,
     IOptions<JobsTenancyOptions> options,

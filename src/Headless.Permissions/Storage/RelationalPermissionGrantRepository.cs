@@ -25,7 +25,7 @@ internal sealed class RelationalPermissionGrantRepository(
 ) : IPermissionGrantRepository
 {
     private const string _ReplayPreventedReason =
-        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
@@ -83,6 +83,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateName(name);
         var tenantId = _ValidateReadScope(providerName, providerKey);
 
         // The unique indexes allow one row per scope; the order picks the same one if a schema lacks them.
@@ -207,6 +208,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = _ValidateReadScope(providerName, providerKey);
 
         if (names.Count == 0)
@@ -227,6 +229,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var (connection, transaction) = _Enlist(unitOfWork);
 
@@ -247,13 +250,12 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsPortableKey(providerName);
-        var tenantId = _GetTenantId();
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
+        PermissionGrantScopeValidation.ValidateNames(names);
+        var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
+            providerName,
+            providerKeys,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
         if (names.Count == 0 || providerKeys.Count == 0)
         {
@@ -303,8 +305,15 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var records = _Materialize(permissionGrants, cancellationToken);
-        var (connection, transaction) = _EnlistWrite(unitOfWork);
+        _EnsureScopesFit(records);
+        var (connection, transaction) = _Enlist(unitOfWork);
 
+        if (records.Count == 0)
+        {
+            return;
+        }
+
+        _PreventRetryWhenObserved(unitOfWork);
         await _HoldAsync(connection, transaction, _Scopes(records), cancellationToken).ConfigureAwait(false);
         await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
     }
@@ -331,7 +340,9 @@ internal sealed class RelationalPermissionGrantRepository(
                 _AddInsertParameters(command, records[offset + rowIndex], rowIndex);
             }
 
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -357,8 +368,15 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var owned = permissionGrants.Count == 0 ? [] : _OwnedBy(_GetTenantId(), permissionGrants);
-        var (connection, transaction) = _EnlistWrite(unitOfWork);
+        _EnsureScopesFit(owned);
+        var (connection, transaction) = _Enlist(unitOfWork);
 
+        if (owned.Count == 0)
+        {
+            return;
+        }
+
+        _PreventRetryWhenObserved(unitOfWork);
         await _HoldAsync(connection, transaction, _Scopes(owned), cancellationToken).ConfigureAwait(false);
         await _DeleteAsync(connection, transaction, owned, cancellationToken).ConfigureAwait(false);
     }
@@ -386,6 +404,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
@@ -397,12 +416,17 @@ internal sealed class RelationalPermissionGrantRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await RelationalSqlCancellation
+                        .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
                     // save then reads what the other one committed instead of failing.
-                    await using var transaction = await connection
-                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                    await using var transaction = await RelationalSqlCancellation
+                        .ObserveAsync(
+                            connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken),
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     // An unchanged save writes nothing, so it does not hold the scope either.
@@ -451,10 +475,12 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
         var owned = _OwnedBy(tenantId, deleted);
+        _EnsureScopeFits(tenantId, providerName, providerKey);
 
         // Even an unchanged save prevents a replay: one that does not run the caller's code again would skip the
         // version check.
@@ -501,14 +527,7 @@ internal sealed class RelationalPermissionGrantRepository(
         if (holdScope)
         {
             // Before the read, so at read committed the read sees what the transaction it waited for committed.
-            await _HoldAsync(
-                    connection,
-                    transaction,
-                    [
-                        [tenantId, providerName, providerKey],
-                    ],
-                    cancellationToken
-                )
+            await _HoldAsync(connection, transaction, [_Scope(tenantId, providerName, providerKey)], cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -557,8 +576,12 @@ internal sealed class RelationalPermissionGrantRepository(
         }
 
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await _HoldAsync(connection, transaction, _Scopes(inserted.Concat(deleted)), cancellationToken)
             .ConfigureAwait(false);
 
@@ -581,22 +604,56 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken
     )
     {
-        return SqlScopeHold.TakeAsync(
-            _dialect,
-            connection,
-            transaction,
-            tables.Scopes,
-            _scopeKey,
-            tables.Column("Revision"),
-            scopes,
-            options.CommandTimeoutSeconds,
+        return RelationalSqlCancellation.ObserveAsync(
+            SqlScopeHold.TakeAsync(
+                _dialect,
+                connection,
+                transaction,
+                tables.Scopes,
+                _scopeKey,
+                tables.Column("Revision"),
+                scopes,
+                options.CommandTimeoutSeconds,
+                cancellationToken
+            ),
             cancellationToken
         );
     }
 
-    private static IEnumerable<string?[]> _Scopes(IEnumerable<PermissionGrantRecord> records)
+    private IEnumerable<string?[]> _Scopes(IEnumerable<PermissionGrantRecord> records)
     {
-        return records.Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
+        return records.Select(x => _Scope(x.TenantId, x.ProviderName, x.ProviderKey));
+    }
+
+    private string?[] _Scope(string? tenantId, string providerName, string providerKey)
+    {
+        _EnsureScopeFits(tenantId, providerName, providerKey);
+
+        return [tenantId, providerName, providerKey];
+    }
+
+    /// <summary>
+    /// Refuses the records before a caller's unit is marked as one that cannot be replayed, which building their scopes
+    /// is too late for.
+    /// </summary>
+    private void _EnsureScopesFit(List<PermissionGrantRecord> records)
+    {
+        foreach (var record in records)
+        {
+            _EnsureScopeFits(record.TenantId, record.ProviderName, record.ProviderKey);
+        }
+    }
+
+    /// <summary>
+    /// Refuses a value its column cannot hold, before the first statement of the write, so a caller's transaction stays
+    /// usable and the message names the option to raise.
+    /// </summary>
+    private void _EnsureScopeFits(string? tenantId, string providerName, string providerKey)
+    {
+        var names = PermissionsStorageOptionsRules.ScopeLengthOptions;
+        RelationalColumnLength.EnsureFits(tenantId ?? "", _lengths.PermissionGrantsTenantIdMaxLength, names[0]);
+        RelationalColumnLength.EnsureFits(providerName, _lengths.PermissionGrantsProviderNameMaxLength, names[1]);
+        RelationalColumnLength.EnsureFits(providerKey, _lengths.PermissionGrantsProviderKeyMaxLength, names[2]);
     }
 
     /// <summary>
@@ -627,7 +684,9 @@ internal sealed class RelationalPermissionGrantRepository(
         await using var command = _CreateCommand(connection, transaction, sql);
         _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, records.ConvertAll(x => x.Id));
         _AddTenant(command, records[0].TenantId);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _Enlist(IUnitOfWork unitOfWork)
@@ -657,7 +716,13 @@ internal sealed class RelationalPermissionGrantRepository(
     private (DbConnection Connection, DbTransaction Transaction) _EnlistWrite(IUnitOfWork unitOfWork)
     {
         var enlisted = _Enlist(unitOfWork);
+        _PreventRetryWhenObserved(unitOfWork);
 
+        return enlisted;
+    }
+
+    private static void _PreventRetryWhenObserved(IUnitOfWork unitOfWork)
+    {
         // A raw write is not in the owner's change tracker, so an observed unit's owner (the EF save pipeline) cannot
         // restore it on replay; only an owned unit re-runs the caller's block, which writes it again. Marked after the
         // checks passed, so a refused call leaves the unit replayable.
@@ -665,40 +730,28 @@ internal sealed class RelationalPermissionGrantRepository(
         {
             unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
-
-        return enlisted;
     }
 
-    private string? _ValidateReadScope(string providerName, string providerKey)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsPortableKey(providerKey);
+    private string? _ValidateReadScope(string providerName, string providerKey) =>
+        PermissionGrantScopeValidation.ValidateReadScope(
+            providerName,
+            providerKey,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
-        return _GetTenantId();
-    }
+    private string? _ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys) =>
+        PermissionGrantScopeValidation.ValidateProviderKeysScope(
+            providerName,
+            providerKeys,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
-    private string? _ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNull(providerKeys);
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
-
-        return _GetTenantId();
-    }
-
-    private string? _ValidatePrefixScope(string providerName, string providerKeyPrefix)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
-        Argument.IsPortableKey(providerKeyPrefix);
-
-        return _GetTenantId();
-    }
+    private string? _ValidatePrefixScope(string providerName, string providerKeyPrefix) =>
+        PermissionGrantScopeValidation.ValidatePrefixScope(
+            providerName,
+            providerKeyPrefix,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
     private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
         string providerName,
@@ -743,7 +796,7 @@ internal sealed class RelationalPermissionGrantRepository(
     }
 
     private string? _GetTenantId() =>
-        Argument.IsPortableKey(services.GetService<ICurrentTenant>()?.Id, paramName: "tenantId");
+        PermissionGrantScopeValidation.ValidateTenantId(services.GetService<ICurrentTenant>()?.Id);
 
     private void _AddScope(DbCommand command, string providerName, string providerKey, string? tenantId)
     {
@@ -810,7 +863,9 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);
     }
@@ -826,9 +881,15 @@ internal sealed class RelationalPermissionGrantRepository(
         var result = new List<PermissionGrantRecord>();
         await using var command = _CreateCommand(connection, transaction, sql);
         bind(command);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             result.Add(
                 PermissionGrantRecord.FromStorage(
@@ -837,11 +898,27 @@ internal sealed class RelationalPermissionGrantRepository(
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetBoolean(5),
-                    await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
-                    await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(4, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
                         ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false)
+                        : reader.GetString(4),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(
+                            reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(7, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
+                        ? null
+                        : await RelationalSqlCancellation
+                            .ObserveAsync(
+                                reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
                 )
             );
         }
@@ -912,24 +989,7 @@ internal sealed class RelationalPermissionGrantRepository(
     private static List<PermissionGrantRecord> _Materialize(
         IEnumerable<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var records = permissionGrants.TryGetNonEnumeratedCount(out var count)
-            ? new List<PermissionGrantRecord>(count)
-            : [];
-
-        foreach (var permissionGrant in permissionGrants)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Argument.IsPortableKey(permissionGrant.ProviderName);
-            Argument.IsPortableKey(permissionGrant.ProviderKey);
-            Argument.IsPortableKey(permissionGrant.TenantId);
-            records.Add(permissionGrant);
-        }
-
-        return records;
-    }
+    ) => PermissionGrantScopeValidation.Materialize(permissionGrants, cancellationToken);
 
     private static string _ParameterName(string name, int rowIndex)
     {

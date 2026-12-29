@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Headless.Mediator.Benchmarks</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Mediator\Headless.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
+  </ItemGroup>
+</Project>

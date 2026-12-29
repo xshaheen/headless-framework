@@ -236,6 +236,8 @@ export function useTrace(correlationId: string) {
   return useQuery({
     queryKey: ['shell', 'trace', correlationId],
     enabled: correlationId !== '',
+    // Trace queries are not patched by the live stream, so returning to a previously viewed trace must read fresh rows.
+    refetchOnMount: 'always',
     queryFn: async () =>
       readTrace(await api.request<Trace>({ method: 'POST', path: 'trace', body: { correlationId } })),
   })
@@ -314,7 +316,19 @@ export function useProductCounts(product: string | undefined, topics: readonly s
     }
   }, [live, refetch])
 
-  useEffect(() => () => clearTimeout(timer.current), [])
+  // Reset debounce state when switching products so a pending timer for the old product never drops or misroutes
+  // live updates for the newly selected product.
+  useEffect(() => {
+    clearTimeout(timer.current)
+    timer.current = undefined
+    owed.current = false
+    last.current = 0
+
+    return () => {
+      clearTimeout(timer.current)
+      timer.current = undefined
+    }
+  }, [product])
   // A stream reset reads every query again, these counts included, through the data client's own binding.
   useStreamEvent('change', onChange)
   useStreamEvent('subscribed', onSubscribed)

@@ -7,7 +7,6 @@ using StackExchange.Redis;
 namespace Headless.Caching;
 
 /// <summary>Configuration options for <see cref="RedisCache"/>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(ConnectionMultiplexer)])]
 public sealed class RedisCacheOptions : CacheOptions
 {

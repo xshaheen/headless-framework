@@ -6,6 +6,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -87,6 +88,46 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         result.Disposition.Should().Be(JobScheduleDisposition.Existing);
         result.Generation.Should().Be(2);
         result.State.Should().Be(Headless.Jobs.JobStatus.Cancelled);
+    }
+
+    [Fact]
+    public virtual async Task cancel_keyed_time_job_stamps_cancel_requested_at_and_schedule_conflict_keeps_empty_id()
+    {
+        await using var host = await fixture.StartHostAsync(
+            "keyed-cancel-and-conflict",
+            start: false,
+            cancellationToken: AbortToken
+        );
+        var store = host.Persistence;
+        var key = new JobKey("cancel-stamp-key");
+        var initial = JobsKeyedSchedulingScenarios.Candidate();
+        var created = await store.ScheduleKeyedTimeJobAsync(key, initial, cancellationToken: AbortToken);
+        created.Disposition.Should().Be(JobScheduleDisposition.Created);
+
+        var scope = new JobKeyScope(initial.Function, tenantId: null);
+        var cancelled = await store.CancelKeyedTimeJobAsync(scope, key, expectedGeneration: 1, AbortToken);
+        cancelled.Disposition.Should().Be(JobScheduleDisposition.Cancelled);
+
+        var storedCancelled = (await store.GetTimeJobByIdAsync(created.RunId!.Value, AbortToken))!;
+        storedCancelled.CancelRequested.Should().BeTrue();
+        storedCancelled.CancelRequestedAt.Should().NotBeNull("CancelKeyedTimeJobAsync must stamp CancelRequestedAt");
+
+        // Replacing a non-replaceable (Cancelled) generation with Id == Guid.Empty must return Conflict without
+        // mutating the caller's job.Id to an unpersisted phantom Guid.
+        var replacement = JobsKeyedSchedulingScenarios.Candidate();
+        replacement.Id = Guid.Empty;
+        var conflict = await store.ScheduleKeyedTimeJobAsync(
+            key,
+            replacement,
+            expectedGeneration: 1,
+            cancellationToken: AbortToken
+        );
+
+        conflict.Disposition.Should().Be(JobScheduleDisposition.Conflict);
+        conflict.RunId.Should().Be(created.RunId);
+        replacement
+            .Id.Should()
+            .Be(Guid.Empty, "a Conflict result must not stamp a phantom unpersisted Guid onto job.Id");
     }
 
     [Fact]
@@ -376,7 +417,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         builder.Services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
-            options.AddModule<CoordinatedJobsModule>();
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
                 ef.UsePortableClaims(fixture.Dialect)
                     .UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)

@@ -220,7 +220,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
         );
     }
 
-    // Both writers of a 429 (the rate limiter rejection and TooManyRequestsException) always send the header; a 503
+    // Both writers of a 429 (the rate limiter rejection and RateLimitedException) always send the header; a 503
     // sends it only when the server knows when to retry.
     private static void _AddRetryAfterHeader(OpenApiResponse response, string statusCode)
     {
@@ -272,7 +272,14 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.BadRequest,
                 Constants.Titles.BadRequest,
                 StatusCodes.Status400BadRequest,
-                "The request could not be read. Its body is empty or malformed."
+                "The request could not be read. Its body is empty or malformed.",
+                (
+                    "error",
+                    Error(
+                        CommonErrorCodes.InvalidRequest,
+                        "The request could not be read. Its body is empty or malformed."
+                    )
+                )
             )
         ),
         [OpenApiStatusCodes.Unauthorized] = (
@@ -281,7 +288,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.Unauthorized,
                 Constants.Titles.Unauthorized,
                 StatusCodes.Status401Unauthorized,
-                "You must be authenticated to access this resource."
+                "You must be authenticated to access this resource.",
+                ("error", Error(CommonErrorCodes.Unauthenticated, "You must be authenticated to access this resource."))
             )
         ),
         [OpenApiStatusCodes.Forbidden] = (
@@ -290,7 +298,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.Forbidden,
                 Constants.Titles.Forbidden,
                 StatusCodes.Status403Forbidden,
-                "You do not have permission to access this resource."
+                "You do not have permission to access this resource.",
+                ("error", Error(CommonErrorCodes.Forbidden, "You do not have permission to access this resource."))
             )
         ),
         [OpenApiStatusCodes.NotFound] = (
@@ -299,7 +308,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.EntityNotFound,
                 Constants.Titles.EntityNotFound,
                 StatusCodes.Status404NotFound,
-                "The requested resource was not found."
+                "The requested resource was not found.",
+                ("error", Error(CommonErrorCodes.NotFound, "The requested resource was not found."))
             )
         ),
         [OpenApiStatusCodes.Conflict] = (
@@ -308,8 +318,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.Conflict,
                 Constants.Titles.Conflict,
                 StatusCodes.Status409Conflict,
-                "The request violates one or more business rules.",
-                ("errors", new JsonArray(Error("business_error", "Some business rule failed.")))
+                "The order is already closed.",
+                ("error", Error("order:closed", "The order is already closed."))
             )
         ),
         [OpenApiStatusCodes.UnprocessableEntity] = (
@@ -325,7 +335,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                     {
                         ["email"] = new JsonArray(
                             Error("auth:invalid_email_format", "The email address format is invalid."),
-                            Error("auth:email_already_exists", "The specified email address is already in use.")
+                            Error("auth:email_domain_not_allowed", "The domain of the email address is not allowed.")
                         ),
                         ["username"] = new JsonArray(
                             Error("auth:username_too_short", "The username must be at least 6 characters long.")
@@ -367,7 +377,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Titles.TooManyRequests,
                 StatusCodes.Status429TooManyRequests,
                 "Too many requests. Try again later.",
-                ("retryAfter", 60)
+                ("retryAfter", 60),
+                ("error", Error(CommonErrorCodes.RateLimited, "Too many requests. Try again later."))
             )
         ),
         [OpenApiStatusCodes.RequestTimeout] = (
@@ -433,7 +444,11 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Titles.ServiceUnavailable,
                 StatusCodes.Status503ServiceUnavailable,
                 "The service is temporarily unavailable. Try again later.",
-                ("retryAfter", 30)
+                ("retryAfter", 30),
+                (
+                    "error",
+                    Error(CommonErrorCodes.Unavailable, "The service is temporarily unavailable. Try again later.")
+                )
             )
         ),
     };
@@ -459,9 +474,9 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
         )
     );
 
-    internal static JsonObject Error(string code, string description)
+    internal static JsonObject Error(string code, string message)
     {
-        return new JsonObject { ["code"] = code, ["description"] = description };
+        return new JsonObject { ["code"] = code, ["message"] = message };
     }
 
     private static JsonObject _WithoutDetail(JsonObject example)

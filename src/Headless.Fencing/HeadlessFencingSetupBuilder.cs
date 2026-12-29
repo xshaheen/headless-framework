@@ -11,7 +11,6 @@ namespace Headless.Fencing;
 /// schema, and exactly one provider chosen through a <c>Use…</c> call such as <c>UseInMemory</c>,
 /// <c>UsePostgreSql</c>, or <c>UseSqlServer</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessFencingSetupBuilder
 {
     internal HeadlessFencingSetupBuilder(IServiceCollection services)

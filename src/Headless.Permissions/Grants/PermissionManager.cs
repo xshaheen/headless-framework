@@ -37,36 +37,38 @@ internal sealed class PermissionManager(
     private readonly ILogger _logger = logger ?? NullLogger<PermissionManager>.Instance;
 
     public async Task<GrantedPermissionResult> GetAsync(
-        string permissionName,
+        Permission permission,
         ICurrentUser currentUser,
         string? providerName = null,
         CancellationToken cancellationToken = default
     )
     {
-        var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false);
+        Argument.IsNotNull(permission);
 
-        if (permission?.IsEnabled != true)
+        var definition = await definitionManager.FindAsync(permission.Name, cancellationToken).ConfigureAwait(false);
+
+        if (definition?.IsEnabled != true)
         {
-            return new(permissionName, isGranted: false);
+            return new(permission.Name, isGranted: false);
         }
 
-        var result = await _CoreGetOrDefaultAsync([permission], currentUser, providerName, cancellationToken)
+        var result = await _CoreGetOrDefaultAsync([definition], currentUser, providerName, cancellationToken)
             .ConfigureAwait(false);
 
         return result[0];
     }
 
     public async Task<IReadOnlyList<GrantedPermissionResult>> GetAllAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         ICurrentUser currentUser,
         string? providerName = null,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(permissionNames);
+        Argument.IsNotNull(permissions);
         Argument.IsNotNull(currentUser);
 
-        if (permissionNames.Count == 0)
+        if (permissions.Count == 0)
         {
             return [];
         }
@@ -75,7 +77,9 @@ internal sealed class PermissionManager(
         var undefinedPermissions = new List<string>();
 
         // One result per name: a grant provider keys its statuses by name and refuses a repeated one.
-        foreach (var permissionName in permissionNames.Distinct(StringComparer.Ordinal))
+        foreach (
+            var permissionName in Argument.HasNoNulls(permissions).Select(x => x.Name).Distinct(StringComparer.Ordinal)
+        )
         {
             var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false);
 
@@ -115,30 +119,32 @@ internal sealed class PermissionManager(
         return result;
     }
 
-    public async Task SetAsync(
-        string permissionName,
+    public async Task SetAndCommitAsync(
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
         CancellationToken cancellationToken = default
     )
     {
-        var (provider, permission) = await _ResolveAsync(permissionName, providerName, cancellationToken)
+        Argument.IsNotNull(permission);
+
+        var (provider, definition) = await _ResolveAsync(permission.Name, providerName, cancellationToken)
             .ConfigureAwait(false);
 
-        await provider.SetAsync(permission, providerKey, isGranted, cancellationToken).ConfigureAwait(false);
-        await _PublishChangedAsync([permissionName], providerName, providerKey).ConfigureAwait(false);
+        await provider.SetAsync(definition, providerKey, isGranted, cancellationToken).ConfigureAwait(false);
+        await _PublishChangedAsync([permission.Name], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task SetAsync(
-        IReadOnlyCollection<string> permissionNames,
+    public async Task SetAndCommitAsync(
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
         CancellationToken cancellationToken = default
     )
     {
-        var (provider, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+        var (provider, definedPermissions) = await _ResolveAsync(_Names(permissions), providerName, cancellationToken)
             .ConfigureAwait(false);
 
         await provider.SetAsync(definedPermissions, providerKey, isGranted, cancellationToken).ConfigureAwait(false);
@@ -149,31 +155,31 @@ internal sealed class PermissionManager(
 
     /// <inheritdoc/>
     public async Task<VersionedPermissionGrants> GetVersionedAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(permissionNames);
+        Argument.IsNotNullOrEmpty(permissions);
 
-        var (provider, permissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+        var (provider, definitions) = await _ResolveAsync(_Names(permissions), providerName, cancellationToken)
             .ConfigureAwait(false);
 
-        return await provider.GetVersionedAsync(permissions, providerKey, cancellationToken).ConfigureAwait(false);
+        return await provider.GetVersionedAsync(definitions, providerKey, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
-    public async Task<string> SetVersionedAsync(
+    public async Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(grants);
-        Argument.IsNotNullOrWhiteSpace(version);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
 
         var (provider, permissions) = await _ResolveAsync([.. grants.Keys], providerName, cancellationToken)
             .ConfigureAwait(false);
@@ -188,13 +194,13 @@ internal sealed class PermissionManager(
         try
         {
             committedVersion = await provider
-                .SetVersionedAsync(writes, providerKey, version, cancellationToken)
+                .SetVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (DBConcurrencyException exception)
         {
             throw new VersionMismatchException(
-                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                errorsDescriptor.VersionMismatch(providerName),
                 innerException: exception
             );
         }
@@ -204,31 +210,33 @@ internal sealed class PermissionManager(
         return committedVersion;
     }
 
-    public async Task UnsetAsync(
-        string permissionName,
+    public async Task UnsetAndCommitAsync(
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        var provider = await _EnsureUnsettableAsync([permissionName], providerName, providerKey, cancellationToken)
+        Argument.IsNotNull(permission);
+
+        var provider = await _EnsureUnsettableAsync([permission.Name], providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         var removedNames = await provider
-            .UnsetAsync([permissionName], providerKey, cancellationToken)
+            .UnsetAsync([permission.Name], providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task UnsetAsync(
-        IReadOnlyCollection<string> permissionNames,
+    public async Task UnsetAndCommitAsync(
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(permissionNames);
+        var permissionNames = _Names(permissions);
 
         var provider = await _EnsureUnsettableAsync(permissionNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
@@ -240,7 +248,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -262,7 +270,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken = default
@@ -292,7 +300,7 @@ internal sealed class PermissionManager(
         await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
     }
 
-    public async Task DeleteByProviderKeyPrefixAsync(
+    public async Task DeleteByProviderKeyPrefixAndCommitAsync(
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken = default
@@ -317,7 +325,7 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task SetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -325,21 +333,22 @@ internal sealed class PermissionManager(
     )
     {
         Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(permission);
 
-        var (provider, permission) = await _ResolveAsync(permissionName, providerName, cancellationToken)
+        var (provider, definition) = await _ResolveAsync(permission.Name, providerName, cancellationToken)
             .ConfigureAwait(false);
 
         await _Enlistable(provider)
-            .SetEnlistedAsync(unitOfWork, [permission], providerKey, isGranted, cancellationToken)
+            .SetEnlistedAsync(unitOfWork, [definition], providerKey, isGranted, cancellationToken)
             .ConfigureAwait(false);
 
-        _PublishChangedAfterCommit(unitOfWork, [permissionName], providerName, providerKey);
+        _PublishChangedAfterCommit(unitOfWork, [permission.Name], providerName, providerKey);
     }
 
     /// <inheritdoc/>
     public async Task SetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -348,7 +357,7 @@ internal sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var (provider, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+        var (provider, definedPermissions) = await _ResolveAsync(_Names(permissions), providerName, cancellationToken)
             .ConfigureAwait(false);
 
         await _Enlistable(provider)
@@ -393,7 +402,7 @@ internal sealed class PermissionManager(
         catch (DBConcurrencyException exception)
         {
             throw new VersionMismatchException(
-                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                errorsDescriptor.VersionMismatch(providerName),
                 innerException: exception
             );
         }
@@ -406,19 +415,20 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(permission);
 
-        var provider = await _EnsureUnsettableAsync([permissionName], providerName, providerKey, cancellationToken)
+        var provider = await _EnsureUnsettableAsync([permission.Name], providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         var removedNames = await _Enlistable(provider)
-            .UnsetEnlistedAsync(unitOfWork, [permissionName], providerKey, cancellationToken)
+            .UnsetEnlistedAsync(unitOfWork, [permission.Name], providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
@@ -427,7 +437,7 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -435,7 +445,7 @@ internal sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        Argument.IsNotNull(permissionNames);
+        var permissionNames = _Names(permissions);
 
         var provider = await _EnsureUnsettableAsync(permissionNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
@@ -493,6 +503,13 @@ internal sealed class PermissionManager(
             Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
         }
 
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted permission delete");
+
+            return;
+        }
+
         var provider = _FindProviderOrDefault(providerName);
 
         var removedByKey = provider is null
@@ -533,6 +550,11 @@ internal sealed class PermissionManager(
         _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
     }
 
+    private static string[] _Names(IReadOnlyCollection<Permission> permissions)
+    {
+        return [.. Argument.HasNoNulls(permissions).Select(permission => permission.Name)];
+    }
+
     private async Task<(IPermissionGrantProvider Provider, PermissionDefinition Permission)> _ResolveAsync(
         string permissionName,
         string providerName,
@@ -540,7 +562,7 @@ internal sealed class PermissionManager(
     )
     {
         var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.PermissionIsNotDefined(permissionName));
+            ?? throw errorsDescriptor.PermissionIsNotDefined(permissionName);
 
         _EnsureWritable(permission, providerName);
 
@@ -566,7 +588,7 @@ internal sealed class PermissionManager(
         if (undefinedPermissions.Count != 0)
         {
             // Maybe they removed from dynamic permission definition store
-            throw Error.Conflict(errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions));
+            throw errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions);
         }
 
         _EnsureWritable(definedPermissions, providerName);
@@ -579,7 +601,7 @@ internal sealed class PermissionManager(
     /// retired, while a defined one keeps the checks a write has. The provider must still be registered.
     /// </summary>
     private async Task<IPermissionGrantProvider> _EnsureUnsettableAsync(
-        IReadOnlyCollection<string> permissionNames,
+        string[] permissionNames,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken
@@ -598,10 +620,10 @@ internal sealed class PermissionManager(
             Argument.IsPortableKey(permissionName, paramName: nameof(permissionNames));
         }
 
-        if (permissionNames.Count == 1)
+        if (permissionNames.Length == 1)
         {
             var permission = await definitionManager
-                .FindAsync(permissionNames.First(), cancellationToken)
+                .FindAsync(permissionNames[0], cancellationToken)
                 .ConfigureAwait(false);
 
             if (permission is not null)
@@ -627,12 +649,12 @@ internal sealed class PermissionManager(
     {
         if (!permission.IsEnabled)
         {
-            throw Error.Conflict(errorsDescriptor.PermissionDisabled(permission.Name));
+            throw errorsDescriptor.PermissionDisabled(permission.Name);
         }
 
         if (permission.Providers.Count != 0 && !permission.Providers.Contains(providerName, StringComparer.Ordinal))
         {
-            throw Error.Conflict(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
+            throw errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName);
         }
     }
 
@@ -642,7 +664,7 @@ internal sealed class PermissionManager(
 
         if (disabledPermissions.Count != 0)
         {
-            throw Error.Conflict(errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions));
+            throw errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions);
         }
 
         var notDefinedProviderPermissions = definedPermissions
@@ -652,16 +674,13 @@ internal sealed class PermissionManager(
 
         if (notDefinedProviderPermissions.Count != 0)
         {
-            throw Error.Conflict(
-                errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName)
-            );
+            throw errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName);
         }
     }
 
     private IPermissionGrantProvider _FindProvider(string providerName)
     {
-        return _FindProviderOrDefault(providerName)
-            ?? throw Error.Conflict(errorsDescriptor.PermissionsProviderNotFound(providerName));
+        return _FindProviderOrDefault(providerName) ?? throw errorsDescriptor.PermissionsProviderNotFound(providerName);
     }
 
     /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
@@ -786,7 +805,13 @@ internal sealed class PermissionManager(
         try
         {
             // The change is committed, so a caller that stops waiting must not keep peers serving the old value.
-            await bus.PublishAsync(message, _ChangedPublishOptions, CancellationToken.None).ConfigureAwait(false);
+            await bus.PublishAsync(
+                    PermissionTopics.GrantChanged,
+                    message,
+                    _ChangedPublishOptions,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // The commit is durable; a lost announcement is logged, and peers refresh on expiry.
         catch (Exception ex)
@@ -985,11 +1010,18 @@ internal sealed class PermissionManager(
         }
 
         // Assume all permissions are not granted
-        var result = permissions.Select(x => new GrantedPermissionResult(x.Name, isGranted: false)).ToList();
+        var result = new List<GrantedPermissionResult>(permissions.Count);
+        var checkNeededPermissions = new List<PermissionDefinition>(permissions.Count);
 
-        var checkNeededPermissions = permissions
-            .Where(x => x.IsEnabled && (providerName is null || _AllowsProvider(x, providerName)))
-            .ToList();
+        foreach (var permission in permissions)
+        {
+            result.Add(new GrantedPermissionResult(permission.Name, isGranted: false));
+
+            if (permission.IsEnabled && (providerName is null || _AllowsProvider(permission, providerName)))
+            {
+                checkNeededPermissions.Add(permission);
+            }
+        }
 
         if (checkNeededPermissions.Count == 0)
         {
@@ -1007,57 +1039,57 @@ internal sealed class PermissionManager(
             )
             .ConfigureAwait(false);
 
-        // First pass: check for explicit denials (Prohibited)
-        // AWS IAM-style: explicit deny overrides all grants
-        var explicitDenials = new HashSet<string>(StringComparer.Ordinal);
-        var decisionsByName = permissions
-            .Zip(result)
-            .ToDictionary(
-                pair => pair.First.Name,
-                pair => (Definition: pair.First, Result: pair.Second),
-                StringComparer.Ordinal
-            );
+        // Looking each permission up in the answers, not the other way round, leaves out the statuses a custom provider
+        // returns for names it was not asked about.
+        var index = 0;
 
-        foreach (var (name, providerGrants) in providerGrantsList)
+        foreach (var permission in permissions)
         {
-            foreach (var (permissionName, providerResult) in providerGrants.Statuses)
+            var decision = result[index++];
+
+            // AWS IAM-style: an explicit denial from any provider overrides every grant, so all of them are asked for a
+            // denial before any grant counts.
+            if (!permission.IsEnabled || _IsDenied(permission, providerGrantsList))
             {
-                if (
-                    providerResult.Status is PermissionGrantStatus.Prohibited
-                    && decisionsByName.TryGetValue(permissionName, out var decision)
-                    && decision.Definition.IsEnabled
-                    && _AllowsProvider(decision.Definition, name)
-                )
-                {
-                    explicitDenials.Add(permissionName);
-                }
+                continue;
             }
-        }
 
-        // Custom providers can return additional statuses, so only eligible definitions can decide access.
-        foreach (var (grantProviderName, providerGrants) in providerGrantsList)
-        {
-            foreach (var (permissionName, providerResult) in providerGrants.Statuses)
+            foreach (var (grantProviderName, providerGrants) in providerGrantsList)
             {
                 if (
-                    providerResult.Status is not PermissionGrantStatus.Granted
-                    || explicitDenials.Contains(permissionName)
-                    || !decisionsByName.TryGetValue(permissionName, out var decision)
-                    || !decision.Definition.IsEnabled
-                    || !_AllowsProvider(decision.Definition, grantProviderName)
+                    _AllowsProvider(permission, grantProviderName)
+                    && providerGrants.Statuses.TryGetValue(permission.Name, out var status)
+                    && status.Status is PermissionGrantStatus.Granted
                 )
                 {
-                    continue;
+                    decision.IsGranted = true;
+                    decision.AddProvider(new GrantPermissionProvider(grantProviderName, status.ProviderKeys));
                 }
-
-                decision.Result.IsGranted = true;
-                decision.Result.AddProvider(
-                    new GrantPermissionProvider(grantProviderName, providerResult.ProviderKeys)
-                );
             }
         }
 
         return result;
+    }
+
+    /// <summary>Whether any provider <paramref name="permission"/> accepts prohibits it.</summary>
+    private static bool _IsDenied(
+        PermissionDefinition permission,
+        List<(string ProviderName, MultiplePermissionGrantStatusResult Grants)> providerGrantsList
+    )
+    {
+        foreach (var (name, providerGrants) in providerGrantsList)
+        {
+            if (
+                _AllowsProvider(permission, name)
+                && providerGrants.Statuses.TryGetValue(permission.Name, out var status)
+                && status.Status is PermissionGrantStatus.Prohibited
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     #endregion

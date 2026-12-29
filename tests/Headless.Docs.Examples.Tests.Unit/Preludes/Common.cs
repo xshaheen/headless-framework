@@ -48,7 +48,7 @@ namespace DocsPrelude
     }
 
     /// <summary>Stands in for the application's own <c>DbContext</c>.</summary>
-    public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options);
+    public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options);
 
     /// <summary>Stands in for a top-level-statements host's entry point, as in <c>ILogger&lt;Program&gt;</c>.</summary>
     public sealed class Program;

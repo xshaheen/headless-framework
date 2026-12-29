@@ -17,7 +17,6 @@ namespace Headless.MultiTenancy;
 /// it belongs in Settings/Features/Permissions keyed by <see cref="Id"/>. This model owns tenant
 /// identity, routing (<see cref="Identifier"/>), and lifecycle (<see cref="IsEnabled"/>) only.
 /// </remarks>
-[PublicAPI]
 public class TenantInfo : IHasExtraProperties
 {
     /// <summary>Initializes a new <see cref="TenantInfo"/>.</summary>

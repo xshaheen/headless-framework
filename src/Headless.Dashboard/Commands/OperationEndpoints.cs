@@ -92,32 +92,34 @@ internal static class OperationEndpoints
         }
 
         var filter = body.Filter!.Value;
+        var scopeRequest = new DashboardOperationScopeRequest
+        {
+            CommandId = command!.Id,
+            Filter = filter,
+            CountLimit = CommandRules.MaxRows,
+            SampleSize = CommandRules.SampleSize,
+            User = context.User,
+            CanReadPayload = await context
+                .RequestServices.GetRequiredService<DashboardPermissions>()
+                .CanReadPayloadAsync(context, module.Id)
+                .ConfigureAwait(false),
+        };
         DashboardOperationScope scope;
 
         try
         {
             scope = await ((IDashboardOperationRunner)module.Module)
-                .PrepareAsync(
-                    new DashboardOperationScopeRequest
-                    {
-                        CommandId = command!.Id,
-                        Filter = filter,
-                        CountLimit = CommandRules.MaxRows,
-                        SampleSize = CommandRules.SampleSize,
-                        User = context.User,
-                        CanReadPayload = await context
-                            .RequestServices.GetRequiredService<DashboardPermissions>()
-                            .CanReadPayloadAsync(context, module.Id)
-                            .ConfigureAwait(false),
-                    },
-                    cancellationToken
-                )
+                .PrepareAsync(scopeRequest, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (IsRefusal(exception))
         {
             // The runner refuses a filter it does not accept, such as an unknown store, before it reads anything.
             return CommandEndpoints.Invalid(FilterRefused(exception));
+        }
+        catch (PeerUnavailableException exception)
+        {
+            return PeerUnavailableResults.ToProblem(exception, context);
         }
 
         if (scope.Count > CommandRules.MaxRows)
@@ -125,7 +127,17 @@ internal static class OperationEndpoints
             return CommandEndpoints.Invalid(ScopeTooLarge());
         }
 
-        var token = NewToken(context, module.Id, command, filter, scope, CommandEndpoints.Reason(body), arguments);
+        var owner = await CommandAuthorization.GetOperationOwnerAsync(context).ConfigureAwait(false);
+        var token = NewToken(
+            context,
+            module.Id,
+            command,
+            filter,
+            scope,
+            CommandEndpoints.Reason(body),
+            arguments,
+            owner
+        );
         var now = token.FrozenAt;
         var protector = context.RequestServices.GetRequiredService<OperationScopeTokenProtector>();
         var signed = protector.Protect(token);
@@ -206,8 +218,14 @@ internal static class OperationEndpoints
         }
 
         var actor = CommandAuthorization.GetActor(context.User);
+        var owner = await CommandAuthorization.GetOperationOwnerAsync(context).ConfigureAwait(false);
 
-        if (!string.Equals(token.Actor, actor, StringComparison.Ordinal))
+        if (
+            !string.Equals(token.Actor, actor, StringComparison.Ordinal)
+            || token.Owner is null
+            || owner is null
+            || !string.Equals(token.Owner, owner, StringComparison.Ordinal)
+        )
         {
             return TypedResults.Problem(
                 detail: "This Operation was confirmed by another operator. Confirm it again to run it yourself.",
@@ -235,43 +253,56 @@ internal static class OperationEndpoints
             Cursor = body.Cursor,
         };
 
+        var chunkRequest = new DashboardOperationChunkRequest
+        {
+            CommandId = command.Id,
+            Filter = ParseFilter(token.Filter),
+            HighWaterMark = token.HighWaterMark,
+            Cursor = body.Cursor,
+            ChunkSize = CommandRules.ChunkSize,
+            Arguments = _ParseArguments(token.Arguments),
+            Reason = token.Reason,
+            User = context.User,
+            CanReadPayload = await context
+                .RequestServices.GetRequiredService<DashboardPermissions>()
+                .CanReadPayloadAsync(context, module.Id)
+                .ConfigureAwait(false),
+        };
+
         DashboardOperationChunk chunk;
 
         try
         {
             chunk = await ((IDashboardOperationRunner)module.Module)
-                .RunChunkAsync(
-                    new DashboardOperationChunkRequest
-                    {
-                        CommandId = command.Id,
-                        Filter = ParseFilter(token.Filter),
-                        HighWaterMark = token.HighWaterMark,
-                        Cursor = body.Cursor,
-                        ChunkSize = CommandRules.ChunkSize,
-                        Arguments = _ParseArguments(token.Arguments),
-                        Reason = token.Reason,
-                        User = context.User,
-                        CanReadPayload = await context
-                            .RequestServices.GetRequiredService<DashboardPermissions>()
-                            .CanReadPayloadAsync(context, module.Id)
-                            .ConfigureAwait(false),
-                    },
-                    cancellationToken
-                )
+                .RunChunkAsync(chunkRequest, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (IsRefusal(exception))
         {
             // The runner checks the scope and the cursor before it changes a row, so a refused one changed nothing and,
             // like every other refused call, writes no log entry.
             return CommandEndpoints.Invalid(ChunkRefused(exception, body.Cursor));
+        }
+        catch (PeerUnavailableException exception)
+        {
+            if (exception.IsPreMutationRefusal)
+            {
+                return TypedResults.Problem(detail: exception.Message, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            // The peer may have changed rows; the operator reads the peer's state even when the log cannot be written.
+            await CommandEndpoints
+                .WriteFailureLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
+                .ConfigureAwait(false);
+
+            return PeerUnavailableResults.ToProblem(exception, context);
         }
         catch
         {
             // The module may have changed some rows of the chunk before it failed; the attempt is recorded before the
             // error propagates to the host's error handling.
             await CommandEndpoints
-                .WriteLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
+                .WriteFailureLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
                 .ConfigureAwait(false);
             throw;
         }
@@ -341,13 +372,22 @@ internal static class OperationEndpoints
                 + "rows. Narrow the filter and confirm again."
         );
 
+    /// <summary>
+    /// Whether <paramref name="exception"/> is an intentional runner refusal naming a field of the Operation request,
+    /// rather than an internal failure such as <see cref="ArgumentNullException"/>,
+    /// <see cref="ArgumentOutOfRangeException"/>, or an <see cref="ArgumentException"/> from a store or dependency.
+    /// </summary>
+    internal static bool IsRefusal(ArgumentException exception) =>
+        exception.GetType() == typeof(ArgumentException)
+        && exception.ParamName is "filter" or "cursor" or "mark" or "highWaterMark" or "commandId" or "request";
+
     /// <summary>The error for a filter the runner refused.</summary>
     internal static CommandFieldError FilterRefused(ArgumentException exception) =>
-        new("filter", "invalid", _Message(exception));
+        new("filter", "invalid", DashboardValidation.RefusalMessage(exception));
 
     /// <summary>The error for a chunk the runner refused: its scope on the first chunk, its cursor after.</summary>
     internal static CommandFieldError ChunkRefused(ArgumentException exception, string? cursor) =>
-        new(cursor is null ? "token" : "cursor", "invalid", _Message(exception));
+        new(cursor is null ? "token" : "cursor", "invalid", DashboardValidation.RefusalMessage(exception));
 
     /// <summary>
     /// Freezes an Operation's scope into the token every chunk brings back: the scope the runner counted, the operator,
@@ -360,7 +400,8 @@ internal static class OperationEndpoints
         JsonElement filter,
         DashboardOperationScope scope,
         string? reason = null,
-        IReadOnlyDictionary<string, JsonElement>? arguments = null
+        IReadOnlyDictionary<string, JsonElement>? arguments = null,
+        string? owner = null
     )
     {
         var now = CommandEndpoints.Now(context);
@@ -375,6 +416,7 @@ internal static class OperationEndpoints
             HighWaterMark = scope.HighWaterMark,
             Count = scope.Count,
             Actor = CommandAuthorization.GetActor(context.User),
+            Owner = owner ?? CommandAuthorization.GetPrincipalOwner(context.User),
             Reason = reason,
             Arguments = arguments is not { Count: > 0 }
                 ? null
@@ -403,19 +445,6 @@ internal static class OperationEndpoints
                 $"The token was confirmed for command '{token.CommandId}' of module '{token.Module}'. Send it to "
                     + "that command's chunk endpoint."
             );
-    }
-
-    /// <summary>
-    /// The refusal without the <c> (Parameter 'request')</c> suffix .NET adds for a developer: the operator who reads it
-    /// never named that parameter.
-    /// </summary>
-    private static string _Message(ArgumentException exception)
-    {
-        var suffix = $" (Parameter '{exception.ParamName}')";
-
-        return exception.ParamName is not null && exception.Message.EndsWith(suffix, StringComparison.Ordinal)
-            ? exception.Message[..^suffix.Length]
-            : exception.Message;
     }
 
     /// <summary>Reads back the filter a token holds as JSON text.</summary>

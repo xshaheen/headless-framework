@@ -13,5 +13,6 @@ BenchmarkSwitcher
         typeof(FeatureCacheBenchmarks),
         typeof(InMemorySetPagingBenchmarks),
         typeof(CacheEventDispatchBenchmarks),
+        typeof(TypedKeyBenchmarks),
     ])
     .Run(args, BenchmarkRunConfig.Create(args));

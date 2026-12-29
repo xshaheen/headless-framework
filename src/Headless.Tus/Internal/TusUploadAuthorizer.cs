@@ -151,12 +151,12 @@ internal sealed partial class TusUploadAuthorizer(
             return;
         }
 
+        var storedMetadata = await binding
+            .ReadMetadataAsync(context.FileId, context.CancellationToken)
+            .ConfigureAwait(false);
+
         try
         {
-            var storedMetadata = await binding
-                .ReadMetadataAsync(context.FileId, context.CancellationToken)
-                .ConfigureAwait(false);
-
             // Not tied to the request: tusdotnet deletes the upload whether or not its client is still there.
             await lifecycle
                 .NotifyRemovingAsync(

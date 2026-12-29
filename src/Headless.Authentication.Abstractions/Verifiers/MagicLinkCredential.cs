@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for verifying a single-use magic-link opaque token.</summary>
-[PublicAPI]
 public sealed record MagicLinkCredential
 {
     /// <summary>Self-describing opaque token issued by <see cref="IChallengeService.IssueAsync"/>.</summary>

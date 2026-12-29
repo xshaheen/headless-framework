@@ -31,8 +31,6 @@ internal sealed class JobsDispatcher(
         // durably Queued with a lease, and its admission and execution follow the scheduler's execution lifetime.
         // ApplicationStopping fires before hosted services receive their StopAsync drain budget, so using it here
         // would cancel immediate jobs before the scheduler can persist their terminal status.
-        var executionToken = taskScheduler.ExecutionCancellationToken;
-
         for (var i = 0; i < contexts.Length; i++)
         {
             var context = contexts[i];
@@ -53,7 +51,7 @@ internal sealed class JobsDispatcher(
                         ),
                         context.CachedPriority,
                         capacityCancellationToken: cancellationToken,
-                        executionCancellationToken: executionToken,
+                        executionCancellationToken: null,
                         concurrencyGate: semaphore,
                         // Refused or abandoned work should be claimable again without waiting for the lease to lapse.
                         notAdmitted: () => _ReleaseUnadmittedClaimsAsync([context]),

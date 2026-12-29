@@ -52,6 +52,7 @@ internal sealed class MessagingMetrics
     internal const string BacklogPendingName = "headless.messaging.backlog.pending";
     internal const string BacklogOldestAgeName = "headless.messaging.backlog.oldest_age";
     internal const string SequentialWaitingName = "headless.messaging.sequential.waiting";
+    internal const string RetentionDeletedName = "headless.messaging.retention.deleted";
 
     // --- Attribute (tag) names --------------------------------------------------------------------------------
 
@@ -77,6 +78,13 @@ internal sealed class MessagingMetrics
     internal const string TagRequestReplyOutcome = "headless.messaging.request_reply.outcome";
     internal const string TagOperatorOperation = "headless.messaging.operator.operation";
     internal const string TagOperatorTargetKind = "headless.messaging.operator.target_kind";
+    internal const string TagRetentionCategory = "headless.messaging.retention.category";
+
+    // Fixed low-cardinality snake_case retention categories; outbox names are never attached as tags.
+    internal const string RetentionCategoryPublished = "published";
+    internal const string RetentionCategoryReceived = "received";
+    internal const string RetentionCategoryInboxAudits = "inbox_audits";
+    internal const string RetentionCategoryInboxReceipts = "inbox_receipts";
 
     // The database-conventions name for the database a storage reads; it tells one outbox's backlog from another's.
     internal const string TagDbNamespace = "db.namespace";
@@ -222,6 +230,7 @@ internal sealed class MessagingMetrics
     private readonly ObservableGauge<long> _backlogPending;
     private readonly ObservableGauge<double> _backlogOldestAge;
     private readonly ObservableGauge<long> _sequentialWaiting;
+    private readonly Counter<long> _retentionDeleted;
 
     private MessagingMetrics(Meter meter)
     {
@@ -302,6 +311,11 @@ internal sealed class MessagingMetrics
             unit: "{message}",
             description: "Messages a sequential consumer has stored and taken in on this host that wait to run, behind an earlier message of their key or for a free concurrency slot."
         );
+        _retentionDeleted = meter.CreateCounter<long>(
+            RetentionDeletedName,
+            unit: "{row}",
+            description: "Number of expired rows deleted by messaging retention cleanup, by category."
+        );
     }
 
     /// <summary>Whether any messaging instrument currently has a subscribed listener.</summary>
@@ -331,7 +345,8 @@ internal sealed class MessagingMetrics
         || _consumeTerminal.Enabled
         || _backlogPending.Enabled
         || _backlogOldestAge.Enabled
-        || _sequentialWaiting.Enabled;
+        || _sequentialWaiting.Enabled
+        || _retentionDeleted.Enabled;
 
     internal void RegisterBacklogSampler(BacklogSamplingProcessor sampler)
     {
@@ -739,6 +754,16 @@ internal sealed class MessagingMetrics
                 { TagErrorType, errorType },
             }
         );
+    }
+
+    public void RecordRetentionDeleted(string category, int deletedCount)
+    {
+        if (deletedCount <= 0 || !_retentionDeleted.Enabled)
+        {
+            return;
+        }
+
+        _retentionDeleted.Add(deletedCount, new KeyValuePair<string, object?>(TagRetentionCategory, category));
     }
 
     private IEnumerable<Measurement<long>> _ObserveBacklogPending()

@@ -29,7 +29,6 @@ namespace Headless.Testing;
 /// recorded.
 /// </param>
 /// <param name="minLevel">Minimum <see cref="LogLevel"/> to record. Defaults to <see cref="LogLevel.Trace"/>.</param>
-[PublicAPI]
 public sealed class RecordingLoggerProvider(
     Func<string, bool>? categoryFilter = null,
     LogLevel minLevel = LogLevel.Trace
@@ -39,7 +38,7 @@ public sealed class RecordingLoggerProvider(
 
     private readonly Func<string, bool>? _categoryFilter = categoryFilter;
     private readonly LogLevel _minLevel = minLevel;
-    private readonly AsyncLocal<ImmutableStack<object>?> _scopes = new();
+    private readonly AsyncLocal<ImmutableStack<ScopeNode>?> _scopes = new();
     private readonly ConcurrentQueue<RecordedLogEntry> _entries = new();
     private ImmutableList<EntryWaiter> _waiters = [];
 
@@ -102,19 +101,13 @@ public sealed class RecordingLoggerProvider(
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Register before scanning, so an entry logged between the scan and the registration still reaches the waiter.
+        // Register before snapshotting, so an entry logged during the initial scan is buffered until older entries are checked.
         var waiter = new EntryWaiter(predicate);
         ImmutableInterlocked.Update(ref _waiters, static (list, item) => list.Add(item), waiter);
 
         try
         {
-            foreach (var entry in _entries)
-            {
-                if (waiter.TryMatch(entry))
-                {
-                    break;
-                }
-            }
+            waiter.CompleteInitialScan([.. _entries]);
 
             try
             {
@@ -165,15 +158,29 @@ public sealed class RecordingLoggerProvider(
 
     private static string _CategoryName(Type type)
     {
-        var name = type.FullName ?? type.Name;
-        var tick = name.IndexOf('`', StringComparison.Ordinal);
-
-        if (tick >= 0)
+        if (!type.IsNested)
         {
-            name = name[..tick];
+            var name = type.FullName ?? type.Name;
+            var tick = name.IndexOf('`', StringComparison.Ordinal);
+
+            return tick >= 0 ? name[..tick] : name;
         }
 
-        return name.Replace('+', '.');
+        List<string> segments = [];
+        var outermost = type;
+
+        for (var current = type; current is not null; current = current.DeclaringType)
+        {
+            outermost = current;
+            var segment = current.Name;
+            var tick = segment.IndexOf('`', StringComparison.Ordinal);
+            segments.Add(tick >= 0 ? segment[..tick] : segment);
+        }
+
+        segments.Reverse();
+
+        var joined = string.Join('.', segments);
+        return string.IsNullOrEmpty(outermost.Namespace) ? joined : $"{outermost.Namespace}.{joined}";
     }
 
     private static Func<string, bool> _CreatePrefixFilter(string categoryPrefix)
@@ -194,10 +201,10 @@ public sealed class RecordingLoggerProvider(
         public IDisposable BeginScope<TState>(TState state)
             where TState : notnull
         {
-            var previous = owner._scopes.Value;
-            owner._scopes.Value = (previous ?? []).Push(state);
+            var node = new ScopeNode(state);
+            owner._scopes.Value = (owner._scopes.Value ?? []).Push(node);
 
-            return new ScopePop(owner._scopes, previous);
+            return new ScopePop(owner._scopes, node);
         }
 
         public bool IsEnabled(LogLevel logLevel)
@@ -243,7 +250,7 @@ public sealed class RecordingLoggerProvider(
 
             foreach (var scope in owner._scopes.Value ?? [])
             {
-                if (scope is IEnumerable<KeyValuePair<string, object?>> scopePairs)
+                if (scope.State is IEnumerable<KeyValuePair<string, object?>> scopePairs)
                 {
                     foreach (var (key, value) in scopePairs)
                     {
@@ -270,7 +277,7 @@ public sealed class RecordingLoggerProvider(
 
             foreach (var waiter in Volatile.Read(ref owner._waiters))
             {
-                waiter.TryMatch(entry);
+                waiter.OnEntry(entry);
             }
         }
     }
@@ -297,43 +304,195 @@ public sealed class RecordingLoggerProvider(
         private readonly TaskCompletionSource<RecordedLogEntry> _completion = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        private readonly Lock _gate = new();
+        private readonly List<RecordedLogEntry> _buffered = [];
+        private bool _scanning = true;
+        private bool _evaluating;
 
         public Task<RecordedLogEntry> Task => _completion.Task;
 
-        public bool TryMatch(RecordedLogEntry entry)
+        public void CompleteInitialScan(RecordedLogEntry[] snapshot)
         {
-            if (_completion.Task.IsCompleted)
+            lock (_gate)
             {
-                return true;
-            }
+                if (_completion.Task.IsCompleted)
+                {
+                    _buffered.Clear();
+                    _scanning = false;
+                    return;
+                }
 
-            bool matches;
+                HashSet<RecordedLogEntry>? seen = null;
+
+                if (_buffered.Count > 0 && snapshot.Length > 0)
+                {
+                    seen = [with(ReferenceEqualityComparer.Instance)];
+                }
+
+                foreach (var entry in snapshot)
+                {
+                    seen?.Add(entry);
+
+                    if (_EvaluateLocked(entry))
+                    {
+                        _buffered.Clear();
+                        _scanning = false;
+                        return;
+                    }
+                }
+
+                _scanning = false;
+                _DrainBufferedLocked(seen);
+            }
+        }
+
+        public void OnEntry(RecordedLogEntry entry)
+        {
+            lock (_gate)
+            {
+                if (_completion.Task.IsCompleted)
+                {
+                    return;
+                }
+
+                if (_scanning || _evaluating)
+                {
+                    _buffered.Add(entry);
+                    return;
+                }
+
+                if (_EvaluateLocked(entry))
+                {
+                    _buffered.Clear();
+                    return;
+                }
+
+                _DrainBufferedLocked(seen: null);
+            }
+        }
+
+        private void _DrainBufferedLocked(HashSet<RecordedLogEntry>? seen)
+        {
+            while (_buffered.Count > 0 && !_completion.Task.IsCompleted)
+            {
+                var pending = _buffered.ToArray();
+                _buffered.Clear();
+
+                foreach (var entry in pending)
+                {
+                    if (seen is not null && seen.Contains(entry))
+                    {
+                        continue;
+                    }
+
+                    if (_EvaluateLocked(entry))
+                    {
+                        _buffered.Clear();
+                        return;
+                    }
+                }
+            }
+        }
+
+        private bool _EvaluateLocked(RecordedLogEntry entry)
+        {
+            _evaluating = true;
 
             try
             {
-                matches = predicate(entry);
-            }
+                bool matches;
+
+                try
+                {
+                    matches = predicate(entry);
+                }
 #pragma warning disable CA1031 // A predicate failure belongs to the waiting test, never to the code that logged
-            catch (Exception ex)
+                catch (Exception ex)
 #pragma warning restore CA1031
-            {
-                _completion.TrySetException(ex);
+                {
+                    _completion.TrySetException(ex);
+                    return true;
+                }
+
+                if (!matches)
+                {
+                    return false;
+                }
+
+                _completion.TrySetResult(entry);
                 return true;
             }
-
-            if (!matches)
+            finally
             {
-                return false;
+                _evaluating = false;
             }
-
-            _completion.TrySetResult(entry);
-            return true;
         }
     }
 
-    private sealed class ScopePop(AsyncLocal<ImmutableStack<object>?> scopes, ImmutableStack<object>? previous)
-        : IDisposable
+    private sealed class ScopeNode(object state)
     {
-        public void Dispose() => scopes.Value = previous;
+        public object State { get; } = state;
+    }
+
+    private sealed class ScopePop(AsyncLocal<ImmutableStack<ScopeNode>?> scopes, ScopeNode node) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            var current = scopes.Value;
+
+            if (current is null || current.IsEmpty)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(current.Peek(), node))
+            {
+                var popped = current.Pop();
+                scopes.Value = popped.IsEmpty ? null : popped;
+                return;
+            }
+
+            List<ScopeNode>? remaining = null;
+            var found = false;
+
+            foreach (var item in current)
+            {
+                if (ReferenceEquals(item, node))
+                {
+                    found = true;
+                    continue;
+                }
+
+                remaining ??= [];
+                remaining.Add(item);
+            }
+
+            if (!found)
+            {
+                return;
+            }
+
+            if (remaining is null)
+            {
+                scopes.Value = null;
+                return;
+            }
+
+            ImmutableStack<ScopeNode> rebuilt = [];
+
+            for (var i = remaining.Count - 1; i >= 0; i--)
+            {
+                rebuilt = rebuilt.Push(remaining[i]);
+            }
+
+            scopes.Value = rebuilt;
+        }
     }
 }

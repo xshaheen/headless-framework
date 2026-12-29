@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "ShortPrimitive"/></summary>
-public sealed class ShortPrimitiveJsonConverter : JsonConverter<ShortPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.ShortPrimitive"/></summary>
+public sealed class ShortPrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.ShortPrimitive>
 {
     /// <inheritdoc/>
-    public override ShortPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.ShortPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (ShortPrimitive)JsonInternalConverters.Int16Converter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.ShortPrimitive)JsonInternalConverters.Int16Converter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class ShortPrimitiveJsonConverter : JsonConverter<ShortPrimitive>
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, ShortPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.ShortPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int16Converter.Write(writer, (short)value, options);
     }
 
     /// <inheritdoc/>
-    public override ShortPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.ShortPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (ShortPrimitive)JsonInternalConverters.Int16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.ShortPrimitive)JsonInternalConverters.Int16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class ShortPrimitiveJsonConverter : JsonConverter<ShortPrimitive>
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, ShortPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.ShortPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int16Converter.WriteAsPropertyName(writer, (short)value, options);
     }

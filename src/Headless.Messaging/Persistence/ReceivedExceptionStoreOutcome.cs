@@ -8,7 +8,6 @@ namespace Headless.Messaging.Persistence;
 /// <see cref="Refused"/>. It reports the failure, through metrics, a request's fault reply, and
 /// <see cref="RetryPolicyOptions.OnTerminal"/>, only on <see cref="Stored"/>.
 /// </remarks>
-[PublicAPI]
 public enum ReceivedExceptionStoreOutcome
 {
     /// <summary>The write applied: the message now has a <see cref="StatusName.Failed"/> row with no retry due.</summary>

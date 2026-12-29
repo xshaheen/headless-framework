@@ -4,5 +4,4 @@ namespace Headless.Domain;
 
 /// <summary>Carries domain event data raised immediately after an entity is deleted.</summary>
 /// <typeparam name="TEntity">The entity type.</typeparam>
-[PublicAPI]
 public sealed class EntityDeletedEventData<TEntity>(TEntity entity) : EntityEventData<TEntity>(entity);

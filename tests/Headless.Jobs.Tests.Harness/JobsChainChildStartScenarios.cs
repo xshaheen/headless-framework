@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -156,6 +157,7 @@ public sealed class ChainChildStartJobsModule : IJobsModule
         return new JobFunctionRegistration
         {
             CronExpression = string.Empty,
+            FailurePolicy = static () => new NoRetryFailurePolicy(),
             Priority = JobPriority.Normal,
             Delegate = run,
             MaxConcurrency = 0,

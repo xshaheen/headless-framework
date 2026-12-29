@@ -14,7 +14,6 @@ namespace Headless.Emails.Resend.Tracking;
 /// an event with an earlier send through <see cref="ResendEmailEventData.EmailId"/>, which equals
 /// <see cref="SendSingleEmailResponse.ProviderMessageId"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record ResendWebhookEvent
 {
     /// <summary>Gets the event type string. See <see cref="ResendWebhookEventTypes"/> for known values.</summary>
@@ -38,7 +37,6 @@ public sealed record ResendWebhookEvent
 /// <summary>
 /// The <c>data</c> payload of a Resend email webhook event.
 /// </summary>
-[PublicAPI]
 public sealed record ResendEmailEventData
 {
     /// <summary>Gets the UTC timestamp when the email record was created.</summary>
@@ -128,7 +126,6 @@ public sealed record ResendEmailEventData
 }
 
 /// <summary>A custom header included in a Resend webhook event.</summary>
-[PublicAPI]
 public sealed record ResendWebhookHeader
 {
     /// <summary>Gets the header name.</summary>
@@ -141,7 +138,6 @@ public sealed record ResendWebhookHeader
 }
 
 /// <summary>Attachment metadata included in a Resend <c>email.received</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendWebhookAttachment
 {
     /// <summary>Gets the attachment identifier.</summary>
@@ -166,7 +162,6 @@ public sealed record ResendWebhookAttachment
 }
 
 /// <summary>Bounce details from a Resend <c>email.bounced</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendBounceEvent
 {
     /// <summary>Gets the human-readable bounce message.</summary>
@@ -187,7 +182,6 @@ public sealed record ResendBounceEvent
 }
 
 /// <summary>Click details from a Resend <c>email.clicked</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendClickEvent
 {
     /// <summary>Gets the IP address of the client that clicked the link.</summary>
@@ -208,7 +202,6 @@ public sealed record ResendClickEvent
 }
 
 /// <summary>Open details from a Resend <c>email.opened</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendOpenEvent
 {
     /// <summary>Gets the IP address of the client that opened the email.</summary>
@@ -225,7 +218,6 @@ public sealed record ResendOpenEvent
 }
 
 /// <summary>Failure details from a Resend <c>email.failed</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendFailedEvent
 {
     /// <summary>Gets the failure reason reported by Resend.</summary>
@@ -234,7 +226,6 @@ public sealed record ResendFailedEvent
 }
 
 /// <summary>Suppression details from a Resend <c>email.suppressed</c> webhook event.</summary>
-[PublicAPI]
 public sealed record ResendSuppressedEvent
 {
     /// <summary>Gets the suppression message.</summary>

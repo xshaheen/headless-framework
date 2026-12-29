@@ -8,7 +8,6 @@ namespace Headless;
 /// (<c>Environments.*</c>); <see cref="Test"/> is an additional framework convention for the test
 /// environment. Compare against the current environment name case-insensitively.
 /// </summary>
-[PublicAPI]
 public static class EnvironmentNames
 {
     /// <summary>Production environment (<c>Production</c>).</summary>

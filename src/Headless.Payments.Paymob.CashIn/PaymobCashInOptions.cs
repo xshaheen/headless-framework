@@ -14,7 +14,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// Credential-bearing URL options require HTTPS for external hosts; HTTP is accepted only for loopback development
 /// and test servers, and user information is rejected.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed record PaymobCashInOptions
 {

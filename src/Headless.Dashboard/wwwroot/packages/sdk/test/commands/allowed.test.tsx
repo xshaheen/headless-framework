@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { useAllowedActions } from '../../src/commands/allowed.ts'
 import type { CommandDefinition } from '../../src/commands/api.ts'
@@ -131,6 +131,111 @@ describe('useAllowedActions', () => {
     expect(await screen.findByText('r2: Running, r3: Held | Running')).toBeTruthy()
     expect(screen.getAllByText('r2: Running, r3: Held | Running')).toHaveLength(2)
     expect(screen.getByText('r2: Running | Running')).toBeTruthy()
+  })
+
+  /** Shows the refusal of one node in a panel a button closes and opens, and answers with the reason that holds then. */
+  function openPanel(node: { id: string; version?: string }) {
+    let reason: string | undefined = 'Not backed off'
+
+    function Panel() {
+      const [isOpen, setIsOpen] = useState(true)
+
+      return (
+        <>
+          <button type="button" onClick={() => setIsOpen((current) => !current)}>
+            Toggle
+          </button>
+          {isOpen ? <NodeRefusal /> : null}
+        </>
+      )
+    }
+
+    function NodeRefusal() {
+      const refusal = useAllowedActions('node', [node])
+
+      return <p>{refusal(requeue.id) ?? 'Allowed'}</p>
+    }
+
+    const requests = renderInModule(<Panel />, () => ({
+      objects: [{ kind: 'node', id: node.id, commands: [{ id: requeue.id, allowed: !reason, disabledReason: reason }] }],
+    }))
+
+    return {
+      requests,
+      allow: () => {
+        reason = undefined
+      },
+    }
+  }
+
+  it('asks again each time an object without a version shows, since no change to it asks', async () => {
+    const user = userEvent.setup()
+    const server = openPanel({ id: 'node-a' })
+    expect(await screen.findByText('Not backed off')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+    server.allow()
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+
+    expect(await screen.findByText('Allowed')).toBeTruthy()
+  })
+
+  it('asks once for a version, however often its object shows', async () => {
+    const user = userEvent.setup()
+    const server = openPanel({ id: 'node-a', version: 'running' })
+    expect(await screen.findByText('Not backed off')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+
+    expect(screen.getByText('Not backed off')).toBeTruthy()
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('chunks large id selections into multiple GET requests under URL-length and server-target limits', async () => {
+    const ids = Array.from({ length: 220 }, (_, i) => `node-east-1~outbox-store:${String(i).padStart(4, '0')}-019a7e4f-8c12`)
+
+    function Many() {
+      const allowed = useAllowedActions(
+        'run',
+        ids.map((id) => ({ id, version: '1' })),
+      )
+      const refused = allowed.refused(requeue.id)
+
+      return <p>{`refused=${refused.size}`}</p>
+    }
+
+    const requests = renderInModule(<Many />, (request) => {
+      const batch = request.query!.id as string[]
+
+      return {
+        objects: batch.map((id) => ({
+          kind: 'run',
+          id,
+          commands: [{ id: requeue.id, allowed: !id.endsWith('0000-019a7e4f-8c12'), disabledReason: 'Held' }],
+        })),
+      }
+    })
+
+    expect(await screen.findByText('refused=1')).toBeTruthy()
+    expect(requests.length).toBeGreaterThan(2)
+
+    for (const request of requests) {
+      const batch = request.query!.id as string[]
+      expect(batch.length).toBeLessThanOrEqual(100)
+      const encoded = batch.map((id) => `&id=${encodeURIComponent(id)}`).join('')
+      expect(encoded.length).toBeLessThanOrEqual(3_500)
+    }
+  })
+
+  it('fails closed when the server response omits an object or omits the command', async () => {
+    renderInModule(<Refusal />, () => ({ objects: [] }))
+    expect(await screen.findByText('Not allowed now')).toBeTruthy()
+  })
+
+  it('fails closed when the server response omits the command from an object entry', async () => {
+    renderInModule(<Refusal />, () => ({ objects: [{ kind: 'run', id: 'r1', commands: [] }] }))
+    expect(await screen.findByText('Not allowed now')).toBeTruthy()
   })
 })
 

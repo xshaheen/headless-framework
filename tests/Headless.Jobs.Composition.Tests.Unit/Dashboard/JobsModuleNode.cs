@@ -2,6 +2,7 @@
 
 using Headless.Dashboard;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
@@ -138,6 +139,7 @@ public sealed class DashboardTestJobs : IJobsModule
         new()
         {
             CronExpression = string.Empty,
+            FailurePolicy = static () => new NoRetryFailurePolicy(),
             Priority = JobPriority.Normal,
             Delegate = static (_, _, _) => Task.CompletedTask,
             MaxConcurrency = 0,

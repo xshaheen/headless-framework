@@ -23,9 +23,33 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
 
         var script = context.Database.GenerateCreateScript();
 
-        script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL");
-        script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
-        script.Should().Contain("[PK_SettingValueScopes] PRIMARY KEY NONCLUSTERED ([ProviderName], [ProviderKey])");
+        var settingValues = _ExtractCreateTable(script, "SettingValues");
+        settingValues.Should().Contain("[Name] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        settingValues.Should().Contain("[ProviderName] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        settingValues.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL");
+
+        var settingValueScopes = _ExtractCreateTable(script, "SettingValueScopes");
+        settingValueScopes.Should().Contain("[ProviderName] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        settingValueScopes.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        settingValueScopes
+            .Should()
+            .Contain("[PK_SettingValueScopes] PRIMARY KEY NONCLUSTERED ([ProviderName], [ProviderKey])");
+
+        var settingDefinitions = _ExtractCreateTable(script, "SettingDefinitions");
+        settingDefinitions.Should().Contain("[Name] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
+    }
+
+    [Fact]
+    public async Task should_reject_manual_mapping_without_binary_collation_on_names_at_startup()
+    {
+        using var host = _CreateHost<ProviderKeyOnlySettingsDbContext>();
+
+        var start = () => host.StartAsync(AbortToken);
+
+        await start
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Latin1_General_100_BIN2*SettingValueRecord.Name*ConfigureHeadlessSettings(this)*");
     }
 
     [Fact]
@@ -56,6 +80,19 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
         using var host = _CreateHost<BinaryValuesOnlySettingsDbContext>();
 
         await host.StartAsync(AbortToken);
+    }
+
+    private static string _ExtractCreateTable(string script, string tableName)
+    {
+        var normalized = script.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var marker = $"CREATE TABLE [headless].[{tableName}] (";
+        var start = normalized.IndexOf(marker, StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0, $"script should define {tableName}");
+
+        var end = normalized.IndexOf("\n);", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start, $"{tableName} CREATE TABLE statement should terminate");
+
+        return normalized[start..(end + 3)];
     }
 
     private static IHost _CreateHost<TContext>()
@@ -89,6 +126,19 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
         }
     }
 
+    private sealed class ProviderKeyOnlySettingsDbContext(DbContextOptions<ProviderKeyOnlySettingsDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessSettings(new SettingsStorageOptions(), StorageNamingStyle.PascalCase);
+            modelBuilder
+                .Entity<SettingValueRecord>()
+                .Property(x => x.ProviderKey)
+                .UseCollation("Latin1_General_100_BIN2");
+        }
+    }
+
     private sealed class BinaryValuesOnlySettingsDbContext(DbContextOptions<BinaryValuesOnlySettingsDbContext> options)
         : DbContext(options)
     {
@@ -98,6 +148,15 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
             modelBuilder
                 .Entity<SettingValueRecord>()
                 .Property(x => x.ProviderKey)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder.Entity<SettingValueRecord>().Property(x => x.Name).UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<SettingValueRecord>()
+                .Property(x => x.ProviderName)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<SettingDefinitionRecord>()
+                .Property(x => x.Name)
                 .UseCollation("Latin1_General_100_BIN2");
         }
     }

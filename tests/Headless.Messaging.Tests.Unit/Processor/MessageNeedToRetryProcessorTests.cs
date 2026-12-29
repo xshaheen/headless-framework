@@ -499,6 +499,24 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             await Sut.WaitForQuadrantIdleForTestAsync(direction, lane);
         }
 
+        /// <summary>
+        /// Runs a cycle during which the test stops the host. The poll loop can leave before the cycle has, so this
+        /// waits for the cycle itself.
+        /// </summary>
+        public async Task RunCancelledQuadrantAsync(MessageType direction, MessageLane lane = MessageLane.Bus)
+        {
+            Func<Task> run = () => RunQuadrantAsync(direction, lane);
+            await run.Should().ThrowAsync<OperationCanceledException>();
+            Func<Task> cycle = () => Sut.WaitForQuadrantIdleForTestAsync(direction, lane);
+            await cycle.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        /// <summary>
+        /// A cycle's end is logged before its lane is free again, which is shortly after the cycle's task ends.
+        /// </summary>
+        public Task WaitUntilReportedAsync(CancellationToken cancellationToken) =>
+            Eventually.UntilAsync(() => Sut.Quiesce().Count == 0, cancellationToken: cancellationToken);
+
         public async Task RunLaneAsync(MessageLane lane = MessageLane.Bus)
         {
             Sut.MarkQuadrantDueForTest(MessageType.Publish, lane);
@@ -1744,18 +1762,25 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_release_ordinary_claims_when_orphan_pickup_is_canceled()
     {
+        using var hostShutdown = new CancellationTokenSource();
         var message = _LeasedMessage();
-        var h = _Harness(supportsRelease: true, withMonitor: true);
+        var h = _Harness(supportsRelease: true, withMonitor: true, cancellationToken: hostShutdown.Token);
         h.WithReceived(message);
         h.Storage.GetReceivedInboxOrphansOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromException<IEnumerable<MediumMessage>>(new OperationCanceledException()));
+            .Returns(_ =>
+            {
+                hostShutdown.Cancel();
+                return ValueTask.FromException<IEnumerable<MediumMessage>>(
+                    new OperationCanceledException(hostShutdown.Token)
+                );
+            });
 
-        var act = () => h.RunQuadrantAsync(MessageType.Subscribe);
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await h.RunCancelledQuadrantAsync(MessageType.Subscribe);
+
         await h
             .ReleaseStorage.Received(1)
             .ReleaseReceivedLeasesAsync(
@@ -1767,8 +1792,12 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await h.VerifyNothingEnqueuedAsync();
     }
 
-    [Fact]
-    public async Task process_async_escalates_to_error_after_three_consecutive_storage_failures_and_resets_after_success()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task process_async_escalates_to_error_after_three_consecutive_storage_failures_and_resets_after_success(
+        bool storeTimesOut
+    )
     {
         var receivedCalls = 0;
         var h = _Harness(baseInterval: _FastInterval, captureLogs: true);
@@ -1779,7 +1808,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             )
             .Returns(_ =>
                 Interlocked.Increment(ref receivedCalls) <= 3
-                    ? ValueTask.FromException<IEnumerable<MediumMessage>>(new InvalidOperationException("storage down"))
+                    ? ValueTask.FromException<IEnumerable<MediumMessage>>(StoreFailures.Create(storeTimesOut))
                     : ValueTask.FromResult<IEnumerable<MediumMessage>>([])
             );
 
@@ -1827,21 +1856,81 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             );
     }
 
+    // EventIds 3107 (publish) and 3108 (received): a cycle that ended with a failure nothing inside it handled.
+    [Theory]
+    [InlineData(MessageType.Publish, 3107, false)]
+    [InlineData(MessageType.Publish, 3107, true)]
+    [InlineData(MessageType.Subscribe, 3108, false)]
+    [InlineData(MessageType.Subscribe, 3108, true)]
+    public async Task should_report_a_pickup_that_a_store_failure_ended(
+        MessageType direction,
+        int eventId,
+        bool storeTimesOut
+    )
+    {
+        var failure = StoreFailures.Create(storeTimesOut);
+        var h = _Harness(supportsRetryDispatch: true, captureLogs: true);
+        h.WithPublished(_LeasedMessage());
+        h.WithReceived(_LeasedMessage());
+        h.RetryDispatcher.DispatchPublishedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromException(failure));
+        h.RetryDispatcher.DispatchReceivedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromException<bool>(failure));
+
+        var act = () => h.RunQuadrantAsync(direction);
+
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
+        await h.WaitUntilReportedAsync(AbortToken);
+        h.Logs.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == eventId && e.Level == LogLevel.Error)
+            .Which.Exception!.GetBaseException()
+            .Should()
+            .BeSameAs(failure);
+    }
+
+    [Theory]
+    [InlineData(MessageType.Publish)]
+    [InlineData(MessageType.Subscribe)]
+    public async Task should_not_report_a_pickup_that_the_host_stop_cancelled(MessageType direction)
+    {
+        using var hostShutdown = new CancellationTokenSource();
+        var h = _Harness(captureLogs: true, cancellationToken: hostShutdown.Token);
+        ValueTask<IEnumerable<MediumMessage>> stopWhileReading()
+        {
+            hostShutdown.Cancel();
+            return ValueTask.FromException<IEnumerable<MediumMessage>>(
+                new OperationCanceledException(hostShutdown.Token)
+            );
+        }
+
+        h.Storage.GetPublishedMessagesOfNeedRetryAsync(default, AbortToken).ReturnsForAnyArgs(_ => stopWhileReading());
+        h.Storage.GetReceivedMessagesOfNeedRetryAsync(default, default, AbortToken)
+            .ReturnsForAnyArgs(_ => stopWhileReading());
+
+        await h.RunCancelledQuadrantAsync(direction);
+
+        await h.WaitUntilReportedAsync(AbortToken);
+        h.Logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
+    }
+
     // -------------------------------------------------------------------------
     // #3 — Lock-acquire exception escalation (EventIds 81–84)
     // -------------------------------------------------------------------------
 
     [Theory]
-    [InlineData(MessageType.Publish, 81, 82)]
-    [InlineData(MessageType.Subscribe, 83, 84)]
+    [InlineData(MessageType.Publish, 81, 82, false)]
+    [InlineData(MessageType.Publish, 81, 82, true)]
+    [InlineData(MessageType.Subscribe, 83, 84, false)]
+    [InlineData(MessageType.Subscribe, 83, 84, true)]
     public async Task should_log_warning_when_retry_lock_acquire_throws(
         MessageType direction,
         int warningEventId,
-        int errorEventId
+        int errorEventId,
+        bool storeTimesOut
     )
     {
         var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
-        h.WithLockOutcome(direction, _ => throw new InvalidOperationException("lock store down"));
+        h.WithLockOutcome(direction, _ => throw StoreFailures.Create(storeTimesOut));
 
         await h.RunQuadrantAsync(direction);
 

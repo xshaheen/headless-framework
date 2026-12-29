@@ -6,7 +6,9 @@ using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Permissions;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -176,6 +178,65 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_refresh_cache_after_expiration_even_when_wall_clock_steps_backward()
+    {
+        // given
+        const string permissionName = "Dynamic.Permission";
+        var groupRecord = _CreateGroupRecord("TestGroup");
+        var permissionRecord = _CreatePermissionRecord(permissionName, "TestGroup");
+        var innerClock = new FakeTimeProvider();
+        var shiftingClock = new WallClockShiftingTimeProvider(innerClock);
+
+        _cache
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true), new CacheValue<string>("stamp-2", true));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([groupRecord]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([permissionRecord]);
+
+        using var sut = _CreateStoreWithProviders(new PermissionManagementProvidersOptions(), clock: shiftingClock);
+
+        await sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // Step wall clock back by an hour while monotonic time advances past the cache expiration.
+        shiftingClock.ShiftWallClock(TimeSpan.FromHours(-1));
+        innerClock.Advance(_options.DynamicDefinitionsMemoryCacheExpiration + TimeSpan.FromSeconds(1));
+
+        // when
+        await sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // then
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_recheck_stamp_on_every_read_when_memory_cache_expiration_is_zero()
+    {
+        // given — zero expiration must re-check even when two reads observe the same clock reading
+        const string permissionName = "Dynamic.Permission";
+        _options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero;
+        _SetupCacheForExistingStamp("stamp-1");
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([_CreateGroupRecord("TestGroup")]);
+        _repository
+            .GetPermissionsListAsync(Arg.Any<CancellationToken>())
+            .Returns([_CreatePermissionRecord(permissionName, "TestGroup")]);
+
+        // when
+        var first = await _sut.GetOrDefaultAsync(permissionName, AbortToken);
+        var second = await _sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // then
+        first.Should().NotBeNull();
+        first!.Name.Should().Be(permissionName);
+        second.Should().NotBeNull();
+        second!.Name.Should().Be(permissionName);
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task should_deserialize_permission_properties_correctly()
     {
         // given
@@ -308,6 +369,7 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.DefinitionsChanged,
                 Arg.Is<DynamicPermissionDefinitionsChanged>(message =>
                     message.Permissions.Count == 1 && message.Permissions.Contains(permissionName)
                 ),
@@ -351,6 +413,7 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
         _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([], [permission]);
         var announcements = new List<string[]>();
         _bus.PublishAsync(
+                PermissionTopics.DefinitionsChanged,
                 Arg.Any<DynamicPermissionDefinitionsChanged>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -485,6 +548,268 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
                 Arg.Is<List<PermissionDefinitionRecord>>(static l => l.Count == 0),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_not_delete_a_permission_moved_out_of_a_deleted_group()
+    {
+        // given — Orders.View moved from OldOrders to Orders while OldOrders is listed in DeletedPermissionGroups
+        var providers = new PermissionManagementProvidersOptions();
+        providers.DeletedPermissionGroups.Add("OldOrders");
+
+        var storedOldGroup = _CreateGroupRecord("OldOrders");
+        var storedMoved = _CreatePermissionRecord("Orders.View", "OldOrders");
+        var storedRetired = _CreatePermissionRecord("OldOrders.Legacy", "OldOrders");
+
+        var declaredGroup = _CreateGroupRecord("Orders");
+        var declaredMoved = _CreatePermissionRecord("Orders.View", "Orders");
+
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>(null, false));
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer
+            .Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>())
+            .Returns(([declaredGroup], (IReadOnlyCollection<PermissionDefinitionRecord>)[declaredMoved]));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([storedOldGroup]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([storedMoved, storedRetired]);
+
+        using var sut = _CreateStoreWithProviders(providers);
+
+        // when
+        await sut.SaveAsync(AbortToken);
+
+        // then
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 1 && l[0].Name == "Orders"),
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 1 && l[0].Name == "OldOrders"),
+                Arg.Is<List<PermissionDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionDefinitionRecord>>(l =>
+                    l.Count == 1 && l[0].Id == storedMoved.Id && l[0].GroupName == "Orders"
+                ),
+                Arg.Is<List<PermissionDefinitionRecord>>(l => l.Count == 1 && l[0].Id == storedRetired.Id),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_not_delete_a_declared_permission_or_group_even_when_listed_in_deleted_options()
+    {
+        // given
+        var providers = new PermissionManagementProvidersOptions();
+        providers.DeletedPermissionGroups.Add("Orders");
+        providers.DeletedPermissions.Add("Orders.View");
+
+        var storedGroup = _CreateGroupRecord("Orders");
+        var storedPermission = _CreatePermissionRecord("Orders.View", "Orders");
+
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>(null, false));
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer
+            .Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>())
+            .Returns(
+                (
+                    [_CreateGroupRecord("Orders")],
+                    (IReadOnlyCollection<PermissionDefinitionRecord>)[_CreatePermissionRecord("Orders.View", "Orders")]
+                )
+            );
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([storedGroup]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([storedPermission]);
+
+        using var sut = _CreateStoreWithProviders(providers);
+
+        // when
+        await sut.SaveAsync(AbortToken);
+
+        // then
+        await _repository
+            .DidNotReceiveWithAnyArgs()
+            .SaveAsync(default!, default!, default!, default!, default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_compute_same_hash_regardless_of_deleted_tombstone_order()
+    {
+        // given
+        string? savedHash = null;
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>("permissions:TestApp_hash", Arg.Any<CancellationToken>())
+            .Returns(_ => new CacheValue<string>(savedHash, savedHash is not null));
+        _cache
+            .UpsertAsync(
+                "permissions:TestApp_hash",
+                Arg.Do<string?>(h => savedHash = h),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer.Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>()).Returns(([], []));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([]);
+
+        var providersA = new PermissionManagementProvidersOptions();
+        providersA.DeletedPermissionGroups.Add("GroupB");
+        providersA.DeletedPermissionGroups.Add("GroupA");
+        providersA.DeletedPermissions.Add("PermB");
+        providersA.DeletedPermissions.Add("PermA");
+
+        var providersB = new PermissionManagementProvidersOptions();
+        providersB.DeletedPermissionGroups.Add("GroupA");
+        providersB.DeletedPermissionGroups.Add("GroupB");
+        providersB.DeletedPermissions.Add("PermA");
+        providersB.DeletedPermissions.Add("PermB");
+
+        using var storeA = _CreateStoreWithProviders(providersA);
+        using var storeB = _CreateStoreWithProviders(providersB);
+
+        // when
+        await storeA.SaveAsync(AbortToken);
+        await storeB.SaveAsync(AbortToken);
+
+        // then
+        await _repository.Received(1).GetGroupsListAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_compute_different_hash_for_tombstone_sets_with_separator_collision()
+    {
+        // given
+        string? savedHash = null;
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>("permissions:TestApp_hash", Arg.Any<CancellationToken>())
+            .Returns(_ => new CacheValue<string>(savedHash, savedHash is not null));
+        _cache
+            .UpsertAsync(
+                "permissions:TestApp_hash",
+                Arg.Do<string?>(h => savedHash = h),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer.Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>()).Returns(([], []));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([]);
+
+        var providersSingle = new PermissionManagementProvidersOptions();
+        providersSingle.DeletedPermissions.Add("a,b");
+
+        var providersPair = new PermissionManagementProvidersOptions();
+        providersPair.DeletedPermissions.Add("a");
+        providersPair.DeletedPermissions.Add("b");
+
+        using var storeSingle = _CreateStoreWithProviders(providersSingle);
+        using var storePair = _CreateStoreWithProviders(providersPair);
+
+        // when
+        await storeSingle.SaveAsync(AbortToken);
+        await storePair.SaveAsync(AbortToken);
+
+        // then
+        await _repository.Received(2).GetGroupsListAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_attach_orphaned_child_permission_at_top_of_its_group_when_parent_is_missing()
+    {
+        // given
+        var groupRecord = _CreateGroupRecord("Orders");
+        var orphanedChild = _CreatePermissionRecord("Orders.Child", "Orders", parentName: "Orders.DeletedParent");
+        var grandchild = _CreatePermissionRecord("Orders.Grandchild", "Orders", parentName: "Orders.Child");
+
+        _SetupCacheForExistingStamp("stamp-1");
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([groupRecord]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([orphanedChild, grandchild]);
+
+        var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.AddProvider(logs)
+        );
+        using var sut = _CreateStoreWithProviders(
+            new PermissionManagementProvidersOptions(),
+            loggerFactory.CreateLogger<DynamicPermissionDefinitionStore>()
+        );
+
+        // when
+        var loadedChild = await sut.GetOrDefaultAsync("Orders.Child", AbortToken);
+        var loadedGrandchild = await sut.GetOrDefaultAsync("Orders.Grandchild", AbortToken);
+        var groups = await sut.GetGroupsAsync(AbortToken);
+
+        // then
+        loadedChild.Should().NotBeNull();
+        loadedChild!.Parent.Should().BeNull();
+        loadedGrandchild.Should().NotBeNull();
+        loadedGrandchild!.Parent.Should().BeSameAs(loadedChild);
+        groups.Should().ContainSingle().Which.Permissions.Should().ContainSingle().Which.Should().BeSameAs(loadedChild);
+
+        var warning = logs.Entries.Should().ContainSingle().Which;
+        warning.Level.Should().Be(LogLevel.Warning);
+        warning.EventId.Name.Should().Be("OrphanedPermissionDefinition");
+        warning.Message.Should().Contain("Orders.Child").And.Contain("Orders.DeletedParent");
+    }
+
+    private DynamicPermissionDefinitionStore _CreateStoreWithProviders(
+        PermissionManagementProvidersOptions providersOptions,
+        ILogger<DynamicPermissionDefinitionStore>? logger = null,
+        TimeProvider? clock = null
+    )
+    {
+        var guidGenerator = Substitute.For<IGuidGenerator>();
+        guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        var application = Substitute.For<IHostIdentityAccessor>();
+        application.ApplicationName.Returns("TestApp");
+
+        return new DynamicPermissionDefinitionStore(
+            _repository,
+            _staticStore,
+            _serializer,
+            _cache,
+            _distributedLockProvider,
+            guidGenerator,
+            application,
+            Options.Create(_options),
+            Options.Create(providersOptions),
+            clock ?? _timeProvider,
+            logger: logger
+        );
+    }
+
+    private sealed class WallClockShiftingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private long _wallClockOffsetTicks;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override DateTimeOffset GetUtcNow() =>
+            inner.GetUtcNow().AddTicks(Interlocked.Read(ref _wallClockOffsetTicks));
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public void ShiftWallClock(TimeSpan shift) => Interlocked.Add(ref _wallClockOffsetTicks, shift.Ticks);
     }
 
     #endregion

@@ -11,7 +11,6 @@ namespace Headless.Permissions;
 /// transaction that started before the deletion could then save over grants it has not read. It names a tenant without
 /// belonging to one, so tenant filters and write guards do not apply to it.
 /// </remarks>
-[PublicAPI]
 public sealed class PermissionGrantScope
 {
     /// <summary>The tenant the scope belongs to, or an empty string for the host.</summary>

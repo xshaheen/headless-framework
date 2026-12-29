@@ -13,7 +13,6 @@ using Microsoft.Extensions.Primitives;
 
 namespace Headless.AuditLog;
 
-[PublicAPI]
 public static class SetupAuditLogPostgreSql
 {
     /// <summary>

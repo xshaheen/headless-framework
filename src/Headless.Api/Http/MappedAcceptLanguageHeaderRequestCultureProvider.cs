@@ -14,7 +14,6 @@ namespace Headless.Api;
 /// <param name="mappings">Primary language keys, matched without regard to case, such as <c>ar</c> for both <c>ar</c> and <c>ar-SA</c>.</param>
 /// <exception cref="ArgumentNullException">The mappings or a target culture are null.</exception>
 /// <exception cref="ArgumentException">Two keys differ only by case.</exception>
-[PublicAPI]
 public sealed class MappedAcceptLanguageHeaderRequestCultureProvider(
     IReadOnlyDictionary<string, RequestCulture> mappings
 ) : AcceptLanguageHeaderRequestCultureProvider

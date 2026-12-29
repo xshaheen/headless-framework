@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// Releasing, expiring, or deleting a record has no operator API: releasing a live attempt could run its operation
 /// twice. Call <see cref="IIdempotentOperations.GetResultAsync" /> only when the stored body itself is needed.
 /// </remarks>
-[PublicAPI]
 public interface IIdempotencyInspector
 {
     /// <summary>

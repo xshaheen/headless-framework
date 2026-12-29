@@ -507,6 +507,157 @@ public sealed class ForwardingOperationLimitTests : TestBase
         problem.Rules.Should().Be("""{"filter":"required"}""");
     }
 
+    [Fact]
+    public async Task should_refuse_a_relayed_chunk_with_an_overlong_cursor_as_400()
+    {
+        // given
+        await using var nodeB = await _StartBAsync();
+        using var clientB = MessagingCommandHost.Client(nodeB);
+        var token = await _PeerScopeAsync(clientB);
+        var longCursor = new string('c', 1_025);
+
+        // when
+        using var relayed = await _PeerAsync(
+            clientB,
+            _Chunk,
+            JsonSerializer.Serialize(
+                new
+                {
+                    token,
+                    cursor = longCursor,
+                    reason = _Reason,
+                }
+            )
+        );
+
+        // then
+        var problem = await _ProblemAsync(relayed);
+        problem.Rules.Should().Be("""{"cursor":"maxLength"}""");
+        _logB.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_propagate_relayed_chunk_exception_when_an_operator_log_sink_also_throws()
+    {
+        // given
+        var inbox = Substitute.For<IInboxOperationsApi>();
+        inbox
+            .CountOperationScopeAsync(Arg.Any<MessageOperationScope>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<MessageCount>(MessageCount.Of(1, _MaxRows)));
+        var calls = 0;
+        inbox
+            .ReadOperationScopeAsync(
+                Arg.Any<MessageOperationScope>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+                Interlocked.Increment(ref calls) == 1
+                    ? new ValueTask<MessageOperationChunk>(new MessageOperationChunk { Targets = [] })
+                    : ValueTask.FromException<MessageOperationChunk>(
+                        new InvalidOperationException("Peer store failed.")
+                    )
+            );
+        await using var nodeB = await _StartBAsync(services =>
+        {
+            _UseStore(services, inbox);
+            services.Insert(
+                0,
+                ServiceDescriptor.Singleton<IDashboardOperatorLog>(
+                    new ThrowingOperatorLog(new IOException("Peer audit sink down."))
+                )
+            );
+        });
+        using var clientB = MessagingCommandHost.Client(nodeB);
+        var token = await _PeerScopeAsync(clientB);
+
+        // when
+        var act = async () =>
+        {
+            using var response = await _PeerAsync(
+                clientB,
+                _Chunk,
+                JsonSerializer.Serialize(new { token, reason = _Reason })
+            );
+
+            return response.StatusCode;
+        };
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Peer store failed.");
+        _logB
+            .Entries.Should()
+            .ContainSingle(static e => e.Action == OperatorLogAction.OperationChunk && e.Failed == 500);
+    }
+
+    [Fact]
+    public async Task should_propagate_non_refusal_argument_exceptions_from_relayed_scope_and_chunk()
+    {
+        // given
+        var inbox = Substitute.For<IInboxOperationsApi>();
+#pragma warning disable MA0015 // False positive: stands in for internal store argument exceptions.
+        var scopeFailure = new ArgumentOutOfRangeException("countLimit", "Internal store range failure.");
+        var chunkFailure = new ArgumentNullException("storageKey", "Internal store null failure.");
+#pragma warning restore MA0015
+        var failScope = true;
+        inbox
+            .CountOperationScopeAsync(Arg.Any<MessageOperationScope>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                failScope
+                    ? ValueTask.FromException<MessageCount>(scopeFailure)
+                    : new ValueTask<MessageCount>(MessageCount.Of(1, _MaxRows))
+            );
+        var reads = 0;
+        inbox
+            .ReadOperationScopeAsync(
+                Arg.Any<MessageOperationScope>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+                Interlocked.Increment(ref reads) == 1
+                    ? new ValueTask<MessageOperationChunk>(new MessageOperationChunk { Targets = [] })
+                    : ValueTask.FromException<MessageOperationChunk>(chunkFailure)
+            );
+        await using var nodeB = await _StartBAsync(services => _UseStore(services, inbox));
+        using var clientB = MessagingCommandHost.Client(nodeB);
+
+        // when / then: scope failure propagates rather than becoming 400
+        var scopeAct = async () =>
+        {
+            using var response = await _PeerAsync(clientB, _Scope, """{"filter":{"status":"Failed"}}""");
+
+            return response.StatusCode;
+        };
+        (await scopeAct.Should().ThrowAsync<ArgumentOutOfRangeException>()).Which.Should().BeSameAs(scopeFailure);
+
+        // when / then: chunk failure propagates and logs a failed chunk
+        failScope = false;
+        var token = await _PeerScopeAsync(clientB);
+        var chunkAct = async () =>
+        {
+            using var response = await _PeerAsync(
+                clientB,
+                _Chunk,
+                JsonSerializer.Serialize(new { token, reason = _Reason })
+            );
+
+            return response.StatusCode;
+        };
+        (await chunkAct.Should().ThrowAsync<ArgumentNullException>()).Which.Should().BeSameAs(chunkFailure);
+        _logB
+            .Entries.Should()
+            .ContainSingle(static e => e.Action == OperatorLogAction.OperationChunk && e.Failed == 500);
+    }
+
+    private sealed class ThrowingOperatorLog(Exception failure) : IDashboardOperatorLog
+    {
+        public ValueTask WriteAsync(OperatorLogEntry entry, CancellationToken cancellationToken) =>
+            ValueTask.FromException(failure);
+    }
+
     // Node B's store, whose received-row count runs past the limit whatever cap it is given.
     private static IInboxOperationsApi _InboxPastTheLimit()
     {

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
@@ -9,12 +10,13 @@ namespace Headless.Payments.Paymob.CashIn;
 /// for GET-style transaction notifications.
 /// </summary>
 /// <remarks>
-/// Bind these parameters from the incoming HTTP request (e.g., via model binding in ASP.NET Core).
+/// Parse the incoming request query string with <see cref="TryParseQuery"/> or
+/// <see cref="TryFromQuery"/> (ASP.NET Core query model binding does not read
+/// <see cref="JsonPropertyNameAttribute"/> for Paymob's snake_case and dotted keys).
 /// Verify authenticity by passing the instance to
 /// <c>IPaymobCashInBroker.Validate(CashInCallbackQueryParameters)</c>, which internally calls
 /// <c>ToConcatenatedString</c> and checks the HMAC.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInCallbackQueryParameters
 {
     [JsonPropertyName("hmac")]
@@ -102,7 +104,8 @@ public sealed class CashInCallbackQueryParameters
     public long CapturedAmount { get; init; }
 
     [JsonPropertyName("updated_at")]
-    public DateTime UpdatedAt { get; init; }
+    [JsonConverter(typeof(AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter))]
+    public DateTimeOffset UpdatedAt { get; init; }
 
     [JsonPropertyName("is_settled")]
     public bool IsSettled { get; init; }
@@ -123,10 +126,264 @@ public sealed class CashInCallbackQueryParameters
     public string? AcqResponseCode { get; init; }
 
     [JsonPropertyName("discount_details")]
-    public object[] DiscountDetails { get; init; } = [];
+    [field: AllowNull, MaybeNull]
+    public object[] DiscountDetails
+    {
+        get => field ?? [];
+        init => field = value ?? [];
+    } = [];
 
     [JsonPropertyName("txn_response_code")]
     public string? TxnResponseCode { get; init; }
+
+    /// <summary>
+    /// Parses a Paymob GET callback query string (with or without a leading <c>?</c>) into a
+    /// <see cref="CashInCallbackQueryParameters"/> instance.
+    /// </summary>
+    public static bool TryParseQuery(string? queryString, [NotNullWhen(true)] out CashInCallbackQueryParameters? result)
+    {
+        if (string.IsNullOrWhiteSpace(queryString))
+        {
+            result = null;
+            return false;
+        }
+
+        var trimmed = queryString.TrimStart('?');
+
+        if (trimmed.Length == 0)
+        {
+            result = null;
+            return false;
+        }
+
+        var pairs = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var segment in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separatorIndex = segment.IndexOf('=', StringComparison.Ordinal);
+
+            if (separatorIndex < 0)
+            {
+                pairs[WebUtility.UrlDecode(segment)] = string.Empty;
+            }
+            else
+            {
+                var key = WebUtility.UrlDecode(segment[..separatorIndex]);
+                var value = WebUtility.UrlDecode(segment[(separatorIndex + 1)..]);
+                pairs[key] = value;
+            }
+        }
+
+        return TryFromQuery(pairs, out result);
+    }
+
+    /// <summary>
+    /// Binds a Paymob GET callback from query key/value pairs using Paymob's exact snake_case and dotted keys.
+    /// </summary>
+    public static bool TryFromQuery(
+        IEnumerable<KeyValuePair<string, string?>>? queryParameters,
+        [NotNullWhen(true)] out CashInCallbackQueryParameters? result
+    )
+    {
+        if (queryParameters is null)
+        {
+            result = null;
+            return false;
+        }
+
+        var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (key, value) in queryParameters)
+        {
+            if (key is not null)
+            {
+                map[key] = value;
+            }
+        }
+
+        if (
+            !_TryGetRequiredString(map, "hmac", allowEmpty: false, out var hmac)
+            || !_TryGetRequiredLong(map, "id", out var id)
+            || !_TryGetRequiredBool(map, "pending", out var pending)
+            || !_TryGetRequiredLong(map, "amount_cents", out var amountCents)
+            || !_TryGetRequiredBool(map, "success", out var success)
+            || !_TryGetRequiredBool(map, "is_auth", out var isAuth)
+            || !_TryGetRequiredBool(map, "is_capture", out var isCapture)
+            || !_TryGetRequiredBool(map, "is_standalone_payment", out var isStandalonePayment)
+            || !_TryGetRequiredBool(map, "is_voided", out var isVoided)
+            || !_TryGetRequiredBool(map, "is_refunded", out var isRefunded)
+            || !_TryGetRequiredBool(map, "is_3d_secure", out var is3DSecure)
+            || !_TryGetRequiredLong(map, "integration_id", out var integrationId)
+            || !_TryGetRequiredBool(map, "has_parent_transaction", out var hasParentTransaction)
+            || !_TryGetRequiredLong(map, "order", out var orderId)
+            || !_TryGetRequiredString(map, "created_at", allowEmpty: false, out var createdAt)
+            || !_TryGetRequiredString(map, "currency", allowEmpty: false, out var currency)
+            || !_TryGetRequiredBool(map, "error_occured", out var errorOccurred)
+            || !_TryGetRequiredLong(map, "owner", out var owner)
+            || !_TryGetRequiredString(map, "source_data.type", allowEmpty: true, out var sourceDataType)
+            || !_TryGetRequiredString(map, "source_data.pan", allowEmpty: true, out var sourceDataPan)
+            || !_TryGetRequiredString(map, "source_data.sub_type", allowEmpty: true, out var sourceDataSubType)
+            || !_TryGetOptionalLong(map, "profile_id", out var profileId)
+            || !_TryGetOptionalLong(map, "merchant_commission", out var merchantCommission)
+            || !_TryGetOptionalLong(map, "accept_fees", out var acceptFees)
+            || !_TryGetOptionalBool(map, "is_void", out var isVoid)
+            || !_TryGetOptionalBool(map, "is_refund", out var isRefund)
+            || !_TryGetOptionalLong(map, "refunded_amount_cents", out var refundedAmountCents)
+            || !_TryGetOptionalLong(map, "captured_amount", out var capturedAmount)
+            || !_TryGetOptionalUpdatedAt(map, "updated_at", out var updatedAt)
+            || !_TryGetOptionalBool(map, "is_settled", out var isSettled)
+            || !_TryGetOptionalBool(map, "bill_balanced", out var billBalanced)
+            || !_TryGetOptionalBool(map, "is_bill", out var isBill)
+            || !_TryGetOptionalDiscountDetails(map, "discount_details", out var discountDetails)
+        )
+        {
+            result = null;
+            return false;
+        }
+
+        map.TryGetValue("merchant_order_id", out var merchantOrderId);
+        map.TryGetValue("data.message", out var dataMessage);
+        map.TryGetValue("acq_response_code", out var acqResponseCode);
+        map.TryGetValue("txn_response_code", out var txnResponseCode);
+
+        result = new CashInCallbackQueryParameters
+        {
+            Hmac = hmac,
+            Id = id,
+            Pending = pending,
+            AmountCents = amountCents,
+            Success = success,
+            IsAuth = isAuth,
+            IsCapture = isCapture,
+            IsStandalonePayment = isStandalonePayment,
+            IsVoided = isVoided,
+            IsRefunded = isRefunded,
+            Is3DSecure = is3DSecure,
+            IntegrationId = integrationId,
+            HasParentTransaction = hasParentTransaction,
+            OrderId = orderId,
+            CreatedAt = createdAt,
+            Currency = currency,
+            ErrorOccurred = errorOccurred,
+            Owner = owner,
+            SourceDataType = sourceDataType,
+            SourceDataPan = sourceDataPan,
+            SourceDataSubType = sourceDataSubType,
+            ProfileId = profileId,
+            MerchantCommission = merchantCommission,
+            AcceptFees = acceptFees,
+            IsVoid = isVoid,
+            IsRefund = isRefund,
+            RefundedAmountCents = refundedAmountCents,
+            CapturedAmount = capturedAmount,
+            UpdatedAt = updatedAt,
+            IsSettled = isSettled,
+            BillBalanced = billBalanced,
+            IsBill = isBill,
+            MerchantOrderId = merchantOrderId,
+            DataMessage = dataMessage,
+            AcqResponseCode = acqResponseCode,
+            DiscountDetails = discountDetails,
+            TxnResponseCode = txnResponseCode,
+        };
+
+        return true;
+    }
+
+    private static bool _TryGetRequiredString(
+        Dictionary<string, string?> map,
+        string key,
+        bool allowEmpty,
+        out string value
+    )
+    {
+        if (map.TryGetValue(key, out var raw) && raw is not null && (allowEmpty || raw.Length > 0))
+        {
+            value = raw;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static bool _TryGetRequiredLong(Dictionary<string, string?> map, string key, out long value)
+    {
+        if (
+            map.TryGetValue(key, out var raw)
+            && long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+        )
+        {
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static bool _TryGetOptionalLong(Dictionary<string, string?> map, string key, out long value)
+    {
+        if (!map.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            value = 0;
+            return true;
+        }
+
+        return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool _TryGetRequiredBool(Dictionary<string, string?> map, string key, out bool value)
+    {
+        if (map.TryGetValue(key, out var raw) && bool.TryParse(raw, out value))
+        {
+            return true;
+        }
+
+        value = false;
+        return false;
+    }
+
+    private static bool _TryGetOptionalBool(Dictionary<string, string?> map, string key, out bool value)
+    {
+        if (!map.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            value = false;
+            return true;
+        }
+
+        return bool.TryParse(raw, out value);
+    }
+
+    private static bool _TryGetOptionalUpdatedAt(Dictionary<string, string?> map, string key, out DateTimeOffset value)
+    {
+        if (!map.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            value = default;
+            return true;
+        }
+
+        return AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter.TryParse(raw, out value);
+    }
+
+    private static bool _TryGetOptionalDiscountDetails(Dictionary<string, string?> map, string key, out object[] value)
+    {
+        if (!map.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            value = [];
+            return true;
+        }
+
+        try
+        {
+            value = JsonSerializer.Deserialize<object[]>(raw, CashInJsonOptions.JsonOptions) ?? [];
+            return true;
+        }
+        catch (JsonException)
+        {
+            value = [];
+            return false;
+        }
+    }
 
     /// <summary>
     /// Produces the HMAC input string for these query parameters by concatenating the required

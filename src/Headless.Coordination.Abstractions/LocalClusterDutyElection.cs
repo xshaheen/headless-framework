@@ -14,7 +14,6 @@ namespace Headless.Coordination;
 /// with the cluster-wide election. Use it directly for a duty whose store is local to this process, which no other
 /// host can clean.
 /// </remarks>
-[PublicAPI]
 public sealed class LocalClusterDutyElection : IClusterDutyElection
 {
     private readonly ConcurrentDictionary<string, LocalDuty> _duties = new(StringComparer.Ordinal);

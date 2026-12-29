@@ -29,10 +29,10 @@ public sealed class FeatureErrorsDescriptorTests : TestBase
         try
         {
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en");
-            var english = _sut.FeatureIsNotDefined("Reports").Description;
+            var english = _sut.FeatureIsNotDefined("Reports").Message;
 
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
-            var arabic = _sut.FeatureIsNotDefined("Reports").Description;
+            var arabic = _sut.FeatureIsNotDefined("Reports").Message;
 
             english.Should().Be("The feature 'Reports' is undefined.");
             arabic.Should().NotBe(english).And.Contain("Reports");

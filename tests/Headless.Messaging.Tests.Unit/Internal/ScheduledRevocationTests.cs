@@ -22,7 +22,7 @@ public sealed class ScheduledRevocationTests : TestBase
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(clock);
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<Reminder>("test.revocation", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(Reminder.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -34,6 +34,7 @@ public sealed class ScheduledRevocationTests : TestBase
         var receipt = await provider
             .GetRequiredService<IBus>()
             .PublishAsync(
+                Reminder.Topic,
                 new Reminder(),
                 new PublishOptions { ScheduledAt = clock.GetUtcNow().AddSeconds(90) },
                 AbortToken
@@ -71,5 +72,8 @@ public sealed class ScheduledRevocationTests : TestBase
         (await storage.GetMonitoringApi().GetPublishedMessageAsync(candidate.StorageId, AbortToken)).Should().BeNull();
     }
 
-    private sealed record Reminder;
+    private sealed record Reminder
+    {
+        public static readonly SignalTopic<Reminder> Topic = new("test.revocation");
+    }
 }

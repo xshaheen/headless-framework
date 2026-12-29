@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>The outcome of <see cref="SesWebhookVerifier.VerifyAsync"/>.</summary>
-[PublicAPI]
 public sealed class SesWebhookVerificationResult
 {
     internal static readonly SesWebhookVerificationResult CertificateUnavailable = new()

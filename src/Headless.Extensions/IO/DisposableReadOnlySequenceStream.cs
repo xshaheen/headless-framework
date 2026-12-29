@@ -63,13 +63,9 @@ internal sealed class DisposableReadOnlySequenceStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count)
     {
-        Ensure.NotDisposed(IsDisposed, this);
-        var remaining = _readOnlySequence.Slice(_position);
-        var toCopy = remaining.Slice(0, Math.Min(count, remaining.Length));
-        _position = toCopy.End;
-        toCopy.CopyTo(buffer.AsSpan(offset, count));
+        ValidateBufferArguments(buffer, offset, count);
 
-        return (int)toCopy.Length;
+        return Read(buffer.AsSpan(offset, count));
     }
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -94,18 +90,9 @@ internal sealed class DisposableReadOnlySequenceStream : Stream
 
     public override int ReadByte()
     {
-        Ensure.NotDisposed(IsDisposed, this);
-        var remaining = _readOnlySequence.Slice(_position);
+        byte value = 0;
 
-        if (remaining.Length > 0)
-        {
-            var result = remaining.First.Span[0];
-            _position = _readOnlySequence.GetPosition(1, _position);
-
-            return result;
-        }
-
-        return -1;
+        return Read(new Span<byte>(ref value)) == 1 ? value : -1;
     }
 
     public override long Seek(long offset, SeekOrigin origin)
@@ -161,18 +148,32 @@ internal sealed class DisposableReadOnlySequenceStream : Stream
         return Position;
     }
 
-    public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+    public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
     {
+        ValidateCopyToArguments(destination, bufferSize);
         Ensure.NotDisposed(IsDisposed, this);
 
-        // Copy only the unread remainder (from the current position), then advance to the end so the stream is
-        // drained — iterating the whole sequence would re-copy already-read bytes and leave the position stale.
-        foreach (var segment in _readOnlySequence.Slice(_position))
+        if (cancellationToken.IsCancellationRequested)
         {
-            await destination.WriteAsync(segment, cancellationToken).ConfigureAwait(false);
+            return Task.FromCanceled(cancellationToken);
         }
 
-        _position = _readOnlySequence.End;
+        return _CopyToAsyncCore(destination, cancellationToken);
+    }
+
+    private async Task _CopyToAsyncCore(Stream destination, CancellationToken cancellationToken)
+    {
+        // Advance after each written segment, so a copy that fails half-way goes on right after what was written.
+        foreach (var segment in _readOnlySequence.Slice(_position))
+        {
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+
+            await destination.WriteAsync(segment, cancellationToken).ConfigureAwait(false);
+            _position = _readOnlySequence.GetPosition(segment.Length, _position);
+        }
     }
 
     public override int Read(Span<byte> buffer)

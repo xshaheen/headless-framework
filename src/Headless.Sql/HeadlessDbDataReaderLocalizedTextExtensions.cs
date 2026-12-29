@@ -8,7 +8,6 @@ namespace System.Data.Common;
 /// <summary>
 /// Helpers for reading <see cref="LocalizedText"/> JSON columns from a <see cref="DbDataReader"/>.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDbDataReaderLocalizedTextExtensions
 {
     /// <summary>

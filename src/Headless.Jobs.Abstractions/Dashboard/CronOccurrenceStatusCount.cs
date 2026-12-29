@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// lifecycle status, and count; range-boundary entries identify the exact inclusive graph window without
 /// requiring providers to materialize occurrence entities for empty dates.
 /// </summary>
-[PublicAPI]
 public sealed record CronOccurrenceStatusCount
 {
     /// <summary>The UTC calendar date represented by this entry.</summary>
@@ -40,24 +39,38 @@ internal static class CronOccurrenceGraphRangeSelector
         var futureDates = dates.Where(x => x > today).Order().ToArray();
 
         const int remainingSlots = MaxTotalDays - 1;
-        var emptyPastSlots = Math.Max(0, (remainingSlots - futureDates.Length) / 2);
-        var emptyFutureSlots = Math.Max(0, remainingSlots - pastDates.Length - emptyPastSlots);
+        var maxPastSlots = Math.Max(remainingSlots / 2, remainingSlots - futureDates.Length);
+        var selectedPast = pastDates.Length > maxPastSlots ? pastDates[^maxPastSlots..] : pastDates;
+        var maxFutureSlots = remainingSlots - selectedPast.Length;
+        var selectedFuture = futureDates.Length > maxFutureSlots ? futureDates[..maxFutureSlots] : futureDates;
 
-        var firstPastDate = pastDates.FirstOrDefault(today.AddDays(-1));
-        var lastFutureDate = futureDates.LastOrDefault(today.AddDays(1));
+        var emptyPastSlots = Math.Max(0, ((remainingSlots - selectedFuture.Length) / 2) - selectedPast.Length);
+        var emptyFutureSlots = Math.Max(
+            0,
+            remainingSlots - selectedPast.Length - selectedFuture.Length - emptyPastSlots
+        );
 
-        var selectedDates = Enumerable
-            .Range(1, emptyPastSlots)
-            .Select(offset => firstPastDate.AddDays(-offset))
-            .Concat(pastDates)
-            .Append(today)
-            .Concat(futureDates)
-            .Concat(Enumerable.Range(1, emptyFutureSlots).Select(offset => lastFutureDate.AddDays(offset)))
-            .Order()
-            .Take(MaxTotalDays)
-            .ToArray();
+        var pastAnchor = selectedPast.Length > 0 ? selectedPast[0] : today;
+        var futureAnchor = selectedFuture.Length > 0 ? selectedFuture[^1] : today;
 
-        return new CronOccurrenceGraphRange(selectedDates[0], selectedDates[^1]);
+        return new CronOccurrenceGraphRange(
+            _AddDaysClamped(pastAnchor, -emptyPastSlots),
+            _AddDaysClamped(futureAnchor, emptyFutureSlots)
+        );
+    }
+
+    private static DateTime _AddDaysClamped(DateTime date, int days)
+    {
+        if (days >= 0)
+        {
+            var maxDays = (DateTime.MaxValue.Date - date).Days;
+
+            return date.AddDays(Math.Min(days, maxDays));
+        }
+
+        var minDays = (date - DateTime.MinValue.Date).Days;
+
+        return date.AddDays(-(int)Math.Min(-(long)days, minDays));
     }
 
     public static CronOccurrenceStatusCount[] AddRangeBoundaries(

@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// discovers <see cref="IConsume{TMessage}"/> registrations; consumers and dashboards resolve this
 /// contract (via <see cref="MethodMatcherCache"/>) to inspect the registered consumer topology.
 /// </summary>
-[PublicAPI]
 public interface IConsumerServiceSelector
 {
     /// <summary>

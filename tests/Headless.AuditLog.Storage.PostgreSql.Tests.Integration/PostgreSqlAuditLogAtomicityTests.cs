@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -75,6 +76,28 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
 
         // then
         (await _CountRowsByActionAsync(action)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_keep_a_synchronous_save_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        const string action = "atomicity.scope_sync";
+        using var host = await _StartHostAsync(_CreateUnavailableAccessor(mismatchedDriver: false));
+        await using var services = host.Services.CreateAsyncScope();
+        var store = services.ServiceProvider.GetRequiredService<IAuditLogStore>();
+
+        // when
+        saveInsideAScope();
+
+        // then
+        (await _CountRowsByActionAsync(action)).Should().Be(1);
+
+        void saveInsideAScope()
+        {
+            using var scope = new TransactionScope();
+            store.Save([_NewEntry(action)], savingContext: new object());
+        }
     }
 
     [Theory]

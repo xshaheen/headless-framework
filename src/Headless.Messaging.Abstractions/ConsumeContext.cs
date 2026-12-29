@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// This base type is used by object-typed consume middleware that should apply to every message type.
 /// Use <see cref="ConsumeContext{TMessage}"/> when the middleware or consumer needs strongly-typed payload access.
 /// </remarks>
-[PublicAPI]
 public record ConsumeContext
 {
     private volatile bool _isCompleted;
@@ -644,7 +643,6 @@ public record ConsumeContext
 /// </list>
 /// </para>
 /// </remarks>
-[PublicAPI]
 public record ConsumeContext<TMessage> : ConsumeContext
     where TMessage : class
 {

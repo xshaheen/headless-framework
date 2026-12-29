@@ -24,7 +24,12 @@ services.AddHeadlessMessaging(setup =>
 });
 
 // The publisher names the key; every message type the consumer handles for one order carries the same one.
-await queue.EnqueueAsync(order, new QueueOptions { RoutingAffinityKey = order.OrderId.ToString() }, cancellationToken);
+await unit.Outbox.EnqueueAsync(
+    OrderTopics.Changed,
+    order,
+    new OutboxOptions { RoutingAffinityKey = order.OrderId.ToString() },
+    cancellationToken
+);
 ```
 
 **Verify:** the `describe` output shows `sequential: true` and `activeHost` for the consumer (see [Host manifest](operations.md#host-manifest)). An `activeHost` of `none` with several hosts means ordering across hosts is not enforced.

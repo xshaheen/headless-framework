@@ -365,9 +365,9 @@ public sealed class ClientRestartTests : TestBase
     }
 
     [Fact]
-    public async Task should_rebuild_every_subscription_after_a_full_restart_failed_to_connect_a_client()
+    public async Task should_rebuild_every_subscription_after_a_full_restart_failed_to_subscribe_a_client()
     {
-        // given: a forced rebuild whose replacement client could not reach the broker
+        // given: a forced rebuild whose replacement client failed to subscribe
         var probe = new PipelineProbe();
         await using var host = await LedgerHosts.StartAsync(probe, AbortToken);
         var order = host.OrderSubscription();
@@ -375,12 +375,12 @@ public sealed class ClientRestartTests : TestBase
         host.ClientFactory()
             .WrapClients(inner => new FailOnSubscribeClient(inner, () =>
                 Interlocked.Exchange(ref failNextSubscribe, 0) == 1
-                    ? new BrokerConnectionException(new InvalidOperationException("The broker is down."))
+                    ? new InvalidOperationException("Subscribe failed unexpectedly.")
                     : null
             ));
 
         var failed = async () => await host.Register().ReStartAsync(force: true, AbortToken);
-        await failed.Should().ThrowAsync<BrokerConnectionException>();
+        await failed.Should().ThrowAsync<InvalidOperationException>();
         host.Register().IsHealthy().Should().BeFalse();
 
         // when
@@ -392,6 +392,139 @@ public sealed class ClientRestartTests : TestBase
         host.Register().IsHealthy().Should().BeTrue();
         await host.EnqueueAsync("order-1", AbortToken);
         await host.WithinBoundAsync(probe.WhenCompletedAsync("order-1", 1), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_defer_restart_requested_while_start_is_in_progress_until_start_completes()
+    {
+        // given: a register mid-startup with its first client creation held
+        var broker = new SimulatedBroker(new SimulationClock());
+        var factory = new ControlledClientFactory(broker);
+        var hold = factory.Hold(PipelineOrder.Name, skip: 0);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(broker.Clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, broker.Clock);
+        services.AddSingleton(new PipelineProbe());
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<LedgerConsumer>();
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.AddSingleton<IConsumerClientFactory>(factory);
+        services.ConfigureMessaging(static m =>
+        {
+            m.Message(PipelineOrder.Topic, MessageLanes.Queue);
+            m.Message(PipelineRefund.Topic, MessageLanes.Both);
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var register = provider.GetRequiredService<IConsumerRegister>();
+        using var hostCts = new CancellationTokenSource();
+
+        var startTask = register.StartAsync(hostCts.Token).AsTask();
+        await hold.Entered.WaitAsync(AbortToken);
+
+        // when: a forced restart arrives while StartAsync is still in Starting
+        await register.ReStartAsync(force: true, AbortToken);
+
+        // then: the in-progress StartAsync was not cancelled or overlapped by a concurrent restart
+        hold.WasCanceled.Should().BeFalse();
+        factory.CreatedFor(PipelineOrder.Name).Should().Be(1);
+
+        // when: initial startup is released
+        hold.Release();
+        await startTask.WaitAsync(AbortToken);
+
+        // then: StartAsync completed cleanly and drained the deferred forced restart in sequence
+        register.IsHealthy().Should().BeTrue();
+        factory.CreatedFor(PipelineOrder.Name).Should().Be(2);
+        broker.ClientsOf(PipelineOrder.Name).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_defer_restart_requested_from_subscription_established_hook_without_cancelling_start()
+    {
+        // given: an every-instance consumer whose establishment hook asks for a forced restart once
+        var broker = new SimulatedBroker(new SimulationClock());
+        var hookState = new RestartingHookState();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(broker.Clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, broker.Clock);
+        services.AddSingleton(hookState);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<RestartingEstablishedConsumer>();
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.AddSingleton<IConsumerClientFactory>(new ControlledClientFactory(broker));
+        services.ConfigureMessaging(static m => m.Message(PipelineRefund.Topic, MessageLanes.Both));
+
+        await using var provider = services.BuildServiceProvider();
+        var register = provider.GetRequiredService<IConsumerRegister>();
+        using var hostCts = new CancellationTokenSource();
+
+        // when
+        await register.StartAsync(hostCts.Token).AsTask().WaitAsync(AbortToken);
+        await hookState.SecondEstablishment.Task.WaitAsync(AbortToken);
+
+        // then: the hook was not cancelled during startup, and the deferred restart ran after StartAsync
+        hookState.FirstHookTokenWasCanceled.Should().BeFalse();
+        hookState.EstablishmentCount.Should().Be(2);
+        register.IsHealthy().Should().BeTrue();
+    }
+
+    private sealed class RestartingHookState
+    {
+        private int _restartOnce = 1;
+        private int _count;
+
+        public bool FirstHookTokenWasCanceled { get; set; }
+        public int EstablishmentCount => Volatile.Read(ref _count);
+        public TaskCompletionSource SecondEstablishment { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool TryClaimFirstRestart() => Interlocked.Exchange(ref _restartOnce, 0) == 1;
+
+        public int RecordEstablishment()
+        {
+            var count = Interlocked.Increment(ref _count);
+            if (count >= 2)
+            {
+                SecondEstablishment.TrySetResult();
+            }
+
+            return count;
+        }
+    }
+
+    [BusConsumer(Identity, EveryInstance = true)]
+    private sealed class RestartingEstablishedConsumer(IConsumerRegister register, RestartingHookState state)
+        : IConsume<PipelineRefund>,
+            IOnSubscriptionEstablished
+    {
+        public const string Identity = "tests.restart.hook";
+
+        public ValueTask ConsumeAsync(ConsumeContext<PipelineRefund> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public async ValueTask OnSubscriptionEstablishedAsync(
+            SubscriptionEstablishedContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            state.RecordEstablishment();
+            if (state.TryClaimFirstRestart())
+            {
+                await register.ReStartAsync(force: true, cancellationToken).ConfigureAwait(false);
+                state.FirstHookTokenWasCanceled = cancellationToken.IsCancellationRequested;
+            }
+        }
     }
 
     // A restart holds the restart gate from retiring the old clients until its replacements receive, and a topology
@@ -410,17 +543,13 @@ public sealed class ClientRestartTests : TestBase
     {
         return host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineRefund>(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_AuditMessage),
                 (context, _, _) =>
                 {
                     received.TrySetResult(context.Message.Id);
                     return ValueTask.CompletedTask;
                 },
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = _AuditMessage,
-                    Identity = _AuditMessage,
-                    HandlerId = _AuditMessage,
-                },
+                new RuntimeSubscriptionOptions { Identity = _AuditMessage, HandlerId = _AuditMessage },
                 AbortToken
             )
             .AsTask();
@@ -431,7 +560,11 @@ public sealed class ClientRestartTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IBus>()
-            .PublishAsync(new PipelineRefund(id), new PublishOptions { MessageName = _AuditMessage }, AbortToken);
+            .PublishAsync(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_AuditMessage),
+                new PipelineRefund(id),
+                AbortToken
+            );
     }
 
     private static void _OpenOnFirstFailure(MessagingSetupBuilder setup)

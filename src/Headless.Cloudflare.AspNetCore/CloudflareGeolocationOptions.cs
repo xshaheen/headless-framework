@@ -7,7 +7,6 @@ using Headless.IpGeolocation;
 namespace Headless.Cloudflare;
 
 /// <summary>How <see cref="ICloudflareIpLocation"/> combines Cloudflare's visitor location with a registered <see cref="IIpGeolocator"/>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CloudflareGeolocationOptions
 {

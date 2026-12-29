@@ -14,7 +14,6 @@ namespace Tests.Helpers;
 /// Messaging counters are process-wide and carry no message tag, so an unscoped listener would also hear the tests
 /// running in parallel and could see an outcome before its own test produced one.
 /// </remarks>
-[PublicAPI]
 public sealed class ScopedCounterTagRecorder : IDisposable
 {
     private static readonly AsyncLocal<object?> _Scope = new();

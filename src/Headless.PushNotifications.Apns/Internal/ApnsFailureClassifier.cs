@@ -123,8 +123,16 @@ internal static class ApnsFailureClassifier
             return ApnsFailureKind.ServerError;
         }
 
+        if (code < 400)
+        {
+            // Unexpected redirects or non-200 2xx responses come from an intermediary or transport mismatch, not
+            // from an invalid push payload.
+            return ApnsFailureKind.Transport;
+        }
+
         return status switch
         {
+            HttpStatusCode.RequestTimeout => ApnsFailureKind.Transport,
             HttpStatusCode.Gone => ApnsFailureKind.DeviceTokenInvalid,
             HttpStatusCode.TooManyRequests => ApnsFailureKind.Throttled,
             // Apple describes 403 as "There was an error with the certificate or with the provider's

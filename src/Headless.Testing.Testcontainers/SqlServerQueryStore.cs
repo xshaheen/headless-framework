@@ -24,7 +24,6 @@ namespace Headless.Testing.Testcontainers;
 /// need exclusive access to the database, but tests that share one database must not capture at the same time.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlServerQueryStore
 {
     // A store just turned on reports READ_WRITE before it captures anything, and no event says when it starts, so
@@ -153,6 +152,7 @@ public static class SqlServerQueryStore
     /// <see cref="CancellationToken.None"/> instead of a test token that may already be cancelled.
     /// </param>
     /// <exception cref="SqlException">The login may not alter the database, or the command ran past 30 seconds.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task DisableAsync(SqlConnection connection, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(connection);
@@ -170,7 +170,15 @@ public static class SqlServerQueryStore
         {
             CommandTimeout = _DisableCommandTimeoutSeconds,
         };
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("Turning the Query Store off was cancelled.", e, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -204,6 +212,7 @@ public static class SqlServerQueryStore
     /// </para>
     /// </remarks>
     /// <exception cref="SqlException">The login may not flush the store, or the read failed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task<IReadOnlyList<SqlServerQueryStorePlan>> ReadAsync(
         SqlConnection connection,
         string? textContains = null,
@@ -229,15 +238,22 @@ public static class SqlServerQueryStore
             new SqlParameter("@TextContains", SqlDbType.NVarChar, -1) { Value = (object?)textContains ?? DBNull.Value }
         );
 
-        List<SqlServerQueryStorePlan> plans = [];
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        try
         {
-            plans.Add(new SqlServerQueryStorePlan(reader.GetString(0), reader.GetString(1)));
-        }
+            List<SqlServerQueryStorePlan> plans = [];
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-        return plans;
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                plans.Add(new SqlServerQueryStorePlan(reader.GetString(0), reader.GetString(1)));
+            }
+
+            return plans;
+        }
+        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("Reading the Query Store was cancelled.", e, cancellationToken);
+        }
     }
 
     private static async Task _WaitUntilCapturingAsync(

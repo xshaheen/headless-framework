@@ -20,7 +20,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardRelatedSource
 {
     /// <summary>
@@ -44,7 +43,6 @@ public interface IDashboardRelatedSource
 
 /// <summary>A request for the objects related to one object.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardRelatedRequest
 {
     /// <summary>Gets the object to relate to, from any module.</summary>
@@ -56,7 +54,6 @@ public sealed record DashboardRelatedRequest
 
 /// <summary>A labelled group of related objects, such as <c>Published messages</c>.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardRelatedGroup
 {
     /// <summary>Gets the group's contribution id, one of <see cref="IDashboardRelatedSource.GroupIds"/>.</summary>

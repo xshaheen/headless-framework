@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using Couchbase;
 using Couchbase.Client.Transactions;
 using Headless.Checks;
@@ -13,7 +14,6 @@ namespace Headless.Couchbase.Clusters;
 /// Provides lazily-created, cached Couchbase cluster and transaction instances identified by a
 /// logical cluster key. Disposing this provider disposes all created clusters.
 /// </summary>
-[PublicAPI]
 public interface ICouchbaseClustersProvider : IAsyncDisposable
 {
     /// <summary>
@@ -48,7 +48,6 @@ public interface ICouchbaseClustersProvider : IAsyncDisposable
 /// that faults or is cancelled is evicted from the cache so the next caller re-creates it. Disposal
 /// iterates all connected clusters and disposes them in sequence.
 /// </remarks>
-[PublicAPI]
 public sealed class CouchbaseClustersProvider(
     ICouchbaseClusterOptionsProvider clusterOptionsProvider,
     ICouchbaseTransactionConfigProvider transactionConfigProvider,
@@ -59,14 +58,18 @@ public sealed class CouchbaseClustersProvider(
         StringComparer.Ordinal
     );
 
+    private int _disposed;
+
     /// <inheritdoc/>
     /// <exception cref="ArgumentException"><paramref name="clusterKey"/> is null or empty.</exception>
+    /// <exception cref="ObjectDisposedException">This provider has already been disposed.</exception>
     public async ValueTask<CouchbaseClusterConnection> GetClusterAsync(
         string clusterKey,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotEmpty(clusterKey);
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
 
         var lazy = _clusters.GetOrAdd(
             clusterKey,
@@ -84,11 +87,8 @@ public sealed class CouchbaseClustersProvider(
         }
         catch (Exception)
         {
-            // AsyncLazy caches failures (AsyncLazyFlags.None), so a faulted/cancelled shared connect would be
-            // replayed for every future caller. Evict it — only when the *shared* task itself ended badly, not
-            // when this caller merely cancelled their own wait — so the next caller re-creates it. TryRemove of
-            // the exact key/value pair removes only if this AsyncLazy is still cached, avoiding a race with a
-            // healthy replacement another caller may have already installed.
+            // Evict a faulted or cancelled shared task as a fallback (in addition to the factory's own
+            // pre-completion eviction), avoiding a race with a healthy replacement another caller installed.
             if (lazy.Task.IsFaulted || lazy.Task.IsCanceled)
             {
                 _clusters.TryRemove(new KeyValuePair<string, AsyncLazy<CouchbaseClusterConnection>>(clusterKey, lazy));
@@ -103,48 +103,211 @@ public sealed class CouchbaseClustersProvider(
         // The connection is a provider-shared resource cached and reused by every caller, so the factory runs
         // on CancellationToken.None: one caller cancelling their GetClusterAsync wait must never abort — or,
         // because AsyncLazy caches failures, permanently poison — the connection the others depend on.
-        return new(async () =>
-        {
-            var clusterOptions = await clusterOptionsProvider
-                .GetAsync(clusterKey, CancellationToken.None)
-                .ConfigureAwait(false);
-            var cluster = await Cluster.ConnectAsync(clusterOptions, CancellationToken.None).ConfigureAwait(false);
+        AsyncLazy<CouchbaseClusterConnection>? self = null;
 
-            var transactionConfig = await transactionConfigProvider
-                .GetAsync(clusterKey, CancellationToken.None)
-                .ConfigureAwait(false);
-            var transactions = Transactions.Create(cluster, transactionConfig);
+        self = new(async () =>
+        {
+            ICluster? cluster = null;
+            Transactions? transactions = null;
 
             try
             {
-                await cluster.WaitUntilReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                logger.LogFailedToConnectToCluster(e, clusterKey);
-            }
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    throw new ObjectDisposedException(nameof(CouchbaseClustersProvider));
+                }
 
-            return new CouchbaseClusterConnection { Cluster = cluster, Transactions = transactions };
+                var clusterOptions = await clusterOptionsProvider
+                    .GetAsync(clusterKey, CancellationToken.None)
+                    .ConfigureAwait(false);
+                cluster = await Cluster.ConnectAsync(clusterOptions, CancellationToken.None).ConfigureAwait(false);
+
+                var transactionConfig = await transactionConfigProvider
+                    .GetAsync(clusterKey, CancellationToken.None)
+                    .ConfigureAwait(false);
+                transactions = Transactions.Create(cluster, transactionConfig);
+
+                try
+                {
+                    await cluster.WaitUntilReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    logger.LogFailedToConnectToCluster(e, clusterKey);
+                }
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    var txToDispose = transactions;
+                    var clusterToDispose = cluster;
+                    transactions = null;
+                    cluster = null;
+
+                    await _DisposeConnectionSafeAsync(txToDispose, clusterToDispose).ConfigureAwait(false);
+
+                    throw new ObjectDisposedException(nameof(CouchbaseClustersProvider));
+                }
+
+                return new CouchbaseClusterConnection { Cluster = cluster, Transactions = transactions };
+            }
+            catch
+            {
+                // Clear the slot BEFORE the shared AsyncLazy transitions to Faulted so concurrent callers and
+                // subsequent callers (including after all waiters cancelled) never observe a stale failure.
+                if (self is not null)
+                {
+                    _clusters.TryRemove(
+                        new KeyValuePair<string, AsyncLazy<CouchbaseClusterConnection>>(clusterKey, self)
+                    );
+                }
+
+                if (transactions is not null || cluster is not null)
+                {
+                    await _DisposeConnectionSafeAsync(transactions, cluster).ConfigureAwait(false);
+                }
+
+                throw;
+            }
         });
+
+        return self;
     }
 
     /// <summary>Disposes all connected clusters and their transaction managers.</summary>
     public async ValueTask DisposeAsync()
     {
-        foreach (var item in _clusters)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            if (item.Value is not { IsStarted: true, Task: { IsCompleted: true, IsFaulted: false, IsCanceled: false } })
+            return;
+        }
+
+        var entries = _clusters.ToArray();
+        _clusters.Clear();
+
+        List<Exception>? exceptions = null;
+
+        foreach (var (_, lazy) in entries)
+        {
+            if (!lazy.IsStarted)
             {
                 continue;
             }
 
-            var connection = await item.Value.ConfigureAwait(false);
+            var task = lazy.Task;
 
-            await connection.Cluster.DisposeAsync().ConfigureAwait(false);
-            await connection.Transactions.DisposeAsync().ConfigureAwait(false);
+            switch (task.Status)
+            {
+                case TaskStatus.RanToCompletion:
+                {
+                    var connection = await task.ConfigureAwait(false);
+                    await _DisposeConnectionCollectingErrorsAsync(
+                            connection.Transactions,
+                            connection.Cluster,
+                            exceptions ??= []
+                        )
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                case TaskStatus.Faulted:
+                case TaskStatus.Canceled:
+                    break;
+
+                default:
+                    // Ensure any in-flight connect completing after DisposeAsync started still releases its resources.
+                    _ = task.ContinueWith(
+                        static async completedTask =>
+                        {
+                            var connection = await completedTask.ConfigureAwait(false);
+                            await _DisposeConnectionSafeAsync(connection.Transactions, connection.Cluster)
+                                .ConfigureAwait(false);
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion
+                            | TaskContinuationOptions.RunContinuationsAsynchronously,
+                        TaskScheduler.Default
+                    );
+                    break;
+            }
         }
 
-        _clusters.Clear();
+        if (exceptions is { Count: 1 })
+        {
+            ExceptionDispatchInfo.Capture(exceptions[0]).Throw();
+        }
+
+        if (exceptions is { Count: > 1 })
+        {
+            throw new AggregateException("One or more errors occurred while disposing Couchbase clusters.", exceptions);
+        }
+    }
+
+    private static async ValueTask _DisposeConnectionSafeAsync(Transactions? transactions, ICluster? cluster)
+    {
+        if (transactions is not null)
+        {
+            try
+            {
+                // Transactions cleanup talks to the cluster, so it must finish before Cluster is disposed.
+                await transactions.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031, ERP022 // Cleanup path: never skip cluster disposal or hide the primary failure.
+            catch (Exception)
+            {
+                // Best-effort cleanup on failure/shutdown path.
+            }
+#pragma warning restore CA1031, ERP022
+        }
+
+        if (cluster is not null)
+        {
+            try
+            {
+                await cluster.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031, ERP022 // Cleanup path: never hide the primary failure.
+            catch (Exception)
+            {
+                // Best-effort cleanup on failure/shutdown path.
+            }
+#pragma warning restore CA1031, ERP022
+        }
+    }
+
+    private static async ValueTask _DisposeConnectionCollectingErrorsAsync(
+        Transactions? transactions,
+        ICluster? cluster,
+        List<Exception> exceptions
+    )
+    {
+        if (transactions is not null)
+        {
+            try
+            {
+                // Transactions cleanup talks to the cluster, so it must finish before Cluster is disposed.
+                await transactions.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Dispose isolation: collect errors so the cluster and remaining clusters still dispose.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                exceptions.Add(e);
+            }
+        }
+
+        if (cluster is not null)
+        {
+            try
+            {
+                await cluster.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Dispose isolation: collect errors so remaining clusters still dispose.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                exceptions.Add(e);
+            }
+        }
     }
 }
 

@@ -6,50 +6,18 @@ using Headless.Checks;
 namespace Headless.IO;
 
 /// <summary>A helper class for Directory operations.</summary>
-[PublicAPI]
 public static class DirectoryHelper
 {
     #region Invalid DirectoryName Characters
 
     /// <summary>
-    /// The set of characters that are not allowed in a directory name: the pipe character (<c>|</c>) and all
-    /// control characters in the range <c>U+0000</c> through <c>U+001F</c>. Used by <see cref="IsValidDirectoryName"/>.
+    /// The set of characters not allowed in a directory name, shared with
+    /// <see cref="FileNames.InvalidFileNameChars"/>: quote, angle brackets, pipe, colon, asterisk, question mark, both
+    /// path separators (<c>\</c> and <c>/</c>), C0/DEL/C1 control characters (<c>U+0000</c>–<c>U+001F</c>,
+    /// <c>U+007F</c>–<c>U+009F</c>), and Unicode bidirectional overrides/isolates (<c>U+202A</c>–<c>U+202E</c>,
+    /// <c>U+2066</c>–<c>U+2069</c>). Used by <see cref="IsValidDirectoryName"/>.
     /// </summary>
-    public static readonly SearchValues<char> InvalidDirectoryNameChars = SearchValues.Create(
-        '|',
-        '\0',
-        '\u0001',
-        '\u0002',
-        '\u0003',
-        '\u0004',
-        '\u0005',
-        '\u0006',
-        '\a',
-        '\b',
-        '\t',
-        '\n',
-        '\v',
-        '\f',
-        '\r',
-        '\u000E',
-        '\u000F',
-        '\u0010',
-        '\u0011',
-        '\u0012',
-        '\u0013',
-        '\u0014',
-        '\u0015',
-        '\u0016',
-        '\u0017',
-        '\u0018',
-        '\u0019',
-        '\u001A',
-        '\u001B',
-        '\u001C',
-        '\u001D',
-        '\u001E',
-        '\u001F'
-    );
+    public static readonly SearchValues<char> InvalidDirectoryNameChars = FileNames.InvalidFileNameChars;
 
     #endregion
 
@@ -61,9 +29,18 @@ public static class DirectoryHelper
     /// <exception cref="UnauthorizedAccessException">Thrown when the caller does not have the required permission.</exception>
     public static void DeleteIfExists(string directory)
     {
-        if (Directory.Exists(directory))
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+
+        try
         {
             Directory.Delete(directory);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Another caller or process removed the directory between the existence check and deletion.
         }
     }
 
@@ -76,9 +53,18 @@ public static class DirectoryHelper
     /// <exception cref="UnauthorizedAccessException">Thrown when the caller does not have the required permission.</exception>
     public static void DeleteIfExists(string directory, bool recursive)
     {
-        if (Directory.Exists(directory))
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+
+        try
         {
             Directory.Delete(directory, recursive);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Another caller or process removed the directory between the existence check and deletion.
         }
     }
 
@@ -129,14 +115,18 @@ public static class DirectoryHelper
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
 
-        if (string.Equals(parentDirectory.FullName, childDirectory.FullName, comparison))
+        // DirectoryInfo.FullName keeps a trailing separator on non-root paths while Parent drops it.
+        var normalizedParent = Path.TrimEndingDirectorySeparator(parentDirectory.FullName);
+
+        for (var current = childDirectory; current is not null; current = current.Parent)
         {
-            return true;
+            if (string.Equals(normalizedParent, Path.TrimEndingDirectorySeparator(current.FullName), comparison))
+            {
+                return true;
+            }
         }
 
-        var parentOfChild = childDirectory.Parent;
-
-        return parentOfChild is not null && IsSubDirectoryOf(parentDirectory, parentOfChild);
+        return false;
     }
 
     #endregion
@@ -144,15 +134,31 @@ public static class DirectoryHelper
     #region Is Valid Directory Name
 
     /// <summary>
-    /// Determines whether <paramref name="directoryName"/> contains only characters allowed in a directory name,
-    /// that is, none of the characters in <see cref="InvalidDirectoryNameChars"/>.
+    /// Determines whether <paramref name="directoryName"/> is a single cross-platform directory name valid on
+    /// Windows, macOS, and Linux: non-empty, not white space, not <c>.</c> or <c>..</c>, with no trailing dot or
+    /// space, and containing none of <see cref="InvalidDirectoryNameChars"/>. Windows reserved device names such as
+    /// <c>CON</c> are not checked.
     /// </summary>
     /// <param name="directoryName">The directory name to validate.</param>
-    /// <returns><see langword="true"/> if every character is allowed; otherwise <see langword="false"/>.</returns>
+    /// <returns>
+    /// <see langword="true"/> if <paramref name="directoryName"/> is a valid directory name; otherwise
+    /// <see langword="false"/>.
+    /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="directoryName"/> is <see langword="null"/>.</exception>
     public static bool IsValidDirectoryName(string directoryName)
     {
         Argument.IsNotNull(directoryName);
+
+        if (string.IsNullOrWhiteSpace(directoryName) || directoryName is "." or "..")
+        {
+            return false;
+        }
+
+        // Windows strips trailing dots and spaces when it resolves a path, so two names would mean one directory.
+        if (directoryName[^1] is '.' or ' ')
+        {
+            return false;
+        }
 
         // Vectorized scan over the whole span; the LINQ All(...Contains) form defeats SearchValues.
         return !directoryName.AsSpan().ContainsAny(InvalidDirectoryNameChars);

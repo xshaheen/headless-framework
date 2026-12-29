@@ -20,7 +20,6 @@ namespace Headless.Hosting;
 /// boundary, not a security boundary; credentials still decide who can reach a store.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessPrefixOptions
 {
     /// <summary>The configuration key the prefix is read from. Value: <c>"Headless:Prefix"</c>.</summary>
@@ -81,6 +80,7 @@ internal sealed class HeadlessPrefixOptionsValidator : AbstractValidator<Headles
     public HeadlessPrefixOptionsValidator()
     {
         RuleFor(x => x.Prefix)
+            .Cascade(CascadeMode.Stop)
             .NotNull()
             .MaximumLength(HeadlessPrefixOptions.MaxLength)
             .WithMessage(

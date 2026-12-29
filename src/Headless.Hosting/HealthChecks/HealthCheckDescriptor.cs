@@ -5,7 +5,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace Headless.Hosting;
 
 /// <summary>Describes one health check registration.</summary>
-[PublicAPI]
 public sealed record HealthCheckDescriptor
 {
     /// <summary>Gets the registration name.</summary>

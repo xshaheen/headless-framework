@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Couchbase.Core.Exceptions.KeyValue;
 using Couchbase.KeyValue;
 using Couchbase.KeyValue.RangeScan;
@@ -177,6 +178,50 @@ public sealed class DocumentSetExtensionsTests : TestBase
         var actual = set.ScanAsync(scanType, options);
 
         actual.Should().BeSameAs(expected);
+    }
+
+    [Fact]
+    public async Task should_format_numeric_ids_with_invariant_culture_across_request_cultures()
+    {
+        var (set, collection) = _CreateSet();
+        var result = Substitute.For<IGetResult>();
+        var document = new TestDocument { Id = "-1", Value = "found" };
+        result.ContentAs<TestDocument>().Returns(document);
+        collection.GetAsync("-1", Arg.Any<GetOptions?>()).Returns(result);
+
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            // Swedish culture formats negative integers with U+2212 (MINUS SIGN) instead of ASCII '-'.
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
+
+            var actual = await set.GetAsync(-1, AbortToken);
+            await set.ExistsAsync(-1);
+            await set.RemoveAsync(-1);
+
+            actual.Should().BeSameAs(document);
+            await collection.Received(1).GetAsync("-1", Arg.Any<GetOptions?>());
+            await collection.Received(1).ExistsAsync("-1", Arg.Any<ExistsOptions?>());
+            await collection.Received(1).RemoveAsync("-1", Arg.Any<RemoveOptions?>());
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_null_id_in_document_set_extensions()
+    {
+        var (set, _) = _CreateSet();
+
+        var getAct = () => set.GetAsync<TestDocument, string>(null!, AbortToken);
+        var existsAct = () => set.ExistsAsync<TestDocument, string>(null!);
+        var removeAct = () => set.RemoveAsync<TestDocument, string>(null!);
+
+        await getAct.Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
+        await existsAct.Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
+        await removeAct.Should().ThrowAsync<ArgumentNullException>().WithParameterName("id");
     }
 
     private static (IDocumentSet<TestDocument> Set, ICouchbaseCollection Collection) _CreateSet()

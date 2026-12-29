@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Hosting.Schema;
 using Headless.Settings;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -29,6 +30,126 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
 
         ((await repository.FindAsync("Sample", "Tenant", "org-a", AbortToken))?.Id).Should().Be(first.Id);
         ((await repository.FindAsync("Sample", "Tenant", "Org-A", AbortToken))?.Id).Should().Be(second.Id);
+    }
+
+    [Fact]
+    public async Task should_keep_ordinally_distinct_setting_and_provider_names()
+    {
+        // given — upgrade from pre-step-5 schema holding existing rows, then re-run step 5 to verify idempotency
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        var current = host.Services.GetRequiredService<SchemaContribution>();
+        var ordinalNamesStep = current.Steps.Single(static s =>
+            string.Equals(s.Version, "5", StringComparison.Ordinal)
+        );
+        var definitionScopeStep = current.Steps.Single(static s =>
+            string.Equals(s.Version, "6", StringComparison.Ordinal)
+        );
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [.. current.Steps.TakeWhile(static s => !string.Equals(s.Version, "5", StringComparison.Ordinal))],
+            hostStateTables: current.HostStateTables,
+            objects: current.Objects
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+
+        var values = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+
+        var upperSetting = new SettingValueRecord(Guid.NewGuid(), "App.Theme", "upper", "Plan", "t1");
+        var upperNullKey = new SettingValueRecord(Guid.NewGuid(), "App.Theme", "upper-null", "Global", null);
+
+        await values.InsertAsync(upperSetting, AbortToken);
+        await values.InsertAsync(upperNullKey, AbortToken);
+
+        // Pre-step-5 definitions table does not yet have the Scope column added by step 6.
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var insertCmd = new SqlCommand(
+                $$"""
+                INSERT INTO [{{_Schema}}].[SettingDefinitions]
+                    ([Id], [Name], [DisplayName], [Description], [DefaultValue], [IsVisibleToClients], [IsInherited], [IsEncrypted], [Providers], [ExtraProperties])
+                VALUES
+                    (@Id, N'App.Theme', N'Theme', NULL, NULL, 0, 1, 0, NULL, N'{}')
+                """,
+                connection
+            );
+            insertCmd.Parameters.AddWithValue("@Id", Guid.NewGuid());
+            await insertCmd.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
+        provisioned.Mismatches.Should().BeEmpty();
+        provisioned
+            .AppliedSteps.Should()
+            .Equal(
+                new SchemaAppliedStep(_Schema, current.Feature, ordinalNamesStep.Version),
+                new SchemaAppliedStep(_Schema, current.Feature, definitionScopeStep.Version)
+            );
+
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var cmd = new SqlCommand(ordinalNamesStep.Sql, connection);
+            await cmd.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var lowerSetting = new SettingValueRecord(Guid.NewGuid(), "app.theme", "lower", "Plan", "t1");
+        var lowerProvider = new SettingValueRecord(Guid.NewGuid(), "App.Theme", "lower-prov", "plan", "t1");
+        var lowerNullKey = new SettingValueRecord(Guid.NewGuid(), "app.theme", "lower-null", "Global", null);
+        var lowerDef = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            "app.theme",
+            "theme",
+            null,
+            null,
+            null,
+            false,
+            true,
+            false,
+            SettingScope.User
+        );
+
+        // when
+        await values.InsertAsync(lowerSetting, AbortToken);
+        await values.InsertAsync(lowerProvider, AbortToken);
+        await values.InsertAsync(lowerNullKey, AbortToken);
+        await definitions.SaveAsync([lowerDef], [], [], AbortToken);
+
+        // then
+        var foundUpperSetting = await values.FindAsync("App.Theme", "Plan", "t1", AbortToken);
+        foundUpperSetting.Should().NotBeNull();
+        foundUpperSetting.Id.Should().Be(upperSetting.Id);
+        foundUpperSetting.Value.Should().Be("upper");
+
+        var foundLowerSetting = await values.FindAsync("app.theme", "Plan", "t1", AbortToken);
+        foundLowerSetting.Should().NotBeNull();
+        foundLowerSetting.Id.Should().Be(lowerSetting.Id);
+        foundLowerSetting.Value.Should().Be("lower");
+
+        var foundLowerProvider = await values.FindAsync("App.Theme", "plan", "t1", AbortToken);
+        foundLowerProvider.Should().NotBeNull();
+        foundLowerProvider.Id.Should().Be(lowerProvider.Id);
+        foundLowerProvider.Value.Should().Be("lower-prov");
+
+        var foundUpperNullKey = await values.FindAsync("App.Theme", "Global", null, AbortToken);
+        foundUpperNullKey.Should().NotBeNull();
+        foundUpperNullKey.Id.Should().Be(upperNullKey.Id);
+        foundUpperNullKey.Value.Should().Be("upper-null");
+
+        var foundLowerNullKey = await values.FindAsync("app.theme", "Global", null, AbortToken);
+        foundLowerNullKey.Should().NotBeNull();
+        foundLowerNullKey.Id.Should().Be(lowerNullKey.Id);
+        foundLowerNullKey.Value.Should().Be("lower-null");
+
+        (await definitions.GetListAsync(AbortToken))
+            .Select(x => x.Name)
+            .Should()
+            .BeEquivalentTo(["App.Theme", "app.theme"]);
     }
 
     [Fact]

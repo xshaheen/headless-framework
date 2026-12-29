@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -14,6 +15,9 @@ namespace Headless.Api.Identity;
 /// <param name="timeProvider">The time provider used to obtain the current UTC time for step calculation.</param>
 public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
 {
+    internal const int MaxVariance = 3;
+    private const int _StackallocThreshold = 256;
+
     private static readonly UTF8Encoding _Encoding = new(
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: true
@@ -27,6 +31,8 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     /// <returns>A 6-digit integer TOTP code (0–999999).</returns>
     /// <exception cref="ArgumentNullException"><paramref name="securityToken"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="timestep"/> is not positive.</exception>
+    /// <exception cref="InvalidEnumArgumentException"><paramref name="hashMode"/> is not a defined <see cref="TotpHashMode"/> value.</exception>
+    /// <exception cref="InvalidOperationException">The time provider returned a timestamp earlier than the Unix epoch (1970-01-01T00:00:00Z).</exception>
     public int GenerateCode(
         byte[] securityToken,
         TimeSpan timestep,
@@ -36,6 +42,7 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     {
         Argument.IsNotNull(securityToken);
         Argument.IsPositive(timestep);
+        Argument.IsInEnum(hashMode);
 
         var modifierBytes = modifier is not null ? _Encoding.GetBytes(modifier) : null;
 
@@ -55,15 +62,17 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     /// <param name="timestep">Duration of each time step. Must be positive.</param>
     /// <param name="variance">
     /// Number of adjacent steps (before and after) to accept. Defaults to 2.
-    /// Must be zero or greater.
+    /// Must be between 0 and 3.
     /// </param>
     /// <param name="modifier">Optional UTF-8 modifier string used during code generation.</param>
     /// <param name="hashMode">HMAC algorithm used during code generation.</param>
     /// <returns><see langword="true"/> if <paramref name="code"/> matches any step in the acceptance window.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="securityToken"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="timestep"/> is not positive, or <paramref name="variance"/> is negative.
+    /// <paramref name="timestep"/> is not positive, or <paramref name="variance"/> is outside 0–3.
     /// </exception>
+    /// <exception cref="InvalidEnumArgumentException"><paramref name="hashMode"/> is not a defined <see cref="TotpHashMode"/> value.</exception>
+    /// <exception cref="InvalidOperationException">The time provider returned a timestamp earlier than the Unix epoch (1970-01-01T00:00:00Z).</exception>
     public bool ValidateCode(
         byte[] securityToken,
         int code,
@@ -95,7 +104,7 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     /// <param name="timestep">Duration of each time step. Must be positive.</param>
     /// <param name="variance">
     /// Number of adjacent steps (before and after) to accept. Defaults to 2.
-    /// Must be zero or greater.
+    /// Must be between 0 and 3.
     /// </param>
     /// <param name="modifier">Optional UTF-8 modifier string used during code generation.</param>
     /// <param name="hashMode">HMAC algorithm used during code generation.</param>
@@ -105,8 +114,10 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="securityToken"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="timestep"/> is not positive, or <paramref name="variance"/> is negative.
+    /// <paramref name="timestep"/> is not positive, or <paramref name="variance"/> is outside 0–3.
     /// </exception>
+    /// <exception cref="InvalidEnumArgumentException"><paramref name="hashMode"/> is not a defined <see cref="TotpHashMode"/> value.</exception>
+    /// <exception cref="InvalidOperationException">The time provider returned a timestamp earlier than the Unix epoch (1970-01-01T00:00:00Z).</exception>
     public long? FindMatchingTimeStep(
         byte[] securityToken,
         int code,
@@ -119,6 +130,8 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
         Argument.IsNotNull(securityToken);
         Argument.IsPositive(timestep);
         Argument.IsPositiveOrZero(variance);
+        Argument.IsLessThanOrEqualTo(variance, MaxVariance);
+        Argument.IsInEnum(hashMode);
 
         var currentTimeStep = _GetCurrentTimeStepNumber(timestep);
         var modifierBytes = modifier is not null ? _Encoding.GetBytes(modifier) : null;
@@ -154,7 +167,13 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
 
     private ulong _GetCurrentTimeStepNumber(TimeSpan timestep)
     {
-        var delta = timeProvider.GetUtcNow() - DateTimeOffset.UnixEpoch;
+        var utcNow = timeProvider.GetUtcNow();
+        Ensure.True(
+            utcNow >= DateTimeOffset.UnixEpoch,
+            $"Current UTC time '{utcNow:O}' must not be earlier than the Unix epoch (1970-01-01T00:00:00Z)."
+        );
+
+        var delta = utcNow - DateTimeOffset.UnixEpoch;
 
         return (ulong)(delta.Ticks / timestep.Ticks);
     }
@@ -171,25 +190,28 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
 
         Debug.Assert(bitSuccess);
 
-        var modifierCombinedBytes = timestepAsBytes;
+        var totalLength = modifierBytes is null
+            ? timestepAsBytes.Length
+            : checked(timestepAsBytes.Length + modifierBytes.Length);
+        Span<byte> combinedBuffer =
+            totalLength <= _StackallocThreshold ? stackalloc byte[totalLength] : new byte[totalLength];
 
-        // Combined input stays on the stack: HMACSHA*.TryHashData consumes spans, so the small timestep+modifier
-        // buffer need not hit the heap (validation with variance re-hashes this up to 2*variance+1 times).
         if (modifierBytes is not null)
         {
-            Span<byte> combined = stackalloc byte[checked(timestepAsBytes.Length + modifierBytes.Length)];
-            timestepAsBytes.CopyTo(combined);
-            modifierBytes.AsSpan().CopyTo(combined[timestepAsBytes.Length..]);
-            modifierCombinedBytes = combined;
+            timestepAsBytes.CopyTo(combinedBuffer);
+            modifierBytes.AsSpan().CopyTo(combinedBuffer[timestepAsBytes.Length..]);
         }
+
+        ReadOnlySpan<byte> modifierCombinedBytes = modifierBytes is not null ? combinedBuffer : timestepAsBytes;
 
         const int mod = 1000000; // # of 0's = length of pin
 
         var hashSizeInBytes = hashMode switch
         {
+            TotpHashMode.Sha1 => HMACSHA1.HashSizeInBytes,
             TotpHashMode.Sha256 => HMACSHA256.HashSizeInBytes,
             TotpHashMode.Sha512 => HMACSHA512.HashSizeInBytes,
-            _ => HMACSHA1.HashSizeInBytes,
+            _ => throw new ArgumentOutOfRangeException(nameof(hashMode), hashMode, "Unsupported TOTP hash mode."),
         };
 
         Span<byte> hash = stackalloc byte[hashSizeInBytes];
@@ -215,11 +237,12 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     {
         return hashMode switch
         {
+#pragma warning disable CA5350 // Uses a weak cryptographic algorithm HMACSHA1
+            TotpHashMode.Sha1 => HMACSHA1.TryHashData(key, data, destination, out _),
+#pragma warning restore CA5350
             TotpHashMode.Sha256 => HMACSHA256.TryHashData(key, data, destination, out _),
             TotpHashMode.Sha512 => HMACSHA512.TryHashData(key, data, destination, out _),
-#pragma warning disable CA5350 // Uses a weak cryptographic algorithm HMACSHA1
-            _ => HMACSHA1.TryHashData(key, data, destination, out _),
-#pragma warning restore CA5350
+            _ => throw new ArgumentOutOfRangeException(nameof(hashMode), hashMode, "Unsupported TOTP hash mode."),
         };
     }
 }

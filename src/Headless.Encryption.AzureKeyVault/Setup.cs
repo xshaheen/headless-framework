@@ -25,7 +25,6 @@ namespace Headless.Encryption;
 /// Managed HSM); it never needs to create or delete keys.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupEncryptionAzureKeyVault
 {
     extension(HeadlessEncryptionSetupBuilder setup)

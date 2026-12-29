@@ -16,8 +16,9 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
         var recorder = provider.GetRequiredService<ScopedExecutionRecorder>();
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<ScopedMessage>("scope.class"),
             new ScopedMessage("class"),
-            new PublishOptions { MessageName = "scope.class", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -37,6 +38,7 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
         var recorder = provider.GetRequiredService<ScopedExecutionRecorder>();
 
         await runtimeSubscriber.SubscribeAsync<ScopedMessage>(
+            SignalTopic.FromRuntimeName<ScopedMessage>("scope.runtime"),
             async (_, services, _) =>
             {
                 recorder.RecordRuntimeHandler(services.GetRequiredService<ScopedExecutionDependency>().Id);
@@ -44,7 +46,6 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
             },
             new RuntimeSubscriptionOptions
             {
-                MessageName = "scope.runtime",
                 Identity = "scope.runtime",
                 HandlerId = "Tests.IntegrationTests.SharedConsumeScopeIntegrationTests.RuntimeHandler",
             },
@@ -52,8 +53,9 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
         );
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<ScopedMessage>("scope.runtime"),
             new ScopedMessage("runtime"),
-            new PublishOptions { MessageName = "scope.runtime", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -75,7 +77,9 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
 
         services.AddSingleton<ScopedExecutionRecorder>();
         services.AddScoped<ScopedExecutionDependency>();
-        services.ConfigureMessaging(messaging => messaging.Message<ScopedMessage>("scope.class", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<ScopedMessage>("scope.class"), MessageLanes.Bus)
+        );
         services
             .AddHeadlessMessaging(options =>
             {

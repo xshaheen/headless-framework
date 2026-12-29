@@ -12,5 +12,4 @@ namespace Headless.Idempotency;
 /// Whether <see cref="IIdempotencyRecordStore.PurgeAsync" /> deletes anything. A store whose entries expire on their
 /// own answers <see langword="false" />, so the description reports no purge schedule for it.
 /// </param>
-[PublicAPI]
 public sealed record IdempotencyStoreInfo(string Provider, string? Location, bool PurgeDeletesRecords);

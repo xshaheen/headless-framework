@@ -14,7 +14,6 @@ namespace Headless.Captcha;
 /// <see cref="ReCaptchaOptions.MinimumScore"/>, <see cref="ReCaptchaOptions.ExpectedAction"/>, and
 /// <see cref="ReCaptchaOptions.ExpectedHostName"/>.
 /// </remarks>
-[PublicAPI]
 public interface IReCaptchaV3Verifier : ICaptchaVerifier
 {
     /// <summary>Verifies the token and returns the reCAPTCHA v3 verification result.</summary>

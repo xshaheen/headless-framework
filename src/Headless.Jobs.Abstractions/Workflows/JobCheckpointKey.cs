@@ -13,7 +13,6 @@ namespace Headless.Jobs;
 /// deletion, or replacement with different work. Bump <see cref="Version"/> whenever the checkpoint schema changes
 /// incompatibly.
 /// </remarks>
-[PublicAPI]
 public sealed record JobCheckpointKey<T>
 {
     /// <summary>Initializes a new checkpoint key after validating <paramref name="name"/> and <paramref name="version"/>.</summary>

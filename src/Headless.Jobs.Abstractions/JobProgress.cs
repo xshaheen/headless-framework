@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// <remarks>
 /// Each report replaces the previous one whole, so a report without a message clears the stored message.
 /// </remarks>
-[PublicAPI]
 public readonly record struct JobProgress
 {
     /// <summary>The longest <see cref="Message"/> a report may carry, in characters.</summary>

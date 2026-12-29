@@ -200,6 +200,38 @@ public sealed class DistributedLockTusFileLockTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_expose_lease_lost_token_through_tus_leased_file_lock()
+    {
+        // given
+        const string fileId = "test-file";
+        using var lostCts = new CancellationTokenSource();
+        var distributedLock = Substitute.For<IDistributedLease>();
+        distributedLock.LostToken.Returns(lostCts.Token);
+
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(distributedLock);
+
+        await using var sut = new DistributedLockTusFileLock(fileId, _distributedLockProvider);
+
+        // when
+        var leased = (object)sut as tusdotnet.Interfaces.ITusLeasedFileLock;
+        var beforeLock = leased?.LockLostToken;
+        await sut.Lock();
+        var whileHeld = leased?.LockLostToken;
+        await lostCts.CancelAsync();
+        var isCancelledWhileHeld = whileHeld?.IsCancellationRequested;
+        await sut.ReleaseIfHeld();
+        var afterRelease = leased?.LockLostToken;
+
+        // then
+        leased.Should().NotBeNull();
+        beforeLock.Should().Be(CancellationToken.None);
+        isCancelledWhileHeld.Should().BeTrue();
+        afterRelease.Should().Be(CancellationToken.None);
+    }
+
     #endregion
 
     #region ReleaseIfHeld

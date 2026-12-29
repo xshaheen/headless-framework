@@ -10,29 +10,28 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "LongPrimitive"/></summary>
-public sealed class LongPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<LongPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.LongPrimitive"/></summary>
+public sealed class LongPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.LongPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, LongPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.LongPrimitive value)
     {
         parameter.Value = (long)value;
     }
 
-    public override LongPrimitive Parse(object value)
+    public override global::Headless.Primitives.LongPrimitive Parse(object value)
     {
         return value switch
         {
-            byte byteValue => new LongPrimitive(byteValue),
-            long longValue => new LongPrimitive(longValue),
-            int intValue => new LongPrimitive(intValue),
-            short shortValue => new LongPrimitive(shortValue),
-            decimal decimalValue and <= long.MaxValue and >= long.MinValue => new LongPrimitive((long)decimalValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && long.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new LongPrimitive(result),
+            byte byteValue => new global::Headless.Primitives.LongPrimitive(byteValue),
+            long longValue => new global::Headless.Primitives.LongPrimitive(longValue),
+            int intValue => new global::Headless.Primitives.LongPrimitive(intValue),
+            short shortValue => new global::Headless.Primitives.LongPrimitive(shortValue),
+            decimal decimalValue and <= long.MaxValue and >= long.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.LongPrimitive((long)decimalValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && long.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.LongPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to LongPrimitive"),
         };
     }

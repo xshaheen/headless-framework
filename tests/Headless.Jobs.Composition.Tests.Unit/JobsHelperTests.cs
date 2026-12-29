@@ -110,6 +110,30 @@ public sealed class JobsHelperTests
         JobsHelper.ReadJobRequest<SampleRequest>(bytes, sourceGenerated).Should().Be(request);
     }
 
+    [Fact]
+    public void should_enforce_expanded_size_limit_when_reading_typed_compressed_request()
+    {
+        var request = new SampleRequest("payload", 42);
+        var plainLength = JobsHelper.CreateJobRequest(request, _Options(compressed: false)).Length;
+        var compressed = JobsHelper.CreateJobRequest(request, _Options(compressed: true));
+
+        var atLimitOptions = new JobsRequestSerializationOptions
+        {
+            UseGZipCompression = true,
+            MaxDecompressedRequestBytes = plainLength,
+        };
+        var belowLimitOptions = new JobsRequestSerializationOptions
+        {
+            UseGZipCompression = true,
+            MaxDecompressedRequestBytes = plainLength - 1,
+        };
+
+        JobsHelper.ReadJobRequest<SampleRequest>(compressed, atLimitOptions).Should().Be(request);
+
+        var act = () => JobsHelper.ReadJobRequest<SampleRequest>(compressed, belowLimitOptions);
+        act.Should().Throw<InvalidDataException>().WithMessage($"*{plainLength - 1} byte limit*");
+    }
+
     internal sealed record SampleRequest(string Name, int Value);
 }
 

@@ -108,6 +108,20 @@ public sealed class SetupPaymobCashOutTests(PaymobCashOutFixture fixture)
         result.Value!.Count.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_register_single_activatable_broker_descriptor()
+    {
+        // given
+        await using var provider = _BuildProvider();
+
+        // when
+        await using var scope = provider.CreateAsyncScope();
+        var brokers = scope.ServiceProvider.GetServices<IPaymobCashOutBroker>().ToList();
+
+        // then - no redundant unactivatable Scoped descriptor beside the typed HttpClient registration
+        brokers.Should().ContainSingle();
+    }
+
     private ServiceProvider _BuildProvider()
     {
         var authenticator = Substitute.For<IPaymobCashOutAuthenticator>();

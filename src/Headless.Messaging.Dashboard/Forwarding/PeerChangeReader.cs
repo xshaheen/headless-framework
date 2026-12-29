@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
-using System.Text.Json;
 using Headless.Dashboard;
 using Microsoft.Extensions.Logging;
 
@@ -45,6 +44,8 @@ internal sealed class PeerChangeReader(
 
     private readonly Dictionary<string, PeerWatch> _watches = [with(StringComparer.Ordinal)];
     private readonly Lock _lock = new();
+    private long _nextGeneration;
+    private bool _disposed;
 
     /// <summary>
     /// Counts one more watcher of <paramref name="node"/>, and starts relaying it once discovery lists it.
@@ -56,10 +57,13 @@ internal sealed class PeerChangeReader(
             return;
         }
 
-        PeerWatch watch;
-
         lock (_lock)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             if (_watches.TryGetValue(node, out var existing))
             {
                 existing.Count++;
@@ -67,17 +71,21 @@ internal sealed class PeerChangeReader(
                 return;
             }
 
-            watch = new PeerWatch();
+            var watch = new PeerWatch(++_nextGeneration);
+            var token = watch.Stop.Token;
             _watches[node] = watch;
+            // The shell's callback must return at once, so the discovery lookup runs off its thread.
+            watch.Discovery = Task.Run(() => _StartWhenDiscoveredAsync(node, watch, token));
         }
-
-        // The shell's callback must return at once, so the discovery lookup runs off its thread.
-        _ = Task.Run(() => _StartWhenDiscoveredAsync(node, watch));
     }
 
     /// <summary>Counts one fewer watcher of <paramref name="node"/>, and stops relaying it after the last.</summary>
     public void Unwatch(string node)
     {
+        PeerWatch stopped;
+        Task? discovery;
+        Task? loop;
+
         lock (_lock)
         {
             if (!_watches.TryGetValue(node, out var watch) || --watch.Count > 0)
@@ -86,9 +94,12 @@ internal sealed class PeerChangeReader(
             }
 
             _watches.Remove(node);
-            watch.Stop.Cancel();
-            watch.Stop.Dispose();
+            stopped = watch;
+            discovery = watch.Discovery;
+            loop = watch.Loop;
         }
+
+        _StopWatch(stopped, discovery, loop);
     }
 
     /// <summary>Returns whether any stream watches <paramref name="node"/>, relayed or waiting for discovery.</summary>
@@ -111,25 +122,69 @@ internal sealed class PeerChangeReader(
 
     public void Dispose()
     {
+        List<(PeerWatch Watch, Task? Discovery, Task? Loop)> stopped;
+
         lock (_lock)
         {
-            foreach (var watch in _watches.Values)
+            if (_disposed)
             {
-                watch.Stop.Cancel();
-                watch.Stop.Dispose();
+                return;
             }
 
+            _disposed = true;
+            stopped = [.. _watches.Values.Select(static watch => (watch, watch.Discovery, watch.Loop))];
             _watches.Clear();
         }
+
+        foreach (var (watch, discovery, loop) in stopped)
+        {
+            _StopWatch(watch, discovery, loop);
+        }
+    }
+
+    // Must be called while holding _lock.
+    private bool _IsCurrentWatch(string node, PeerWatch watch) =>
+        !_disposed && _watches.TryGetValue(node, out var current) && current.Generation == watch.Generation;
+
+    private static void _StopWatch(PeerWatch watch, Task? discovery, Task? loop)
+    {
+        watch.Stop.Cancel();
+
+        var running = (discovery, loop) switch
+        {
+            (null, null) => null,
+            (not null, null) => discovery,
+            (null, not null) => loop,
+            (not null, not null) => Task.WhenAll(discovery, loop),
+        };
+
+        if (running is null)
+        {
+            watch.Stop.Dispose();
+            return;
+        }
+
+        // Keep the token source alive until both background tasks exit, observing any fault so a stopping watch never
+        // surfaces as an unobserved task exception or ObjectDisposedException.
+        _ = running.ContinueWith(
+            static (completed, state) =>
+            {
+                _ = completed.Exception;
+                ((CancellationTokenSource)state!).Dispose();
+            },
+            watch.Stop,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 
     // Reads discovery once per interval until it lists the node: a read sends no call to the node and publishes
     // nothing, so a topic naming a node discovery never lists costs only the cached discovery lookups.
-    private async Task _StartWhenDiscoveredAsync(string node, PeerWatch watch)
+    private async Task _StartWhenDiscoveredAsync(string node, PeerWatch watch, CancellationToken cancellationToken)
     {
         try
         {
-            var cancellationToken = watch.Stop.Token;
             using var timer = new PeriodicTimer(PollInterval, timeProvider);
 
             do
@@ -157,15 +212,15 @@ internal sealed class PeerChangeReader(
         lock (_lock)
         {
             // The watch may have ended, or been replaced by a new one, while discovery was read.
-            if (_watches.TryGetValue(node, out var current) && ReferenceEquals(current, watch) && watch.Loop is null)
+            if (_IsCurrentWatch(node, watch) && watch.Loop is null)
             {
                 var token = watch.Stop.Token;
-                watch.Loop = Task.Run(() => _RunAsync(node, token));
+                watch.Loop = Task.Run(() => _RunAsync(node, watch, token));
             }
         }
     }
 
-    private async Task _RunAsync(string node, CancellationToken cancellationToken)
+    private async Task _RunAsync(string node, PeerWatch watch, CancellationToken cancellationToken)
     {
         string? cursor = null;
         var lostFeed = false;
@@ -189,20 +244,21 @@ internal sealed class PeerChangeReader(
 
                 try
                 {
-                    read = await _ReadOnceAsync(node, cursor, cancellationToken).ConfigureAwait(false);
+                    read = await _ReadOnceAsync(node, watch, cursor, cancellationToken).ConfigureAwait(false);
                 }
-                catch (JsonException)
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // A body this node cannot read counts as a failed read; the node is shown stale, not dropped.
+                    // Any unexpected failure counts as a failed read; the node is shown stale and back-off applies.
+                    logger.PeerChangesFailed(exception, node);
                     read = (cursor, false, false);
                 }
 
                 var (next, ok, reset) = read;
 
-                // A node gone from discovery loses its cursor: the feed it names may not come back as it was. The
-                // feed it starts on its return begins at its latest change, so the views reset then, or they would
-                // keep rows that changed while it was gone.
-                if (cursor is not null && next is null && !reset)
+                // A node that fails before a cursor is established, or loses its cursor while away from discovery,
+                // starts at its latest change when it recovers; views reset then so they do not keep stale or failed
+                // loads from while it was gone.
+                if (next is null && (!ok || (cursor is not null && !reset)))
                 {
                     lostFeed = true;
                 }
@@ -214,15 +270,30 @@ internal sealed class PeerChangeReader(
 
                 cursor = next;
 
-                if (reset)
-                {
-                    publisher.PublishNodeReset(MessagingDashboardOptions.ModuleId, node);
-                }
+                var publishStale = ok == stale;
 
-                if (ok == stale)
+                if (reset || publishStale)
                 {
-                    stale = !ok;
-                    publisher.PublishNodeStale(MessagingDashboardOptions.ModuleId, node, stale);
+                    // Fence against Unwatch/Dispose (and ForgetNode): hold _lock while checking generation and
+                    // publishing so a stopped or superseded watch cannot re-dirty publisher state after ForgetNode.
+                    lock (_lock)
+                    {
+                        if (!_IsCurrentWatch(node, watch))
+                        {
+                            return;
+                        }
+
+                        if (reset)
+                        {
+                            publisher.PublishNodeReset(MessagingDashboardOptions.ModuleId, node);
+                        }
+
+                        if (publishStale)
+                        {
+                            stale = !ok;
+                            publisher.PublishNodeStale(MessagingDashboardOptions.ModuleId, node, stale);
+                        }
+                    }
                 }
 
                 failures = ok ? 0 : failures + 1;
@@ -241,6 +312,7 @@ internal sealed class PeerChangeReader(
 
     private async Task<(string? Cursor, bool Ok, bool Reset)> _ReadOnceAsync(
         string node,
+        PeerWatch watch,
         string? cursor,
         CancellationToken cancellationToken
     )
@@ -274,9 +346,9 @@ internal sealed class PeerChangeReader(
                 return (null, false, false);
             }
 
-            var started = JsonSerializer.Deserialize<PeerCursor>(start.Body, MessagingForwarding.JsonOptions);
+            var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
 
-            return (started?.Cursor, started is not null, false);
+            return !string.IsNullOrEmpty(started?.Cursor) ? (started.Cursor, true, false) : (null, false, false);
         }
 
         // One page per interval falls further behind on every interval once the node's writes outpace a page, so a
@@ -311,35 +383,42 @@ internal sealed class PeerChangeReader(
                 return (cursor, false, false);
             }
 
-            DashboardChangeBatch? batch;
+            var batch = PeerResponseReader.ReadJson<DashboardChangeBatch>(response.Body);
 
-            try
-            {
-                batch = JsonSerializer.Deserialize<DashboardChangeBatch>(
-                    response.Body,
-                    MessagingForwarding.JsonOptions
-                );
-            }
-            catch (JsonException)
-            {
-                // A body this node cannot read counts as a failed read; the node is shown stale, not dropped.
-                batch = null;
-            }
-
-            if (batch is null)
+            if (
+                batch is null
+                || string.IsNullOrEmpty(batch.Cursor)
+                || batch.UnavailableSources.Any(static source => source is null)
+                || batch.Changes.Any(static change =>
+                    change is null
+                    || change.Target is null
+                    || string.IsNullOrEmpty(change.Target.Module)
+                    || string.IsNullOrEmpty(change.Target.Kind)
+                    || string.IsNullOrEmpty(change.Target.Id)
+                    || string.IsNullOrEmpty(change.Version)
+                )
+            )
             {
                 return (cursor, false, false);
             }
 
             if (batch.Changes.Count > 0)
             {
-                forwarding.ForgetResolved(node);
-            }
+                lock (_lock)
+                {
+                    if (!_IsCurrentWatch(node, watch))
+                    {
+                        return (cursor, true, false);
+                    }
 
-            foreach (var change in batch.Changes)
-            {
-                // The node's own changes name no node; the topic a stream watches here does.
-                publisher.Publish(change with { Target = change.Target with { Node = node } });
+                    forwarding.ForgetResolved(node);
+
+                    foreach (var change in batch.Changes)
+                    {
+                        // The node's own changes name no node; the topic a stream watches here does.
+                        publisher.Publish(change with { Target = change.Target with { Node = node } });
+                    }
+                }
             }
 
             cursor = batch.Cursor;
@@ -351,11 +430,15 @@ internal sealed class PeerChangeReader(
         }
     }
 
-    private sealed class PeerWatch
+    private sealed class PeerWatch(long generation)
     {
+        public long Generation { get; } = generation;
+
         public int Count { get; set; } = 1;
 
         public CancellationTokenSource Stop { get; } = new();
+
+        public Task? Discovery { get; set; }
 
         public Task? Loop { get; set; }
     }
@@ -373,4 +456,12 @@ internal static partial class PeerChangeReaderLog
         Message = "Messaging node {Node} no longer knows the change cursor; its views are told to refetch"
     )]
     public static partial void PeerCursorUnknown(this ILogger logger, string node);
+
+    [LoggerMessage(
+        EventId = 2154,
+        EventName = "MessagingDashboardPeerChangesFailed",
+        Level = LogLevel.Warning,
+        Message = "The Messaging dashboard could not read changes from node {Node}; its views are shown as stale"
+    )]
+    public static partial void PeerChangesFailed(this ILogger logger, Exception exception, string node);
 }

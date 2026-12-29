@@ -5,6 +5,7 @@ using System.Text;
 using Consul;
 using Headless.Dashboard.Consul;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests;
@@ -108,7 +109,7 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_no_nodes_when_catalog_listing_fails()
+    public async Task should_propagate_failure_when_catalog_listing_fails()
     {
         // given
         using var handler = new CatalogHandler { Status = HttpStatusCode.InternalServerError };
@@ -117,10 +118,112 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
 
         // when
+        var act = () => provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ConsulRequestException>();
+    }
+
+    [Fact]
+    public async Task should_propagate_failure_when_every_service_query_fails()
+    {
+        // given
+        using var handler = new FailingServiceCatalogHandler(
+            servicesJson: """{"orders":["Headless","Messaging"]}""",
+            failingPaths: ["/v1/catalog/service/orders"]
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
+
+        // when
+        var act = () => provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ConsulRequestException>();
+    }
+
+    [Fact]
+    public async Task should_return_healthy_services_when_one_service_query_fails()
+    {
+        // given
+        using var handler = new FailingServiceCatalogHandler(
+            servicesJson: """{"broken":["Headless","Messaging"],"healthy":["Headless","Messaging"]}""",
+            failingPaths: ["/v1/catalog/service/broken"],
+            serviceResponses: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["/v1/catalog/service/healthy"] = """
+                [{"Node":"n1","Address":"10.0.0.5","ServiceID":"healthy-1","ServiceName":"healthy","ServiceAddress":"10.0.0.5","ServicePort":8080,"ServiceTags":["Headless","Messaging"]}]
+                """,
+            }
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
+
+        // when
         var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
 
         // then
-        nodes.Should().BeEmpty();
+        nodes.Should().ContainSingle().Which.Name.Should().Be("healthy");
+    }
+
+    [Fact]
+    public async Task should_propagate_failure_and_log_register_event_when_registering_node_fails()
+    {
+        // given
+        using var handler = new CatalogHandler { Status = HttpStatusCode.InternalServerError };
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        var loggerProvider = new CapturingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(b => b.AddProvider(loggerProvider));
+        using var provider = new ConsulNodeDiscoveryProvider(
+            loggerFactory,
+            new ConsulDiscoveryOptions { NodeName = "test-node" },
+            consul
+        );
+
+        // when
+        var act = () => provider.RegisterNodeAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ConsulRequestException>();
+        loggerProvider.EventNames.Should().Contain("ConsulNodeRegisterFailed");
+        loggerProvider.EventNames.Should().NotContain("ConsulGetNodesException");
+    }
+
+    [Fact]
+    public void should_support_https_discovery_server_address_when_configured_with_scheme()
+    {
+        // given & when
+        var createHttps = () =>
+        {
+            using var provider = new ConsulNodeDiscoveryProvider(
+                NullLoggerFactory.Instance,
+                new ConsulDiscoveryOptions
+                {
+                    DiscoveryServerHostName = "https://consul.internal",
+                    DiscoveryServerPort = 8501,
+                    NodeName = "test-node",
+                }
+            );
+        };
+        var createHttpsIpv6 = () =>
+        {
+            using var provider = new ConsulNodeDiscoveryProvider(
+                NullLoggerFactory.Instance,
+                new ConsulDiscoveryOptions
+                {
+                    DiscoveryServerHostName = "https://[::1]:8502",
+                    DiscoveryServerPort = 8500,
+                    NodeName = "test-node",
+                }
+            );
+        };
+
+        // then
+        createHttps.Should().NotThrow();
+        createHttpsIpv6.Should().NotThrow();
     }
 
     [Fact]
@@ -206,6 +309,192 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         nodes.Should().HaveCount(16);
         nodes.Select(static n => n.Name).Should().Equal(Enumerable.Range(0, 16).Select(static i => $"svc-{i}"));
         handler.MaxInFlight.Should().BeInRange(2, 8);
+    }
+
+    [Fact]
+    public async Task should_fall_back_to_node_address_and_bracket_ipv6_for_discovered_nodes_tcp_check_and_agent_client()
+    {
+        // given: one service relies on node-address fallback (empty ServiceAddress) and both use IPv6 literals
+        using var handler = new CustomCatalogHandler(
+            servicesJson: """{"ipv6-svc":["Headless","Messaging"],"fallback-svc":["Headless","Messaging"]}""",
+            serviceResponses: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["/v1/catalog/service/ipv6-svc"] = """
+                [{"Node":"n1","Address":"10.0.0.1","ServiceID":"ipv6-1","ServiceName":"ipv6-svc","ServiceAddress":"fd00::10","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/fallback-svc"] = """
+                [{"Node":"n2","Address":"::1","ServiceID":"fb-1","ServiceName":"fallback-svc","ServiceAddress":"","ServicePort":9443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+            }
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        var options = new ConsulDiscoveryOptions
+        {
+            NodeName = "test-node",
+            Scheme = "https",
+            CurrentNodeHostName = "fd00::10",
+            CurrentNodePort = 7443,
+        };
+        using var provider = _CreateProvider(options, consul);
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+        var fallback = await provider.GetNodeAsync("fallback-svc", cancellationToken: AbortToken);
+        await provider.RegisterNodeAsync(AbortToken);
+
+        // Agent client construction with an IPv6 discovery server host must also bracket the host cleanly.
+        var createIpv6Agent = () =>
+        {
+            using var ipv6AgentProvider = new ConsulNodeDiscoveryProvider(
+                NullLoggerFactory.Instance,
+                new ConsulDiscoveryOptions
+                {
+                    DiscoveryServerHostName = "::1",
+                    DiscoveryServerPort = 8500,
+                    NodeName = "test-node",
+                }
+            );
+        };
+
+        // then
+        createIpv6Agent.Should().NotThrow();
+        nodes
+            .Single(n => string.Equals(n.Name, "ipv6-svc", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://[fd00::10]");
+        nodes
+            .Single(n => string.Equals(n.Name, "fallback-svc", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://[::1]");
+        fallback.Should().NotBeNull();
+        fallback!.Address.Should().Be("https://[::1]");
+        handler.LastBody.Should().Contain("\"TCP\":\"[fd00::10]:7443\"");
+    }
+
+    [Fact]
+    public async Task should_return_healthy_services_when_another_service_has_a_malformed_address()
+    {
+        // given: one service has a path in ServiceAddress (ArgumentException from UriBuilder), one has a space
+        // (UriFormatException), and one is healthy
+        using var handler = new CustomCatalogHandler(
+            servicesJson: """{"bad-path":["Headless","Messaging"],"bad-space":["Headless","Messaging"],"healthy":["Headless","Messaging"]}""",
+            serviceResponses: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["/v1/catalog/service/bad-path"] = """
+                [{"Node":"n1","Address":"10.0.0.1","ServiceID":"bad-path-1","ServiceName":"bad-path","ServiceAddress":"orders.internal/subpath","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/bad-space"] = """
+                [{"Node":"n2","Address":"10.0.0.2","ServiceID":"bad-space-1","ServiceName":"bad-space","ServiceAddress":"orders internal","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/healthy"] = """
+                [{"Node":"n3","Address":"10.0.0.5","ServiceID":"healthy-1","ServiceName":"healthy","ServiceAddress":"10.0.0.5","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+            }
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(
+            new ConsulDiscoveryOptions { NodeName = "test-node", Scheme = "https" },
+            consul
+        );
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then: the malformed addresses become empty strings for PeerDirectory to report, and the healthy service stays
+        nodes.Should().HaveCount(3);
+        nodes
+            .Single(n => string.Equals(n.Name, "healthy", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://10.0.0.5");
+        nodes.Single(n => string.Equals(n.Name, "bad-path", StringComparison.Ordinal)).Address.Should().BeEmpty();
+        nodes.Single(n => string.Equals(n.Name, "bad-space", StringComparison.Ordinal)).Address.Should().BeEmpty();
+    }
+
+    private sealed class FailingServiceCatalogHandler(
+        string servicesJson,
+        IReadOnlyCollection<string> failingPaths,
+        IReadOnlyDictionary<string, string>? serviceResponses = null
+    ) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (failingPaths.Contains(path, StringComparer.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+            }
+
+            var json = string.Equals(path, "/v1/catalog/services", StringComparison.Ordinal)
+                ? servicesJson
+                : serviceResponses?.GetValueOrDefault(path, "[]") ?? "[]";
+
+            return Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                }
+            );
+        }
+    }
+
+    private sealed class CapturingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider
+    {
+        public List<string?> EventNames { get; } = [];
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) =>
+            new CapturingLogger(EventNames);
+
+        public void Dispose() { }
+
+        private sealed class CapturingLogger(List<string?> eventNames) : Microsoft.Extensions.Logging.ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                Microsoft.Extensions.Logging.LogLevel logLevel,
+                Microsoft.Extensions.Logging.EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            )
+            {
+                eventNames.Add(eventId.Name);
+            }
+        }
+    }
+
+    private sealed class CustomCatalogHandler(string servicesJson, IReadOnlyDictionary<string, string> serviceResponses)
+        : HttpMessageHandler
+    {
+        public string LastBody { get; private set; } = "";
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            LastBody = request.Content is null
+                ? ""
+                : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+            var json = string.Equals(path, "/v1/catalog/services", StringComparison.Ordinal)
+                ? servicesJson
+                : serviceResponses.GetValueOrDefault(path, "[]");
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+        }
     }
 
     private static ConsulNodeDiscoveryProvider _CreateProvider()

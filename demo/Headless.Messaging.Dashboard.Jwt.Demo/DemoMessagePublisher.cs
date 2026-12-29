@@ -83,6 +83,7 @@ public sealed class DemoMessagePublisher(IServiceScopeFactory scopeFactory, ILog
         {
             case 0:
                 await publisher.PublishAsync(
+                    OrderCreated.Topic,
                     new OrderCreated
                     {
                         OrderId = _counter,
@@ -100,6 +101,7 @@ public sealed class DemoMessagePublisher(IServiceScopeFactory scopeFactory, ILog
 
             case 1:
                 await publisher.PublishAsync(
+                    PaymentProcessed.Topic,
                     new PaymentProcessed
                     {
                         PaymentId = string.Create(CultureInfo.InvariantCulture, $"PAY-{_counter:D6}"),
@@ -118,6 +120,7 @@ public sealed class DemoMessagePublisher(IServiceScopeFactory scopeFactory, ILog
 
             case 2:
                 await publisher.PublishAsync(
+                    UserRegistered.Topic,
                     new UserRegistered
                     {
                         UserId = Guid.NewGuid().ToString()[..8],
@@ -131,6 +134,7 @@ public sealed class DemoMessagePublisher(IServiceScopeFactory scopeFactory, ILog
 
             case 3:
                 await publisher.PublishAsync(
+                    InventoryUpdated.Topic,
                     new InventoryUpdated
                     {
                         ProductId = _Products[Random.Shared.Next(_Products.Length)],

@@ -14,7 +14,6 @@ namespace Headless.Authentication;
 /// and the call refuses a unit it cannot write inside before any command runs. Enlisted calls are never retried.
 /// Application code reaches it through <c>unit.Totp</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkTotp : IUnitOfWorkFeature
 {

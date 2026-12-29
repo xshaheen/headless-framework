@@ -142,7 +142,7 @@ public sealed class TrackerHandlerAttachmentTests : TestBase
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddHeadlessDomainEventDispatcher();
-            services.AddScoped<IDomainEventHandler<MetadataRecalculated>, MetadataRecalculatedHandler>();
+            services.AddDomainEventHandler<MetadataRecalculated, MetadataRecalculatedHandler>();
 
             if (pooled)
             {

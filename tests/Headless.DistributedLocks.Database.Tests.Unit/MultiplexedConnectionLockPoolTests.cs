@@ -148,6 +148,69 @@ public sealed class MultiplexedConnectionLockPoolTests : TestBase
         connection.DisposeCount.Should().BePositive();
     }
 
+    [Fact]
+    public async Task should_release_mutex_when_closing_idle_connection_throws_on_last_release()
+    {
+        // given
+        var strategy = new FakeSynchronizationStrategy();
+        var connection = RecordingDatabaseConnection.CreateClosed(_timeProvider);
+        await using var multiplexedLock = new MultiplexedConnectionLock(connection);
+
+        var result = await multiplexedLock.TryAcquireAsync(
+            "resource-a",
+            _Timeout,
+            strategy,
+            Timeout.InfiniteTimeSpan,
+            opportunistic: false,
+            AbortToken
+        );
+        result.Handle.Should().NotBeNull();
+
+        connection.CloseHandler = () => throw new InvalidOperationException("close failed");
+
+        // when — releasing the last lock triggers _CloseConnectionIfNeededNoLockAsync which throws
+        var release = async () => await result.Handle!.DisposeAsync();
+        await release.Should().ThrowAsync<InvalidOperationException>().WithMessage("close failed");
+
+        // then — _mutex must have been released so the lock is not permanently wedged as in-use
+        (await multiplexedLock.GetIsInUseAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_propagate_caller_cancellation_during_opportunistic_open_without_disposing_or_retrying()
+    {
+        // given — acquire and release once so a healthy idle connection is sitting in the pool
+        var strategy = new FakeSynchronizationStrategy();
+        var pool = _CreatePool();
+
+        var first = await _AcquireAsync(pool, "resource-a", strategy);
+        await first!.DisposeAsync();
+        var pooledConnection = _connections.Should().ContainSingle().Subject;
+
+        using var cts = new CancellationTokenSource();
+        pooledConnection.OpenAsyncHandler = async ct =>
+        {
+            await cts.CancelAsync();
+            ct.ThrowIfCancellationRequested();
+        };
+
+        // when — opportunistic reopen is cancelled by the caller
+        var act = async () =>
+            await pool.TryAcquireAsync(
+                _ConnectionString,
+                "resource-b",
+                _Timeout,
+                strategy,
+                Timeout.InfiniteTimeSpan,
+                cts.Token
+            );
+
+        // then — propagates OperationCanceledException without disposing the healthy lock or allocating a second connection
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        pooledConnection.DisposeCount.Should().Be(0);
+        _connections.Should().ContainSingle();
+    }
+
     private MultiplexedConnectionLockPool _CreatePool()
     {
         return new MultiplexedConnectionLockPool(_ =>

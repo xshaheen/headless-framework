@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -664,6 +665,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [StepFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
@@ -681,6 +683,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [FailingFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
@@ -702,6 +705,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [HeldFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
@@ -723,6 +727,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [StubbornFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
@@ -745,6 +750,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [JoinFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
@@ -764,6 +770,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                 [UnrelatedFunction] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (_, _, _) => Task.CompletedTask,
                     MaxConcurrency = 0,

@@ -3,7 +3,6 @@
 namespace Headless.RateLimiting;
 
 /// <summary>Configures a <see cref="PartitionedAttemptRateLimiter{TResource}" />.</summary>
-[PublicAPI]
 public sealed class PartitionedAttemptRateLimiterOptions
 {
     /// <summary>

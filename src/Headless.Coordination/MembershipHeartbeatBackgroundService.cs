@@ -183,6 +183,22 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
 
+        // Wait for any in-flight beat or liveness read to observe _loopCts cancellation and exit before leaving the
+        // store and returning to DI disposal. Bounded by its own budget so a hung store read cannot block shutdown.
+        if (_loop is { } loop)
+        {
+            using var loopTimeoutCts = new CancellationTokenSource(_LeaveBudget, realTimeProvider);
+
+            try
+            {
+                await loop.WaitAsync(loopTimeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Bounded by _LeaveBudget; proceed to the graceful leave even if a store read ignored cancellation.
+            }
+        }
+
         // Best-effort graceful leave under its own bounded budget so a store outage can't hang host shutdown. It is
         // deliberately not linked to the host token: the drain wait may already have spent that token, and
         // LeaveAsync throws at once on a cancelled token, so the leave would never reach the store and peers would
@@ -520,11 +536,11 @@ internal sealed class MembershipHeartbeatBackgroundService(
     {
         var beatAccepted = false;
 
-        if (membership.TryGetFence(out var identity, out var remaining))
+        if (membership.TryGetFence(out var identity, out var anchor, out var remaining))
         {
             if (remaining <= TimeSpan.Zero)
             {
-                await membership.FailStopAsync(identity).ConfigureAwait(false);
+                await membership.FailStopAsync(identity, anchor).ConfigureAwait(false);
                 return false;
             }
 
@@ -557,17 +573,23 @@ internal sealed class MembershipHeartbeatBackgroundService(
             catch (OperationCanceledException ex) when (timeoutCts.IsCancellationRequested)
             {
                 logger.HeartbeatFailed(ex, identity, TimeSpan.Zero, membership.FenceBudget);
-                await membership.FailStopAsync(identity).ConfigureAwait(false);
+                await membership.FailStopAsync(identity, anchor).ConfigureAwait(false);
                 return false;
             }
             catch (Exception ex)
             {
-                membership.TryGetFence(out _, out remaining);
-                logger.HeartbeatFailed(ex, identity, remaining, membership.FenceBudget);
-
-                if (remaining <= TimeSpan.Zero)
+                if (membership.TryGetFence(out var currentIdentity, out var currentAnchor, out remaining))
                 {
-                    await membership.FailStopAsync(identity).ConfigureAwait(false);
+                    logger.HeartbeatFailed(ex, currentIdentity, remaining, membership.FenceBudget);
+
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        await membership.FailStopAsync(currentIdentity, currentAnchor).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    logger.HeartbeatFailed(ex, identity, TimeSpan.Zero, membership.FenceBudget);
                 }
 
                 return false;

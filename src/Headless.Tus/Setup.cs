@@ -18,7 +18,6 @@ namespace Headless.Tus;
 /// <c>services.AddHeadlessTus(tus => tus.Use…(…))</c> once per application to select the upload store, declare
 /// the upload endpoints, and configure what surrounds them.
 /// </summary>
-[PublicAPI]
 public static class SetupTus
 {
     private const string _StoresHint = "`UseS3`, `UseAzure`, `UseFileSystem`, or `UseStore`";

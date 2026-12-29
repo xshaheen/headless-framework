@@ -132,7 +132,9 @@ internal sealed class ForwardingClient(
     )
     {
         var forwarding = dashboard.Value.Forwarding;
-        var state = PeerState.NotAnswering;
+        var isWrite = operate && method != HttpMethod.Get;
+        var attempted = false;
+        var sawInsecure = false;
         var timedOut = false;
 
         foreach (var address in peer.Addresses)
@@ -143,11 +145,13 @@ internal sealed class ForwardingClient(
                 && !forwarding.AllowInsecurePeers
             )
             {
-                state = PeerState.InsecurePeer;
+                sawInsecure = true;
                 continue;
             }
 
-            var response = await _SendOneAsync(
+            attempted = true;
+
+            var attempt = await _SendOneAsync(
                     peer,
                     address,
                     moduleId,
@@ -164,17 +168,23 @@ internal sealed class ForwardingClient(
                 .ConfigureAwait(false);
 
             // Another instance of the same node may answer when this one does not.
-            if (response.State != PeerState.NotAnswering)
+            if (attempt.Response.State != PeerState.NotAnswering)
             {
-                directory.Report(peer.Name, response.State);
+                directory.Report(peer.Name, attempt.Response.State);
 
-                return response;
+                return attempt.Response;
             }
 
-            state = PeerState.NotAnswering;
-            timedOut = response.TimedOut;
+            timedOut = attempt.Response.TimedOut;
+
+            // A write whose request may already have reached the peer is never sent on to another address.
+            if (isWrite && !attempt.CanRetryWrite)
+            {
+                break;
+            }
         }
 
+        var state = !attempted && sawInsecure ? PeerState.InsecurePeer : PeerState.NotAnswering;
         directory.Report(peer.Name, state);
         logger.PeerNotReached(peer.Name, state);
 
@@ -184,7 +194,7 @@ internal sealed class ForwardingClient(
         };
     }
 
-    private async Task<ForwardResponse> _SendOneAsync(
+    private async Task<AttemptResult> _SendOneAsync(
         DiscoveredPeer peer,
         Uri address,
         string moduleId,
@@ -199,8 +209,8 @@ internal sealed class ForwardingClient(
         CancellationToken cancellationToken
     )
     {
-        var api = dashboard.Value.BasePath.TrimEnd('/') + "/api/" + moduleId;
-        var target = new Uri(address, api + path);
+        var api = dashboard.Value.BasePath + "/api/" + moduleId;
+        var target = _Resolve(address, api + path);
 
         // The signed call and the operator's name go only to the peer's module API, whatever the path held: the relay
         // escapes a viewer's path, and this check holds if a caller ever passes one unescaped.
@@ -218,7 +228,8 @@ internal sealed class ForwardingClient(
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         }
 
-        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, fromNode);
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, Uri.EscapeDataString(fromNode));
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.NodeHeader, Uri.EscapeDataString(peer.Name));
         request.Headers.TryAddWithoutValidation(
             ForwardingProtocol.AccessHeader,
             operate ? ForwardingProtocol.AccessOperate : ForwardingProtocol.AccessView
@@ -254,7 +265,10 @@ internal sealed class ForwardingClient(
             // The client caps the buffered answer at Forwarding.MaxResponseBytes, and a larger one fails the send.
             var body = await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
 
-            return new ForwardResponse(_StateOf(response), (int)response.StatusCode, body);
+            return new AttemptResult(
+                new ForwardResponse(_StateOf(response), (int)response.StatusCode, body),
+                CanRetryWrite: false
+            );
         }
         catch (Exception e)
             when ((e is HttpRequestException or OperationCanceledException)
@@ -267,19 +281,48 @@ internal sealed class ForwardingClient(
                 logger.PeerCallFailed(peer.Name, e.GetType().Name);
             }
 
+            var canRetryWrite =
+                e is HttpRequestException
+                {
+                    HttpRequestError: HttpRequestError.NameResolutionError
+                        or HttpRequestError.ConnectionError
+                        or HttpRequestError.SecureConnectionError
+                        or HttpRequestError.ProxyTunnelError
+                };
+
             // HttpClient reports its own timeout, and this call's, as a cancellation.
-            return ForwardResponse.Failed(PeerState.NotAnswering) with
-            {
-                TimedOut = e is OperationCanceledException,
-            };
+            return new AttemptResult(
+                ForwardResponse.Failed(PeerState.NotAnswering) with
+                {
+                    TimedOut = e is OperationCanceledException,
+                },
+                CanRetryWrite: canRetryWrite
+            );
         }
+    }
+
+    private readonly record struct AttemptResult(ForwardResponse Response, bool CanRetryWrite);
+
+    private static Uri _Resolve(Uri address, string suffix)
+    {
+        var basePath = address.AbsolutePath.TrimEnd('/');
+        var builder = new UriBuilder(address)
+        {
+            Path = basePath + "/",
+            Query = string.Empty,
+            Fragment = string.Empty,
+        };
+
+        // Prefixing "./" prevents a first path segment containing ':' from being parsed as a URI scheme (RFC 3986,
+        // section 4.2), while keeping any base path on the peer's address, escaping, and dot-segment removal.
+        return new Uri(builder.Uri, "./" + suffix.TrimStart('/'));
     }
 
     private static bool _IsInside(Uri target, Uri address, string api, bool relayed)
     {
-        // Resolved against the same address, so both sides carry the URI's own escaping and dot-segment removal.
-        var root = new Uri(address, api + "/").AbsolutePath;
-        var peer = new Uri(address, api + "/peer").AbsolutePath;
+        // Resolved with the same helper, so both sides carry the peer's base path, escaping, and dot-segment removal.
+        var root = _Resolve(address, api + "/").AbsolutePath;
+        var peer = _Resolve(address, api + "/peer").AbsolutePath;
         var path = target.AbsolutePath;
 
         if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
@@ -305,6 +348,9 @@ internal sealed class ForwardingClient(
             // Redirects are not followed, so a peer that answers one has not answered: following it would send the
             // signed call and the operator's name to wherever the peer points.
             >= HttpStatusCode.Ambiguous and < HttpStatusCode.BadRequest => PeerState.NotAnswering,
+            HttpStatusCode.Unauthorized
+                when string.Equals(refusal, ForwardingProtocol.RefusalWrongNode, StringComparison.Ordinal) =>
+                PeerState.WrongNode,
             HttpStatusCode.Unauthorized when dashboard.Value.Forwarding.Key is not null => PeerState.KeyRejected,
             HttpStatusCode.Unauthorized => PeerState.PolicyDenied,
             HttpStatusCode.Forbidden

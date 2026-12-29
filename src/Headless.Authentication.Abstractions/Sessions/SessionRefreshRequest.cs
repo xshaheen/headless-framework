@@ -5,7 +5,6 @@ using System.Security.Claims;
 namespace Headless.Authentication;
 
 /// <summary>Request to rotate a session using a previously issued refresh token.</summary>
-[PublicAPI]
 public sealed record SessionRefreshRequest
 {
     /// <summary>Opaque HMAC-signed refresh token presented by the client.</summary>

@@ -30,7 +30,6 @@ namespace Headless.Idempotency;
 /// implementation; application code never calls it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IIdempotencyRecordStore
 {

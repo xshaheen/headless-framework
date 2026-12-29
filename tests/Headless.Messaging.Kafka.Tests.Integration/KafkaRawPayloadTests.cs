@@ -102,7 +102,9 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawRun>(topic, MessageLanes.Queue, _ContractVersion).OnQueue(queue => queue.RawPayload());
+            messaging
+                .Message(SignalTopic.FromRuntimeName<RawRun>(topic), MessageLanes.Queue, _ContractVersion)
+                .OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawRunConsumerModule>();
         });
         services.AddSingleton(consumer);

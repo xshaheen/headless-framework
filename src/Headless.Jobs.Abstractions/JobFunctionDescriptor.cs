@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// A <see langword="null"/> <see cref="RequestType"/> identifies a requestless function. The function name remains
 /// the durable identity persisted with scheduled jobs.
 /// </remarks>
-[PublicAPI]
 public sealed record JobFunctionDescriptor
 {
     /// <summary>Creates a descriptor for a generated job function.</summary>

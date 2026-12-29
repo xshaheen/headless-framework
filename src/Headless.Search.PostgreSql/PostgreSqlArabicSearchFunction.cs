@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Checks;
 using Headless.Sql.PostgreSql;
 
 namespace Headless.Search.PostgreSql;
@@ -11,6 +12,8 @@ internal static class PostgreSqlArabicSearchFunction
     /// <summary>The schema-qualified function name: <c>"headless".ar_norm_v1</c>.</summary>
     public static string QualifiedName(string schema, ArabicSearchVersion version)
     {
+        Argument.IsNotNullOrWhiteSpace(schema);
+
         return $"{PostgreSqlDialect.Instance.Quote(schema)}.{Name(version)}";
     }
 
@@ -26,6 +29,8 @@ internal static class PostgreSqlArabicSearchFunction
     /// </summary>
     public static string Call(string schema, ArabicSearchVersion version, string column)
     {
+        Argument.IsNotNullOrWhiteSpace(column);
+
         return $"{QualifiedName(schema, version)}({PostgreSqlDialect.Instance.Quote(column)})";
     }
 
@@ -34,10 +39,16 @@ internal static class PostgreSqlArabicSearchFunction
     /// stored generated columns and indexes depend on it, and a replaced body would leave their values stale with no
     /// error. A rule change is a new version, so it is a new function.
     /// </summary>
-    public static string CreateSql(string schema, ArabicSearchVersion version)
+    public static string CreateSql(string schema, ArabicSearchVersion version, bool checkArgTypes = true)
     {
         var rules = ArabicSearchRuleSet.For(version);
 
-        return PostgreSqlSearchFunction.CreateSql(schema, Name(version), rules.Rules, quoteFunctionName: false);
+        return PostgreSqlSearchFunction.CreateSql(
+            schema,
+            Name(version),
+            rules.Rules,
+            quoteFunctionName: false,
+            checkArgTypes: checkArgTypes
+        );
     }
 }

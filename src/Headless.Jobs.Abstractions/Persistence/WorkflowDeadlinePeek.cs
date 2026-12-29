@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// scheduler should wake for an active workflow deadline (accounting for completion retry backoff), and whether at
 /// least one expired workflow's completion row is immediately claimable.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowDeadlinePeek
 {

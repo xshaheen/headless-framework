@@ -46,7 +46,9 @@ internal static class CompositeDistributedLockAcquireCoordinator
 
         foreach (var resource in resources)
         {
-            materialized.Add(Argument.IsNotNullOrWhiteSpace(resource));
+            Argument.IsNotNullOrWhiteSpace(resource);
+            Argument.IsPortableKey(resource);
+            materialized.Add(resource);
         }
 
         Argument.IsNotEmpty(materialized, paramName: nameof(resources));

@@ -16,7 +16,6 @@ namespace Headless.Messaging;
 /// be rejected rather than silently treated as <see cref="Bus"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 #pragma warning disable CA1028 // The persisted compatibility contract uses SMALLINT.
 public enum MessageLane : short
 #pragma warning restore CA1028

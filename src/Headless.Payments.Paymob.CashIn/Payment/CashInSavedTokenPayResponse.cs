@@ -4,7 +4,6 @@ using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInSavedTokenPayResponse
 {
     [JsonPropertyName("id")]
@@ -124,13 +123,13 @@ public sealed class CashInSavedTokenPayResponse
 
     public bool IsSuccess()
     {
-        return string.Equals(Success, "true", StringComparison.Ordinal);
+        return string.Equals(Success, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsCreatedSuccessfully()
     {
-        return string.Equals(Success, "false", StringComparison.Ordinal)
-            && string.Equals(Pending, "true", StringComparison.Ordinal)
-            && string.Equals(ErrorOccured, "false", StringComparison.Ordinal);
+        return string.Equals(Success, "false", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Pending, "true", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(ErrorOccured, "false", StringComparison.OrdinalIgnoreCase);
     }
 }

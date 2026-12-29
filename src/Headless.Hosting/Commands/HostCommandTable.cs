@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// Formats a host verb's report the way every built-in verb prints it: one aligned line per row, so a deploy log or a
 /// grep reads each row whole.
 /// </summary>
-[PublicAPI]
 public static class HostCommandTable
 {
     /// <summary>
@@ -89,7 +88,6 @@ public static class HostCommandTable
 /// <param name="Columns">The aligned columns.</param>
 /// <param name="Message">Free text after the columns; empty for none.</param>
 /// <param name="Details">Lines printed indented under the row, or <see langword="null" /> for none.</param>
-[PublicAPI]
 public sealed record HostCommandRow(
     IReadOnlyList<string> Columns,
     string Message = "",

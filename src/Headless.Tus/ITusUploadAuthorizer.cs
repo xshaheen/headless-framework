@@ -23,7 +23,6 @@ namespace Headless.Tus;
 /// leaves <see cref="AuthorizeAsync"/> fails the request with a server error; return a refusal to deny access.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadAuthorizer
 {
     /// <summary>Allows the tus request to proceed, or refuses it.</summary>

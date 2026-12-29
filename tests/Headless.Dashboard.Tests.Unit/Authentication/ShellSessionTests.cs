@@ -74,8 +74,31 @@ public sealed partial class ShellSessionTests : TestBase
 
         signIn.StatusCode.Should().Be(HttpStatusCode.NoContent);
         var name = _SessionCookieNames(signIn).Should().ContainSingle().Which;
-        name.Should().Be("__Host-headless-dashboard-my-app-web");
+        name.Should().StartWith("__Host-headless-dashboard-my-app-web-");
         _CookieTokenRegex.IsMatch(name).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("Orders.Api", "Orders_Api")]
+    [InlineData("خدمات", "عملاء")]
+    public async Task should_assign_distinct_session_cookie_names_for_applications_whose_names_normalize_identically(
+        string firstApp,
+        string secondApp
+    )
+    {
+        await using var appA = await _StartHostModeAsync(applicationName: firstApp);
+        await using var appB = await _StartHostModeAsync(applicationName: secondApp);
+        using var clientA = ShellTestHost.Client(appA);
+        using var clientB = ShellTestHost.Client(appB);
+
+        using var signInA = await ShellTestHost.ExchangeAsync(clientA, "Bearer ops", AbortToken);
+        using var signInB = await ShellTestHost.ExchangeAsync(clientB, "Bearer ops", AbortToken);
+
+        var cookieA = _SessionCookieNames(signInA).Should().ContainSingle().Which;
+        var cookieB = _SessionCookieNames(signInB).Should().ContainSingle().Which;
+        cookieA.Should().NotBe(cookieB);
+        _CookieTokenRegex.IsMatch(cookieA).Should().BeTrue();
+        _CookieTokenRegex.IsMatch(cookieB).Should().BeTrue();
     }
 
     [Fact]
@@ -181,7 +204,13 @@ public sealed partial class ShellSessionTests : TestBase
         );
         using var shellExchange = await ShellTestHost.ExchangeAsync(client, "Bearer ops", AbortToken);
 
-        var legacyCookie = ShellTestHost.SetCookie(legacyExchange, "__Host-headless-jobs-dashboard");
+        var legacyCookie = legacyExchange.Headers.TryGetValues("Set-Cookie", out var legacyCookies)
+            ? SetCookieHeaderValue
+                .ParseList([.. legacyCookies])
+                .FirstOrDefault(cookie =>
+                    cookie.Name.Value!.StartsWith("__Host-headless-jobs-dashboard-", StringComparison.Ordinal)
+                )
+            : null;
         legacyCookie.Should().NotBeNull();
         ShellTestHost.SetCookie(legacyExchange, ShellTestHost.DefaultCookieName).Should().BeNull();
         var shellCookie = ShellTestHost.SetCookie(shellExchange, ShellTestHost.DefaultCookieName);

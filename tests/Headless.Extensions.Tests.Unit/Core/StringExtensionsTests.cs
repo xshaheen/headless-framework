@@ -491,4 +491,86 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
 
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
+
+    [Fact]
+    public void should_keep_empty_string_non_null_when_remove_prefix_char_overloads()
+    {
+        "".RemovePrefix('/').Should().Be("");
+        "".RemovePrefix('/', '\\').Should().Be("");
+        ((string?)null).RemovePrefix('/').Should().BeNull();
+        ((string?)null).RemovePrefix('/', '\\').Should().BeNull();
+        "/path".RemovePrefix('/').Should().Be("path");
+        "\\path".RemovePrefix('/', '\\').Should().Be("path");
+    }
+
+    [Fact]
+    public void should_handle_culture_sensitive_length_changing_matches_and_empty_candidates_when_remove_prefix_and_postfix()
+    {
+        // Culture-sensitive length-changing matches (composed U+00E9 length 1 vs decomposed e + U+0301 length 2)
+#pragma warning disable RS0030 // Explicitly tests culture-sensitive Unicode collation matching.
+        "é".RemovePostfix(StringComparison.InvariantCulture, "e\u0301").Should().Be("");
+        "é".RemovePrefix(StringComparison.InvariantCulture, "e\u0301").Should().Be("");
+        "É".RemovePostfix(StringComparison.InvariantCultureIgnoreCase, "e\u0301").Should().Be("");
+        "cafe\u0301".RemovePostfix(StringComparison.InvariantCulture, "é").Should().Be("caf");
+        "e\u0301x".RemovePrefix(StringComparison.InvariantCulture, "é").Should().Be("x");
+#pragma warning restore RS0030
+
+        // Empty candidates must be skipped so later candidates still match
+        "foo.txt".RemovePostfix(StringComparison.Ordinal, "", ".txt").Should().Be("foo");
+        "pre_foo".RemovePrefix(StringComparison.Ordinal, "", "pre_").Should().Be("foo");
+    }
+
+    [Fact]
+    public void should_preserve_surrogate_pairs_and_strip_c1_controls_and_lone_surrogates_when_remove_hidden_chars()
+    {
+        "Hello 😀".RemoveHiddenChars().Should().Be("Hello 😀");
+        "a\u0085b\u007Fc\u0000d\te\nf\rg".RemoveHiddenChars().Should().Be("abcd\te\nf\rg");
+        $"a\uD800b\uDC00c\uFFFE\uFFFFd{_Emoji}".RemoveHiddenChars().Should().Be($"abcd{_Emoji}");
+        FluentActions.Invoking(() => ((string)null!).RemoveHiddenChars()).Should().Throw<ArgumentNullException>();
+    }
+
+    [Theory]
+    [InlineData("010.0.0.1")]
+    [InlineData("001.002.003.004")]
+    [InlineData("0000000000.0.0.1")]
+    [InlineData("1.00.3.4")]
+    public void should_reject_leading_zero_octets_when_is_ip4(string value)
+    {
+        value.IsIp4().Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("999")]
+    [InlineData("-1")]
+    [InlineData("1")]
+    [InlineData("Monday, Tuesday")]
+    [InlineData("")]
+    public void should_reject_numeric_or_combined_values_when_to_enum(string value)
+    {
+        FluentActions.Invoking(() => value.ToEnum<DayOfWeek>()).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_not_split_surrogate_pairs_in_suffix_and_should_guard_arguments_when_truncating_and_normalizing()
+    {
+        "hello world".TruncateEnd(1, "🔥").Should().Be("");
+        "hello world".TruncateEnd(2, "…🔥").Should().Be("…");
+        "hello world".TruncateEnd(2, "🔥").Should().Be("🔥");
+
+        FluentActions.Invoking(() => "hello".TruncateEnd(2, null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ((string?)null).TruncateEnd(-1)).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions.Invoking(() => "".TruncateEnd(-1, "...")).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions.Invoking(() => "hello".TruncateStart(-1)).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions.Invoking(() => ((string)null!).NormalizeLineEndings()).Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_use_invariant_culture_when_try_parse_without_format_provider()
+    {
+        using (CultureHelper.Use("de-DE"))
+        {
+            "1.5".TryParse<decimal>(out var value).Should().BeTrue();
+            value.Should().Be(1.5m);
+        }
+    }
 }

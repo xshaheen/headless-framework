@@ -77,9 +77,8 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             return strictObjectNode;
         }
 
-        var definitionKey = _GetDefinitionKey(optionsType);
         strictObjectNode["additionalProperties"] = false;
-        _definitions[definitionKey] = strictObjectNode;
+        var definitionKey = _RegisterDefinition(optionsType, declaration.SectionPath, strictObjectNode);
 
         var sectionNode = new JsonObject { ["type"] = "object" };
 
@@ -177,6 +176,12 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         HashSet<string> constructorBoundPropertyNames
     )
     {
+        var isReadable = property.GetMethod is { DeclaredAccessibility: Accessibility.Public };
+        if (!isReadable)
+        {
+            return null;
+        }
+
         var isSettable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public };
         var isConstructorBound = constructorBoundPropertyNames.Contains(property.Name);
         var isNullable = _IsNullable(property.Type);
@@ -236,8 +241,13 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             return scalarNode;
         }
 
-        if (_TryGetDictionaryValueType(typeSymbol, out var dictionaryValueType))
+        if (_TryGetDictionaryTypes(typeSymbol, out var dictionaryKeyType, out var dictionaryValueType))
         {
+            if (!_IsBindableDictionaryKeyType(dictionaryKeyType))
+            {
+                return null;
+            }
+
             var valueIsNullable = _IsNullable(dictionaryValueType);
             var unwrappedValueType = _UnwrapNullable(dictionaryValueType);
             var valueSchema = _BuildTypeNode(unwrappedValueType, valueIsNullable, exclusionPaths, relativePath);
@@ -282,20 +292,8 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
 
     private static JsonObject _BuildEnumNode(INamedTypeSymbol enumSymbol, bool isNullable)
     {
-        var members = new List<string>();
-        foreach (var member in enumSymbol.GetMembers().OfType<IFieldSymbol>())
-        {
-            if (member.HasConstantValue && member.DeclaredAccessibility == Accessibility.Public && !_IsHidden(member))
-            {
-                members.Add(member.Name);
-            }
-        }
-
-        var isFlags = enumSymbol
-            .GetAttributes()
-            .Any(static a =>
-                string.Equals(a.AttributeClass?.ToDisplayString(), "System.FlagsAttribute", StringComparison.Ordinal)
-            );
+        var members = _GetVisibleEnumMembers(enumSymbol);
+        var isFlags = _IsFlagsEnum(enumSymbol);
 
         if (isFlags && members.Count > 0)
         {
@@ -416,31 +414,63 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         return isNullable ? new JsonArray(primitiveType, "null") : JsonValue.Create(primitiveType)!;
     }
 
-    private static bool _TryGetDictionaryValueType(ITypeSymbol typeSymbol, out ITypeSymbol valueType)
+    private static List<string> _GetVisibleEnumMembers(INamedTypeSymbol enumSymbol)
+    {
+        var members = new List<string>();
+        foreach (var member in enumSymbol.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (member.HasConstantValue && member.DeclaredAccessibility == Accessibility.Public && !_IsHidden(member))
+            {
+                members.Add(member.Name);
+            }
+        }
+
+        return members;
+    }
+
+    private static bool _IsFlagsEnum(INamedTypeSymbol enumSymbol)
+    {
+        return enumSymbol
+            .GetAttributes()
+            .Any(static a =>
+                string.Equals(a.AttributeClass?.ToDisplayString(), "System.FlagsAttribute", StringComparison.Ordinal)
+            );
+    }
+
+    private static bool _TryGetDictionaryTypes(
+        ITypeSymbol typeSymbol,
+        out ITypeSymbol keyType,
+        out ITypeSymbol valueType
+    )
     {
         if (typeSymbol is INamedTypeSymbol namedType)
         {
-            if (_IsStringKeyedDictionary(namedType, out valueType!))
+            if (_IsGenericDictionary(namedType, out keyType!, out valueType!))
             {
                 return true;
             }
 
             foreach (var iface in namedType.AllInterfaces)
             {
-                if (_IsStringKeyedDictionary(iface, out valueType!))
+                if (_IsGenericDictionary(iface, out keyType!, out valueType!))
                 {
                     return true;
                 }
             }
         }
 
+        keyType = null!;
         valueType = null!;
         return false;
     }
 
-    private static bool _IsStringKeyedDictionary(INamedTypeSymbol candidate, out ITypeSymbol valueType)
+    private static bool _IsGenericDictionary(
+        INamedTypeSymbol candidate,
+        out ITypeSymbol keyType,
+        out ITypeSymbol valueType
+    )
     {
-        if (candidate.TypeArguments.Length == 2 && candidate.TypeArguments[0].SpecialType == SpecialType.System_String)
+        if (candidate.TypeArguments.Length == 2)
         {
             var defName = _GetFullMetadataName(candidate.OriginalDefinition);
             if (
@@ -449,13 +479,26 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
                 || string.Equals(defName, "System.Collections.Generic.Dictionary`2", StringComparison.Ordinal)
             )
             {
+                keyType = candidate.TypeArguments[0];
                 valueType = candidate.TypeArguments[1];
                 return true;
             }
         }
 
+        keyType = null!;
         valueType = null!;
         return false;
+    }
+
+    private static bool _IsBindableDictionaryKeyType(ITypeSymbol keyType)
+    {
+        var unwrapped = _UnwrapNullable(keyType);
+        if (unwrapped.TypeKind == TypeKind.Enum)
+        {
+            return true;
+        }
+
+        return unwrapped is not IArrayTypeSymbol && _TryGetScalarSchema(unwrapped, isNullable: false, out _);
     }
 
     private static bool _TryGetCollectionElementType(ITypeSymbol typeSymbol, out ITypeSymbol elementType)
@@ -556,7 +599,12 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             return false;
         }
 
-        if (_TryGetDictionaryValueType(typeSymbol, out _) || _TryGetCollectionElementType(typeSymbol, out _))
+        if (_TryGetDictionaryTypes(typeSymbol, out var dictionaryKeyType, out _))
+        {
+            return _IsBindableDictionaryKeyType(dictionaryKeyType);
+        }
+
+        if (_TryGetCollectionElementType(typeSymbol, out _))
         {
             return true;
         }
@@ -675,10 +723,42 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
 
     private static JsonValue? _ToDefaultJsonNode(ITypeSymbol typeSymbol, object value)
     {
-        if (typeSymbol.TypeKind == TypeKind.Enum)
+        if (typeSymbol is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumSymbol)
         {
+            if (!value.GetType().IsEnum)
+            {
+                return null;
+            }
+
+            var visibleMembers = _GetVisibleEnumMembers(enumSymbol);
+            if (visibleMembers.Count == 0)
+            {
+                return null;
+            }
+
+            var visibleSet = new HashSet<string>(visibleMembers, StringComparer.Ordinal);
             var formatted = Enum.Format(value.GetType(), value, "G");
-            return JsonValue.Create(formatted);
+
+            if (_IsFlagsEnum(enumSymbol))
+            {
+                var tokens = formatted.Split(',');
+                if (tokens.Length == 0)
+                {
+                    return null;
+                }
+
+                foreach (var token in tokens)
+                {
+                    if (!visibleSet.Contains(token.Trim()))
+                    {
+                        return null;
+                    }
+                }
+
+                return JsonValue.Create(formatted);
+            }
+
+            return visibleSet.Contains(formatted) ? JsonValue.Create(formatted) : null;
         }
 
         return value switch
@@ -692,8 +772,8 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             uint n => JsonValue.Create(n),
             long n => JsonValue.Create(n),
             ulong n => JsonValue.Create(n),
-            float n => JsonValue.Create(n),
-            double n => JsonValue.Create(n),
+            float n => float.IsFinite(n) ? JsonValue.Create(n) : null,
+            double n => double.IsFinite(n) ? JsonValue.Create(n) : null,
             decimal n => JsonValue.Create(n),
             string s => JsonValue.Create(s),
             char c => JsonValue.Create(c.ToString()),
@@ -732,9 +812,78 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         return typeSymbol.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
     }
 
-    private static string _GetDefinitionKey(INamedTypeSymbol typeSymbol)
+    private string _RegisterDefinition(INamedTypeSymbol typeSymbol, string sectionPath, JsonObject strictObjectNode)
     {
-        return _GetReflectionMetadataName(typeSymbol).Replace('+', '.');
+        var baseKey = _GetDefinitionKey(typeSymbol);
+        if (!_definitions.TryGetPropertyValue(baseKey, out var existing))
+        {
+            _definitions[baseKey] = strictObjectNode;
+            return baseKey;
+        }
+
+        if (JsonNode.DeepEquals(existing, strictObjectNode))
+        {
+            return baseKey;
+        }
+
+        var scopedBase = $"{baseKey}.{_SanitizeDefinitionSuffix(sectionPath)}";
+        var candidate = scopedBase;
+        var suffix = 2;
+
+        while (_definitions.TryGetPropertyValue(candidate, out var existingCandidate))
+        {
+            if (JsonNode.DeepEquals(existingCandidate, strictObjectNode))
+            {
+                return candidate;
+            }
+
+            candidate = $"{scopedBase}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+            suffix++;
+        }
+
+        _definitions[candidate] = strictObjectNode;
+        return candidate;
+    }
+
+    private static string _GetDefinitionKey(ITypeSymbol typeSymbol)
+    {
+        if (typeSymbol is IArrayTypeSymbol arrayType)
+        {
+            var rankSuffix =
+                arrayType.Rank == 1 ? "Array" : $"Array{arrayType.Rank.ToString(CultureInfo.InvariantCulture)}";
+            return $"{_GetDefinitionKey(arrayType.ElementType)}.{rankSuffix}";
+        }
+
+        if (typeSymbol is not INamedTypeSymbol namedType)
+        {
+            return typeSymbol.ToDisplayString();
+        }
+
+        var segments = new Stack<string>();
+        var current = namedType;
+        while (current is not null)
+        {
+            if (current.TypeArguments.Length == 0)
+            {
+                segments.Push(current.MetadataName);
+            }
+            else
+            {
+                var argKeys = string.Join(',', current.TypeArguments.Select(_GetDefinitionKey));
+                segments.Push($"{current.Name}({argKeys})");
+            }
+
+            current = current.ContainingType;
+        }
+
+        var typePath = string.Join('.', segments);
+        var ns = namedType.ContainingNamespace;
+        if (ns is null || ns.IsGlobalNamespace)
+        {
+            return typePath;
+        }
+
+        return $"{ns.ToDisplayString()}.{typePath}";
     }
 
     private static string _GetFullMetadataName(ITypeSymbol typeSymbol)
@@ -765,6 +914,28 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         }
 
         return $"{ns.ToDisplayString()}.{typePath}";
+    }
+
+    private static string _SanitizeDefinitionSuffix(string sectionPath)
+    {
+        var sb = new StringBuilder(sectionPath.Length);
+        foreach (var ch in sectionPath)
+        {
+            if (ch == ':')
+            {
+                sb.Append('.');
+            }
+            else if (ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '_' or '-')
+            {
+                sb.Append(ch);
+            }
+            else
+            {
+                sb.Append('_');
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static string _EscapeJsonPointerSegment(string segment)

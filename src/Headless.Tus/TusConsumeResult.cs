@@ -7,7 +7,6 @@ namespace Headless.Tus;
 /// <see cref="Unavailable"/>.
 /// </summary>
 /// <typeparam name="T">The type of the callback's value.</typeparam>
-[PublicAPI]
 #pragma warning disable CA1815 // A result envelope, not a comparable key: equality would compare the callback's values.
 public readonly struct TusConsumeResult<T>
 #pragma warning restore CA1815

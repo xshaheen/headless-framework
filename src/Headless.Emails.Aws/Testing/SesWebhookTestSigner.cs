@@ -19,7 +19,6 @@ namespace Headless.Emails.Aws.Testing;
 /// handler of the <see cref="SesWebhookVerifier.HttpClientName"/> client, which then reads the signer's certificate
 /// where it would read Amazon's. Every verification rule still runs.
 /// </remarks>
-[PublicAPI]
 public sealed class SesWebhookTestSigner : IDisposable
 {
     private readonly RSA _key = RSA.Create(2048);
@@ -27,7 +26,9 @@ public sealed class SesWebhookTestSigner : IDisposable
     private readonly string _certificatePem;
     private readonly string _certificateUrl;
     private readonly string _host;
+#pragma warning disable IDE0032 // Interlocked.Increment and Volatile.Read require a backing field.
     private int _confirmationCount;
+#pragma warning restore IDE0032
 
     /// <summary>Initializes a signer for one topic.</summary>
     /// <param name="topicArn">The topic the messages come from. Configure the same ARN in the application.</param>

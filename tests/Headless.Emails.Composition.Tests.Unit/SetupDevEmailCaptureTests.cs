@@ -20,8 +20,8 @@ public sealed class SetupDevEmailCaptureTests : TestBase
             setup.AddNamed("audit", static instance => instance.UseDevelopment());
         });
 
-        await provider.GetRequiredService<IEmailSender>().SendAsync(_Request("default"), AbortToken);
-        await provider.GetRequiredKeyedService<IEmailSender>("audit").SendAsync(_Request("named"), AbortToken);
+        _ = await provider.GetRequiredService<IEmailSender>().SendAsync(_Request("default"), AbortToken);
+        _ = await provider.GetRequiredKeyedService<IEmailSender>("audit").SendAsync(_Request("named"), AbortToken);
 
         var store = provider.GetRequiredService<IEmailCaptureStore>();
         store.Should().BeSameAs(provider.GetRequiredService<IEmailCaptureStore>());

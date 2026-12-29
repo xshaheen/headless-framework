@@ -14,6 +14,7 @@ internal sealed class DisposableReaderWriterLock : DistributedLockHandleBase
 {
     private readonly ReaderWriterLockMode _mode;
     private readonly DistributedReadWriteLock _provider;
+    private readonly bool _notifyWaitersOnRelease;
 
     internal DisposableReaderWriterLock(
         ReaderWriterLockMode mode,
@@ -28,7 +29,8 @@ internal sealed class DisposableReaderWriterLock : DistributedLockHandleBase
         DistributedLockOptions options,
         TimeProvider timeProvider,
         Action<string, string>? deregisterMonitor,
-        ILogger logger
+        ILogger logger,
+        bool notifyWaitersOnRelease = true
     )
         : base(
             resource,
@@ -48,6 +50,7 @@ internal sealed class DisposableReaderWriterLock : DistributedLockHandleBase
     {
         _mode = mode;
         _provider = provider;
+        _notifyWaitersOnRelease = notifyWaitersOnRelease;
     }
 
     /// <summary>
@@ -86,7 +89,7 @@ internal sealed class DisposableReaderWriterLock : DistributedLockHandleBase
 
     protected override Task ReleaseCoreAsync()
     {
-        return _provider.ReleaseAsync(_mode, Resource, LeaseId);
+        return _provider.ReleaseAsync(_mode, Resource, LeaseId, _notifyWaitersOnRelease);
     }
 
     protected override void OnMonitorDisposeFailed(Exception exception)

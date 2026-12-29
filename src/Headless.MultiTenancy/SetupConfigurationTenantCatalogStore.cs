@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.MultiTenancy;
 
 /// <summary>Provides the <c>UseConfiguration</c> extension member trio on <see cref="HeadlessTenancyCatalogSetupBuilder"/>.</summary>
-[PublicAPI]
 public static class SetupConfigurationTenantCatalogStore
 {
     extension(HeadlessTenancyCatalogSetupBuilder setup)

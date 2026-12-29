@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Configuration options for the retry processor's adaptive polling and backpressure behavior.
 /// </summary>
-[PublicAPI]
 public sealed class RetryProcessorOptions
 {
     /// <summary>

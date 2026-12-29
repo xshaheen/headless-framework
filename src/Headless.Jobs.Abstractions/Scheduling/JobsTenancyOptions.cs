@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <c>HeadlessTenancyBuilder.Jobs(...)</c> builder owns these read-only flags. Structural validation of explicitly supplied
 /// tenant fields (length, blank, cron scope, system-job contradictions) always runs regardless of these options.
 /// </summary>
-[PublicAPI]
 public sealed class JobsTenancyOptions
 {
     /// <summary>Maximum accepted <c>TenantId</c> length. Mirrors the Messaging bound.</summary>

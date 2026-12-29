@@ -8,7 +8,6 @@ namespace Tests.Capabilities;
 /// while the simulator's leaves keep passing, which is what a simulator that drifted from the real brokers looks
 /// like. Only a dispatched drill run sets it; no default run does.
 /// </summary>
-[PublicAPI]
 public static class ConformanceDriftDrill
 {
     /// <summary>The environment variable naming the scenario whose real-broker leaves the drill fails.</summary>

@@ -46,7 +46,9 @@ internal static class RelationalMessageFilter
             where += $" AND {Terminal(t)}";
         }
 
-        if (query.Lane is not null)
+        short? persistedLane = query.Lane is { } lane ? MessageLaneCompatibility.ToPersistedValue(lane) : null;
+
+        if (persistedLane is not null)
         {
             where += $" AND {t.IntentType} = @FilterIntentType";
         }
@@ -61,11 +63,15 @@ internal static class RelationalMessageFilter
             where += ExactText(t.MessageId, "FilterMessageId");
         }
 
-        var correlationId = string.IsNullOrEmpty(query.CorrelationId) ? null : query.CorrelationId;
+        var rawCorrelationId = string.IsNullOrEmpty(query.CorrelationId) ? null : query.CorrelationId;
+        var correlationId =
+            rawCorrelationId is not null && StoredCorrelation.CanStore(rawCorrelationId) ? rawCorrelationId : null;
 
-        if (correlationId is not null)
+        if (rawCorrelationId is not null)
         {
-            where += ExactText(t.CorrelationId, "FilterCorrelation");
+            // An id no column can hold (too long, NUL, or unpaired surrogate) matches nothing without reaching the
+            // database as a parameter that PostgreSQL would reject or SQL Server would rewrite.
+            where += correlationId is not null ? ExactText(t.CorrelationId, "FilterCorrelation") : " AND 1 = 0";
         }
 
         if (query.FailureFingerprint is not null)
@@ -110,14 +116,9 @@ internal static class RelationalMessageFilter
 
         void bind(DbCommand command)
         {
-            if (query.Lane is { } lane)
+            if (persistedLane is { } intentType)
             {
-                dialect.AddParameter(
-                    command,
-                    "FilterIntentType",
-                    SqlColumnType.Int16,
-                    MessageLaneCompatibility.ToPersistedValue(lane)
-                );
+                dialect.AddParameter(command, "FilterIntentType", SqlColumnType.Int16, intentType);
             }
 
             BindExactText(dialect, command, "FilterName", query.Name, SqlColumnType.Text(_TextMaxLength));

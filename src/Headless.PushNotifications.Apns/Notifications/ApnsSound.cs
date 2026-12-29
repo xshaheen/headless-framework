@@ -12,7 +12,6 @@ namespace Headless.PushNotifications.Apns;
 /// The properties have no setters, so a <c>with</c> expression cannot bypass the volume check in
 /// <see cref="Critical"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsSound
 {
     private ApnsSound(string name, bool isCritical, double? volume)

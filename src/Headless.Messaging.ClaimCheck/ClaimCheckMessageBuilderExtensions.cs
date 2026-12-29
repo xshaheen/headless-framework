@@ -7,7 +7,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Opts a message route into the blob claim check.</summary>
-[PublicAPI]
 public static class ClaimCheckMessageBuilderExtensions
 {
     /// <summary>

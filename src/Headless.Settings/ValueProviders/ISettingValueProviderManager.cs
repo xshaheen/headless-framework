@@ -40,7 +40,7 @@ internal sealed class SettingValueProviderManager : ISettingValueProviderManager
     public IReadOnlyList<ISettingValueReadProvider> Providers => _lazyProviders.Value;
 
     /// <summary>Resolves and validates all configured provider instances.</summary>
-    /// <exception cref="InvalidOperationException">Two or more registered providers share the same <see cref="ISettingValueReadProvider.Name"/>.</exception>
+    /// <exception cref="InvalidOperationException">Two or more registered providers share the same <see cref="ISettingValueReadProvider.Name"/>, or a provider declares no <see cref="ISettingValueReadProvider.Scope"/>.</exception>
     private List<ISettingValueReadProvider> _GetProviders()
     {
         // Registration lists providers lowest priority first (see SettingManagementProvidersOptions.ValueProviders); readers
@@ -49,6 +49,14 @@ internal sealed class SettingValueProviderManager : ISettingValueProviderManager
             .ValueProviders.Select(type => (ISettingValueReadProvider)_serviceProvider.GetRequiredService(type))
             .Reverse()
             .ToList();
+
+        if (providers.Find(static provider => !Enum.IsDefined(provider.Scope)) is { } undeclared)
+        {
+            throw new InvalidOperationException(
+                $"The setting value provider '{undeclared.Name}' ({undeclared.GetType().FullName}) declares no level. "
+                    + $"Return a {nameof(SettingScope)} member from its {nameof(ISettingValueReadProvider.Scope)}."
+            );
+        }
 
         var multipleProviders = providers
             .GroupBy(p => p.Name, StringComparer.Ordinal)

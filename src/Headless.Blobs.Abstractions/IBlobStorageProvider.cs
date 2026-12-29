@@ -7,7 +7,6 @@ namespace Headless.Blobs;
 /// <c>setup.AddNamed("images", i => i.UseCloudflareR2(…))</c>. The default (unnamed) store is not resolved
 /// here. Inject it directly as <see cref="IBlobStorage"/>.
 /// </summary>
-[PublicAPI]
 public interface IBlobStorageProvider
 {
     /// <summary>Gets the blob storage registered under <paramref name="name"/>.</summary>

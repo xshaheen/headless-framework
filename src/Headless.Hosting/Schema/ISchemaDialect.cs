@@ -9,7 +9,6 @@ namespace Headless.Hosting.Schema;
 /// parameter creation, and driver error classification. The runner in <c>Headless.Hosting</c> stays driver-free;
 /// implementations live in <c>Headless.Sql.PostgreSql</c> and <c>Headless.Sql.SqlServer</c>.
 /// </summary>
-[PublicAPI]
 public interface ISchemaDialect
 {
     /// <summary>The dialect's stable name. Contributions group by it together with the database identity.</summary>
@@ -55,7 +54,7 @@ public interface ISchemaDialect
 
     /// <summary>
     /// Returns the query that reads the history table of <paramref name="schema"/>, projecting feature, step version,
-    /// checksum, and description, in that order.
+    /// and checksum, in that order.
     /// </summary>
     string ReadHistorySql(string schema);
 

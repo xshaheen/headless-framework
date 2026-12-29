@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.Common;
 using Headless.Checks;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
@@ -87,10 +88,10 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     /// Opens a dedicated <see cref="SqlConnection"/> per lock. Invokes
     /// <c>sys.sp_getapplock @LockOwner = 'Session'</c> with a zero timeout (single, non-blocking attempt).
     /// When <paramref name="observeLoss"/> is <see langword="true"/>, starts the liveness probe timer at
-    /// <see cref="SqlServerDistributedLockOptions.ConnectionProbeInterval"/>. Returns <see langword="null"/> without opening a connection when the storage has been
-    /// disposed.
+    /// <see cref="SqlServerDistributedLockOptions.ConnectionProbeInterval"/>. Throws
+    /// <see cref="ObjectDisposedException"/> without opening a connection when the storage has been disposed.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">Thrown when this storage instance has been disposed and a lock was transiently acquired before the disposal race was detected.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when this storage instance has been disposed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled during connection open or lock acquisition.</exception>
     public async ValueTask<ConnectionScopedLockHandle?> TryAcquireAsync(
         string resource,
@@ -100,9 +101,12 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(_disposed, this);
+
         var encodedResource = _CreateResource(resource);
         HeldLock? held = null;
         var ownershipTransferred = false;
+        var acquired = false;
         var cleanupFailed = false;
 
         try
@@ -124,9 +128,8 @@ internal sealed class SqlServerConnectionScopedLockStorage(
                 ProbeGateAcquiredAsync
             );
 
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
-            bool acquired;
             LockFencingToken? fencingToken;
 
             try
@@ -194,7 +197,9 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         {
             if (!ownershipTransferred && held is not null)
             {
-                await held.DisposeAsync(broken: cleanupFailed).ConfigureAwait(false);
+                // If the session already holds the applock (e.g. dispose race or post-acquire failure), clear the
+                // pool so the connection is never returned to SqlClient still holding the session lock.
+                await held.DisposeAsync(broken: cleanupFailed || acquired).ConfigureAwait(false);
             }
         }
     }
@@ -223,6 +228,9 @@ internal sealed class SqlServerConnectionScopedLockStorage(
             return;
         }
 
+        // Capture before the first await while still synchronously on the caller's task/thread, so a LostToken
+        // callback that synchronously releases or disposes its handle never deadlocks waiting on itself in _DisposeAsync.
+        var isCalledFromLossCallback = held.IsCalledFromLossCallback;
         var releaseFailed = true;
 
         try
@@ -257,7 +265,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
             // ConnectionLostToken; cancelling here would fire every consumer's LostToken registration on the
             // success path of an ordinary `await using`. A failed release may have left the application lock held
             // on this session, so that session is ended instead of returned to the pool, where it would keep it.
-            await held.DisposeAsync(broken: releaseFailed).ConfigureAwait(false);
+            await held.DisposeAsync(broken: releaseFailed, isCalledFromLossCallback).ConfigureAwait(false);
         }
     }
 #pragma warning restore CA2000
@@ -282,6 +290,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
             if (
                 string.Equals(held.Value.Resource, resource, StringComparison.Ordinal)
                 && (!isShared.HasValue || held.Value.IsShared == isShared.Value)
+                && !held.Value.ConnectionLostToken.IsCancellationRequested
             )
             {
                 local = true;
@@ -313,6 +322,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
             if (
                 string.Equals(held.Value.Resource, resource, StringComparison.Ordinal)
                 && (!isShared.HasValue || held.Value.IsShared == isShared.Value)
+                && !held.Value.ConnectionLostToken.IsCancellationRequested
             )
             {
                 localCount++;
@@ -337,7 +347,10 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         // Direct enumeration instead of .Values.FirstOrDefault's dictionary snapshot per call.
         foreach (var held in _heldByLeaseId)
         {
-            if (string.Equals(held.Value.Resource, resource, StringComparison.Ordinal))
+            if (
+                string.Equals(held.Value.Resource, resource, StringComparison.Ordinal)
+                && !held.Value.ConnectionLostToken.IsCancellationRequested
+            )
             {
                 return ValueTask.FromResult<string?>(held.Key);
             }
@@ -379,17 +392,27 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        IReadOnlyList<DistributedLockInfo> locks = _heldByLeaseId
-            .Values.Select(x => new DistributedLockInfo
-            {
-                Resource = x.Resource,
-                LeaseId = x.LeaseId,
-                TimeToLive = null,
-                FencingToken = null,
-            })
-            .ToList();
+        var locks = new List<DistributedLockInfo>();
 
-        return ValueTask.FromResult(locks);
+        foreach (var held in _heldByLeaseId)
+        {
+            if (held.Value.ConnectionLostToken.IsCancellationRequested)
+            {
+                continue;
+            }
+
+            locks.Add(
+                new DistributedLockInfo
+                {
+                    Resource = held.Value.Resource,
+                    LeaseId = held.Value.LeaseId,
+                    TimeToLive = null,
+                    FencingToken = null,
+                }
+            );
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<DistributedLockInfo>>(locks);
     }
 
     /// <inheritdoc/>
@@ -399,7 +422,17 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ValueTask.FromResult((long)_heldByLeaseId.Count);
+        var count = 0L;
+
+        foreach (var held in _heldByLeaseId)
+        {
+            if (!held.Value.ConnectionLostToken.IsCancellationRequested)
+            {
+                count++;
+            }
+        }
+
+        return ValueTask.FromResult(count);
     }
 
     /// <summary>
@@ -417,8 +450,17 @@ internal sealed class SqlServerConnectionScopedLockStorage(
 
         List<Exception>? teardownErrors = null;
 
-        foreach (var held in _heldByLeaseId.Values)
+        foreach (var leaseId in _heldByLeaseId.Keys)
         {
+            // Claim ownership atomically so a concurrent ReleaseAsync that already removed this entry can finish
+            // cleanly without its connection or gate being disposed underneath it.
+#pragma warning disable CA2000 // False positive: DisposeAsLostAsync unconditionally disposes the removed HeldLock immediately below.
+            if (!_heldByLeaseId.TryRemove(leaseId, out var held))
+#pragma warning restore CA2000
+            {
+                continue;
+            }
+
             try
             {
                 // Still-registered here means still held: a released lock has already been removed from
@@ -430,8 +472,6 @@ internal sealed class SqlServerConnectionScopedLockStorage(
                 (teardownErrors ??= []).Add(exception);
             }
         }
-
-        _heldByLeaseId.Clear();
 
         if (teardownErrors is not null)
         {
@@ -451,7 +491,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     )
     {
         await using var connection = _options.CreateConnection();
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
         var encodedResource = _CreateResource(resource);
 
@@ -532,6 +572,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     private sealed class HeldLock : IAsyncDisposable
     {
         private readonly CancellationTokenSource _lostTokenSource = new();
+        private readonly Lock _lossSync = new();
         private readonly TimeProvider _timeProvider;
 
         // Bounds how long a silently-dead connection goes unreported.
@@ -544,6 +585,8 @@ internal sealed class SqlServerConnectionScopedLockStorage(
 
         private ITimer? _probeTimer;
         private Task? _probeTask;
+        private Task? _lossCancellationTask;
+        private bool _lossSourceDisposed;
         private int _disposed;
         private int _probing;
 
@@ -584,22 +627,81 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         // Dispose, while IsCancellationRequested on an already-captured token does not.
         public CancellationToken ConnectionLostToken { get; }
 
+        public bool IsCalledFromLossCallback =>
+            Volatile.Read(ref _lossCancellationTask) is { } lossTask && Task.CurrentId == lossTask.Id;
+
         public void StartMonitoring()
         {
-            _probeTimer = _timeProvider.CreateTimer(
-                static state => ((HeldLock)state!)._ProbeFireAndForget(),
-                this,
-                _probeInterval,
-                _probeInterval
-            );
+            // Synchronize with _DisposeAsync so a concurrent teardown can never miss a newly created timer
+            // and leak both the periodic callback and the HeldLock/SqlConnection it roots.
+            lock (_lossSync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                _probeTimer = _timeProvider.CreateTimer(
+                    static state => ((HeldLock)state!)._ProbeFireAndForget(),
+                    this,
+                    _probeInterval,
+                    _probeInterval
+                );
+            }
         }
 
         public void OnStateChanged(object sender, StateChangeEventArgs args)
         {
             if (args.CurrentState is ConnectionState.Broken or ConnectionState.Closed)
             {
-                _lostTokenSource.Cancel();
+                _TrySignalLoss(fromDisposeAsLost: false, out _);
             }
+        }
+
+        private bool _TrySignalLoss(bool fromDisposeAsLost, out Task? lossTask)
+        {
+            Task? taskToStart = null;
+
+            lock (_lossSync)
+            {
+                if (_lossCancellationTask is not null)
+                {
+                    lossTask = _lossCancellationTask;
+                }
+                else if (_lossSourceDisposed || (!fromDisposeAsLost && Volatile.Read(ref _disposed) != 0))
+                {
+                    lossTask = null;
+
+                    return false;
+                }
+                else
+                {
+                    // Dispatch Cancel() off-thread so neither OnStateChanged (which may fire inside a probe holding
+                    // _connectionGate) nor _ProbeAsync (which _DisposeAsync awaits) blocks on user callbacks.
+                    taskToStart = new Task(
+                        static state =>
+                        {
+                            try
+                            {
+                                ((CancellationTokenSource)state!).Cancel();
+                            }
+#pragma warning disable ERP022 // Callback exceptions must not fault the background loss task or block teardown.
+                            catch (AggregateException) { }
+#pragma warning restore ERP022
+                        },
+                        _lostTokenSource,
+                        CancellationToken.None,
+                        TaskCreationOptions.DenyChildAttach
+                    );
+
+                    Volatile.Write(ref _lossCancellationTask, taskToStart);
+                    lossTask = taskToStart;
+                }
+            }
+
+            taskToStart?.Start(TaskScheduler.Default);
+
+            return true;
         }
 
         private void _ProbeFireAndForget()
@@ -617,7 +719,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         {
             try
             {
-                if (Volatile.Read(ref _disposed) != 0 || _lostTokenSource.IsCancellationRequested)
+                if (Volatile.Read(ref _disposed) != 0 || ConnectionLostToken.IsCancellationRequested)
                 {
                     return;
                 }
@@ -654,7 +756,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
 #pragma warning disable ERP022 // Any probe failure means the connection is dead; surface loss via the lost token.
             catch
             {
-                await _lostTokenSource.CancelAsync().ConfigureAwait(false);
+                _TrySignalLoss(fromDisposeAsLost: false, out _);
             }
 #pragma warning restore ERP022
             finally
@@ -693,9 +795,9 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         /// drops every idle connection in the pool, an accepted cost on this failure path and on the provider teardown of
         /// <see cref="DisposeAsLostAsync"/>.
         /// </summary>
-        public ValueTask DisposeAsync(bool broken)
+        public ValueTask DisposeAsync(bool broken, bool isCalledFromLossCallback = false)
         {
-            return _DisposeAsync(signalLost: false, clearPool: broken);
+            return _DisposeAsync(signalLost: false, clearPool: broken, isCalledFromLossCallback);
         }
 
         /// <summary>
@@ -712,19 +814,29 @@ internal sealed class SqlServerConnectionScopedLockStorage(
         /// </remarks>
         public ValueTask DisposeAsLostAsync()
         {
-            return _DisposeAsync(signalLost: true, clearPool: true);
+            return _DisposeAsync(signalLost: true, clearPool: true, isCalledFromLossCallback: false);
         }
 
-        private async ValueTask _DisposeAsync(bool signalLost, bool clearPool)
+        private async ValueTask _DisposeAsync(bool signalLost, bool clearPool, bool isCalledFromLossCallback)
         {
+            isCalledFromLossCallback |= IsCalledFromLossCallback;
+
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
-            if (_probeTimer is not null)
+            ITimer? probeTimer;
+
+            lock (_lossSync)
             {
-                await _probeTimer.DisposeAsync().ConfigureAwait(false);
+                probeTimer = _probeTimer;
+                _probeTimer = null;
+            }
+
+            if (probeTimer is not null)
+            {
+                await probeTimer.DisposeAsync().ConfigureAwait(false);
             }
 
             // The timer callback only launches the probe, so disposing the timer does not wait for one already on the
@@ -740,12 +852,47 @@ internal sealed class SqlServerConnectionScopedLockStorage(
             // mistaken for connection death.
             Connection.StateChange -= OnStateChanged;
 
+            Task? lossTask;
+
             if (signalLost)
             {
-                await _lostTokenSource.CancelAsync().ConfigureAwait(false);
+                _TrySignalLoss(fromDisposeAsLost: true, out lossTask);
+            }
+            else
+            {
+                lock (_lossSync)
+                {
+                    lossTask = _lossCancellationTask;
+                    if (lossTask is null)
+                    {
+                        _lossSourceDisposed = true;
+                    }
+                }
             }
 
-            _lostTokenSource.Dispose();
+            if (lossTask is null)
+            {
+                _lostTokenSource.Dispose();
+            }
+            else if (!signalLost || isCalledFromLossCallback)
+            {
+                // ReleaseAsync runs inside ConnectionScopedDistributedLockHandle._gate, so awaiting lossTask here
+                // would AB-BA deadlock with a LostToken callback that synchronously calls handle.ReleaseAsync() or
+                // handle.DisposeAsync(). Defer _lostTokenSource disposal until Cancel() finishes iterating callbacks.
+                _ = lossTask.ContinueWith(
+                    static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+                    _lostTokenSource,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
+            else
+            {
+                await lossTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                _lostTokenSource.Dispose();
+            }
+
             _connectionGate.Dispose();
 
             // A closed or broken connection's session is already gone, so it holds no lock and is not pooled.

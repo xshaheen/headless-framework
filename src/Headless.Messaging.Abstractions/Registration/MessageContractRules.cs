@@ -14,13 +14,14 @@ internal static class MessageContractRules
     internal const int MessageNameMaxLength = 200;
 
     /// <summary>Validates a logical message name: non-blank, at most 200 characters, ASCII letters, digits, dots, hyphens, and underscores.</summary>
-    public static void ValidateMessageName(string messageName)
+    public static void ValidateMessageName(string messageName, string? paramName = null)
     {
-        Argument.IsNotNullOrWhiteSpace(messageName);
+        paramName ??= nameof(messageName);
+        Argument.IsNotNullOrWhiteSpace(messageName, paramName: paramName);
 
         if (FindMessageNameError(messageName) is { } error)
         {
-            throw new ArgumentException(error, nameof(messageName));
+            throw new ArgumentException(error, paramName);
         }
     }
 

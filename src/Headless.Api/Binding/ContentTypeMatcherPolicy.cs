@@ -154,7 +154,7 @@ internal sealed class ContentTypeMatcherPolicy : MatcherPolicy, INodeBuilderPoli
 
         return string.Equals(leftPort, rightPort, StringComparison.Ordinal)
             && (
-                string.Equals(leftName, rightName, StringComparison.Ordinal)
+                string.Equals(leftName, rightName, StringComparison.OrdinalIgnoreCase)
                 || (
                     _IsSuffix(leftName)
                     && _IsSuffix(rightName)

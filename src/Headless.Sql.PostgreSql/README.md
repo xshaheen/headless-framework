@@ -6,7 +6,7 @@ PostgreSQL connection factory backed by Npgsql.
 
 Provides the `ISqlConnectionFactory` and `IConnectionStringChecker` implementations for PostgreSQL, wrapping Npgsql so repositories can obtain open `NpgsqlConnection` instances through the provider-agnostic interface.
 
-It also runs raw-ADO `NpgsqlConnection` work as a unit of work (`BeginAsync`, `Enlist`, and `RunAsync` on `IUnitOfWorkFactory`), so outbox rows and job rows written inside the transaction commit with it, dispatch after it commits, and are discarded when it rolls back.
+It also runs raw-ADO `NpgsqlConnection` work as a unit of work (`RunAsync` and `Enlist` on `IUnitOfWorkFactory`), so outbox rows and job rows written inside the transaction commit with it, dispatch after it commits, and are discarded when it rolls back.
 
 ## Install
 

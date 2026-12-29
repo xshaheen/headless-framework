@@ -7,21 +7,24 @@ namespace Headless.Tabular;
 
 /// <summary>
 /// Exception raised when a tabular format guard, parser, writer, or import pipeline refuses an operation with a
-/// localized framework <see cref="ErrorDescriptor" />.
+/// localized framework <see cref="Primitives.Error" />.
 /// </summary>
-[PublicAPI]
+/// <remarks>
+/// It carries the error, so an HTTP request it escapes from is answered with the status of the error's kind: a file the
+/// caller has to fix answers 400.
+/// </remarks>
 public sealed class TabularException(
-    ErrorDescriptor error,
+    Error error,
     Exception? innerException = null,
     int? rowNumber = null,
     string? columnName = null,
     string? rawValue = null
-) : Exception(Argument.IsNotNull(error).Description, innerException)
+) : Exception(Argument.IsNotNull(error).Message, innerException), IHasError
 {
-    /// <summary>Gets the localized framework error descriptor.</summary>
-    public ErrorDescriptor Error { get; } = error;
+    /// <summary>Gets the localized framework error.</summary>
+    public Error Error { get; } = error;
 
-    /// <summary>Gets the stable error code (<see cref="ErrorDescriptor.Code" />).</summary>
+    /// <summary>Gets the stable error code (<see cref="Primitives.Error.Code" />).</summary>
     public string Code => Error.Code;
 
     /// <summary>Gets the 1-based row number where the failure occurred, when applicable.</summary>

@@ -5,7 +5,10 @@ using Headless.Messaging.Internal;
 namespace Headless.Messaging.Benchmarks.Support;
 
 /// <summary>The message payload dispatched through the consume pipeline in the benchmarks.</summary>
-public sealed record BenchmarkPayload(string Value);
+public sealed record BenchmarkPayload(string Value)
+{
+    public static readonly SignalTopic<BenchmarkPayload> Topic = new("benchmark.payload");
+}
 
 /// <summary>
 /// A consumer that does no handler work, so a dispatch through its generated <see cref="MessageConsumerDispatch"/>

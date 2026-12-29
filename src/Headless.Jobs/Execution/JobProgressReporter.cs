@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Jobs.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs;
@@ -15,9 +16,11 @@ internal sealed class JobProgressReporter(
     TimeProvider timeProvider,
     TimeSpan interval,
     Func<bool> ownsExecution,
-    ILogger logger
+    ILogger logger,
+    IJobsExecutionLifecycleHook? lifecycleHook = null
 ) : IJobProgressSink, IAsyncDisposable
 {
+    private static readonly TimeSpan _MaxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly Lock _syncRoot = new();
     private readonly CancellationTokenSource _stopCts = new();
     private TaskCompletionSource _reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -126,7 +129,20 @@ internal sealed class JobProgressReporter(
                 await _WriteAsync(latest, stopToken).ConfigureAwait(false);
 
                 // The throttle: reports arriving during this wait coalesce into the next write, last value wins.
-                await timeProvider.Delay(interval, stopToken).ConfigureAwait(false);
+                var effectiveInterval = interval <= _MaxTimerInterval ? interval : _MaxTimerInterval;
+                try
+                {
+                    using (lifecycleHook?.EnterTimerScope(context.JobId, JobsLifecycleTimerKind.ProgressThrottle))
+                    {
+                        await timeProvider.Delay(effectiveInterval, stopToken).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception exception)
+                    when (exception is not OperationCanceledException || !stopToken.IsCancellationRequested)
+                {
+                    // Progress is advisory: a failed throttle wait must never fault StopAsync and abort completion.
+                    logger.LogJobProgressWriteFailed(exception, context.JobId, context.FunctionName);
+                }
             }
         }
         catch (OperationCanceledException) when (stopToken.IsCancellationRequested)

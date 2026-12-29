@@ -21,7 +21,6 @@ namespace Headless.Jobs;
 /// The due time to persist on <paramref name="root"/>, or <see langword="null"/> to keep the
 /// <c>ScheduledAt</c> it already carries (an absolute schedule).
 /// </returns>
-[PublicAPI]
 public delegate DateTimeOffset? TimeJobDueTimeSeeder(BaseJobEntity root, DateTimeOffset storeNow);
 
 /// <summary>What a seeded time-job insert persisted: the store anchor it used and the rows it wrote.</summary>
@@ -29,7 +28,6 @@ public delegate DateTimeOffset? TimeJobDueTimeSeeder(BaseJobEntity root, DateTim
 /// <see cref="StoreNow"/> reports the store anchor the write used, so a caller or test can see which instant the
 /// store resolved due times against.
 /// </remarks>
-[PublicAPI]
 public readonly record struct TimeJobDueTimeSeedResult
 {
     /// <summary>

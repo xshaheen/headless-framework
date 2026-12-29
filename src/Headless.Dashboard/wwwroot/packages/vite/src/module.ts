@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 import type { Plugin, Rolldown, UserConfig } from 'vite'
 import { readModuleDefinition, type ModuleDefinitionSource } from './definition.ts'
 import { reactPlugins } from './react.ts'
-import { isSharedSpecifier, sdkPackage } from './shared.ts'
+import { reactSpecifiers, sdkPackage } from './shared.ts'
+import { sdkSpecifiers } from './shell.ts'
 import { checkBundleIsolation, checkDynamicCode, validateManifest, type ModuleManifest } from './validator.ts'
 
 export interface DashboardModuleOptions {
@@ -27,6 +28,7 @@ export function installedSdkVersion(root: string): string {
 export interface ModuleManifestPluginOptions {
   entry: string
   sdkVersion: string
+  allowedSpecifiers?: ReadonlySet<string>
 }
 
 /**
@@ -42,6 +44,20 @@ export function moduleManifestPlugin(options: ModuleManifestPluginOptions): Plug
   return {
     name: 'headless-dashboard-module-manifest',
     apply: 'build',
+
+    resolveId(source) {
+      if (
+        options.allowedSpecifiers &&
+        (source === sdkPackage || source.startsWith(`${sdkPackage}/`)) &&
+        !options.allowedSpecifiers.has(source)
+      ) {
+        this.error(
+          `Module cannot import '${source}': the shell's import map does not expose this @headless/dashboard-sdk subpath.`,
+        )
+      }
+
+      return null
+    },
 
     async buildStart() {
       definition = readModuleDefinition(readFileSync(entry, 'utf8'), entry)
@@ -102,6 +118,7 @@ export function moduleManifestPlugin(options: ModuleManifestPluginOptions): Plug
  */
 export function dashboardModule(options: DashboardModuleOptions): UserConfig {
   const entry = resolve(options.root, options.entry)
+  const allowedSpecifiers = new Set<string>([...reactSpecifiers, ...sdkSpecifiers(options.root)])
 
   return {
     root: options.root,
@@ -109,7 +126,7 @@ export function dashboardModule(options: DashboardModuleOptions): UserConfig {
     define: { 'process.env.NODE_ENV': JSON.stringify('production') },
     plugins: [
       ...reactPlugins(),
-      moduleManifestPlugin({ entry, sdkVersion: installedSdkVersion(options.root) }),
+      moduleManifestPlugin({ entry, sdkVersion: installedSdkVersion(options.root), allowedSpecifiers }),
     ],
     build: {
       outDir: resolve(options.root, options.outDir),
@@ -123,7 +140,7 @@ export function dashboardModule(options: DashboardModuleOptions): UserConfig {
         cssFileName: 'index',
       },
       rolldownOptions: {
-        external: isSharedSpecifier,
+        external: (specifier) => allowedSpecifiers.has(specifier),
         // A library build keeps ES output readable; a module is served as is, so it is minified like the shell.
         output: { chunkFileNames: 'chunks/[name]-[hash].js', minify: true },
       },

@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// requirement collected across the whole host is reported in a single throw so an operator fixes them
 /// in one pass instead of restarting once per missing registration.
 /// </summary>
-[PublicAPI]
 public sealed class MissingRequiredServiceException(
     string message,
     IReadOnlyList<RequiredServiceRegistration> missingServices

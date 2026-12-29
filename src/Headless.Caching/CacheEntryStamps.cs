@@ -14,7 +14,6 @@ namespace Headless.Caching;
 /// <param name="PhysicalExpiresAt">The timestamp after which the entry is no longer retained (UTC).</param>
 /// <param name="EagerRefreshAt">The optional timestamp after which a fresh read may trigger an eager background refresh (UTC).</param>
 /// <param name="CreatedAt">The timestamp at which a fresh value write is created (its birth time, UTC). A re-stamp preserves the source entry's original value instead of using this one.</param>
-[PublicAPI]
 public readonly record struct CacheEntryStamps(
     DateTime LogicalExpiresAt,
     DateTime PhysicalExpiresAt,
@@ -207,6 +206,9 @@ public readonly record struct CacheEntryStamps(
         return rearmedLogicalExpiresAt - currentLogicalExpiresAt > GetSlidingRearmTolerance(slidingExpiration);
     }
 
+    // TimeProvider.CreateTimer, Task.Delay, and Task.WaitAsync reject finite durations above uint.MaxValue - 1 ms.
+    private static readonly TimeSpan _MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private static void _ValidateOptionalTimeout(TimeSpan timeout, string paramName)
     {
         if (timeout == Timeout.InfiniteTimeSpan)
@@ -215,6 +217,7 @@ public readonly record struct CacheEntryStamps(
         }
 
         Argument.IsPositive(timeout, paramName: paramName);
+        Argument.IsLessThanOrEqualTo(timeout, _MaxTimerTimeout, paramName: paramName);
     }
 
     // Both operands are non-negative here (a positive Duration and a non-negative jitter).

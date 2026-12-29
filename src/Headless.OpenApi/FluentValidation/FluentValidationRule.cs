@@ -62,8 +62,9 @@ public sealed class FluentValidationRule
     };
 
     /// <summary>
-    /// Removes nullability and sets <c>minLength = 1</c> (<c>minItems = 1</c> on an array) when a <c>NotEmpty</c>
-    /// validator is present.
+    /// Removes nullability and sets <c>minLength = 1</c> on strings, <c>minItems = 1</c> on arrays, or
+    /// <c>minProperties = 1</c> on objects (never weakening an already tighter bound) when a <c>NotEmpty</c> validator
+    /// is present.
     /// </summary>
     public static readonly FluentValidationRule NotEmptyRule = new()
     {
@@ -78,21 +79,25 @@ public sealed class FluentValidationRule
                 return;
             }
 
-            // JSON Schema bounds a string with minLength and an array with minItems.
+            // JSON Schema bounds strings with minLength, arrays with minItems, and objects with minProperties.
             if (propertySchema.Type?.HasFlag(JsonSchemaType.Array) == true)
             {
-                propertySchema.MinItems = 1;
+                propertySchema.MinItems = Math.Max(propertySchema.MinItems ?? 0, 1);
             }
-            else
+            else if (propertySchema.Type?.HasFlag(JsonSchemaType.String) == true)
             {
-                propertySchema.MinLength = 1;
+                propertySchema.MinLength = Math.Max(propertySchema.MinLength ?? 0, 1);
+            }
+            else if (propertySchema.Type?.HasFlag(JsonSchemaType.Object) == true)
+            {
+                propertySchema.MinProperties = Math.Max(propertySchema.MinProperties ?? 0, 1);
             }
         },
     };
 
     /// <summary>
     /// Sets <c>maxLength</c> and/or <c>minLength</c> from a <c>Length</c>, <c>MinimumLength</c>, or
-    /// <c>ExactLength</c> validator.
+    /// <c>ExactLength</c> validator, keeping the tightest bound when combined with other rules.
     /// </summary>
     public static readonly FluentValidationRule LengthRule = new()
     {
@@ -109,17 +114,13 @@ public sealed class FluentValidationRule
 
             if (lengthValidator.Max > 0)
             {
-                propertySchema.MaxLength = lengthValidator.Max;
+                propertySchema.MaxLength = Math.Min(propertySchema.MaxLength ?? int.MaxValue, lengthValidator.Max);
             }
 
             // A maximum-only rule reports a minimum of 0, which constrains nothing.
-            if (
-                lengthValidator.GetType().IsSubClassOfGeneric(typeof(MinimumLengthValidator<>))
-                || lengthValidator.GetType().IsSubClassOfGeneric(typeof(ExactLengthValidator<>))
-                || (propertySchema.MinLength is null && lengthValidator.Min > 0)
-            )
+            if (lengthValidator.Min > 0)
             {
-                propertySchema.MinLength = lengthValidator.Min;
+                propertySchema.MinLength = Math.Max(propertySchema.MinLength ?? 0, lengthValidator.Min);
             }
         },
     };

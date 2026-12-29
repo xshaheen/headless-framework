@@ -14,7 +14,6 @@ namespace Headless.Encryption;
 /// <see cref="HeadlessEncryptionSetupBuilder.RegisterKeyEncryptionKeyProvider" />; <c>AddHeadlessEncryption</c> calls
 /// <see cref="AddServices" /> once, after checking that exactly one of each was chosen.
 /// </remarks>
-[PublicAPI]
 public interface IEncryptionProviderOptionsExtension
 {
     /// <summary>Registers the provider's services and options.</summary>

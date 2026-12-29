@@ -18,7 +18,6 @@ namespace Tests;
 /// The image is pinned here rather than in the shared <c>TestImages</c>: only this suite uses it, and changing the
 /// shared Testcontainers package would put every integration suite that references it in this change's scope.
 /// </remarks>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class LowkeyVaultFixture()
     : ContainerFixture<ContainerBuilder, IContainer>(TestContextMessageSink.Instance),

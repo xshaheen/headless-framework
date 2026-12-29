@@ -7,13 +7,22 @@ using Tests.Ledger;
 namespace Tests.Stack;
 
 /// <summary>The unit of work every load scenario publishes, keyed by the business key the ledger counts.</summary>
-public sealed record ChaosWork(string Key);
+public sealed record ChaosWork(string Key)
+{
+    public static readonly SignalTopic<ChaosWork> Topic = new("chaos-work");
+}
 
 /// <summary>A request whose handler answers with one <see cref="ChaosReply"/>.</summary>
-public sealed record ChaosRequest(string Key);
+public sealed record ChaosRequest(string Key)
+{
+    public static readonly SignalTopic<ChaosRequest> Topic = new("chaos-request");
+}
 
 /// <summary>The answer to a <see cref="ChaosRequest"/>.</summary>
-public sealed record ChaosReply(string Key);
+public sealed record ChaosReply(string Key)
+{
+    public static readonly SignalTopic<ChaosReply> Topic = new("chaos-reply");
+}
 
 /// <summary>
 /// How the handlers of one host behave: how long each run takes, whether the first attempt of a message fails, and
@@ -126,13 +135,9 @@ public sealed class ChaosRequestConsumer(MessageLedger ledger, HostBehavior host
 
         await queue
             .EnqueueAsync(
+                ChaosReply.Topic,
                 new ChaosReply(key),
-                new QueueOptions
-                {
-                    MessageName = ChaosModule.ReplyName,
-                    MessageId = key + ".reply",
-                    DeliveryMode = DeliveryMode.Durable,
-                },
+                new QueueOptions { MessageId = key + ".reply", DeliveryMode = DeliveryMode.Durable },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -167,6 +172,10 @@ public sealed class ChaosModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(ChaosWork.Topic);
+        catalog.AddTopic(ChaosRequest.Topic);
+        catalog.AddTopic(ChaosReply.Topic);
+
         catalog.AddQueueConsumer<ChaosWorkConsumer, ChaosWork>(
             WorkConsumer,
             TestConsumerDispatch.FromServices<ChaosWorkConsumer, ChaosWork>()

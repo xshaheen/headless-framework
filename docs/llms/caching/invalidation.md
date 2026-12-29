@@ -12,7 +12,7 @@ packages:
 | Call | Scope | Fail-safe reserve | Cost and shape |
 | --- | --- | --- | --- |
 | `RemoveAsync(key)` | One key | Deleted | Physical delete. Returns `true` when the key existed. |
-| `ExpireAsync(key)` | One key | Kept | Logical expiry: normal reads miss at once. Returns `true` when the key existed. |
+| `ExpireAsync(key)` | One key | Kept | Logical expiry: normal reads miss at once. Returns `true` when a live entry was found and expired; `false` when absent or already logically expired or invalidated. |
 | `RemoveByTagAsync(tag)` | Every entry carrying the tag | Kept | O(1) logical: writes one per-tag marker. Returns `ValueTask` with no count. |
 | `ClearAsync()` | Whole cache | Kept | O(1) logical: raises one clear marker, and on Redis a second one for counters and sets. |
 | `FlushAsync()` | Whole cache | Deleted | In process: physical wipe. On a distributed tier (Redis): one logical remove marker, cluster-safe, with no `FLUSHDB`; each entry's TTL reclaims the memory. |
@@ -29,7 +29,8 @@ Write tags with `CacheEntryOptions.Tags` on `GetOrAddAsync` or `UpsertEntryAsync
 
 ```csharp
 await cache.UpsertEntryAsync(
-    "product:42",
+    ProductCache.ById,
+    product.Id,
     product,
     new CacheEntryOptions { Duration = TimeSpan.FromMinutes(30), Tags = ["products"] },
     ct
@@ -57,7 +58,7 @@ Every entry records its birth time. A read treats the entry as invalidated when 
 - **`GetOrAddAsync`** runs the factory, and keeps the invalidated entry as a fail-safe reserve: a failing factory can still serve it stale.
 - **A key written after the marker is not invalidated.** Its birth time is newer than the marker.
 - **A factory value is born when the factory starts, not when it returns.** So a `RemoveByTagAsync` or `ClearAsync` issued while a factory is still reading its source invalidates the value that factory writes. The value's expiry still counts from the write.
-- **Entries stay physically present.** Counts, key listing, and prefix reads still see invalidated keys until they expire or are evicted. Each entry's physical TTL also bounds staleness if a marker is ever lost.
+- **Entries stay physically present.** Counts (`GetCountAsync`), key listing (`GetAllKeysByPrefixAsync`), and `RemoveByPrefixAsync` still see invalidated keys until they expire or are evicted, while `GetByPrefixAsync` excludes them and returns only live hits. Each entry's physical TTL also bounds staleness if a marker is ever lost.
 - **Conditional writes agree with reads.** `TryInsertAsync` and `TryInsertAllAsync` overwrite a logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or flush). `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for it and leave it in place.
 - **Counters and sets on Redis have no birth time.** `ClearAsync` and `FlushAsync` on the Redis cache hide all that exist at that point, even when the clock has not moved. Their data keys stay in place until their TTL ends or a call needs the key for another kind of value. A later read misses them, and a later mutation starts from an empty counter or set. Through a hybrid cache, two clears in the same millisecond count as one, so a counter or set written between them stays.
 - **A dead entry does not tie its key to one kind of value.** After a clear or flush, a key that held an ordinary value, a counter, or a set takes any of the three. `IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, and `SetAddAsync` also start over on an ordinary value that is expired inside its reserve or invalidated by a tag, and they replace that reserve. On Redis, `SetRemoveAsync` on such a value returns 0 and deletes it. A call fails there on the kind of value a key holds, such as `SetAddAsync` on a counter, only while that entry is live.
@@ -71,4 +72,4 @@ Every entry records its birth time. A read treats the entry as invalidated when 
 
 ## Reserved key namespace
 
-On Redis the invalidation markers live at `{KeyPrefix}\0__tag:{tag}`, `{KeyPrefix}\0__clear`, and `{KeyPrefix}\0__remove`. Native generation metadata uses keys starting with `\0__native:` and a hash tag for the data key's Redis Cluster slot. These reserved keys contain a NUL byte (U+0000), which is disallowed in cache keys.
+On Redis the invalidation markers live at `{KeyPrefix}\0__tag:{tag}`, `{KeyPrefix}\0__clear`, and `{KeyPrefix}\0__remove`. Native generation metadata uses keys starting with `\0__native:` and a hash tag for the data key's Redis Cluster slot. These reserved keys contain a NUL byte (U+0000), which is disallowed in cache keys and key prefixes across providers (including in-memory).

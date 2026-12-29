@@ -133,4 +133,21 @@ describe('payload view', () => {
 
     expect(screen.getByText('Unsupported contract version 3')).toBeTruthy()
   })
+
+  it('bails out of formatting deeply nested JSON instead of expanding into megabytes', () => {
+    const deep = `${'['.repeat(100)}1,2,3${']'.repeat(100)}`
+
+    expect(formatJson(deep)).toBeNull()
+
+    render(<PayloadView content={deep} contentType="application/json" />)
+    expect(shownText()).toBe(deep)
+    expect(document.querySelectorAll('pre span')).toHaveLength(0)
+  })
+
+  it('formats JSON payloads when the Content-Type media type uses uppercase letters', () => {
+    render(<PayloadView content='{"id":7}' contentType="Application/JSON; charset=utf-8" />)
+
+    expect(shownText()).toBe('{\n  "id": 7\n}')
+    expect(screen.getByText('"id"').className).toBe('text-syntax-key')
+  })
 })

@@ -17,4 +17,11 @@ public sealed record KioskCashOutRequest(
     string FirstName,
     string LastName,
     string Email
-);
+)
+{
+    // Redact recipient PII (phone, names, email) so formatting the request cannot leak it.
+    public override string ToString()
+    {
+        return $"{nameof(KioskCashOutRequest)} {{ Amount = {Amount}, PhoneNumber = [redacted], FirstName = [redacted], LastName = [redacted], Email = [redacted] }}";
+    }
+}

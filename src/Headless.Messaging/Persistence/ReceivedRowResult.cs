@@ -9,7 +9,6 @@ namespace Headless.Messaging.Persistence;
 /// A bulk operation returns one result per row it was given, in the order it was given them. Act only on rows whose
 /// result <see cref="IsApplied"/>: the store wrote nothing to the others.
 /// </remarks>
-[PublicAPI]
 public sealed record ReceivedRowResult
 {
     /// <summary>Gets the storage id of the row.</summary>

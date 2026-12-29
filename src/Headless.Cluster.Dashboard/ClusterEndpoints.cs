@@ -226,7 +226,7 @@ internal sealed class ClusterEndpoints(ClusterServices services)
             agreement.Add(
                 new ClusterNodeAgreementView(
                     key,
-                    result.IsUnanimous,
+                    result.IsUnanimous && own is not null,
                     value,
                     own?.Nodes.Count ?? 0,
                     result.Groups.Sum(static group => group.Nodes.Count),

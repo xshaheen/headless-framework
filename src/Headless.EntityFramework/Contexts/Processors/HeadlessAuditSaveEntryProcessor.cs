@@ -24,7 +24,6 @@ namespace Headless.EntityFramework;
 /// <see cref="ICurrentUser"/>. An update or transition with no actor records a
 /// null actor id rather than keep the previous actor.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessAuditSaveEntryProcessor(
     TimeProvider timeProvider,
     ICurrentStampActor stampActor,
@@ -36,10 +35,19 @@ public sealed class HeadlessAuditSaveEntryProcessor(
     /// <param name="context">The per-save scratchpad (tenant id unused by this processor).</param>
     public void Process(EntityEntry entry, HeadlessSaveEntryContext context)
     {
+        if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
+        {
+            return;
+        }
+
+        // Every Added, Modified, or Deleted entry included in the save consumes its StampAs override once the save
+        // succeeds, even when this state stamps no audit interface on the entity.
+        var actor = _ActorFor(entry, context);
+
         switch (entry.State)
         {
             case EntityState.Added:
-                _TrySetCreateAudit(entry, context);
+                _TrySetCreateAudit(entry, actor);
                 break;
             case EntityState.Modified:
                 // ICurrentUser implementations re-scan and re-parse claims on every UserId/AccountId read, so every
@@ -47,8 +55,6 @@ public sealed class HeadlessAuditSaveEntryProcessor(
                 // the id stampers: a save whose stampers all bail out performs zero claim scans.
                 if (entry.Entity is IUpdateAudit or IDeleteAudit)
                 {
-                    var actor = _ActorFor(entry, context);
-
                     _TrySetUpdateAudit(entry, actor);
                     _TrySetDeleteAudit(entry, actor);
                 }
@@ -57,7 +63,7 @@ public sealed class HeadlessAuditSaveEntryProcessor(
         }
     }
 
-    private void _TrySetCreateAudit(EntityEntry entry, HeadlessSaveEntryContext context)
+    private void _TrySetCreateAudit(EntityEntry entry, ActorSource actor)
     {
         if (entry.Entity is not ICreateAudit entity)
         {
@@ -69,7 +75,7 @@ public sealed class HeadlessAuditSaveEntryProcessor(
             HeadlessEntryStamping.SetValue(entry, nameof(ICreateAudit.CreatedAt), timeProvider.GetUtcNow());
         }
 
-        _TrySetCreateAuditId(entry, _ActorFor(entry, context));
+        _TrySetCreateAuditId(entry, actor);
     }
 
     private static void _TrySetCreateAuditId(EntityEntry entry, ActorSource actor)

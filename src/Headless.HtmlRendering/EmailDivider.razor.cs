@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe horizontal divider line rendered as a styled presentation table row. Inherits its default color from
 /// the enclosing <see cref="EmailDocumentLayout"/> <see cref="EmailLayoutTheme.BorderColor"/>.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailDivider : ComponentBase
 {
     [CascadingParameter]

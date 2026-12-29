@@ -285,17 +285,18 @@ internal sealed class RedisDistributedReadWriteLockStorage(
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="leaseId"/> is currently present in the
-    /// readers HASH for <paramref name="resource"/> via HEXISTS. Intended for self-validation by a
-    /// monitoring loop; result is advisory — the TTL can expire between this read and any subsequent
-    /// action.
+    /// readers HASH for <paramref name="resource"/> and its per-entry expiry has not passed on Redis's
+    /// clock. Uses <see cref="ValidateReadLockScriptDefinition"/> (read-only). Intended for
+    /// self-validation by a monitoring loop; result is advisory — the TTL can expire between this read
+    /// and any subsequent action.
     /// </summary>
     /// <param name="resource">The logical resource name. Must not contain <c>{</c> or <c>}</c>.</param>
     /// <param name="leaseId">The lease id to check for in the readers HASH. Must not contain <c>:</c>.</param>
-    /// <param name="cancellationToken">Token to cancel the operation; preempts the in-flight await via <see cref="Task.WaitAsync(CancellationToken)"/>.</param>
-    /// <returns><see langword="true"/> when the reader id is found in the readers HASH; <see langword="false"/> otherwise.</returns>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns><see langword="true"/> when the reader id is found in the readers HASH and still live; <see langword="false"/> otherwise.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="leaseId"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="leaseId"/> is empty, contains <c>:</c>, <paramref name="resource"/> is null/empty, or <paramref name="resource"/> contains <c>{</c> or <c>}</c>.</exception>
-    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires (eagerly or during the await).</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires.</exception>
     public async ValueTask<bool> ValidateReadAsync(
         string resource,
         string leaseId,
@@ -306,7 +307,16 @@ internal sealed class RedisDistributedReadWriteLockStorage(
         _ValidateLockId(leaseId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await Db.HashExistsAsync(readerKey, leaseId).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var result = await scriptsLoader
+            .EvaluateAsync(
+                Db,
+                ValidateReadLockScriptDefinition.Instance,
+                _GetReaderOnlyLockParameters(readerKey, leaseId, ttl: null),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return (int)result > 0;
     }
 
     /// <summary>

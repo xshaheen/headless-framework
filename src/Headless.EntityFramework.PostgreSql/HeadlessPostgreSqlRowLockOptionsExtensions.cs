@@ -7,7 +7,6 @@ using Headless.EntityFramework.PostgreSql;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Enables PostgreSQL row-lock queries on a context.</summary>
-[PublicAPI]
 public static class HeadlessPostgreSqlRowLockOptionsExtensions
 {
     // One instance for every context: EF Core keys its internal service provider on it.

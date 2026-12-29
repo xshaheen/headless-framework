@@ -19,6 +19,31 @@ public sealed class TusBlobNameTests
         TusBlobName.Build("uploads", "abc123").Should().Be("uploads/abc123");
     }
 
+    [Theory]
+    [InlineData("", "abc123", null, "abc123")]
+    [InlineData("", "abc123", "acme", ".tenants/acme/abc123")]
+    [InlineData("/", "abc123", null, "abc123")]
+    [InlineData("/uploads", "abc123", null, "uploads/abc123")]
+    [InlineData("/uploads/", "abc123", null, "uploads/abc123")]
+    [InlineData("/uploads/", "abc123", "acme", "uploads/.tenants/acme/abc123")]
+    public void should_build_and_split_without_leading_slash_for_empty_or_leading_slash_prefix(
+        string blobPrefix,
+        string fileId,
+        string? tenant,
+        string expectedBlobName
+    )
+    {
+        var built = TusBlobName.Build(blobPrefix, fileId, tenant);
+
+        built.Should().Be(expectedBlobName);
+
+        var split = TusBlobName.TrySplit(blobPrefix, built, out var parsedTenant, out var parsedFileId);
+
+        split.Should().BeTrue();
+        parsedTenant.Should().Be(tenant);
+        parsedFileId.Should().Be(fileId);
+    }
+
     [Fact]
     public void should_accept_guid_provider_style_ids()
     {

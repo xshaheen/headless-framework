@@ -116,6 +116,8 @@ public abstract class EfScopeHoldIntegrationTests<TFixture>(TFixture fixture) : 
             [
                 ["Role", scope],
             ],
+            ["ScopeOptions.NameLength", "ScopeOptions.KeyLength"],
+            beforeFirstStatement: null,
             AbortToken
         );
     }

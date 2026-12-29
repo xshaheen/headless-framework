@@ -15,7 +15,6 @@ namespace Headless.Fencing;
 /// carries a completed transaction, or carries a transaction the configured provider cannot write through. Enlisted
 /// calls are never retried. Application code reaches it through <c>unit.Leases</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkLeases : IUnitOfWorkFeature
 {

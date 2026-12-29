@@ -20,14 +20,15 @@ namespace Headless.Authentication;
 /// <summary>
 /// Registers ASP.NET Core integration for Headless authentication on <see cref="HeadlessAuthenticationSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAuthenticationAspNetCore
 {
     extension(HeadlessAuthenticationSetupBuilder setup)
     {
         /// <summary>
-        /// Registers the <see cref="StepUpAuthorizationHandler"/> and configures Headless JWT bearer validation for
-        /// the configured scheme.
+        /// Registers <see cref="HeadlessAuthenticationAspNetCoreOptions"/>, default <see cref="SameOriginOptions"/>,
+        /// <see cref="StepUpAuthorizationHandler"/>, and <see cref="DisallowImpersonationAuthorizationHandler"/>.
+        /// Call <c>AddHeadlessJwtBearer</c> on <see cref="AuthenticationBuilder"/> to wire JWT bearer validation for
+        /// each scheme.
         /// </summary>
         public HeadlessAuthenticationSetupBuilder AddAspNetCore(
             Action<HeadlessAuthenticationAspNetCoreOptions>? configure = null
@@ -292,7 +293,6 @@ public static class SetupAuthenticationAspNetCore
 }
 
 /// <summary>Registers the Headless JWT bearer authentication scheme on <see cref="AuthenticationBuilder"/>.</summary>
-[PublicAPI]
 public static class SetupAuthenticationJwtBearer
 {
     extension(AuthenticationBuilder builder)

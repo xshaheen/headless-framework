@@ -15,7 +15,6 @@ namespace Headless.Encryption;
 /// </remarks>
 /// <param name="keyVersion">The lookup-key version; store it in its own column to find the rows a rehash job still has to rewrite.</param>
 /// <param name="hash">The hash, <see cref="BlindIndexContext.Length" /> bytes; store it in the indexed column.</param>
-[PublicAPI]
 public readonly struct BlindIndex(int keyVersion, byte[] hash) : IEquatable<BlindIndex>
 {
     /// <summary>Gets the version of the scope's lookup key that produced <see cref="Hash" />.</summary>

@@ -394,10 +394,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var jobType = ownerKind == JobValueOwnerKind.CronJobOccurrence ? JobType.CronJobOccurrence : JobType.TimeJob;
         var row = new FencedRow<Guid>(JobsLeaseTables.For(jobType), ownerId, claimGeneration);
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, bool>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -489,6 +487,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
                     return true;
                 },

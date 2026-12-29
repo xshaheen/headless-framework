@@ -11,7 +11,6 @@ namespace Headless.Caching;
 /// keys the <see cref="ICache"/> API accepts and returns: the provider's internal <c>KeyPrefix</c> is stripped before the
 /// args are constructed.
 /// </remarks>
-[PublicAPI]
 public class CacheEventArgs(string cacheName, CacheTier tier) : EventArgs
 {
     /// <summary>The registered cache-instance name (or <c>"default"</c> for the unkeyed default cache).</summary>
@@ -22,7 +21,6 @@ public class CacheEventArgs(string cacheName, CacheTier tier) : EventArgs
 }
 
 /// <summary>Base arguments for events that concern a single cache entry, carrying its caller-facing key.</summary>
-[PublicAPI]
 public class CacheKeyEventArgs(string cacheName, CacheTier tier, string key) : CacheEventArgs(cacheName, tier)
 {
     /// <summary>The caller-facing cache key the event concerns (never the internally-prefixed store key).</summary>
@@ -30,7 +28,6 @@ public class CacheKeyEventArgs(string cacheName, CacheTier tier, string key) : C
 }
 
 /// <summary>Arguments for a cache hit, with a flag distinguishing a fresh hit from a fail-safe stale serve.</summary>
-[PublicAPI]
 public sealed class CacheHitEventArgs(string cacheName, CacheTier tier, string key, bool isStale)
     : CacheKeyEventArgs(cacheName, tier, key)
 {
@@ -39,7 +36,6 @@ public sealed class CacheHitEventArgs(string cacheName, CacheTier tier, string k
 }
 
 /// <summary>Provides event arguments for an in-memory eviction, including the eviction reason.</summary>
-[PublicAPI]
 public sealed class CacheEvictionEventArgs(string cacheName, CacheTier tier, string key, CacheEvictionReason reason)
     : CacheKeyEventArgs(cacheName, tier, key)
 {
@@ -48,7 +44,6 @@ public sealed class CacheEvictionEventArgs(string cacheName, CacheTier tier, str
 }
 
 /// <summary>Provides event arguments for factory execution outcomes.</summary>
-[PublicAPI]
 public sealed class CacheFactoryEventArgs(string cacheName, CacheTier tier, string key, CacheFactoryOutcome outcome)
     : CacheKeyEventArgs(cacheName, tier, key)
 {
@@ -57,7 +52,6 @@ public sealed class CacheFactoryEventArgs(string cacheName, CacheTier tier, stri
 }
 
 /// <summary>Provides event arguments for fail-safe stale-serving activation.</summary>
-[PublicAPI]
 public sealed class CacheFailSafeEventArgs(string cacheName, CacheTier tier, string key, CacheFailSafeTrigger trigger)
     : CacheKeyEventArgs(cacheName, tier, key)
 {
@@ -66,7 +60,6 @@ public sealed class CacheFailSafeEventArgs(string cacheName, CacheTier tier, str
 }
 
 /// <summary>Provides event arguments for an eager or background refresh, including kind and outcome.</summary>
-[PublicAPI]
 public sealed class CacheRefreshEventArgs(
     string cacheName,
     CacheTier tier,
@@ -83,7 +76,6 @@ public sealed class CacheRefreshEventArgs(
 }
 
 /// <summary>Provides event arguments for prefix-scoped removals, including the prefix and removed count.</summary>
-[PublicAPI]
 public sealed class CacheRemoveByPrefixEventArgs(string cacheName, CacheTier tier, string prefix, int removedCount)
     : CacheEventArgs(cacheName, tier)
 {
@@ -95,7 +87,6 @@ public sealed class CacheRemoveByPrefixEventArgs(string cacheName, CacheTier tie
 }
 
 /// <summary>Provides event arguments for tag invalidation operations.</summary>
-[PublicAPI]
 public sealed class CacheRemoveByTagEventArgs(string cacheName, CacheTier tier, string tag)
     : CacheEventArgs(cacheName, tier)
 {
@@ -104,7 +95,6 @@ public sealed class CacheRemoveByTagEventArgs(string cacheName, CacheTier tier, 
 }
 
 /// <summary>Provides event arguments for bulk removal operations, including the count of removed entries.</summary>
-[PublicAPI]
 public sealed class CacheRemoveAllEventArgs(string cacheName, CacheTier tier, int removedCount)
     : CacheEventArgs(cacheName, tier)
 {
@@ -113,7 +103,6 @@ public sealed class CacheRemoveAllEventArgs(string cacheName, CacheTier tier, in
 }
 
 /// <summary>Provides event arguments for hybrid invalidation propagation.</summary>
-[PublicAPI]
 public sealed class CacheInvalidationEventArgs(
     string cacheName,
     CacheTier tier,

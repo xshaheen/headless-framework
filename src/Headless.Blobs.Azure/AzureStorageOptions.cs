@@ -7,7 +7,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Blobs.Azure;
 
 /// <summary>Configuration for the Azure Blob Storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AzureStorageOptions
 {
@@ -47,6 +46,6 @@ internal sealed class AzureStorageOptionsValidator : AbstractValidator<AzureStor
     {
         RuleFor(x => x.ContainerPublicAccessType).IsInEnum();
         RuleFor(x => x.MaxBulkParallelism).GreaterThan(0);
-        RuleFor(x => x.HealthCheckContainerName).NotEmpty().When(x => x.HealthCheckContainerName is not null);
+        RuleFor(x => x.HealthCheckContainerName).MustBeValidOptionalContainerName(new AzureBlobNamingNormalizer());
     }
 }

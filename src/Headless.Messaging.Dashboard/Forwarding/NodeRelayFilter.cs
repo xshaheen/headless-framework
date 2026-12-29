@@ -104,7 +104,7 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
 
     private async Task<IResult> _RelayAsync(HttpContext http, DiscoveredPeer peer)
     {
-        var prefix = dashboard.Value.BasePath.TrimEnd('/') + "/api/" + MessagingDashboardOptions.ModuleId;
+        var prefix = dashboard.Value.BasePath + "/api/" + MessagingDashboardOptions.ModuleId;
         var path = http.Request.Path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase, out var rest)
             ? rest.Value ?? "/"
             : http.Request.Path.Value!;

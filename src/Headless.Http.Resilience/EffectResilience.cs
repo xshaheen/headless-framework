@@ -33,7 +33,6 @@ namespace Headless.Http.Resilience;
 /// keys. <b>Safe.</b> Stock standard-resilience retry, unchanged.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class EffectResilience
 {
     /// <summary>Applies the resilience pipeline derived from <paramref name="effect"/> to <paramref name="builder"/>.</summary>

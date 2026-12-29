@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>A credential an authentication scheme reads from the request, as part of <see cref="IHttpCredentialSchemeOptions"/>.</summary>
-[PublicAPI]
 public sealed record HttpCredentialDescription
 {
     private HttpCredentialDescription(HttpCredentialLocation location, string name, string description)
@@ -62,7 +61,6 @@ public sealed record HttpCredentialDescription
 }
 
 /// <summary>Where a request carries the credential of an <see cref="HttpCredentialDescription"/>.</summary>
-[PublicAPI]
 public enum HttpCredentialLocation
 {
     /// <summary>A named request header.</summary>

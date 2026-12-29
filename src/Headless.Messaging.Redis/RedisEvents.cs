@@ -61,7 +61,7 @@ internal static class RedisConnectionExtensions
 internal static partial class RedisEventsLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 3027,
         EventName = "RedisConnectionFailed",
         Level = LogLevel.Error,
         Message = "Connection failed!, {Message}, for endpoint:{Endpoint}, failure type:{FailureType}, connection type:{ConnectionType}"
@@ -76,7 +76,7 @@ internal static partial class RedisEventsLog
     );
 
     [LoggerMessage(
-        EventId = 2,
+        EventId = 3028,
         EventName = "RedisConnectionRestored",
         Level = LogLevel.Warning,
         Message = "Connection restored back!, {Message}, for endpoint:{Endpoint}, failure type:{FailureType}, connection type:{ConnectionType}"
@@ -90,7 +90,7 @@ internal static partial class RedisEventsLog
     );
 
     [LoggerMessage(
-        EventId = 3,
+        EventId = 3029,
         EventName = "RedisServerReplyError",
         Level = LogLevel.Error,
         Message = "Server replied with error, {Message}, for endpoint:{Endpoint}"

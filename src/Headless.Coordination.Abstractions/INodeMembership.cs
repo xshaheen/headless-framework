@@ -22,7 +22,6 @@ namespace Headless.Coordination;
 /// comes back: the process restarts, or under <see cref="MembershipLostBehavior.Rejoin"/> registers a higher one.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface INodeMembership : IMembershipEventSource
 {
     /// <summary>

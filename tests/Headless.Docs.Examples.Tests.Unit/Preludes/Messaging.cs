@@ -28,6 +28,9 @@ namespace DocsPrelude
         protected MediumMessage mediumMessage = null!;
         protected OrderPlaced message = null!;
         protected OrderChanged order = null!;
+        protected PriceChanged price = null!;
+        protected FulfilOrderCommand fulfil = null!;
+        protected IUnitOfWork unit = null!;
         protected string password = "";
         protected Exception ex = null!;
     }
@@ -47,6 +50,32 @@ namespace DocsPrelude
     public sealed record FulfilOrderCommand(Guid OrderId);
 
     public sealed record PriceChanged(string Sku);
+
+    // FromRuntimeName, so the generator registers none of them and an example can declare its own topic for a type.
+    public static class OrderTopics
+    {
+        public static readonly CommittedTopic<OrderPlaced> Placed = CommittedTopic.FromRuntimeName<OrderPlaced>(
+            "orders.placed"
+        );
+
+        public static readonly CommittedTopic<OrderChanged> Changed = CommittedTopic.FromRuntimeName<OrderChanged>(
+            "orders.changed"
+        );
+    }
+
+    public static class PriceTopics
+    {
+        public static readonly SignalTopic<PriceChanged> Changed = SignalTopic.FromRuntimeName<PriceChanged>(
+            "prices.changed"
+        );
+    }
+
+    public static class FulfilmentTopics
+    {
+        public static readonly SignalTopic<FulfilOrderCommand> Fulfil = SignalTopic.FromRuntimeName<FulfilOrderCommand>(
+            "fulfilment.fulfil"
+        );
+    }
 
     public interface IOrderReadModel
     {

@@ -16,7 +16,7 @@ namespace Tests;
 public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IUniqueConflictFixture
 {
-    protected static readonly ErrorDescriptor EmailTaken = new("members:email_taken", "The email is already taken.");
+    protected static readonly ConflictError EmailTaken = new("members:email_taken", "The email is already taken.");
 
     [Fact]
     public async Task should_report_the_unique_index_name_when_a_concurrent_insert_took_the_value()
@@ -85,7 +85,7 @@ public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : Test
             await db.SaveChangesOrConflictAsync(UniqueConflictDbContext.EmailIndex, EmailTaken, AbortToken);
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Error.Should().Be(Error.Conflict(EmailTaken));
+        conflict.Error.Should().Be(EmailTaken);
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 
@@ -157,7 +157,7 @@ public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : Test
                     )
                     {
                         var duplicateEmail = violation.Entries.Select(e => e.Entity).OfType<Member>().Single().Email;
-                        return new ErrorDescriptor("members:email_taken", $"Email '{duplicateEmail}' is taken.");
+                        return new ConflictError("members:email_taken", $"Email '{duplicateEmail}' is taken.");
                     }
 
                     return null;
@@ -229,7 +229,6 @@ public sealed class UniqueConflictDbContext(DbContextOptions<UniqueConflictDbCon
     }
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlUniqueConflictFixture : HeadlessPostgreSqlFixture, IUniqueConflictFixture
 {
     public UniqueConflictDbContext CreateContext()
@@ -245,7 +244,6 @@ public sealed class PostgreSqlUniqueConflictFixture : HeadlessPostgreSqlFixture,
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerUniqueConflictFixture : HeadlessSqlServerFixture, IUniqueConflictFixture
 {
     public UniqueConflictDbContext CreateContext()

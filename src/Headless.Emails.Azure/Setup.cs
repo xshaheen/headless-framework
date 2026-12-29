@@ -16,7 +16,6 @@ namespace Headless.Emails;
 /// Extension members for selecting Azure Communication Services (ACS) Email as the default (unkeyed) Headless
 /// email sender on <see cref="HeadlessEmailsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAzureEmail
 {
     extension(HeadlessEmailsSetupBuilder setup)
@@ -185,7 +184,6 @@ public static class SetupAzureEmail
 /// Extension members for selecting Azure Communication Services (ACS) Email as a named Headless email sender
 /// on <see cref="HeadlessEmailInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAzureEmailNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)

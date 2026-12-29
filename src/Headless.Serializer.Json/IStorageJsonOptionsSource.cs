@@ -13,7 +13,6 @@ namespace Headless.Serializer;
 /// does not falls back to <see cref="JsonConstants.DefaultStorageJsonOptions"/>, which ignores the host's
 /// <see cref="EnumNaming"/>; a decorator returns <see cref="StorageJson.For"/> over the service it wraps.
 /// </remarks>
-[PublicAPI]
 public interface IStorageJsonOptionsSource
 {
     /// <summary>The read-only options the application's stored values are written and read with.</summary>
@@ -21,7 +20,6 @@ public interface IStorageJsonOptionsSource
 }
 
 /// <summary>Finds the JSON options a service stores application values with.</summary>
-[PublicAPI]
 public static class StorageJson
 {
     /// <summary>

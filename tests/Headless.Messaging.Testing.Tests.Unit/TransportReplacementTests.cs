@@ -33,7 +33,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -42,7 +42,11 @@ public sealed class TransportReplacementTests : TestBase
         // when
         await _StartAsync(host);
         var harness = host.Services.GetRequiredService<MessagingTestHarness>();
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("SWAP-1", 10m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("SWAP-1", 10m),
+            cancellationToken: AbortToken
+        );
         var consumed = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -83,7 +87,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -94,7 +98,11 @@ public sealed class TransportReplacementTests : TestBase
         var harness = host.Services.GetRequiredService<MessagingTestHarness>();
         await host
             .Services.GetRequiredKeyedService<IBus>(partner)
-            .PublishAsync(new OrderCreatedEvent("SWAP-NAMED", 10m), cancellationToken: AbortToken);
+            .PublishAsync(
+                OrderCreatedEvent.Topic,
+                new OrderCreatedEvent("SWAP-NAMED", 10m),
+                cancellationToken: AbortToken
+            );
         var consumed = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -198,7 +206,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderCreatedEvent>("affinity-order", MessageLanes.Queue)
+                .Message(SignalTopic.FromRuntimeName<OrderCreatedEvent>("affinity-order"), MessageLanes.Queue)
                 .OnQueue(static queue => queue.RequireRoutingAffinity())
         );
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -225,7 +233,7 @@ public sealed class TransportReplacementTests : TestBase
                 services.AddHeadlessMessaging(_UseInMemoryStorage);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
                 services.ReplaceMessagingTransportWithInMemory();
@@ -234,7 +242,11 @@ public sealed class TransportReplacementTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("NO-BROKER", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("NO-BROKER", 1m),
+            cancellationToken: AbortToken
+        );
         var consumed = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -249,7 +261,7 @@ public sealed class TransportReplacementTests : TestBase
         builder.Services.AddHeadlessMessaging(_UseInMemoryStorage);
         builder.Services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderCreatedEvent>("affinity-order", MessageLanes.Bus)
+                .Message(SignalTopic.FromRuntimeName<OrderCreatedEvent>("affinity-order"), MessageLanes.Bus)
                 .OnBus(static bus => bus.RequireRoutingAffinity())
         );
         builder.Services.ReplaceMessagingTransportWithInMemory();
@@ -285,8 +297,8 @@ public sealed class TransportReplacementTests : TestBase
 
         // when
         await harness.Queue.EnqueueAsync(
+            SignalTopic.FromRuntimeName<OrderCreatedEvent>("queue-only-order-created"),
             new OrderCreatedEvent("queue-only", 10m),
-            new QueueOptions { MessageName = "queue-only-order-created" },
             AbortToken
         );
         var published = await harness.WaitForPublishedAsync<OrderCreatedEvent>(

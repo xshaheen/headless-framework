@@ -206,21 +206,23 @@ public sealed class CacheAttemptLimiterTests : TestBase
     }
 
     [Fact]
-    public async Task should_throw_too_many_requests_with_retry_after_when_rejected()
+    public async Task should_throw_rate_limited_with_retry_after_when_rejected()
     {
         // given
         var limiter = _CreateLimiter();
         var quota = new AttemptQuota(1, TimeSpan.FromMinutes(1));
-        var error = new ErrorDescriptor("otp_attempts_exceeded", "Too many codes.");
         await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
         var rejected = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
 
         // when
-        var act = () => rejected.ThrowIfRejected(error);
+        var act = () =>
+            rejected.ThrowIfRejected(wait => new RateLimitedError("otp_attempts_exceeded", "Too many codes.", wait));
 
         // then
-        var exception = act.Should().ThrowExactly<TooManyRequestsException>().Which;
-        exception.Error.Should().Be(Error.TooManyRequests(TimeSpan.FromSeconds(50), error));
+        var exception = act.Should().ThrowExactly<RateLimitedException>().Which;
+        exception
+            .Error.Should()
+            .Be(new RateLimitedError("otp_attempts_exceeded", "Too many codes.", TimeSpan.FromSeconds(50)));
     }
 
     [Fact]
@@ -285,8 +287,8 @@ public sealed class CacheAttemptLimiterTests : TestBase
         thrown.Purpose.Should().Be(_Purpose);
         thrown.InnerException.Should().BeSameAs(failure);
         thrown.Message.Should().NotContain("redis-prod-01");
-        thrown.Should().BeAssignableTo<ServiceUnavailableException>();
-        thrown.Error.Should().Be(Error.ServiceUnavailable());
+        thrown.Should().BeAssignableTo<UnavailableException>();
+        thrown.Error.Should().Be(Error.Unavailable());
 
         var failures = new List<AttemptStoreFailureContext>();
         var policy = new AttemptAcquireOptions

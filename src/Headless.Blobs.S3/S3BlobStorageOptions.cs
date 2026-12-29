@@ -7,7 +7,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Blobs.S3;
 
 /// <summary>Configuration for the AWS S3 blob storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(CannedAcl)])]
 public sealed class S3BlobStorageOptions
 {

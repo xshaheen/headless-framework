@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>Reads the <c>If-Match</c> precondition of the current request.</summary>
-[PublicAPI]
 public static class IfMatchContextExtensions
 {
     /// <summary>

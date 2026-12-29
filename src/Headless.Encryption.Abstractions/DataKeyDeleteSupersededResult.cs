@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>The result of <see cref="IDataKeyStore.DeleteSupersededVersionAsync" />.</summary>
-[PublicAPI]
 public sealed record DataKeyDeleteSupersededResult
 {
     /// <summary>Gets the outcome of the delete attempt.</summary>

@@ -14,7 +14,6 @@ namespace Headless.Features;
 /// store toggle. Calling <c>AddHeadlessFeatures</c> a second time on the same <c>IServiceCollection</c>
 /// is safe — the core services are registered only once.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessFeaturesSetupBuilder
 {
     internal HeadlessFeaturesSetupBuilder(IServiceCollection services)

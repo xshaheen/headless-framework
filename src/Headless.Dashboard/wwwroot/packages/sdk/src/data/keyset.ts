@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useTopics } from '../stream/hooks.ts'
 import { listKey } from './client.tsx'
-import { mergeFetchedPage, type DashboardListPage, type ListItem } from './patch.ts'
+import { isNewerVersion, mergeFetchedPage, type DashboardListPage, type ListItem } from './patch.ts'
 
 /** The server order of a list: a column's sort key, read up or down. */
 export interface ListSort {
@@ -76,11 +76,46 @@ export function useDashboardKeysetList<T extends ListItem>(options: DashboardKey
       previousQuery !== undefined && sameFilter(previousQuery.queryKey, queryKey) ? previous : undefined,
   })
   const pages = query.data?.pages
-  const rows = useMemo(() => pages?.flatMap((page) => page.items) ?? [], [pages])
+  const rows = useMemo(() => {
+    if (!pages) {
+      return []
+    }
+
+    const indexById = new Map<string, number>()
+    const unique: T[] = []
+
+    for (const page of pages) {
+      for (const item of page.items) {
+        const existing = indexById.get(item.id)
+
+        if (existing === undefined) {
+          indexById.set(item.id, unique.length)
+          unique.push(item)
+        } else if (isNewerVersion(item.version, unique[existing]!.version)) {
+          unique[existing] = item
+        }
+      }
+    }
+
+    return unique
+  }, [pages])
   // A placeholder's cursor belongs to the scope it came from, so it offers no next page.
   const nextCursor = query.isPlaceholderData ? undefined : (pages?.at(-1)?.nextCursor ?? undefined)
+  const loadMoreError = query.isFetchNextPageError
+    ? query.error instanceof Error
+      ? query.error.message
+      : 'Could not load more rows.'
+    : undefined
 
   function loadMore() {
+    if (nextCursor === undefined || query.isFetchingNextPage || query.isFetchNextPageError) {
+      return
+    }
+
+    void query.fetchNextPage({ cancelRefetch: false })
+  }
+
+  function retryLoadMore() {
     if (nextCursor === undefined || query.isFetchingNextPage) {
       return
     }
@@ -95,7 +130,10 @@ export function useDashboardKeysetList<T extends ListItem>(options: DashboardKey
     count: pages?.[0]?.count,
     hasMore: nextCursor !== undefined,
     isLoadingMore: query.isFetchingNextPage,
+    isLoadMoreError: query.isFetchNextPageError,
+    loadMoreError,
     loadMore,
+    retryLoadMore,
   }
 }
 

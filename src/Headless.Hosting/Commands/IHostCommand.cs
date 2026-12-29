@@ -21,7 +21,6 @@ namespace Headless.Hosting;
 /// throws is printed as <c>&lt;verb&gt; failed: &lt;message&gt;</c> and exits 1.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHostCommand
 {
     /// <summary>Gets the verb, its usage line, and the subcommands and options it accepts.</summary>
@@ -35,7 +34,6 @@ public interface IHostCommand
 }
 
 /// <summary>The exit codes every host verb returns.</summary>
-[PublicAPI]
 public static class HostCommandExitCodes
 {
     /// <summary>The command did what it was asked.</summary>
@@ -53,7 +51,6 @@ public static class HostCommandExitCodes
 /// <param name="services">The services of the scope the command was resolved from.</param>
 /// <param name="output">Standard output, reserved for the command's result.</param>
 /// <param name="error">Standard error, for diagnostics and usage errors.</param>
-[PublicAPI]
 public sealed class HostCommandContext(
     HostCommandArguments arguments,
     IServiceProvider services,

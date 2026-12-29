@@ -218,14 +218,6 @@ internal static partial class SftpLoggerExtensions
     internal static partial void LogBlobInfoNotFound(this ILogger logger, Exception exception, string path);
 
     [LoggerMessage(
-        EventId = 28,
-        EventName = "CancellationRequested",
-        Level = LogLevel.Debug,
-        Message = "Cancellation requested"
-    )]
-    internal static partial void LogCancellationRequested(this ILogger logger);
-
-    [LoggerMessage(
         EventId = 29,
         EventName = "DirectoryNotFound",
         Level = LogLevel.Debug,
@@ -287,4 +279,12 @@ internal static partial class SftpLoggerExtensions
         Message = "Could not delete the temporary upload file {Path}; it is hidden from listings but takes disk space"
     )]
     internal static partial void LogFailedToDeleteTempFile(this ILogger logger, Exception exception, string path);
+
+    [LoggerMessage(
+        EventId = 36,
+        EventName = "FailedToDeleteSidecar",
+        Level = LogLevel.Warning,
+        Message = "Could not delete the metadata sidecar {Path} after deleting its blob; it is hidden from listings and overwritten on re-upload"
+    )]
+    internal static partial void LogFailedToDeleteSidecar(this ILogger logger, Exception exception, string path);
 }

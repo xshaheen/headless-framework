@@ -11,7 +11,6 @@ namespace Headless.Fencing;
 /// an attempt recorded progress without the store shipping the payload. A takeover grant still returns the bytes
 /// through <see cref="LeaseGrantResult.Progress" />. This record grows by <see langword="init" /> members.
 /// </remarks>
-[PublicAPI]
 public sealed record LeaseSnapshot
 {
     /// <summary>Gets the attempt on the row, with the generation its grant issued.</summary>

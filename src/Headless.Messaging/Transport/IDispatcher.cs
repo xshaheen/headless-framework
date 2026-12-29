@@ -4,7 +4,6 @@ using System.Data.Common;
 
 namespace Headless.Messaging.Transport;
 
-[PublicAPI]
 public interface IDispatcher : IProcessingServer
 {
     /// <summary>Stops the dispatcher using the supplied remaining shutdown budget.</summary>

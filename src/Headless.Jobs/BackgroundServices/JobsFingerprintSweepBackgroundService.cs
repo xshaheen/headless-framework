@@ -142,7 +142,7 @@ internal sealed class JobsFingerprintSweepBackgroundService(
 
                 _nextDelay = _period;
 
-                if (result.HasMore)
+                if (result.HasMore && !wrapped)
                 {
                     JobsFingerprintSweepLog.DrainBoundReached(logger, batches * _batchSize);
                 }

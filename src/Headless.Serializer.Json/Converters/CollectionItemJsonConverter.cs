@@ -40,21 +40,26 @@ public sealed class CollectionItemJsonConverter<
             return null;
         }
 
+        if (reader.TokenType is not JsonTokenType.StartArray)
+        {
+            throw new JsonException($"Expected StartArray token, got {reader.TokenType}.");
+        }
+
         var serializerOptions = _ItemOptions.GetValue(options, _CreateItemOptions);
 
         List<TDatatype> returnValue = [];
 
-        while (reader.TokenType is not JsonTokenType.EndArray)
+        while (reader.Read())
         {
-            if (reader.TokenType is not JsonTokenType.StartArray)
+            if (reader.TokenType == JsonTokenType.EndArray)
             {
-                returnValue.Add(JsonSerializer.Deserialize<TDatatype>(ref reader, serializerOptions)!);
+                return returnValue;
             }
 
-            reader.Read();
+            returnValue.Add(JsonSerializer.Deserialize<TDatatype>(ref reader, serializerOptions)!);
         }
 
-        return returnValue;
+        throw new JsonException("Unexpected end of JSON while reading array.");
     }
 
     public override void Write(Utf8JsonWriter writer, IEnumerable<TDatatype>? value, JsonSerializerOptions options)

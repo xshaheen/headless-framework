@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Result of issuing a verification challenge, containing the plaintext secret to deliver out-of-band.</summary>
-[PublicAPI]
 public sealed record ChallengeIssued
 {
     /// <summary>Unique identifier of the challenge.</summary>

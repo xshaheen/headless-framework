@@ -5,7 +5,6 @@ using Headless.Idempotency;
 
 namespace Microsoft.AspNetCore.Http;
 
-[PublicAPI]
 public static class HeadlessIdempotencyHttpContextExtensions
 {
     /// <summary>Returns the idempotency admission the current request reached its handler under.</summary>

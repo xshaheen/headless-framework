@@ -4,7 +4,6 @@ namespace Headless.Messaging;
 
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 /// <summary>Payload-free filters for pending scheduled deliveries.</summary>
-[PublicAPI]
 public sealed class ScheduledDeliveryQuery
 {
     public const int MaxStorageIds = 500;
@@ -33,7 +32,6 @@ public sealed class ScheduledDeliveryQuery
 }
 
 /// <summary>Safe operator projection of one pending scheduled delivery.</summary>
-[PublicAPI]
 public sealed record ScheduledDeliveryView(
     Guid StorageId,
     string MessageId,
@@ -52,7 +50,6 @@ public sealed record ScheduledDeliveryView(
 /// <see cref="Reason"/> is optional for a single-row request: an empty or whitespace reason is stored as
 /// <see langword="null"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record ScheduledDeliveryOperationRequest(
     Guid OperationId,
     Guid StorageId,
@@ -97,7 +94,6 @@ public sealed record ScheduledDeliveryOperationRequest(
 }
 
 /// <summary>Durable result of an audited scheduled delivery mutation.</summary>
-[PublicAPI]
 public sealed record ScheduledDeliveryOperationResult(
     Guid OperationId,
     MessagingOperationType OperationType,

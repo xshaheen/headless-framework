@@ -5,7 +5,6 @@ using Headless.Serializer;
 namespace Headless.AuditLog;
 
 /// <summary>The JSON format every audit-log storage provider writes and reads an entry's values with.</summary>
-[PublicAPI]
 public static class AuditLogJson
 {
     /// <summary>

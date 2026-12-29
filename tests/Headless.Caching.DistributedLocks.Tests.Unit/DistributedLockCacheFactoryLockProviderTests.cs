@@ -23,7 +23,7 @@ public sealed class DistributedLockCacheFactoryLockProviderTests : TestBase
         // then
         await _distributedLock
             .Received(1)
-            .TryAcquireAsync("cache:factory:default:users:42", Arg.Any<DistributedLockAcquireOptions>(), AbortToken);
+            .TryAcquireAsync("cache:factory:7:default:users:42", Arg.Any<DistributedLockAcquireOptions>(), AbortToken);
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public sealed class DistributedLockCacheFactoryLockProviderTests : TestBase
         // then
         await _distributedLock
             .Received(1)
-            .TryAcquireAsync("myapp:locks:default:users:42", Arg.Any<DistributedLockAcquireOptions>(), AbortToken);
+            .TryAcquireAsync("myapp:locks:7:default:users:42", Arg.Any<DistributedLockAcquireOptions>(), AbortToken);
     }
 
     [Theory]
@@ -195,8 +195,8 @@ public sealed class DistributedLockCacheFactoryLockProviderTests : TestBase
         var longB = DistributedLockCacheFactoryLockProvider.BuildResource("cache:factory:", "b", longKey);
 
         // then
-        shortA.Should().Be("cache:factory:a:users:42");
-        shortB.Should().Be("cache:factory:b:users:42");
+        shortA.Should().Be("cache:factory:1:a:users:42");
+        shortB.Should().Be("cache:factory:1:b:users:42");
         longB.Should().NotBe(longA);
     }
 
@@ -211,6 +211,48 @@ public sealed class DistributedLockCacheFactoryLockProviderTests : TestBase
 
         // then
         resource.Should().HaveLength(DistributedLockCacheFactoryLockProvider.MaxReadableResourceLength);
+    }
+
+    [Fact]
+    public void should_separate_resources_when_cache_name_contains_colon_and_matches_key_prefix()
+    {
+        // when — ("app", "orders:42") vs ("app:orders", "42"), both short and long
+        var shortFirst = DistributedLockCacheFactoryLockProvider.BuildResource("cache:factory:", "app", "orders:42");
+        var shortSecond = DistributedLockCacheFactoryLockProvider.BuildResource("cache:factory:", "app:orders", "42");
+        var suffix = new string('x', 500);
+        var longFirst = DistributedLockCacheFactoryLockProvider.BuildResource(
+            "cache:factory:",
+            "app",
+            $"orders:{suffix}"
+        );
+        var longSecond = DistributedLockCacheFactoryLockProvider.BuildResource("cache:factory:", "app:orders", suffix);
+
+        // then
+        shortFirst.Should().NotBe(shortSecond);
+        longFirst.Should().NotBe(longSecond);
+    }
+
+    [Fact]
+    public void should_separate_cache_named_sha256_from_hashed_long_key_resource()
+    {
+        // given — a long key hashed to "{prefix}sha256:{digest}"
+        var longKey = new string('k', 2_000);
+        var hashedResource = DistributedLockCacheFactoryLockProvider.BuildResource(
+            "cache:factory:",
+            "default",
+            longKey
+        );
+        var digest = hashedResource["cache:factory:sha256:".Length..];
+
+        // when — a cache literally named "sha256" locks a key equal to that digest
+        var collidingCandidate = DistributedLockCacheFactoryLockProvider.BuildResource(
+            "cache:factory:",
+            "sha256",
+            digest
+        );
+
+        // then
+        collidingCandidate.Should().NotBe(hashedResource);
     }
 
     private DistributedLockCacheFactoryLockProvider _CreateProvider(CacheFactoryLockOptions? options = null)

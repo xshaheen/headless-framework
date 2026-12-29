@@ -164,22 +164,55 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
     private async Task _RenewAsync(TimeProvider timeProvider)
     {
         using var timer = new PeriodicTimer(RedisConsumerNames.RenewEvery, timeProvider);
+        var lastConfirmedAt = timeProvider.GetTimestamp();
 
         try
         {
             while (await timer.WaitForNextTickAsync(_stopRenewing.Token).ConfigureAwait(false))
             {
+                var renewalStartedAt = timeProvider.GetTimestamp();
+                var remaining =
+                    RedisConsumerNames.LeaseTime - timeProvider.GetElapsedTime(lastConfirmedAt, renewalStartedAt);
+
+                // Once LeaseTime has elapsed since the last confirmed renewal, the key has expired on Redis and
+                // another process may acquire the same slot immediately; declare the lease lost locally without
+                // starting an unbounded Redis renewal call.
+                if (remaining <= TimeSpan.Zero)
+                {
+                    _logger!.RedisConsumerNameLost(Name);
+                    await _lost.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+
                 bool held;
+                Task<bool>? renewTask = null;
                 try
                 {
-                    held = await _redis!
-                        .RenewConsumerNameLeaseAsync(_key!, _token!, RedisConsumerNames.LeaseTime, _stopRenewing.Token)
+                    renewTask = _redis!.RenewConsumerNameLeaseAsync(
+                        _key!,
+                        _token!,
+                        RedisConsumerNames.LeaseTime,
+                        _stopRenewing.Token
+                    );
+
+                    held = await renewTask
+                        .WaitAsync(remaining, timeProvider, _stopRenewing.Token)
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!_stopRenewing.IsCancellationRequested)
                 {
-                    // The key outlives a few failed renewals. Past LeaseTime it expires, and the first renewal that
-                    // reaches Redis again reports the name lost.
+                    if (renewTask is not null && !renewTask.IsCompleted)
+                    {
+                        _ObserveFault(renewTask);
+                    }
+
+                    if (timeProvider.GetElapsedTime(lastConfirmedAt) >= RedisConsumerNames.LeaseTime)
+                    {
+                        _logger!.RedisConsumerNameLost(Name);
+                        await _lost.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
+
                     _logger!.RedisConsumerNameRenewFailed(ex, Name);
                     continue;
                 }
@@ -190,12 +223,24 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
                     await _lost.CancelAsync().ConfigureAwait(false);
                     return;
                 }
+
+                lastConfirmedAt = renewalStartedAt;
             }
         }
         catch (OperationCanceledException) when (_stopRenewing.IsCancellationRequested)
         {
             // Released.
         }
+    }
+
+    private static void _ObserveFault(Task task)
+    {
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 }
 

@@ -25,19 +25,18 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
     private readonly TransportEnvelopeGate _gate = new([_Route(_RawName, "2", raw: true), _Route(_StrictName, "1")]);
 
     [Fact]
-    public async Task should_name_the_arrival_message_only_when_its_topic_was_subscribed_by_name()
+    public async Task should_name_the_arrival_message_only_when_its_topic_was_subscribed()
     {
         // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
         await using var client = _CreateClient(consumer);
 
         // when
-        await client.SubscribeAsync([_RawName, "^runs\\..*$"], AbortToken);
+        await client.SubscribeAsync([_RawName], AbortToken);
 
         // then
         client.ArrivalName(_RawName).Should().Be(_RawName);
         client.ArrivalName("runs.other").Should().BeNull();
-        client.ArrivalName("^runs\\..*$").Should().BeNull();
     }
 
     [Fact]
@@ -98,10 +97,31 @@ public sealed class KafkaConsumerClientRawPayloadTests : TestBase
         delivered.Value.Body.ToArray().Should().Equal("{}"u8.ToArray());
     }
 
+    [Fact]
+    public async Task should_complete_raw_record_when_kafka_message_headers_are_null()
+    {
+        // Confluent.Kafka sets Message.Headers to null when dotnet.consumer.consume.result.fields omits headers.
+        var record = new ConsumeResult<string, byte[]>
+        {
+            TopicPartitionOffset = new TopicPartitionOffset(_RawName, new Partition(3), new Offset(42)),
+            Message = new Message<string, byte[]>
+            {
+                Value = "{}"u8.ToArray(),
+                Headers = null!,
+                Timestamp = new Timestamp(_StoredAtMs, TimestampType.LogAppendTime),
+            },
+        };
+
+        var (delivered, committed) = await _ConsumeOneAsync(record, subscribed: [_RawName]);
+
+        committed.Should().BeFalse();
+        delivered.Should().NotBeNull();
+        delivered!.Value.Headers[MessagingHeaders.MessageName].Should().Be(_RawName);
+    }
+
     [Theory]
     [InlineData(_StrictName, _StrictName, null)]
     [InlineData(_RawName, _RawName, _StrictName)]
-    [InlineData(_RawName, "^runs\\..*$", null)]
     public async Task should_terminally_commit_malformed_or_unroutable_record(
         string topic,
         string subscribed,

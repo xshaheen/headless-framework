@@ -13,7 +13,6 @@ namespace Headless.Hosting;
 /// resource even after a failure, then throws one <see cref="ResourceProvisioningException" /> naming each failed resource.
 /// An operation a resource does not support is skipped, not failed.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessResourceProvisioningServiceProviderExtensions
 {
     /// <summary>Provisions every registered resource, in dependency order.</summary>

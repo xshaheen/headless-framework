@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -19,8 +20,8 @@ namespace Headless.Api.Options;
 /// <remarks>
 /// <para>
 /// The arguments to validate are chosen once per action, on its first request, from its parameters and the registered
-/// services. An action with none goes straight to the next filter, so it pays one dictionary lookup and allocates
-/// nothing. It runs after the <c>[ApiController]</c> binding check, so a value that could not be bound answers 400
+/// services. A mediator request is not one of them, because sending it validates it. An action with none goes straight
+/// to the next filter, so it pays one dictionary lookup and allocates nothing. It runs after the <c>[ApiController]</c> binding check, so a value that could not be bound answers 400
 /// before any validator sees it. On a controller without <c>[ApiController]</c>, a request whose binding failed is not
 /// validated either: its arguments hold defaults the client never sent, so the action decides what to do with the model
 /// state, as ASP.NET Core leaves it.
@@ -77,7 +78,7 @@ internal sealed class ArgumentValidationActionFilter : IAsyncActionFilter
 
         var problemDetailsCreator = services.GetRequiredService<IProblemDetailsCreator>();
 
-        context.Result = new ObjectResult(problemDetailsCreator.UnprocessableEntity(failures.ToErrorDescriptors()))
+        context.Result = new ObjectResult(problemDetailsCreator.UnprocessableEntity(failures.ToValidationErrors()))
         {
             StatusCode = StatusCodes.Status422UnprocessableEntity,
         };
@@ -97,6 +98,12 @@ internal sealed class ArgumentValidationActionFilter : IAsyncActionFilter
             var source = parameter.BindingInfo?.BindingSource;
 
             if (source == BindingSource.Services || source == BindingSource.Special)
+            {
+                continue;
+            }
+
+            // The mediator validates its own requests when they are sent, so here they would be validated twice.
+            if (parameter.ParameterType.IsAssignableTo(typeof(IBaseRequest)))
             {
                 continue;
             }

@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +22,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // Large enough that a steady stream of unique keys drains in a few statements per interval, small enough that one
     // statement's locks and log volume stay short.
     private const int _IdempotencySweepBatchSize = 1000;
+
+    // Bounds one pass, so a backlog cannot hold back the sweeps that run after it. The next pass goes on from there.
+    private const int _IdempotencySweepMaxBatches = 100;
 
     public async Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
         TTimeJob job,
@@ -68,12 +73,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result;
     }
 
-    public async Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
+    public Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
+    {
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        return AmbientTransaction.RunSuppressedAsync((self: this, cancellationToken), static state =>
+            state.self._DeleteExpiredIdempotencyReservationsCoreAsync(state.cancellationToken)
+        );
+    }
+
+    private async Task<int> _DeleteExpiredIdempotencyReservationsCoreAsync(CancellationToken cancellationToken)
     {
         var total = 0;
-        int deleted;
 
-        do
+        for (var batch = 0; batch < _IdempotencySweepMaxBatches; batch++)
         {
             // Each batch is its own autocommit statement, so DateTime.UtcNow translates to the store's clock at that
             // statement and no batch holds its row locks past its own delete. An enqueue that holds the key's lock
@@ -88,21 +100,64 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 return 0;
             }
 
-            deleted = await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        dbContext
-                            .Set<JobIdempotencyReservationEntity>()
-                            .Where(x => x.ExpiresAt <= DateTime.UtcNow)
-                            .Take(_IdempotencySweepBatchSize)
-                            .ExecuteDeleteAsync(ct),
-                    cancellationToken
-                )
+            var deleted = await dbContext
+                .RunStatementAsync(ct => _DeleteExpiredReservationBatchAsync(dbContext, ct), cancellationToken)
                 .ConfigureAwait(false);
+
+            // A short batch is not the last one: a locked row counts toward the batch and is then skipped.
+            if (deleted == 0)
+            {
+                break;
+            }
+
             total += deleted;
-        } while (deleted == _IdempotencySweepBatchSize);
+        }
 
         return total;
+    }
+
+    private static Task<int> _DeleteExpiredReservationBatchAsync(
+        TDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!string.Equals(dbContext.Database.ProviderName, JobsSqlDialects.SqlServer, StringComparison.Ordinal))
+        {
+            return dbContext
+                .Set<JobIdempotencyReservationEntity>()
+                .Where(x => x.ExpiresAt <= DateTime.UtcNow)
+                .Take(_IdempotencySweepBatchSize)
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+
+        // An enqueue that replaces an expired reservation locks the row and then its expiry index entry. A delete that found
+        // the row through that index and waited for it would deadlock with the enqueue, so it skips a locked row, and the
+        // next sweep finds it. The expiry index holds every key column, so its search never reads the row itself: the join
+        // back to the table does, and its hint is the one that skips. LOOP keeps the index search first. EF Core can put
+        // no hint on a delete.
+        var table = JobsEntityTable.For<JobIdempotencyReservationEntity>(dbContext);
+        var expiresAt = table.Column(nameof(JobIdempotencyReservationEntity.ExpiresAt));
+        string[] key =
+        [
+            table.Column(nameof(JobIdempotencyReservationEntity.ScopeKey)),
+            table.Column(nameof(JobIdempotencyReservationEntity.Function)),
+            table.Column(nameof(JobIdempotencyReservationEntity.ContractVersion)),
+            table.Column(nameof(JobIdempotencyReservationEntity.IdempotencyKey)),
+        ];
+        var size = _IdempotencySweepBatchSize.ToString(CultureInfo.InvariantCulture);
+        var sql = $"""
+            DELETE reservation
+            FROM (
+                SELECT TOP ({size}) {string.Join(", ", key)}
+                FROM {table.Name} {JobsSqlDialects.SqlServerSkipLockedDeleteHint}
+                WHERE {expiresAt} <= TODATETIMEOFFSET(SYSUTCDATETIME(), 0)
+            ) AS expired
+            INNER LOOP JOIN {table.Name} AS reservation {JobsSqlDialects.SqlServerSkipLockedDeleteHint}
+                ON {string.Join(" AND ", key.Select(static column => $"reservation.{column} = expired.{column}"))}
+            WHERE reservation.{expiresAt} <= TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+            """;
+
+        return dbContext.Database.ExecuteSqlRawAsync(sql, cancellationToken);
     }
 
     // The supplied-context kernel also serves a caller-owned transaction; it never commits or starts a transaction.

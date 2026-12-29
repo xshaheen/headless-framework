@@ -7,10 +7,14 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Primitives" />
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Features.Abstractions" />
     <InternalsVisibleTo Include="Headless.Jobs" />
     <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.OpenApi" />
     <InternalsVisibleTo Include="Headless.Serializer.Composition.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Settings" />
+    <InternalsVisibleTo Include="Headless.Settings.Abstractions" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

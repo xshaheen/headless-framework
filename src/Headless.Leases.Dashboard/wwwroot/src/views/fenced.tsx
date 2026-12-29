@@ -214,7 +214,9 @@ export default function FencedLeasesView() {
                 rows={leases.rows}
                 hasMore={leases.hasMore}
                 isLoadingMore={leases.isLoadingMore}
+                loadMoreError={leases.loadMoreError}
                 onLoadMore={leases.loadMore}
+                onRetryLoadMore={leases.retryLoadMore}
                 emptyIcon={ListIcon}
                 emptyTitle={isFiltered ? 'No leases match' : 'No fenced leases'}
                 emptyState={

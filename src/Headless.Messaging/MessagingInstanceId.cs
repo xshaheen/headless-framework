@@ -14,7 +14,6 @@ namespace Headless.Messaging;
 /// </remarks>
 /// <param name="value">The instance id.</param>
 /// <exception cref="ArgumentException"><paramref name="value"/> is <see cref="Guid.Empty"/>.</exception>
-[PublicAPI]
 public sealed class MessagingInstanceId(Guid value)
 {
     /// <summary>Initializes a new instance with a new random value.</summary>

@@ -56,6 +56,37 @@ internal sealed class BlankCollectionBucketContext(
     public IDocumentSet<TestDocument> Documents { get; set; } = null!;
 }
 
+internal abstract class AbstractBaseBucketContext(
+    IBucket bucket,
+    Transactions transactions,
+    ILogger<CouchbaseBucketContext> logger
+) : CouchbaseBucketContext(bucket, transactions, logger)
+{
+    [CouchbaseCollection("shared", "audit")]
+    public IDocumentSet<TestDocument> Audit { get; set; } = null!;
+}
+
+internal sealed class ConcreteDerivedBucketContext(
+    IBucket bucket,
+    Transactions transactions,
+    ILogger<CouchbaseBucketContext> logger
+) : AbstractBaseBucketContext(bucket, transactions, logger)
+{
+    [CouchbaseCollection("shared", "readonly_items")]
+    public IDocumentSet<TestDocument> ReadOnlyItems => null!;
+}
+
+internal sealed class OpenGenericBucketContext<T>(
+    IBucket bucket,
+    Transactions transactions,
+    ILogger<CouchbaseBucketContext> logger
+) : CouchbaseBucketContext(bucket, transactions, logger)
+    where T : class
+{
+    [CouchbaseCollection("generic", "items")]
+    public IDocumentSet<T> Items { get; set; } = null!;
+}
+
 public sealed class TestDocument : Entity<string>
 {
     public string? Value { get; init; }

@@ -8,7 +8,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Context;
 
 /// <summary>DI registration for <see cref="IHostIdentityAccessor"/>.</summary>
-[PublicAPI]
 public static class SetupHostIdentity
 {
     extension(IServiceCollection services)

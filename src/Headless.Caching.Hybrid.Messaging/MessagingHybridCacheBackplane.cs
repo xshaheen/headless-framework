@@ -23,6 +23,7 @@ internal sealed class MessagingHybridCacheBackplane(IBus bus) : IHybridCacheBack
     /// </summary>
     public async ValueTask PublishAsync(CacheInvalidationMessage message, CancellationToken cancellationToken)
     {
-        await bus.PublishAsync(message, PublishOptions, cancellationToken).ConfigureAwait(false);
+        await bus.PublishAsync(HybridCacheTopics.Invalidated, message, PublishOptions, cancellationToken)
+            .ConfigureAwait(false);
     }
 }

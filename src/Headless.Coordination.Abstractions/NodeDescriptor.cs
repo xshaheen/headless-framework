@@ -6,7 +6,6 @@ namespace Headless.Coordination;
 /// Describes node registration metadata written to the backing store when a node incarnation joins the cluster.
 /// Written during <see cref="INodeMembership.RegisterAsync"/> and not updated on subsequent heartbeats.
 /// </summary>
-[PublicAPI]
 public sealed record NodeDescriptor
 {
     /// <summary>Gets the node and incarnation identity for this descriptor.</summary>

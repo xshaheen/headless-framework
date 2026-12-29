@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>Information about a <c>DeliveryDelay</c> event.</summary>
-[PublicAPI]
 public sealed record SesDeliveryDelayEvent
 {
     /// <summary>The type of delay. One of the <see cref="DelayTypes"/> values.</summary>
@@ -33,7 +32,6 @@ public sealed record SesDeliveryDelayEvent
 }
 
 /// <summary>A recipient whose delivery was delayed, as reported in <see cref="SesDeliveryDelayEvent.DelayedRecipients"/>.</summary>
-[PublicAPI]
 public sealed record DelayedRecipient
 {
     /// <summary>The email address that resulted in the delivery of the message being delayed.</summary>
@@ -50,7 +48,6 @@ public sealed record DelayedRecipient
 }
 
 /// <summary>The possible values of <see cref="SesDeliveryDelayEvent.DelayType"/>.</summary>
-[PublicAPI]
 public static class DelayTypes
 {
     /// <summary>An internal Amazon SES issue caused the message to be delayed.</summary>

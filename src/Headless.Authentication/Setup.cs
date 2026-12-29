@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Authentication;
 
 /// <summary>Registers Headless sign-in infrastructure with opt-in capabilities.</summary>
-[PublicAPI]
 public static class SetupAuthentication
 {
     extension(IServiceCollection services)
@@ -73,6 +72,8 @@ public static class SetupAuthentication
                 services.AddUnitOfWork();
                 services.TryAddScoped<ICredentialVerifier<OtpCredential>, OtpCredentialVerifier>();
                 services.TryAddScoped<ICredentialVerifier<MagicLinkCredential>, MagicLinkCredentialVerifier>();
+                services.TryAddScoped<IAuthenticationRetentionPurger, AuthenticationRetentionPurger>();
+                services.AddRetentionTarget<ChallengeRetentionTarget>();
             }
 
             if (setup.JwtTokensEnabled)
@@ -145,6 +146,8 @@ public static class SetupAuthentication
                 });
                 services.AddUnitOfWork();
                 services.TryAddScoped<IImpersonationManager, ImpersonationManager>();
+                services.TryAddScoped<IAuthenticationRetentionPurger, AuthenticationRetentionPurger>();
+                services.AddRetentionTarget<SessionRetentionTarget>();
             }
 
             if (setup.FlowPolicyEnabled || setup.SessionsEnabled)
@@ -198,12 +201,8 @@ public static class SetupAuthentication
                 services.AddUnitOfWork();
                 services.TryAddScoped<TotpCredentialVerifier>();
                 services.TryAddScoped<RecoveryCodeCredentialVerifier>();
-                services.TryAddScoped<ICredentialVerifier<TotpCredential>>(static sp =>
-                    sp.GetRequiredService<TotpCredentialVerifier>()
-                );
-                services.TryAddScoped<ICredentialVerifier<RecoveryCodeCredential>>(static sp =>
-                    sp.GetRequiredService<RecoveryCodeCredentialVerifier>()
-                );
+                services.TryAddScoped(TotpCredentialVerifier.DefaultFactory);
+                services.TryAddScoped(RecoveryCodeCredentialVerifier.DefaultFactory);
             }
 
             if (setup.StorageExtensions.Count == 1)

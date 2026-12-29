@@ -47,11 +47,12 @@ public sealed class RabbitMqSqlServerMessagingIntegrationTests(RabbitMqSqlServer
 
     protected override DbConnection CreateStorageConnection() => new SqlConnection(fixture.StorageConnectionString);
 
-    protected override ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
+    protected override Task RunUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((SqlConnection)connection, cancellationToken);
+    ) => factory.RunAsync((SqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken) =>
         fixture.PauseBrokerAsync(cancellationToken);

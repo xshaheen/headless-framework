@@ -3,6 +3,7 @@
 using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polly.Retry;
@@ -19,7 +20,14 @@ namespace Headless.UnitOfWork.Internal;
 /// <para>
 /// A joined block runs inside the owner's unit, outside any strategy of its own, and neither commits nor rolls
 /// back: a fault propagates to the owner's block, which is what unwinds (and, under a replaying owner, replays)
-/// the unit, and a joined block that ends the unit itself is refused once it returns.
+/// the unit, and a joined block that ends the unit itself is refused once it returns. A joined block that returns a
+/// failed result marks the unit rollback-only, so the owner can no longer commit what the block wrote.
+/// </para>
+/// <para>
+/// An owned block that returns a failed result is rolled back like one that threw, but the result is the caller's
+/// answer: it is returned, and the strategy never sees a fault to replay. An owned block that returns a success on a
+/// unit marked rollback-only gets the <see cref="UnitOfWorkRollbackOnlyException" /> its
+/// <see cref="IUnitOfWork.CompleteAsync" /> throws, after the rollback and outside the strategy.
 /// </para>
 /// <para>
 /// An owned attempt that faults before its commit starts is rolled back first, so a replay never meets a
@@ -61,13 +69,14 @@ internal static partial class UnitOfWorkRunner
     /// Runs a joined block on the owner's handle. Refuses an inactive unit or finished transaction before the
     /// block runs, and checks afterward that the block left the unit active.
     /// </summary>
-    public static async Task<TResult> RunJoinedAsync<TResult>(
+    private static async Task<TResult> _RunJoinedAsync<TBlock, TResult>(
         IUnitOfWork joined,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        TBlock block,
         IsolationLevel isolation,
         bool hasReplayPolicy,
         CancellationToken cancellationToken
     )
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
         var state = joined.State;
 
@@ -85,28 +94,27 @@ internal static partial class UnitOfWorkRunner
 
         _ThrowIfJoinCannotHonor(joined, isolation, hasReplayPolicy);
 
-        var result = await operation(joined, cancellationToken).ConfigureAwait(false);
+        var result = await block.InvokeAsync(joined, cancellationToken).ConfigureAwait(false);
 
         if (joined.State != UnitOfWorkState.Active)
         {
             throw new InvalidOperationException(JoinedBlockEndedUnitMessage);
         }
 
+        if (ResultOutcome.TryGetError(result, out var error))
+        {
+            joined.MarkRollbackOnly(error);
+        }
+
         return result;
     }
 
     /// <summary>
-    /// Joins the unit <paramref name="findJoined" /> returns when it returns one; otherwise runs the owned block
-    /// inside <paramref name="strategy" /> under the replay and refusal policy described on the type.
+    /// Joins the unit <paramref name="source" /> finds when it finds one; otherwise runs the owned block inside
+    /// <paramref name="strategy" /> under the replay and refusal policy described on the type.
     /// </summary>
-    /// <param name="findJoined">
-    /// The provider's binding lookup: the live unit already bound to the resource, or <see langword="null" /> to
-    /// begin one. Awaited before anything else so a stale unit the lookup abandons has released its transaction and
-    /// connection before the begin runs; a provider that must refuse a begin on this resource throws from here, so
-    /// the refusal surfaces before the strategy and never replays.
-    /// </param>
-    /// <param name="begin">Begins a fresh owned unit for one attempt and binds it to the resource.</param>
-    /// <param name="operation">The caller's block.</param>
+    /// <param name="source">The provider's binding lookup, and how it begins a unit for one attempt.</param>
+    /// <param name="block">The caller's block.</param>
     /// <param name="scopeOption">Whether the block may join an existing unit.</param>
     /// <param name="isolation">
     /// The isolation level the call asked for. A unit this call begins uses it; a joined unit must already run at
@@ -117,23 +125,29 @@ internal static partial class UnitOfWorkRunner
     /// passed one is refused before the block runs.
     /// </param>
     /// <param name="strategy">The provider's replay loop; <see cref="NoReplayUnitOfWorkExecutionStrategy" /> runs once.</param>
+    /// <param name="rehearse">
+    /// Whether an owned block runs twice, first rolled back and then committed. False for a block that production never
+    /// replays; see <see cref="Rehearses" /> for the host's own answer.
+    /// </param>
     /// <param name="logger">Receives rollback and post-commit drain faults.</param>
     /// <param name="cancellationToken">Forwarded to the strategy, which hands it to each attempt.</param>
-    public static async Task<TResult> RunAsync<TResult>(
-        Func<UnitOfWorkScopeOption, ValueTask<IUnitOfWork?>> findJoined,
-        Func<CancellationToken, ValueTask<IUnitOfWork>> begin,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+    public static async Task<TResult> RunAsync<TSource, TBlock, TResult>(
+        TSource source,
+        TBlock block,
         UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         bool hasReplayPolicy,
         IUnitOfWorkExecutionStrategy strategy,
+        bool rehearse,
         ILogger logger,
         CancellationToken cancellationToken
     )
+        where TSource : struct, IUnitOfWorkSource
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
         Argument.IsInEnum(scopeOption);
 
-        if (await findJoined(scopeOption).ConfigureAwait(false) is { } joined)
+        if (await source.FindJoinedAsync(scopeOption).ConfigureAwait(false) is { } joined)
         {
             if (scopeOption == UnitOfWorkScopeOption.RejectAmbient)
             {
@@ -144,17 +158,54 @@ internal static partial class UnitOfWorkRunner
                 throw new InvalidOperationException(message);
             }
 
-            return await RunJoinedAsync(joined, operation, isolation, hasReplayPolicy, cancellationToken)
+            return await _RunJoinedAsync<TBlock, TResult>(joined, block, isolation, hasReplayPolicy, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (rehearse)
+        {
+            return await _RehearseAsync<TSource, TBlock, TResult>(source, block, strategy, logger, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         var outcome = await strategy
-            .ExecuteAsync(ct => _RunAttemptAsync(begin, operation, strategy, logger, ct), cancellationToken)
+            .ExecuteAsync(
+                (Source: source, Block: block, Strategy: strategy, Logger: logger),
+                static (call, ct) =>
+                    _RunAttemptAsync<TSource, TBlock, TResult>(call.Source, call.Block, call.Strategy, call.Logger, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         outcome.Error?.Throw();
 
         return outcome.Result;
+    }
+
+    // A method of its own, so a production call does not allocate the closure this lambda needs.
+    private static Task<TResult> _RehearseAsync<TSource, TBlock, TResult>(
+        TSource source,
+        TBlock block,
+        IUnitOfWorkExecutionStrategy strategy,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+        where TSource : struct, IUnitOfWorkSource
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
+    {
+        return _RunRehearsedAsync<TResult>(
+            (pass, ct) =>
+                _RunAttemptAsync<TSource, RehearsedBlock<TBlock, TResult>, TResult>(
+                    source,
+                    new RehearsedBlock<TBlock, TResult>(pass, block),
+                    strategy,
+                    logger,
+                    ct
+                ),
+            strategy,
+            logger,
+            cancellationToken
+        );
     }
 
     /// <summary>
@@ -184,39 +235,22 @@ internal static partial class UnitOfWorkRunner
             : factory is UnitOfWorkFactory owned ? owned.DefaultReplayStrategy
             : NoReplayUnitOfWorkExecutionStrategy.Instance;
         var logger = LoggerFor(factory);
+        var attempt = new OwnConnectionAttempt<TConnection, TResult>(
+            openConnection,
+            begin,
+            operation,
+            strategy,
+            logger
+        );
+
+        if (Rehearses(factory))
+        {
+            return await _RunRehearsedAsync<TResult>(attempt.RehearseAsync, strategy, logger, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         var outcome = await strategy
-            .ExecuteAsync(
-                async ct =>
-                {
-                    var connection = await openConnection(ct).ConfigureAwait(false);
-
-                    try
-                    {
-                        return await _RunAttemptAsync(
-                                attemptCt => begin(connection, attemptCt),
-                                (unitOfWork, attemptCt) => operation(unitOfWork, connection, attemptCt),
-                                strategy,
-                                logger,
-                                ct
-                            )
-                            .ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        try
-                        {
-                            await connection.DisposeAsync().ConfigureAwait(false);
-                        }
-                        catch (Exception exception)
-                        {
-                            // Cleanup cannot replace the attempt's outcome or reach the policy after commit.
-                            LogAttemptConnectionDisposalFaulted(logger, exception);
-                        }
-                    }
-                },
-                cancellationToken
-            )
+            .ExecuteAsync(attempt, static (attempt, ct) => attempt.RunAsync(ct), cancellationToken)
             .ConfigureAwait(false);
 
         outcome.Error?.Throw();
@@ -224,26 +258,128 @@ internal static partial class UnitOfWorkRunner
         return outcome.Result;
     }
 
-    private static async Task<AttemptOutcome<TResult>> _RunAttemptAsync<TResult>(
-        Func<CancellationToken, ValueTask<IUnitOfWork>> begin,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+    /// <summary>Runs each attempt on a connection of its own.</summary>
+    private readonly struct OwnConnectionAttempt<TConnection, TResult>(
+        Func<CancellationToken, ValueTask<TConnection>> openConnection,
+        Func<TConnection, CancellationToken, ValueTask<IUnitOfWork>> begin,
+        Func<IUnitOfWork, TConnection, CancellationToken, Task<TResult>> operation,
+        IUnitOfWorkExecutionStrategy strategy,
+        ILogger logger
+    )
+        where TConnection : class, IAsyncDisposable
+    {
+        public Task<AttemptOutcome<TResult>> RunAsync(CancellationToken cancellationToken)
+        {
+            return _RunAsync(pass: null, cancellationToken);
+        }
+
+        public Task<AttemptOutcome<TResult>> RehearseAsync(
+            RehearsalPass<TResult> pass,
+            CancellationToken cancellationToken
+        )
+        {
+            return _RunAsync(pass, cancellationToken);
+        }
+
+        private async Task<AttemptOutcome<TResult>> _RunAsync(
+            RehearsalPass<TResult>? pass,
+            CancellationToken cancellationToken
+        )
+        {
+            var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                var source = new AttemptConnectionSource<TConnection>(connection, begin);
+                var block = new AttemptConnectionBlock<TConnection, TResult>(connection, operation);
+
+                return pass is null
+                    ? await _RunAttemptAsync<
+                        AttemptConnectionSource<TConnection>,
+                        AttemptConnectionBlock<TConnection, TResult>,
+                        TResult
+                    >(source, block, strategy, logger, cancellationToken)
+                        .ConfigureAwait(false)
+                    : await _RunAttemptAsync<
+                        AttemptConnectionSource<TConnection>,
+                        RehearsedBlock<AttemptConnectionBlock<TConnection, TResult>, TResult>,
+                        TResult
+                    >(source, new(pass, block), strategy, logger, cancellationToken)
+                        .ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // Cleanup cannot replace the attempt's outcome or reach the policy after commit.
+                    LogAttemptConnectionDisposalFaulted(logger, exception);
+                }
+            }
+        }
+    }
+
+    /// <summary>Begins on the attempt's own connection, which nothing else holds, so there is never a unit to join.</summary>
+    private readonly struct AttemptConnectionSource<TConnection>(
+        TConnection connection,
+        Func<TConnection, CancellationToken, ValueTask<IUnitOfWork>> begin
+    ) : IUnitOfWorkSource
+    {
+        public ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
+        {
+            return ValueTask.FromResult<IUnitOfWork?>(null);
+        }
+
+        public ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken)
+        {
+            return begin(connection, cancellationToken);
+        }
+    }
+
+    private readonly struct AttemptConnectionBlock<TConnection, TResult>(
+        TConnection connection,
+        Func<IUnitOfWork, TConnection, CancellationToken, Task<TResult>> operation
+    ) : IUnitOfWorkBlock<TResult>
+    {
+        public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+        {
+            return operation(unitOfWork, connection, cancellationToken);
+        }
+    }
+
+    private static async Task<AttemptOutcome<TResult>> _RunAttemptAsync<TSource, TBlock, TResult>(
+        TSource source,
+        TBlock block,
         IUnitOfWorkExecutionStrategy strategy,
         ILogger logger,
         CancellationToken cancellationToken
     )
+        where TSource : struct, IUnitOfWorkSource
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
         IUnitOfWork? unitOfWork = null;
         var commitStarted = false;
 
         try
         {
-            unitOfWork = await begin(cancellationToken).ConfigureAwait(false);
+            unitOfWork = await source.BeginAsync(cancellationToken).ConfigureAwait(false);
 
-            var result = await operation(unitOfWork, cancellationToken).ConfigureAwait(false);
+            var result = await block.InvokeAsync(unitOfWork, cancellationToken).ConfigureAwait(false);
 
             if (unitOfWork.State != UnitOfWorkState.Active)
             {
                 return _EndedByBlock(unitOfWork, result, logger);
+            }
+
+            if (ResultOutcome.TryGetError(result, out _))
+            {
+                // Returned, never thrown, so the strategy has no fault to replay: the block already gave its answer.
+                await _RollBackQuietlyAsync(unitOfWork, logger).ConfigureAwait(false);
+
+                return new AttemptOutcome<TResult>(result, Error: null);
             }
 
             commitStarted = true;
@@ -316,8 +452,8 @@ internal static partial class UnitOfWorkRunner
     /// <summary>
     /// The block returned normally after ending its own unit. A unit it completed holds durable work, so the
     /// result is returned and the misuse is logged rather than thrown: an exception here would invite a retry of
-    /// committed work. Explicit rollback is a normal business outcome. Abandonment and commit failures
-    /// cannot produce a result, even if the block caught the failure.
+    /// committed work. Explicit rollback is a normal business outcome, and so is a rehearsal's. Abandonment and commit
+    /// failures cannot produce a result, even if the block caught the failure.
     /// </summary>
     private static AttemptOutcome<TResult> _EndedByBlock<TResult>(
         IUnitOfWork unitOfWork,
@@ -333,7 +469,7 @@ internal static partial class UnitOfWorkRunner
         }
 
         if (
-            unitOfWork.Failure is { Reason: UnitOfWorkFailureReason.RolledBack }
+            unitOfWork.Failure is { Reason: UnitOfWorkFailureReason.RolledBack or UnitOfWorkFailureReason.Rehearsed }
             && unitOfWork is not UnitOfWorkHandle { RollbackCompleted: false }
         )
         {
@@ -348,8 +484,8 @@ internal static partial class UnitOfWorkRunner
 
     private static async ValueTask _RollBackQuietlyAsync(IUnitOfWork unitOfWork, ILogger logger)
     {
-        // The attempt's own fault is the caller's outcome; a rollback fault must not mask it, but it is still a
-        // real secondary failure, so it is logged rather than dropped.
+        // The attempt's own fault, or the failed result it returned, is the caller's outcome; a rollback fault must not
+        // mask it, but it is still a real secondary failure, so it is logged rather than dropped.
         try
         {
             await unitOfWork.RollbackAsync().ConfigureAwait(false);
@@ -429,7 +565,7 @@ internal static partial class UnitOfWorkRunner
     [LoggerMessage(
         EventId = 10,
         Level = LogLevel.Warning,
-        Message = "Rolling back a unit of work faulted after its operation threw; the enlisted work is discarded and the operation's own exception is rethrown."
+        Message = "Rolling back a unit of work faulted after its operation failed; the enlisted work is discarded and the operation's own exception or failed result reaches the caller."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogRollbackFaulted(ILogger logger, Exception exception);
@@ -437,7 +573,7 @@ internal static partial class UnitOfWorkRunner
     [LoggerMessage(
         EventId = 11,
         Level = LogLevel.Error,
-        Message = "Post-commit drain faulted after a durable commit; the relay will recover any enlisted work."
+        Message = "Post-commit drain faulted: an OnCompleted callback or a unit-state disposal threw after the unit completed. The unit's outcome stands, and the relay recovers any enlisted rows it committed."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogPostCommitDrainFaulted(ILogger logger, Exception exception);

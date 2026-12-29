@@ -7,7 +7,6 @@ using Headless.Couchbase.Context;
 namespace Headless.Couchbase.ContextProvider;
 
 /// <summary>Default <see cref="IBucketContextProvider"/> implementation.</summary>
-[PublicAPI]
 public sealed class BucketContextProvider(
     ICouchbaseClustersProvider couchbaseClustersProvider,
     IServiceProvider serviceProvider
@@ -50,7 +49,6 @@ public sealed class BucketContextProvider(
 /// Creates and initializes typed <see cref="CouchbaseBucketContext"/> subclasses by resolving the
 /// cluster, opening the bucket, and wiring all <c>IDocumentSet&lt;T&gt;</c> properties.
 /// </summary>
-[PublicAPI]
 public interface IBucketContextProvider
 {
     /// <summary>

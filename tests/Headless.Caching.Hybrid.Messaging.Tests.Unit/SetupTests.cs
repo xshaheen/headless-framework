@@ -4,38 +4,34 @@ using Headless.Caching;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 /// <summary>
-/// Covers <c>UseMessagingBackplane()</c>: it contributes the package's generated messaging module, the registration order
-/// of caching and messaging does not matter, the contribution stays inert without messaging, the consumer registers once
-/// as an every-instance Bus consumer, and the last backplane choice wins.
+/// Covers <c>UseMessagingBackplane()</c>: it contributes the package's generated module, the registration order
+/// of caching and messaging does not matter, a host without messaging fails to start, the consumer registers once as an
+/// every-instance Bus consumer, and the last backplane choice wins.
 /// </summary>
 public sealed class SetupTests : TestBase
 {
     private readonly FakeTimeProvider _timeProvider = new();
 
     [Fact]
-    public void should_contribute_only_an_inert_module_when_messaging_is_absent()
+    public async Task should_fail_the_start_when_messaging_is_absent()
     {
-        // given
+        // given - without messaging, no other host would evict the entries a write here made stale
         var services = _CreateServices();
         using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        _AddDefaultHybrid(services, new InMemoryRemoteCacheAdapter(l2), static setup => setup.UseMessagingBackplane());
+        await using var provider = services.BuildServiceProvider();
 
         // when
-        _AddDefaultHybrid(services, new InMemoryRemoteCacheAdapter(l2), static setup => setup.UseMessagingBackplane());
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
-        // then - the consumer is declared by the generated module, not placed in the container, so a bus-less host pays
-        // nothing while a bus added later still gets the consumer
-        services
-            .Should()
-            .Contain(static d =>
-                string.Equals(d.ServiceType.Name, "MessagingModuleContribution", StringComparison.Ordinal)
-            );
-        services.Should().NotContain(d => d.ServiceType == typeof(IConsume<CacheInvalidationMessage>));
-        services.Should().NotContain(d => d.ServiceType == typeof(HybridCacheInvalidationConsumer));
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
     }
 
     [Fact]
@@ -130,7 +126,7 @@ public sealed class SetupTests : TestBase
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void should_keep_the_last_backplane_choice(bool messagingLast)
+    public async Task should_keep_the_last_backplane_choice(bool messagingLast)
     {
         // given
         var services = _CreateServices();
@@ -150,18 +146,21 @@ public sealed class SetupTests : TestBase
                 setup.UseSingleInstanceBackplane();
             }
         });
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
-        // then
+        // then - a replaced messaging backplane leaves no consumer that would ask the host for messaging
         var backplane = provider.GetRequiredService<IHybridCacheBackplane>();
+        var validate = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         if (messagingLast)
         {
             backplane.Should().BeOfType<MessagingHybridCacheBackplane>();
+            await validate.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
         }
         else
         {
             backplane.GetType().Name.Should().Be("SingleInstanceHybridCacheBackplane");
+            await validate.Should().NotThrowAsync();
         }
     }
 

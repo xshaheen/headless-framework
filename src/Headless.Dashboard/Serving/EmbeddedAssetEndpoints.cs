@@ -12,36 +12,74 @@ using Microsoft.Net.Http.Headers;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// Serves the shell's and the modules' embedded build files: content-hashed, precompressed, and cached for a year.
+/// Serves the shell's and the modules' embedded build files: precompressed, ETag-validated, and cached for a year when
+/// content-hashed or matched by <c>?v=</c>.
 /// </summary>
 /// <remarks>
 /// The shell serves these itself instead of through static web assets, because a library's static web assets live at
 /// a fixed <c>_content/{PackageId}</c> path that cannot follow a base path or <c>PathBase</c> chosen at run time.
 /// A file's Brotli (<c>.br</c>) or gzip (<c>.gz</c>) sibling, written by the front-end build, is served instead of
-/// the file when the request accepts that encoding.
+/// the file when the request accepts that encoding; direct requests for <c>.br</c> or <c>.gz</c> paths are refused
+/// with <c>404</c>.
 /// </remarks>
 internal static class EmbeddedAssetEndpoints
 {
-    /// <summary>The cache policy of every build file: its name or URL changes whenever its content does.</summary>
+    /// <summary>
+    /// The cache policy for files whose name is content-hashed (under <c>assets/</c> or <c>chunks/</c>) or whose URL
+    /// carries a matching <c>?v=</c> content version.
+    /// </summary>
     public const string ImmutableCacheControl = "public, max-age=31536000, immutable";
+
+    private const string _NoCacheControl = "no-cache";
+    private const string _NoStoreCacheControl = "no-store";
 
     private static readonly FileExtensionContentTypeProvider _ContentTypes = new();
 
     /// <summary>
     /// Writes the file at <paramref name="subpath"/> in <paramref name="assets"/>, a <c>304</c> when the request's
-    /// <c>If-None-Match</c> already names it, or a <c>404</c> when no such file exists.
+    /// <c>If-None-Match</c> already names it, or a <c>404</c> when no such file exists, the path names a
+    /// precompressed sibling directly, or a supplied <c>v</c> query parameter does not match the file's version.
     /// </summary>
     public static Task ServeAsync(HttpContext context, EmbeddedAssetSet assets, string subpath)
     {
         var request = context.Request;
         var response = context.Response;
+
+        if (_IsPrecompressedPath(subpath))
+        {
+            _WriteNotFound(response);
+
+            return Task.CompletedTask;
+        }
+
         var identity = assets.Find(subpath);
 
         if (identity is null)
         {
-            response.StatusCode = StatusCodes.Status404NotFound;
+            _WriteNotFound(response);
 
             return Task.CompletedTask;
+        }
+
+        string cacheControl;
+
+        if (request.Query.TryGetValue("v", out var versionValues))
+        {
+            if (
+                versionValues.Count != 1
+                || !string.Equals(versionValues[0], identity.Version, StringComparison.Ordinal)
+            )
+            {
+                _WriteNotFound(response);
+
+                return Task.CompletedTask;
+            }
+
+            cacheControl = ImmutableCacheControl;
+        }
+        else
+        {
+            cacheControl = _HasContentHashedPath(subpath) ? ImmutableCacheControl : _NoCacheControl;
         }
 
         var (asset, encoding) = _Negotiate(request, assets, subpath, identity);
@@ -50,7 +88,7 @@ internal static class EmbeddedAssetEndpoints
         // Vary goes on every answer, compressed or not, so a shared cache never hands a Brotli body to a client that
         // asked for identity.
         headers.Vary = HeaderNames.AcceptEncoding;
-        headers.CacheControl = ImmutableCacheControl;
+        headers.CacheControl = cacheControl;
         headers.ETag = asset.ETag.ToString();
         headers.XContentTypeOptions = "nosniff";
 
@@ -129,6 +167,24 @@ internal static class EmbeddedAssetEndpoints
 
         return false;
     }
+
+    private static bool _IsPrecompressedPath(string subpath)
+    {
+        return subpath.EndsWith(".br", StringComparison.OrdinalIgnoreCase)
+            || subpath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool _HasContentHashedPath(string subpath)
+    {
+        return subpath.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
+            || subpath.StartsWith("chunks/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void _WriteNotFound(HttpResponse response)
+    {
+        response.StatusCode = StatusCodes.Status404NotFound;
+        response.Headers.CacheControl = _NoStoreCacheControl;
+    }
 }
 
 /// <summary>
@@ -169,8 +225,8 @@ internal sealed class EmbeddedAssetSet(IFileProvider files)
         return _found.GetOrAdd(subpath, static (_, found) => EmbeddedAsset.Create(found), file);
     }
 
-    // A module may hand the shell any IFileProvider, so a traversal segment is refused here rather than trusted to
-    // the provider.
+    // A module may hand the shell any IFileProvider, so traversal segments and segments ending in '.' or ' ' (which
+    // Windows strips when resolving physical paths) are refused here rather than trusted to the provider.
     private static bool _IsPlainRelativePath(string subpath)
     {
         if (subpath.Length == 0 || subpath[0] == '/' || subpath.Contains('\\', StringComparison.Ordinal))
@@ -180,7 +236,7 @@ internal sealed class EmbeddedAssetSet(IFileProvider files)
 
         foreach (var segment in subpath.Split('/'))
         {
-            if (segment is "" or "." or "..")
+            if (segment.Length == 0 || segment[^1] is '.' or ' ')
             {
                 return false;
             }

@@ -114,7 +114,6 @@ internal sealed class TenantCatalogPostureValidator : IHeadlessTenancyValidator
 /// cross-checks both packages' contributions against these shared string constants so a typo in either
 /// package fails loudly instead of silently producing an unchecked posture.
 /// </summary>
-[PublicAPI]
 public static class TenantCatalogPosture
 {
     /// <summary>The tenancy posture seam name this catalog contributes to.</summary>

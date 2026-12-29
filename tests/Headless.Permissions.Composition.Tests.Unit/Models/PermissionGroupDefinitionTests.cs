@@ -26,7 +26,7 @@ public sealed class PermissionGroupDefinitionTests : TestBase
         var group = new PermissionGroupDefinition("TestGroup");
 
         // when
-        var permission = group.AddChild("TestPermission", "Test Permission Display");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"), "Test Permission Display");
 
         // then
         group.Permissions.Should().ContainSingle();
@@ -39,11 +39,11 @@ public sealed class PermissionGroupDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var parent1 = group.AddChild("Parent1");
-        var child1 = parent1.AddChild("Child1");
-        var child2 = parent1.AddChild("Child2");
-        var grandChild = child1.AddChild("GrandChild");
-        var parent2 = group.AddChild("Parent2");
+        var parent1 = group.AddChild(Permission.FromRuntimeName("Parent1"));
+        var child1 = parent1.AddChild(Permission.FromRuntimeName("Child1"));
+        var child2 = parent1.AddChild(Permission.FromRuntimeName("Child2"));
+        var grandChild = child1.AddChild(Permission.FromRuntimeName("GrandChild"));
+        var parent2 = group.AddChild(Permission.FromRuntimeName("Parent2"));
 
         // when
         var flatPermissions = group.GetFlatPermissions();

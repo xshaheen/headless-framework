@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// </remarks>
 /// <param name="maxAgeSeconds">How long the CDN may serve the response, in seconds.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAgeSeconds"/> is negative.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICdnCacheControlMetadata, IResourceFilter
 {
@@ -71,11 +70,21 @@ public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICd
 /// <c>CDN-Cache-Control: no-store</c>, over a cached controller or a <c>WithCdnCacheControl()</c> convention on
 /// <c>MapControllers()</c>. For Minimal API endpoints and route groups, use <c>WithNoCdnCache()</c>.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
-public sealed class NoCdnCacheAttribute : Attribute, ICdnCacheControlMetadata, IResourceFilter
+public sealed class NoCdnCacheAttribute
+    : Attribute,
+        ICdnCacheControlMetadata,
+        IAuthorizationFilter,
+        IOrderedFilter,
+        IResourceFilter
 {
     CdnCacheControlOptions ICdnCacheControlMetadata.Options => CdnCacheControlOptions.NoStoreOptions;
+
+    // Run ahead of other MVC authorization filters so a short-circuited authorization response still gets no-store.
+    int IOrderedFilter.Order => int.MinValue;
+
+    void IAuthorizationFilter.OnAuthorization(AuthorizationFilterContext context) =>
+        CdnCacheControl.Writer.Register(context.HttpContext);
 
     void IResourceFilter.OnResourceExecuting(ResourceExecutingContext context) =>
         CdnCacheControl.Writer.Register(context.HttpContext);

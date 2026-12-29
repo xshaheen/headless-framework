@@ -11,7 +11,6 @@ namespace Headless.Sms.VictoryLink;
 /// accordingly. Credentials (<see cref="UserName"/> / <see cref="Password"/>) are sent in the request
 /// body on every call.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class VictoryLinkSmsOptions
 {
@@ -35,7 +34,6 @@ public sealed class VictoryLinkSmsOptions
     public required string Password { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed class VictoryLinkSmsOptionsValidator : AbstractValidator<VictoryLinkSmsOptions>
 {
     public VictoryLinkSmsOptionsValidator()

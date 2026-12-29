@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Fencing;
 using Headless.Hosting.Schema;
 using Headless.Notifications;
@@ -13,7 +14,7 @@ namespace Tests;
 /// Cross-provider conformance suite for <see cref="INotificationLedgerStore"/> and
 /// <see cref="INotificationLedgerInspector"/> across InMemory, PostgreSQL, and SQL Server.
 /// </summary>
-public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixture) : TestBase
+public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, INotificationLedgerFixture
 {
     protected TFixture Fixture { get; } = fixture;
@@ -84,6 +85,25 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
         recordA!.Id.Should().Be(first.SendId!.Value);
         recordA.SendStatus.Should().Be(NotificationSendStatus.Pending);
         recordA.DeliveryStatus.Should().Be(NotificationDeliveryStatus.None);
+    }
+
+    [Fact]
+    public async Task should_keep_a_ledger_row_when_a_callers_transaction_scope_rolls_back()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var key = _Key("", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-1");
+        NotificationLedgerInsertResult first;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            first = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
+        }
+
+        var second = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
+
+        first.Inserted.Should().BeTrue();
+        second.Inserted.Should().BeFalse("a second row would notify the recipient again");
     }
 
     [Fact]
@@ -451,14 +471,16 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
         var eventId = $"evt-uow-{Guid.NewGuid():N}";
         var key = _Key("", eventId, NotificationChannels.Email, "user", "u-rollback");
 
-        var (unit, connection) = await Fixture.BeginEnlistableUnitAsync(uowFactory, AbortToken);
-        await using (connection)
-        await using (unit)
-        {
-            var inserted = await store.TryInsertAsync(_PendingInsert(key), unit, AbortToken);
-            inserted.Inserted.Should().BeTrue();
-            await unit.RollbackAsync();
-        }
+        await Fixture.RunEnlistableAsync(
+            uowFactory,
+            async unit =>
+            {
+                var inserted = await store.TryInsertAsync(_PendingInsert(key), unit, AbortToken);
+                inserted.Inserted.Should().BeTrue();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         var afterRollback = await inspector.GetByKeyAsync(
             null,

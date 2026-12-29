@@ -71,14 +71,14 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `KeyPrefix` | `""` | Prefix for all cache keys. |
+| `KeyPrefix` | `""` | Prefix for all cache keys. Must not contain NUL (`\0`) characters. |
 | `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `MaxItems` | 10000 | Most items before `CapacityPolicy` applies. `null` removes the cap. |
 | `CapacityPolicy` | `EvictLru` | What a write does at `MaxItems` or `MaxMemorySize`. `EvictLru` evicts live entries. `RejectNewEntries` refuses the write; see [Refuse writes at capacity](#refuse-writes-at-capacity). |
 | `CloneValues` | `false` | Clone values on read and write, so callers cannot mutate a cached instance. Without it the cache stores and returns object references. |
 | `MaxMemorySize` | `null` | Most total bytes. Requires `SizeCalculator`. |
 | `SizeCalculator` | `null` | Computes an entry's size in bytes. Required for `MaxMemorySize` and `MaxEntrySize`. |
-| `MaxEntrySize` | `null` | Most bytes for one entry. Requires `SizeCalculator`. |
+| `MaxEntrySize` | `null` | Most bytes for one entry across value, numeric, and set writes. Requires `SizeCalculator`. |
 | `ShouldThrowOnMaxEntrySizeExceeded` | `false` | Throw for an entry over `MaxEntrySize` instead of logging and skipping it. |
 | `ShouldThrowOnSerializationError` | `true` | Throw when cloning fails. |
 | `MaintenanceInterval` | 250 ms | Interval between background maintenance sweeps. |
@@ -92,7 +92,7 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 - **Null expiration on counters.** A `null` expiration keeps a live counter's expiration on `IncrementAsync`, as Redis `INCRBY` does. On `SetIfHigherAsync` and `SetIfLowerAsync` it stores the new value with no expiration, as Redis `SET` does.
 - **Reading a number as another type.** A number read as another numeric type converts with the invariant culture. A `double` or `float` read as `decimal` gives what its text spells, `0.1m` for `0.1`, as `UseRedis` does.
 - **What counts and lists see.** `GetCountAsync` and key listing follow physical expiration, so they include entries inside their fail-safe reserve and entries a tag or clear invalidated. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, `GetAllSetMembersAsync`, `ExistsAsync`, and `GetExpirationAsync` follow logical expiration.
-- **Markers.** Tag and clear markers are pruned once no entry they could invalidate can still exist. A tagged entry written with no physical expiry turns that pruning off. `FlushAsync` resets the markers with the keyspace; `ClearAsync` keeps them.
+- **Markers.** Tag and clear markers are pruned once no entry they could invalidate can still exist. A tagged entry written with no physical expiry turns that pruning off. `FlushAsync` wipes the keyspace and carries forward a monotone flush barrier so an in-flight factory started before the flush cannot commit stale pre-flush data into the fresh cache; `ClearAsync` keeps entries as fail-safe reserves.
 - **Events.** `Hit`, `Miss`, `Set`, and `Remove` (`Tier = l1`), `Eviction` with its reason (`expired`, `capacity`, `removed`, or `flushed`, lazy read-path reaps included), and the bulk `RemoveAll`, `RemoveByPrefix`, `RemoveByTag`, `Clear`, and `Flush`. See [Observability](observability.md#events).
 - Implements `IBufferCache`. See [Byte payloads](adapters.md#byte-payloads).
 - **Registrations.** `IInMemoryCache` as singleton (both `setup.UseInMemory(...)` and `setup.AddMemoryTier(...)`), and a keyed `ICache` under the role key `CacheConstants.MemoryCacheProvider` (`Headless.Caching:Memory`). As the default provider it also registers `ICache` and `ICache<T>`. `setup.AddNamed(name, i => i.UseInMemory(...))` registers a keyed `ICache` under `name`.
@@ -136,6 +136,8 @@ dotnet add package Headless.Caching.Redis
 ```
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
@@ -146,7 +148,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(redis);
 builder.Services.AddHeadlessCaching(setup => setup.UseRedis(options => options.KeyPrefix = "myapp:"));
 ```
 
-`UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`); named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
+`UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`) when `IConfiguration` is registered in DI; named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
 
 **Verify:** the readiness health check `cache-redis` (tags `ready`, `headless`, `redis`) reports Redis reachable; a named instance adds `cache-redis-{name}`. See [Health checks](../utilities.md#health-checks).
 

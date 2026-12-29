@@ -34,8 +34,13 @@ internal sealed class ResourcesCommand : IHostCommand
             [
                 new("kind", "-k", "--kind") { AllowsRepeat = true },
                 new("name", "-n", "--name") { AllowsRepeat = true },
-                HostCommandOption.Timeout,
-                new(_Force, "--force") { IsSwitch = true },
+                new(HostCommandOption.TimeoutName, "--timeout")
+                {
+                    Subcommands = ["provision", "verify", "purge", "delete", "status"],
+                    Accepts = HostCommandOption.Timeout.Accepts,
+                    ValueDescription = HostCommandOption.Timeout.ValueDescription,
+                },
+                new(_Force, "--force") { Subcommands = ["purge", "delete"], IsSwitch = true },
             ],
         };
 

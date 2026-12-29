@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Dashboard;
 
 /// <summary>Results a module's endpoints return for the shell's SDK components.</summary>
-[PublicAPI]
 public static class DashboardResults
 {
     // The CSP sandbox keeps the document in an opaque origin even when it is opened outside the frame, so its scripts,

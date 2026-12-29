@@ -9,7 +9,12 @@ internal partial class PaymobCashInBroker
 {
     public string CreateIframeSrc(string iframeId, string token)
     {
-        return Url.Combine(Options.IframeBaseUrl, iframeId).SetQueryParams(new { payment_token = token });
+        Argument.IsNotNullOrWhiteSpace(iframeId);
+        Argument.IsNotNullOrWhiteSpace(token);
+
+        return new Url(Options.IframeBaseUrl)
+            .AppendPathSegment(iframeId, fullyEncode: true)
+            .SetQueryParam("payment_token", token);
     }
 
     public async Task<PaymobCashInResult<CashInWalletPayResponse>> CreateWalletPayAsync(
@@ -59,7 +64,7 @@ internal partial class PaymobCashInBroker
 
         return await _PayAsync<CashInCashCollectionPayResponse>(
                 request,
-                static response => _ClassifyTransaction(_IsTrue(response.Success), _IsTrue(response.Pending)),
+                static response => _ClassifyStringFlags(response.Success, response.Pending),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -78,7 +83,7 @@ internal partial class PaymobCashInBroker
 
         return await _PayAsync<CashInSavedTokenPayResponse>(
                 request,
-                static response => _ClassifyTransaction(_IsTrue(response.Success), _IsTrue(response.Pending)),
+                static response => _ClassifyStringFlags(response.Success, response.Pending),
                 cancellationToken
             )
             .ConfigureAwait(false);

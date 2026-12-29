@@ -8,7 +8,6 @@ namespace Headless.Api.Identity;
 /// Options for <see cref="EmailConfirmationTokenProvider{TUser}"/>.
 /// Sets default name to <c>"EmailConfirmation"</c> and token lifetime to 6 hours.
 /// </summary>
-[PublicAPI]
 public sealed class EmailConfirmationTokenProviderOptions : DataProtectionTokenProviderOptions
 {
     /// <summary>Default provider name (<c>"EmailConfirmation"</c>).</summary>

@@ -18,7 +18,6 @@ namespace Headless.Testing.Testcontainers;
 /// <see cref="SharedTestContainers.IsEnabled"/> is also <see langword="true"/>, concurrent runs share one long-lived
 /// Azurite container per image under a process lease and leave it running on dispose.
 /// </remarks>
-[PublicAPI]
 public class HeadlessAzuriteFixture : IAsyncLifetime
 {
     private AzuriteContainer? _container;
@@ -107,9 +106,13 @@ public class HeadlessAzuriteFixture : IAsyncLifetime
         }
 
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) => PortCheck.VerifyAsync(container, allowRestart: !_shared, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

@@ -3,9 +3,11 @@
 using Headless.Search;
 using Headless.Search.PostgreSql;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Tests;
 
@@ -133,6 +135,56 @@ public sealed class PostgreSqlSearchHealthCheckTests : TestBase
         result.Description.Should().NotContain("super-secret-value");
         result.Description.Should().NotContain("127.0.0.1");
         result.Exception.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_observe_reloaded_options_on_subsequent_health_checks()
+    {
+        var source = new ReloadableMemoryConfigurationSource
+        {
+            Values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Search:ConnectionString"] =
+                    "Host=127.0.0.1;Port=1;Database=search;Username=postgres;Password=unused;Timeout=1",
+            },
+        };
+        var configuration = new ConfigurationBuilder().Add(source).Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessSearch(setup => setup.UsePostgreSql(configuration.GetSection("Search")));
+        services.AddHealthChecks().AddPostgreSqlSearch();
+
+        await using var provider = services.BuildServiceProvider();
+        var (registration, check) = _Resolve(provider);
+
+        var before = await check.CheckHealthAsync(new HealthCheckContext { Registration = registration }, AbortToken);
+        before.Description.Should().Be(PostgreSqlSearchHealthCheck.ProbeFailedDescription);
+        before.Exception!.ToString().Should().Contain("127.0.0.1:1");
+
+        // Reload to a new port; the check must re-read via IOptionsMonitor instead of reusing the startup snapshot.
+        source.Values["Search:ConnectionString"] =
+            "Host=127.0.0.1;Port=2;Database=search;Username=postgres;Password=unused;Timeout=1";
+        configuration.Reload();
+
+        var after = await check.CheckHealthAsync(new HealthCheckContext { Registration = registration }, AbortToken);
+        after.Description.Should().Be(PostgreSqlSearchHealthCheck.ProbeFailedDescription);
+        after.Exception!.ToString().Should().Contain("127.0.0.1:2");
+    }
+
+    private sealed class ReloadableMemoryConfigurationSource : IConfigurationSource
+    {
+        public Dictionary<string, string?> Values { get; init; } = [with(StringComparer.OrdinalIgnoreCase)];
+
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => new Provider(Values);
+
+        private sealed class Provider(Dictionary<string, string?> values) : ConfigurationProvider
+        {
+            public override void Load()
+            {
+                Data = new Dictionary<string, string?>(values, StringComparer.OrdinalIgnoreCase);
+            }
+        }
     }
 
     private static (HealthCheckRegistration Registration, IHealthCheck Check) _Resolve(ServiceProvider provider)

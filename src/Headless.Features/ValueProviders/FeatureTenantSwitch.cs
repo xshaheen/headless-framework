@@ -18,6 +18,5 @@ internal static class FeatureTenantSwitch
     /// <summary>
     /// Marks the current flow as acting for <paramref name="tenantId"/> until the returned handle is disposed.
     /// </summary>
-    [MustDisposeResource]
     public static IDisposable Enter(string tenantId) => _SwitchedTo.Push(tenantId);
 }

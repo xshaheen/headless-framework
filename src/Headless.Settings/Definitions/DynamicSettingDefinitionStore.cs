@@ -90,8 +90,9 @@ internal sealed class DynamicSettingDefinitionStore(
 
     #region Get Helpers
 
+    private const long _NeverCheckedTimestamp = long.MinValue;
     private string? _cacheStamp;
-    private DateTimeOffset? _lastCheckTime;
+    private long _lastCheckTimestamp = _NeverCheckedTimestamp;
     private readonly SemaphoreSlim _syncSemaphore = new(1, 1);
     private volatile Dictionary<string, SettingDefinition> _memoryCache = [with(StringComparer.Ordinal)];
     private volatile IReadOnlyList<SettingDefinition> _settingListCache = [];
@@ -107,14 +108,15 @@ internal sealed class DynamicSettingDefinitionStore(
 
         if (string.Equals(cacheStamp, _cacheStamp, StringComparison.Ordinal))
         {
-            _lastCheckTime = timeProvider.GetUtcNow();
+            Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
 
             return;
         }
 
         await _UpdateInMemoryCacheAsync(cancellationToken).ConfigureAwait(false);
         _cacheStamp = cacheStamp;
-        _lastCheckTime = timeProvider.GetUtcNow();
+        // Release-publish after the cache swaps so lock-free readers observing the fresh timestamp see the new caches.
+        Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
     }
 
     private async Task<string> _GetOrSetDistributedCacheStampAsync(CancellationToken cancellationToken)
@@ -173,14 +175,17 @@ internal sealed class DynamicSettingDefinitionStore(
 
     private bool _IsUpdateMemoryCacheRequired()
     {
-        if (_lastCheckTime is null)
+        var lastCheckTimestamp = Volatile.Read(ref _lastCheckTimestamp);
+
+        if (lastCheckTimestamp == _NeverCheckedTimestamp)
         {
             return true;
         }
 
-        var elapsedSinceLastCheck = timeProvider.GetUtcNow().Subtract(_lastCheckTime.Value);
+        var elapsedSinceLastCheck = timeProvider.GetElapsedTime(lastCheckTimestamp);
 
-        return elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
+        return elapsedSinceLastCheck < TimeSpan.Zero
+            || elapsedSinceLastCheck >= _options.DynamicDefinitionsMemoryCacheExpiration;
     }
 
     public void Dispose()
@@ -316,10 +321,12 @@ internal sealed class DynamicSettingDefinitionStore(
         var newRecords = new List<SettingDefinitionRecord>();
         var changedRecords = new List<(SettingDefinitionRecord Stored, SettingDefinitionRecord Declared)>();
         var deletedRecords = new List<SettingDefinitionRecord>();
+        var declaredSettingNames = new HashSet<string>(StringComparer.Ordinal);
 
         // Handle new and changed records
         foreach (var record in settingRecords)
         {
+            declaredSettingNames.Add(record.Name);
             var dbSettingRecord = dbRecordsMap.GetOrDefault(record.Name);
 
             if (dbSettingRecord is null)
@@ -340,7 +347,11 @@ internal sealed class DynamicSettingDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedSettings.Count != 0)
         {
-            deletedRecords.AddRange(dbRecordsMap.Values.Where(x => _providers.DeletedSettings.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedSettings.Contains(x.Name) && !declaredSettingNames.Contains(x.Name)
+                )
+            );
         }
 
         return (newRecords, changedRecords, deletedRecords);
@@ -354,7 +365,9 @@ internal sealed class DynamicSettingDefinitionStore(
         stringBuilder.AppendLine(JsonSerializer.Serialize(settingRecords, _jsonSerializerOptions));
 
         stringBuilder.Append("DeletedSetting:");
-        stringBuilder.Append(deletedSettings.JoinAsString(","));
+        stringBuilder.Append(
+            JsonSerializer.Serialize(deletedSettings.Order(StringComparer.Ordinal), _jsonSerializerOptions)
+        );
 
         return stringBuilder.ToString().ToSha256();
     }

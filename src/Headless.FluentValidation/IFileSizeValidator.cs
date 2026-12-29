@@ -13,7 +13,6 @@ namespace Headless.FluentValidation;
 /// <c>IFormFile</c> in Headless.Api.FluentValidation implement it. Headless.OpenApi adds the bound to the
 /// description of the file part in a multipart request body.
 /// </remarks>
-[PublicAPI]
 public interface IFileSizeValidator : IPropertyValidator
 {
     /// <summary>The smallest accepted file size in bytes, or <see langword="null"/> when the rule sets no lower bound.</summary>

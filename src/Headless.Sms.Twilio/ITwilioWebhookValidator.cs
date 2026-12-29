@@ -11,7 +11,6 @@ namespace Headless.Sms.Twilio;
 /// incoming request's raw query string rather than from the server's local host/path, so verification remains accurate
 /// behind reverse proxies and path prefixes.
 /// </remarks>
-[PublicAPI]
 public interface ITwilioWebhookValidator
 {
     /// <summary>

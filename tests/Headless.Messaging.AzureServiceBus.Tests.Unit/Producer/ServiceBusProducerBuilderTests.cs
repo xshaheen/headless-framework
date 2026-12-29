@@ -37,4 +37,15 @@ public sealed class ServiceBusProducerBuilderTests
         producer.CreateSubscription.Should().Be(subscriptionEnabled);
         producer.MessageTypeName.Should().Be(nameof(MessagePublished));
     }
+
+    [Fact]
+    public void should_reject_building_without_a_topic_path_or_with_a_blank_topic_path()
+    {
+        var buildWithoutTopic = () =>
+            new ServiceBusProducerDescriptorBuilder<MessagePublished>().WithSessions().Build();
+        buildWithoutTopic.Should().Throw<InvalidOperationException>();
+
+        var blankTopic = () => new ServiceBusProducerDescriptorBuilder<MessagePublished>().UseTopic("   ");
+        blankTopic.Should().Throw<ArgumentException>();
+    }
 }

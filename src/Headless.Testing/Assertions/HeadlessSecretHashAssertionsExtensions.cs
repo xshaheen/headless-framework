@@ -5,7 +5,6 @@ using Headless.Hashing;
 namespace AwesomeAssertions.Collections;
 
 /// <summary>AwesomeAssertions extensions for columns that store secret hashes.</summary>
-[PublicAPI]
 public static class HeadlessSecretHashAssertionsExtensions
 {
     /// <summary>

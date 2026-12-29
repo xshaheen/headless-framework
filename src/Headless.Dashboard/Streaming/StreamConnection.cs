@@ -30,6 +30,7 @@ namespace Headless.Dashboard;
 internal sealed class StreamConnection(
     StreamConnectionSettings settings,
     EventRingBuffer buffer,
+    DashboardEventPublisher publisher,
     NodeEpoch epoch,
     DashboardPayloadFormatting formatting,
     TimeProvider timeProvider,
@@ -48,6 +49,9 @@ internal sealed class StreamConnection(
     /// <summary>The most ring events one read hands the stream before it writes them.</summary>
     private const int _ReadBatch = 256;
 
+    /// <summary>Maximum delay accepted by <see cref="TimeProvider.CreateTimer"/> (~49.71 days).</summary>
+    private static readonly TimeSpan _MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private const string _EmptyData = "{}";
 
     /// <summary>Runs the stream until the browser leaves, the host stops, or the session needs a check.</summary>
@@ -57,8 +61,9 @@ internal sealed class StreamConnection(
     {
         using var lease = settings.Lease;
         // CloseAfter counts down to the session's expiry, an instant on the registered clock, so it waits on that clock.
+        // A long host session timeout can exceed the .NET timer limit, so clamp to reconnect cleanly instead of throwing.
         using var deadline = settings.CloseAfter is { } closeAfter
-            ? new CancellationTokenSource(closeAfter > TimeSpan.Zero ? closeAfter : TimeSpan.Zero, timeProvider)
+            ? new CancellationTokenSource(_ClampDelay(closeAfter), timeProvider)
             : new CancellationTokenSource();
         using var closing = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -83,21 +88,9 @@ internal sealed class StreamConnection(
         }
 
         // Modules and nodes already out of date when the stream opened reported it before this stream's position.
-        foreach (var module in settings.Health.Modules)
+        foreach (var item in _HealthItems(settings.Health, position))
         {
-            if (settings.ViewableModules.Contains(module.ModuleId))
-            {
-                var data = new StaleData(module.ModuleId, module.Stale, module.Unavailable);
-                yield return _Item(_Serialize(data), ModuleStaleEvent, position);
-            }
-        }
-
-        foreach (var (moduleId, node) in settings.Health.StaleNodes)
-        {
-            if (_WatchesNode(moduleId, node))
-            {
-                yield return _Item(_Serialize(new NodeData(moduleId, node, Stale: true)), NodeStaleEvent, position);
-            }
+            yield return item;
         }
 
         Task<bool>? tick = null;
@@ -108,9 +101,19 @@ internal sealed class StreamConnection(
 
             if (read.Missed)
             {
-                // This stream fell further behind than the ring holds; the browser refetches instead.
-                position = read.Head;
+                // This stream fell further behind than the ring holds: read the head before Health() so any transition
+                // between the two is either in the snapshot or in the ring after position, then clear stale banners
+                // with subscribed, trigger a refetch with reset, and replay current health.
+                position = buffer.Head;
+                var health = publisher.Health();
+                yield return _Item(_Serialize(new SubscribedData(settings.Topics)), SubscribedEvent, position);
                 yield return _Item(_EmptyData, ResetEvent, position);
+
+                foreach (var item in _HealthItems(health, position))
+                {
+                    yield return item;
+                }
+
                 continue;
             }
 
@@ -270,6 +273,36 @@ internal sealed class StreamConnection(
 
             return null;
         }
+    }
+
+    private IEnumerable<SseItem<string>> _HealthItems(DashboardStreamHealth health, long position)
+    {
+        foreach (var module in health.Modules)
+        {
+            if (settings.ViewableModules.Contains(module.ModuleId))
+            {
+                var data = new StaleData(module.ModuleId, module.Stale, module.Unavailable);
+                yield return _Item(_Serialize(data), ModuleStaleEvent, position);
+            }
+        }
+
+        foreach (var (moduleId, node) in health.StaleNodes)
+        {
+            if (_WatchesNode(moduleId, node))
+            {
+                yield return _Item(_Serialize(new NodeData(moduleId, node, Stale: true)), NodeStaleEvent, position);
+            }
+        }
+    }
+
+    private static TimeSpan _ClampDelay(TimeSpan delay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return delay > _MaxTimerDelay ? _MaxTimerDelay : delay;
     }
 
     private SseItem<string> _Item(string data, string eventType, long position)

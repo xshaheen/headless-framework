@@ -8,7 +8,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Blobs;
 
-[PublicAPI]
 public static class SetupBlobsTenancy
 {
     /// <summary>Configures blob storage tenant posture through the root Headless tenancy builder.</summary>
@@ -30,7 +29,6 @@ public static class SetupBlobsTenancy
 }
 
 /// <summary>Records tenant posture for Headless blob storage.</summary>
-[PublicAPI]
 public sealed class HeadlessBlobsTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>

@@ -18,7 +18,6 @@ namespace Headless.Coordination;
 /// Extension members on <see cref="HeadlessCoordinationSetupBuilder"/> for selecting PostgreSQL as the
 /// coordination backing store.
 /// </summary>
-[PublicAPI]
 public static class SetupCoordinationPostgreSql
 {
     extension(HeadlessCoordinationSetupBuilder setup)

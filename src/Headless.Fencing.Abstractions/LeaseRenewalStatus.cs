@@ -3,7 +3,6 @@
 namespace Headless.Fencing;
 
 /// <summary>The outcome of renewing a lease by its generation.</summary>
-[PublicAPI]
 public enum LeaseRenewalStatus
 {
     /// <summary>The generation is current and the lease was live; its expiry moved forward.</summary>

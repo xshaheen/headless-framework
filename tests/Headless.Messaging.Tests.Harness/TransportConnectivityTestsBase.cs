@@ -15,7 +15,6 @@ namespace Tests;
 /// Stops the broker under a running consuming host and checks that the host reports it unreachable, then reachable
 /// again once the broker is back. Each leaf owns an isolated broker it can interrupt without disturbing other tests.
 /// </summary>
-[PublicAPI]
 public abstract class TransportConnectivityTestsBase : TestBase
 {
     /// <summary>Gets how long the host may take to notice the outage.</summary>
@@ -67,7 +66,10 @@ public abstract class TransportConnectivityTestsBase : TestBase
                 builder.SetMinimumLevel(LogLevel.Information);
             });
             services.ConfigureMessaging(messaging =>
-                messaging.Message<ConnectivityProbeMessage>(ProbeMessageName, MessageLanes.Both)
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<ConnectivityProbeMessage>(ProbeMessageName),
+                    MessageLanes.Both
+                )
             );
             services.AddHeadlessMessaging(setup =>
             {
@@ -129,10 +131,8 @@ public abstract class TransportConnectivityTestsBase : TestBase
     }
 }
 
-[PublicAPI]
 public sealed record ConnectivityProbeMessage;
 
-[PublicAPI]
 public sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbeMessage>
 {
     public ValueTask ConsumeAsync(ConsumeContext<ConnectivityProbeMessage> context, CancellationToken cancellationToken)

@@ -9,7 +9,6 @@ namespace Headless.Caching;
 /// wait on the lock and re-check the shared store instead of duplicating the work (multi-node stampede protection).
 /// The local per-key single-flight lock is always acquired first; this seam adds the cross-node layer on top.
 /// </summary>
-[PublicAPI]
 public interface ICacheFactoryLockProvider
 {
     /// <summary>Tries to acquire the distributed factory lock for a cache key of one cache instance.</summary>

@@ -22,7 +22,6 @@ namespace Headless.EntityFramework;
 /// (<c>json_extract</c>) have no 4,000-character ceiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class LocalizedTextFunctions
 {
     internal static readonly MethodInfo ValueMethod = typeof(LocalizedTextFunctions).GetMethod(
@@ -68,7 +67,6 @@ public static class LocalizedTextFunctions
     /// <exception cref="ArgumentException">
     /// <paramref name="culture"/> is blank or malformed, or <paramref name="defaultCulture"/> is provided and malformed.
     /// </exception>
-    [Pure]
     public static Expression<Func<TEntity, string?>> PickExpression<TEntity>(
         Expression<Func<TEntity, LocalizedText?>> selector,
         string culture,
@@ -93,7 +91,6 @@ public static class LocalizedTextFunctions
     /// <returns>An expression suitable for <c>Select</c>, <c>Where</c>, or <c>OrderBy</c> in EF Core queries.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="selector"/> or <paramref name="culture"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="culture"/> or <paramref name="defaultCulture"/> is <see cref="CultureInfo.InvariantCulture"/>.</exception>
-    [Pure]
     public static Expression<Func<TEntity, string?>> PickExpression<TEntity>(
         Expression<Func<TEntity, LocalizedText?>> selector,
         CultureInfo culture,

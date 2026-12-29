@@ -22,6 +22,30 @@ public sealed class ObjectPropertiesHelperTests
         public string this[int index] => "indexed";
     }
 
+    private sealed class HolderClass
+    {
+        public string? Name { get; set; }
+
+        public TestClass Child { get; } = new();
+
+        public int Count { get; set; }
+
+        public string ThrowingProp
+        {
+            get => string.Empty;
+            set => throw new InvalidOperationException("setter boom");
+        }
+    }
+
+    private abstract class BaseEntityWithPrivateSetter
+    {
+        public string? TenantId { get; private set; }
+
+        public string? CreatedBy { get; private init; }
+    }
+
+    private sealed class DerivedEntityWithPrivateSetter : BaseEntityWithPrivateSetter;
+
     private struct TestStruct
     {
         public string? Name { get; set; }
@@ -290,5 +314,112 @@ public sealed class ObjectPropertiesHelperTests
         // then
         result.Should().BeFalse();
         obj[0].Should().Be("indexed"); // unchanged
+    }
+
+    [Fact]
+    public void should_set_base_class_private_set_and_private_init_properties_on_derived_instance()
+    {
+        // given
+        var entity = new DerivedEntityWithPrivateSetter();
+
+        // when
+        var setTenant = ObjectPropertiesHelper.TrySetPropertyValue(
+            entity,
+            nameof(BaseEntityWithPrivateSetter.TenantId),
+            "tenant-1"
+        );
+        var setCreatedBy = ObjectPropertiesHelper.TrySetProperty(entity, x => x.CreatedBy, () => "alice");
+
+        // then
+        setTenant.Should().BeTrue();
+        setCreatedBy.Should().BeTrue();
+        entity.TenantId.Should().Be("tenant-1");
+        entity.CreatedBy.Should().Be("alice");
+    }
+
+    [Fact]
+    public void should_not_overwrite_root_property_when_selector_targets_nested_member()
+    {
+        // given
+        var holder = new HolderClass { Name = "root" };
+
+        // when
+        var result = ObjectPropertiesHelper.TrySetProperty(holder, x => x.Child.Name, () => "nested");
+
+        // then
+        result.Should().BeFalse();
+        holder.Name.Should().Be("root");
+        holder.Child.Name.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_not_corrupt_lookup_when_caller_mutates_ignore_attributes_array()
+    {
+        // given
+        var obj = new TestClass();
+        Type[] ignoreAttrs = [typeof(ObsoleteAttribute)];
+
+        // when - first call caches/checks with ObsoleteAttribute; caller then mutates the array in place
+        var first = ObjectPropertiesHelper.TrySetPropertyValue(
+            obj,
+            nameof(TestClass.IgnoredProperty),
+            "first",
+            ignoreAttrs
+        );
+        ignoreAttrs[0] = typeof(IgnoreMeAttribute);
+        var second = ObjectPropertiesHelper.TrySetPropertyValue(
+            obj,
+            nameof(TestClass.IgnoredProperty),
+            "second",
+            ignoreAttrs
+        );
+        var third = ObjectPropertiesHelper.TrySetPropertyValue(
+            obj,
+            nameof(TestClass.IgnoredProperty),
+            "third",
+            typeof(ObsoleteAttribute)
+        );
+
+        // then
+        first.Should().BeTrue();
+        second.Should().BeFalse();
+        third.Should().BeTrue();
+        obj.IgnoredProperty.Should().Be("third");
+    }
+
+    [Fact]
+    public void should_reject_unboxed_value_type_instead_of_silently_discarding_write()
+    {
+        // given
+        var unboxed = new TestStruct { Name = "original" };
+
+        // when
+        var act = () => ObjectPropertiesHelper.TrySetProperty(unboxed, x => x.Name, () => "updated");
+
+        // then
+        act.Should().Throw<ArgumentException>();
+        unboxed.Name.Should().Be("original");
+    }
+
+    [Fact]
+    public void should_throw_argument_exception_for_incompatible_value_type_and_target_invocation_for_setter_fault()
+    {
+        // given
+        var holder = new HolderClass();
+
+        // when
+        var actWrongType = () => ObjectPropertiesHelper.TrySetPropertyValue(holder, nameof(HolderClass.Count), "bad");
+        var actNullForInt = () =>
+            ObjectPropertiesHelper.TrySetPropertyValue<HolderClass, object?>(holder, nameof(HolderClass.Count), null);
+        var actSetterFault = () =>
+            ObjectPropertiesHelper.TrySetPropertyValue(holder, nameof(HolderClass.ThrowingProp), "boom");
+
+        // then
+        actWrongType.Should().Throw<ArgumentException>();
+        actNullForInt.Should().Throw<ArgumentException>();
+        actSetterFault
+            .Should()
+            .Throw<System.Reflection.TargetInvocationException>()
+            .WithInnerException<InvalidOperationException>();
     }
 }

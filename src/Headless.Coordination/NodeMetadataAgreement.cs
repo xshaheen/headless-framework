@@ -9,7 +9,6 @@ namespace Headless.Coordination;
 /// Pure and in memory: pass the result of <see cref="INodeMembership.GetLivenessSnapshotAsync"/>. The snapshot holds
 /// each node's current incarnation only, so a restarted node counts under its new incarnation.
 /// </remarks>
-[PublicAPI]
 public static class NodeMetadataAgreement
 {
     /// <summary>
@@ -88,7 +87,6 @@ public static class NodeMetadataAgreement
 /// <see langword="true"/> when every considered incarnation carries the key with one value; <see langword="false"/>
 /// when values differ, any incarnation lacks the key, or none was considered.
 /// </param>
-[PublicAPI]
 public sealed record NodeMetadataAgreementResult(
     string Key,
     IReadOnlyList<NodeMetadataValueGroup> Groups,
@@ -98,5 +96,4 @@ public sealed record NodeMetadataAgreementResult(
 /// <summary>Represents the incarnations that share one value for a metadata key.</summary>
 /// <param name="Value">The shared value, or <see langword="null"/> for the incarnations that lack the key.</param>
 /// <param name="Nodes">The incarnations, ordered by node id then incarnation.</param>
-[PublicAPI]
 public sealed record NodeMetadataValueGroup(string? Value, IReadOnlyList<NodeIdentity> Nodes);

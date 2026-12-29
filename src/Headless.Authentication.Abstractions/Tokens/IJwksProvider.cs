@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Exposes the active and previous public signing keys as a JWKS document.</summary>
-[PublicAPI]
 public interface IJwksProvider
 {
     /// <summary>

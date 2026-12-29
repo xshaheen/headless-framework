@@ -17,7 +17,7 @@ namespace Headless.Jobs;
 /// <para>
 /// <b>Provider SPI, not application API.</b> This interface is a service-provider interface: it exists so a
 /// storage backend can plug into the Jobs scheduler, and its shape is dictated by what the scheduler loop needs
-/// rather than by what application code finds ergonomic. It is marked <c>[PublicAPI]</c> because third-party
+/// rather than by what application code finds ergonomic. It is <see langword="public"/> because third-party
 /// backends must be able to implement it, not because applications are expected to consume it. Application code
 /// that calls these members directly bypasses the manager-level validation, coordination, and cache-invalidation
 /// that <c>ITimeJobManager</c> / <c>ICronJobManager</c> perform, and is on its own for ownership fencing.
@@ -86,7 +86,6 @@ namespace Headless.Jobs;
 /// </remarks>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-[PublicAPI]
 public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
@@ -1050,6 +1049,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <remarks>
     /// Default implementation returns an empty set, which safely disables the orphaned-owner sweep for a
     /// provider that has not opted in; durable providers should override with a storage-side distinct query.
+    /// A provider may leave out a row another transaction has locked: the sweep acts only on returned owners, so a
+    /// missing one waits for the next sweep.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<string[]> GetActiveOwnerIdsAsync(CancellationToken cancellationToken = default)
@@ -2021,11 +2022,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var timeJobs = await GetTimeJobsAsync(
                 x =>
                     (x.ScheduledAt != null)
-                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDate
-                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDate,
+                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDay
+                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2481,8 +2484,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.ScheduledAt.UtcDateTime.Date >= startDate && x.ScheduledAt.UtcDateTime.Date <= endDate,
+                x => x.ScheduledAt.UtcDateTime.Date >= startDay && x.ScheduledAt.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2517,11 +2522,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var occurrences = await GetAllCronJobOccurrencesAsync(
                 x =>
                     x.CronJobId == cronJobId
-                    && x.ScheduledAt.UtcDateTime.Date >= startDate
-                    && x.ScheduledAt.UtcDateTime.Date <= endDate,
+                    && x.ScheduledAt.UtcDateTime.Date >= startDay
+                    && x.ScheduledAt.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);

@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api;
 
 /// <summary><see cref="IHealthChecksBuilder"/> extension methods.</summary>
-[PublicAPI]
 public static class HealthChecksBuilderExtensions
 {
     /// <summary>

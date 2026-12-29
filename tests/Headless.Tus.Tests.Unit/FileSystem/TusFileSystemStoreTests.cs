@@ -976,4 +976,105 @@ public sealed class TusFileSystemStoreTests : TestBase
 
         public Task<bool> ValidateId(string fileId) => Task.FromResult(true);
     }
+
+    [Fact]
+    public async Task should_ignore_set_expiration_for_missing_upload_without_creating_orphan_sidecar()
+    {
+        // given
+        var scope = new TusTenantScope(
+            Options.Create(new TusTenantScopingOptions { Enabled = true }),
+            Substitute.For<IServiceProvider>()
+        );
+        var scopedStore = _Store(scope);
+        var rootStore = _Store();
+        var missingId = Guid.NewGuid().ToString("N");
+        var expires = _clock.GetUtcNow().AddHours(1);
+
+        // when - missing upload in root folder and in a new tenant whose folder does not exist yet
+        await rootStore.SetExpirationAsync(missingId, expires, AbortToken);
+
+        using (scope.Bind("new-tenant"))
+        {
+            await scopedStore.SetExpirationAsync(missingId, expires, AbortToken);
+        }
+
+        // then - no orphan .expiration sidecar was written and GetExpirationAsync returns null
+        File.Exists(_Path(missingId + ".expiration")).Should().BeFalse();
+        (await rootStore.GetExpirationAsync(missingId, AbortToken)).Should().BeNull();
+        Directory.Exists(Path.Combine(_root.FullName, ".tenants", "new-tenant")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_handle_missing_tenant_folder_on_reads_and_delete_without_throwing()
+    {
+        // given - tenant scoping enabled for a tenant that has never created an upload yet
+        var scope = new TusTenantScope(
+            Options.Create(new TusTenantScopingOptions { Enabled = true }),
+            Substitute.For<IServiceProvider>()
+        );
+        var store = _Store(scope);
+        var missingId = Guid.NewGuid().ToString("N");
+
+        using (scope.Bind("brand-new"))
+        {
+            // when & then
+            (await store.GetUploadLengthAsync(missingId, AbortToken)).Should().BeNull();
+            (await store.GetUploadConcatAsync(missingId, AbortToken)).Should().BeNull();
+            (await store.GetExpirationAsync(missingId, AbortToken)).Should().BeNull();
+            await store.DeleteFileAsync(missingId, AbortToken);
+        }
+    }
+
+    [Fact]
+    public async Task should_throw_tus_store_exception_when_set_upload_length_targets_missing_upload()
+    {
+        // given
+        var scope = new TusTenantScope(
+            Options.Create(new TusTenantScopingOptions { Enabled = true }),
+            Substitute.For<IServiceProvider>()
+        );
+        var rootStore = _Store();
+        var scopedStore = _Store(scope);
+        var missingId = Guid.NewGuid().ToString("N");
+
+        // when & then - root folder
+        var rootAct = async () => await rootStore.SetUploadLengthAsync(missingId, 100, AbortToken);
+        await rootAct.Should().ThrowAsync<TusStoreException>();
+
+        // when & then - uncreated tenant folder
+        using (scope.Bind("missing-tenant"))
+        {
+            var tenantAct = async () => await scopedStore.SetUploadLengthAsync(missingId, 100, AbortToken);
+            await tenantAct.Should().ThrowAsync<TusStoreException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_overflow_during_expiry_sweep_when_orphan_grace_period_is_time_span_max_value()
+    {
+        // given - a half-created upload (data file with no metadata/expiration) and OrphanGracePeriod = TimeSpan.MaxValue
+        var store = new TusFileSystemStore(
+            new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName, OrphanGracePeriod = TimeSpan.MaxValue },
+            tenantScope: null,
+            _lifetimes,
+            fileIdProvider: null,
+            fileLockProvider: null,
+            LoggerFactory,
+            _clock,
+            httpContextAccessor: null,
+            availableFreeSpace: null
+        );
+        _stores.Add(store);
+
+        var orphanId = Guid.NewGuid().ToString("N");
+        await File.WriteAllBytesAsync(_Path(orphanId), [1, 2, 3], AbortToken);
+
+        // when
+        var expired = (await store.GetExpiredFilesAsync(AbortToken)).ToList();
+        var removed = await store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - does not throw ArgumentOutOfRangeException and skips the upload
+        expired.Should().BeEmpty();
+        removed.Should().Be(0);
+    }
 }

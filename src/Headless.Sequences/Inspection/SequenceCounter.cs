@@ -3,7 +3,6 @@
 namespace Headless.Sequences;
 
 /// <summary>One stored counter, as <see cref="ISequenceInspector" /> reads it.</summary>
-[PublicAPI]
 public sealed record SequenceCounter
 {
     /// <summary>Gets the counter's key: the tenant id (empty for the host scope), name, and partition (empty for none).</summary>
@@ -49,17 +48,14 @@ public sealed record SequenceCounter
 /// <summary>One page of <see cref="ISequenceInspector.ListCountersAsync" />.</summary>
 /// <param name="Items">The counters, in key order.</param>
 /// <param name="Next">The key to pass as <see cref="SequenceCounterQuery.After" />, or <see langword="null" /> on the last page.</param>
-[PublicAPI]
 public sealed record SequenceCounterPage(IReadOnlyList<SequenceCounter> Items, SequenceKey? Next);
 
 /// <summary>One page of <see cref="ISequenceInspector.ListPartitionsAsync" />.</summary>
 /// <param name="Items">The partitions of one counter, newest first.</param>
 /// <param name="Next">The partition to pass as <see cref="SequencePartitionQuery.Before" />, or <see langword="null" /> on the last page.</param>
-[PublicAPI]
 public sealed record SequencePartitionPage(IReadOnlyList<SequenceCounter> Items, string? Next);
 
 /// <summary>The counts of <see cref="ISequenceInspector.GetSummaryAsync" />.</summary>
-[PublicAPI]
 public sealed record SequenceCounterSummary
 {
     /// <summary>Gets how many counters match, at most 10,000.</summary>

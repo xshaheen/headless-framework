@@ -1,0 +1,22 @@
+{
+  "name": "Shop",
+  "namespace": "Tests.Shop",
+  "prefix": "shop",
+  "errors": {
+    "conflict": {
+      "closed": "The shop is closed.",
+      "sold_out": "Only {count} are left."
+    },
+    "not_found": {
+      "unknown_order": "The order does not exist."
+    },
+    "payment": {
+      "rate_limited": {
+        "too_many_attempts": "Too many attempts. Try again in {wait}."
+      }
+    },
+    "validation": {
+      "name_taken": "The name is taken."
+    }
+  }
+}

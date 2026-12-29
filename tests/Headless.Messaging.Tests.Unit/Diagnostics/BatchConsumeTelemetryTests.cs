@@ -164,6 +164,106 @@ public sealed class BatchConsumeTelemetryTests : TestBase
             .BeEquivalentTo(traces);
     }
 
+    [Fact]
+    public async Task should_report_named_transport_messaging_system_on_batch_consume_span_and_metric()
+    {
+        // given: SimulationHost's default transport is "simulator"; named transport "partner" is "in_memory"
+        const string partner = "partner";
+        using var listener = _StartActivityListener();
+        var measurements = new ConcurrentBag<(string Instrument, KeyValuePair<string, object?>[] Tags)>();
+        using var meterListener = _StartMeterListener(measurements);
+
+        await using var host = await SimulationHost.StartAsync(
+            setup =>
+            {
+                setup.AddModule<BatchExecutionModule>();
+                setup.AddTransport(partner).UseInMemory();
+                setup.Tune(BatchExecutionConsumer.Identity, consumer => consumer.Transport(partner).Batch(2, _MaxWait));
+            },
+            services =>
+            {
+                services.AddSingleton(_probe);
+                services.AddSingleton<BatchSubscribeExecutor>();
+                services.AddSingleton<SettledBatchSignal>();
+                services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
+                services.ConfigureMessaging(messaging =>
+                    messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
+                );
+            },
+            broker: null,
+            AbortToken
+        );
+
+        var ids = _Ids(2);
+        var storage = host.GetRequiredService<Headless.Messaging.Persistence.IDataStorage>();
+        var serializer = host.GetRequiredService<IMessageSerializer>();
+        var matcher = host.GetRequiredService<MethodMatcherCache>();
+        var descriptor = matcher
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(static list => list)
+            .Single(static d =>
+                string.Equals(d.ResolvedConsumerIdentity, BatchExecutionConsumer.Identity, StringComparison.Ordinal)
+            );
+        descriptor.TransportName.Should().Be(partner);
+
+        var traces = new List<ActivityTraceId>(ids.Length);
+        var rows = new List<MediumMessage>(ids.Length);
+        foreach (var id in ids)
+        {
+            using var publisher = _TestSource.StartActivity("publish order", ActivityKind.Producer);
+            publisher.Should().NotBeNull();
+            traces.Add(publisher!.TraceId);
+
+            var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = id,
+                [Headers.MessageName] = BatchExecutionOrder.Name,
+                [Headers.ConsumerIdentity] = BatchExecutionConsumer.Identity,
+                [Headers.TraceParent] = $"00-{publisher.TraceId.ToHexString()}-{publisher.SpanId.ToHexString()}-01",
+            };
+            var origin = new Message(headers, new BatchExecutionOrder(id));
+            var content = serializer.Serialize(origin);
+            var stored = await storage.StoreReceivedMessageAsync(
+                BatchExecutionOrder.Name,
+                BatchExecutionConsumer.Identity,
+                new MediumMessage
+                {
+                    StorageId = Guid.Empty,
+                    Origin = origin,
+                    Content = content,
+                    Lane = MessageLane.Queue,
+                },
+                AbortToken
+            );
+            rows.Add(stored);
+        }
+
+        // when
+        await host.GetRequiredService<BatchSubscribeExecutor>()
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                AbortToken
+            );
+
+        // then
+        var span = _BatchSpansOf(traces).Should().ContainSingle().Subject;
+        span.GetTagItem("messaging.system").Should().Be("in_memory");
+
+        measurements
+            .Should()
+            .Contain(m =>
+                string.Equals(m.Instrument, MessagingMetrics.ProcessDurationName, StringComparison.Ordinal)
+                && m.Tags.Any(t =>
+                    string.Equals(t.Key, "messaging.consumer.group.name", StringComparison.Ordinal)
+                    && string.Equals(t.Value as string, BatchExecutionConsumer.Identity, StringComparison.Ordinal)
+                )
+                && m.Tags.Any(t =>
+                    string.Equals(t.Key, "messaging.system", StringComparison.Ordinal)
+                    && string.Equals(t.Value as string, "in_memory", StringComparison.Ordinal)
+                )
+            );
+    }
+
     private Task<SimulationHost> _StartAsync(int maxSize, Action<IServiceCollection>? configureServices = null)
     {
         return SimulationHost.StartAsync(
@@ -185,7 +285,7 @@ public sealed class BatchConsumeTelemetryTests : TestBase
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                    messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                 );
                 configureServices?.Invoke(services);
             },
@@ -217,7 +317,12 @@ public sealed class BatchConsumeTelemetryTests : TestBase
             await using var scope = host.Services.CreateAsyncScope();
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(new BatchExecutionOrder(id), new QueueOptions { MessageId = id }, AbortToken);
+                .EnqueueAsync(
+                    BatchExecutionOrder.Topic,
+                    new BatchExecutionOrder(id),
+                    new QueueOptions { MessageId = id },
+                    AbortToken
+                );
         }
 
         return traces;

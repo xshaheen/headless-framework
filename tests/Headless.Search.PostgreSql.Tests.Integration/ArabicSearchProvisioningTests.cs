@@ -51,7 +51,7 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
             "SELECT count(*) FROM headless.headless_schema_history WHERE feature = 'ArabicSearch'",
             connection
         );
-        (await history.ExecuteScalarAsync(AbortToken)).Should().Be(1L);
+        (await history.ExecuteScalarAsync(AbortToken)).Should().Be(2L);
     }
 
     [Fact]
@@ -283,7 +283,7 @@ public sealed class PeopleDbContext(DbContextOptions<PeopleDbContext> options) :
             entity.Property(p => p.Name).HasColumnName("name");
             entity.Property(p => p.NameSearch).HasColumnName("name_search");
             entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
-            entity.HasIndex(p => p.NameSearch).HasDatabaseName("ix_people_name_search");
+            entity.HasTrigramIndex(p => p.NameSearch).HasDatabaseName("ix_people_name_search");
         });
     }
 }

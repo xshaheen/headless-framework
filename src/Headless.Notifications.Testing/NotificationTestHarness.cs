@@ -10,7 +10,6 @@ namespace Headless.Notifications.Testing;
 /// Test harness for observing notification dispatches, send attempts, delivery callbacks, and send-ledger state per
 /// recipient and channel.
 /// </summary>
-[PublicAPI]
 public sealed class NotificationTestHarness(INotificationLedgerInspector inspector) : INotificationSendObserver
 {
     private readonly Lock _gate = new();
@@ -310,7 +309,6 @@ public sealed class NotificationTestHarness(INotificationLedgerInspector inspect
 }
 
 /// <summary>Recorded dispatch observation for one <c>(event, recipient, channel)</c>.</summary>
-[PublicAPI]
 public sealed record RecordedNotificationDispatch
 {
     /// <summary>Gets the send-ledger row identifier, when created.</summary>
@@ -348,7 +346,6 @@ public sealed record RecordedNotificationDispatch
 }
 
 /// <summary>Recorded send-attempt completion observation.</summary>
-[PublicAPI]
 public sealed record RecordedNotificationAttempt
 {
     /// <summary>Gets the send-ledger row identifier.</summary>
@@ -362,7 +359,6 @@ public sealed record RecordedNotificationAttempt
 }
 
 /// <summary>Inline delegate-based <see cref="INotificationRenderer"/> for tests.</summary>
-[PublicAPI]
 public sealed class DelegateNotificationRenderer(
     Func<NotificationRenderContext, CancellationToken, ValueTask<RenderedNotification>> render
 ) : INotificationRenderer
@@ -377,7 +373,6 @@ public sealed class DelegateNotificationRenderer(
 }
 
 /// <summary>Inline delegate-based <see cref="INotificationRecipientResolver"/> for tests.</summary>
-[PublicAPI]
 public sealed class DelegateNotificationRecipientResolver(
     Func<NotificationRecipientContext, CancellationToken, ValueTask<NotificationDestination?>> resolve
 ) : INotificationRecipientResolver
@@ -395,7 +390,6 @@ public sealed class DelegateNotificationRecipientResolver(
 }
 
 /// <summary>DI registration helpers for <see cref="NotificationTestHarness"/>.</summary>
-[PublicAPI]
 public static class NotificationTestHarnessExtensions
 {
     extension(IServiceCollection services)

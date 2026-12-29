@@ -20,7 +20,6 @@ namespace Headless.PushNotifications.Apns;
 /// no partial result to keep.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IApnsBroadcastChannelService
 {
     /// <summary>Creates a channel and returns its id, a base64 string APNs generates.</summary>
@@ -60,7 +59,6 @@ public interface IApnsBroadcastChannelService
 /// <summary>
 /// Specifies whether a broadcast channel keeps a message for devices that are offline when it is sent.
 /// </summary>
-[PublicAPI]
 public enum ApnsChannelStoragePolicy
 {
     /// <summary>
@@ -79,11 +77,9 @@ public enum ApnsChannelStoragePolicy
 /// <summary>A broadcast channel of the app.</summary>
 /// <param name="Id">The channel id, a base64 string APNs generated. Its length is not fixed.</param>
 /// <param name="StoragePolicy">The storage policy fixed when the channel was created.</param>
-[PublicAPI]
 public sealed record ApnsBroadcastChannel(string Id, ApnsChannelStoragePolicy StoragePolicy);
 
 /// <summary>The exception that is thrown when APNs rejects a channel-management request.</summary>
-[PublicAPI]
 public sealed class ApnsRequestException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="ApnsRequestException"/> class.</summary>

@@ -4,7 +4,6 @@ namespace Headless.Encryption;
 
 /// <summary>The outcome of <see cref="IDataKeyStore.TryInsertAsync" />.</summary>
 #pragma warning disable CA1008 // Every insert has an outcome, so a zero member would name none.
-[PublicAPI]
 public enum DataKeyInsertResult
 {
     /// <summary>The key was inserted.</summary>

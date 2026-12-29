@@ -5,6 +5,7 @@ using Couchbase;
 using Couchbase.Client.Transactions;
 using Couchbase.Client.Transactions.Config;
 using Couchbase.Linq;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Couchbase.Context;
@@ -19,7 +20,6 @@ namespace Headless.Couchbase.Context;
 /// reflectively wires each <c>IDocumentSet&lt;T&gt;</c> property to its scope and collection. Do not
 /// construct subclasses manually; use <c>IBucketContextProvider</c> instead.
 /// </remarks>
-[PublicAPI]
 public class CouchbaseBucketContext(IBucket bucket, Transactions transactions, ILogger<CouchbaseBucketContext> logger)
     : BucketContext(bucket)
 {
@@ -83,6 +83,7 @@ public class CouchbaseBucketContext(IBucket bucket, Transactions transactions, I
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(operation);
         cancellationToken.ThrowIfCancellationRequested();
         config ??= PerTransactionConfigBuilder.Create().Build();
 
@@ -110,7 +111,7 @@ public class CouchbaseBucketContext(IBucket bucket, Transactions transactions, I
 internal static partial class CouchbaseBucketContextLoggerExtensions
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 5200,
         EventName = "TransactionCompleted",
         Level = LogLevel.Information,
         Message = "[{TransactionId}] Transaction completed with UnstagingCompleted: {UnstagingCompleted} and logs {Logs}"
@@ -123,7 +124,7 @@ internal static partial class CouchbaseBucketContextLoggerExtensions
     );
 
     [LoggerMessage(
-        EventId = 2,
+        EventId = 5201,
         EventName = "TransactionFailed",
         Level = LogLevel.Error,
         Message = "Transaction failed"

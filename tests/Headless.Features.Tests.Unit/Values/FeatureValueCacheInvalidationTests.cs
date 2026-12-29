@@ -162,6 +162,25 @@ public sealed class FeatureValueCacheInvalidationTests : TestBase
         _afterCommit.Clear();
     }
 
+    [Fact]
+    public void should_distinguish_null_empty_and_delimiter_bearing_feature_cache_keys()
+    {
+        // when
+        var nullKey = FeatureValueCacheItem.CalculateCacheKey("Reports", "Tenant", null);
+        var emptyKey = FeatureValueCacheItem.CalculateCacheKey("Reports", "Tenant", "");
+        var first = FeatureValueCacheItem.CalculateCacheKey("Y", "Tenant", "t1,name:X");
+        var second = FeatureValueCacheItem.CalculateCacheKey("X,name:Y", "Tenant", "t1");
+
+        // then
+        nullKey.Should().NotBe(emptyKey);
+        first.Should().NotBe(second);
+        FeatureValueCacheItem.GetFeatureNameFromCacheKey(nullKey).Should().Be("Reports");
+        FeatureValueCacheItem.GetFeatureNameFromCacheKey(emptyKey).Should().Be("Reports");
+        FeatureValueCacheItem.GetFeatureNameFromCacheKey(first).Should().Be("Y");
+        FeatureValueCacheItem.GetFeatureNameFromCacheKey(second).Should().Be("X,name:Y");
+        FeatureValueCacheItem.GetFeatureNameFromCacheKey("invalid").Should().BeNull();
+    }
+
     private static string _CacheKey(string name)
     {
         return FeatureValueCacheItem.CalculateCacheKey(name, _Provider, _Key);

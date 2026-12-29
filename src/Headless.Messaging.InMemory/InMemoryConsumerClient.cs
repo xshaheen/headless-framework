@@ -243,10 +243,16 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             var handlerOwnsDelivery = false;
             try
             {
-                // Published while it waits, so a drain drops it with the messages queued behind it: on a paused
-                // client, or behind a handler that holds the last free slot, it is no further along than they are.
+                // Published while it waits, so a drain or shutdown drops it with the messages queued behind it: on a
+                // paused client, or behind a handler that holds the last free slot, it is no further along than they are.
                 Volatile.Write(ref _deliveryAwaitingStart, delivery);
                 await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    Volatile.Write(ref _deliveryAwaitingStart, null);
+                    break;
+                }
 
                 if (_groupConcurrent > 0)
                 {
@@ -256,6 +262,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
                     }
                     catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
                     {
+                        Volatile.Write(ref _deliveryAwaitingStart, null);
                         // Shut down while waiting for a slot: the delivery goes with the client.
                         break;
                     }
@@ -263,10 +270,15 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
 
                 Volatile.Write(ref _deliveryAwaitingStart, null);
 
-                if (!delivery.TryStart())
+                if (Volatile.Read(ref _disposed) != 0 || !delivery.TryStart())
                 {
-                    // A drain dropped it while it waited; the slot it took goes back for the next delivery.
+                    // A drain or shutdown dropped it while it waited; the slot it took goes back for the next delivery.
                     _ReleaseSemaphore();
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        break;
+                    }
+
                     continue;
                 }
 
@@ -400,6 +412,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         );
     }
 
+    // Task.Delay throws ArgumentOutOfRangeException above uint.MaxValue - 1 ms (~49.7 days).
+    private static readonly TimeSpan _MaxRedeliveryDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private async Task _RedeliverAfterDelayAsync(Delivery delivery, TimeSpan minimumDelay, int drainGeneration)
     {
         try
@@ -409,6 +424,11 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             if (minimumDelay > delay)
             {
                 delay = minimumDelay;
+            }
+
+            if (delay > _MaxRedeliveryDelay)
+            {
+                delay = _MaxRedeliveryDelay;
             }
 
             await Task.Delay(delay, _redeliveryClock, _disposeCts.Token).ConfigureAwait(false);
@@ -515,6 +535,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             return;
         }
 
+        Volatile.Read(ref _deliveryAwaitingStart)?.Drop();
         _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
         _messageQueue.Writer.TryComplete();

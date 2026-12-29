@@ -15,7 +15,6 @@ namespace Headless.Jobs;
 /// An authorized predecessor that finished without calling <see cref="JobContext.SetResult{T}"/> returns
 /// <see cref="JobValueAvailability.Missing"/> with that producer's <see cref="Status"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record JobStepResult<T>
 {
     /// <summary>Whether the step result was found, missing, or stored under an incompatible schema version.</summary>

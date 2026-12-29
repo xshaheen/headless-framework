@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Dashboard.Jwt.Demo;
 using Headless.Jobs.Dashboard.Jwt.Demo.Data;
+using Headless.Reliability;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.IdentityModel.Tokens;
@@ -46,7 +47,11 @@ builder.Services.AddAuthorizationBuilder().AddPolicy(dashboardPolicy, policy => 
 builder.Services.AddHttpClient();
 
 // Jobs setup — no UseEntityFramework() means in-memory persistence by default
-builder.Services.AddHeadlessJobs(options => options.AddModule<Headless.Jobs.Dashboard.Jwt.Demo.JobsModule>());
+// Some demo jobs fail at random, so the host default keeps each failure on the dashboard instead of retrying it.
+builder.Services.AddHeadlessJobs(options => options.DefaultFailurePolicy<NoRetryFailurePolicy>());
+
+// Registers everything this project declares, its [Job] classes included.
+builder.Services.AddModule<Headless.Jobs.Dashboard.Jwt.Demo.AppModule>();
 
 // The Headless dashboard, with the Jobs module at /headless/jobs, signs operators in through the app's JWT.
 builder.Services.AddHeadlessDashboard(dashboard =>

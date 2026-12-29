@@ -8,7 +8,6 @@ using NetTopologySuite.Geometries;
 namespace Headless.NetTopologySuite;
 
 /// <summary>Extension methods for registering the framework's NetTopologySuite configuration.</summary>
-[PublicAPI]
 public static class SetupNetTopologySuite
 {
     extension(IServiceCollection services)

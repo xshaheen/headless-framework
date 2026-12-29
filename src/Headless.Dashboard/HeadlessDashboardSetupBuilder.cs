@@ -19,7 +19,6 @@ namespace Headless.Dashboard;
 /// unauthenticated by omission. Module packages add themselves through their own <c>Add{Module}</c> extensions on this
 /// builder, which call <see cref="AddModule{TModule, TOptions}"/>.
 /// </remarks>
-[PublicAPI]
 public sealed partial class HeadlessDashboardSetupBuilder
 {
     private static readonly FrozenSet<string> _ReservedModuleIds = FrozenSet.Create(
@@ -37,7 +36,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     private readonly List<Action<DashboardContentSecurityPolicy>> _contentSecurityPolicyActions = [];
     private readonly List<Action<ContributionOverrides, IServiceProvider>> _contributionConfigurators = [];
     private readonly List<Action<DashboardForwardingOptions, IServiceProvider>> _forwardingConfigurators = [];
-    private string _basePath = HeadlessDashboardOptions.DefaultBasePath;
+    private string? _basePath;
     private string? _traceLinkTemplate;
 
     internal HeadlessDashboardSetupBuilder(IServiceCollection services)
@@ -63,6 +62,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <c>{base}/api/auth/session</c>, and the dashboard then authenticates with its own session cookie alone.
     /// </summary>
     /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="InvalidOperationException">An authentication mode was already chosen on this builder.</exception>
     public HeadlessDashboardSetupBuilder WithHostAuthentication()
     {
         return WithHostAuthentication(static _ => { });
@@ -83,9 +83,11 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// </param>
     /// <returns>The same builder for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">An authentication mode was already chosen on this builder.</exception>
     public HeadlessDashboardSetupBuilder WithHostAuthentication(Action<DashboardHostAuthenticationOptions> configure)
     {
         Argument.IsNotNull(configure);
+        _EnsureAuthModeNotConfigured();
 
         var host = new DashboardHostAuthenticationOptions();
         configure(host);
@@ -106,16 +108,28 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// must share that key ring. Changing the password ends every session issued under the old one at its next request.
     /// A script may still send the credential as a <c>Basic</c> authorization header on every request.
     /// </remarks>
-    /// <param name="username">The user name.</param>
+    /// <param name="username">The user name. Must not contain <c>:</c>.</param>
     /// <param name="password">The password.</param>
     /// <returns>The same builder for chaining.</returns>
     /// <exception cref="ArgumentException">
-    /// <paramref name="username"/> or <paramref name="password"/> is <see langword="null"/>, empty, or white space.
+    /// <paramref name="username"/> or <paramref name="password"/> is <see langword="null"/>, empty, or white space,
+    /// or <paramref name="username"/> contains <c>:</c>.
     /// </exception>
+    /// <exception cref="InvalidOperationException">An authentication mode was already chosen on this builder.</exception>
     public HeadlessDashboardSetupBuilder WithBasicAuth(string username, string password)
     {
         Argument.IsNotNullOrWhiteSpace(username);
         Argument.IsNotNullOrWhiteSpace(password);
+
+        if (username.Contains(':', StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Basic authentication user names cannot contain ':', because HTTP Basic credentials split at the first colon.",
+                nameof(username)
+            );
+        }
+
+        _EnsureAuthModeNotConfigured();
 
         Auth.Mode = DashboardAuthenticationMode.Basic;
         Auth.BasicCredentials = $"{username}:{password}".ToBase64();
@@ -135,9 +149,11 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <param name="apiKey">The API key.</param>
     /// <returns>The same builder for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="apiKey"/> is <see langword="null"/>, empty, or white space.</exception>
+    /// <exception cref="InvalidOperationException">An authentication mode was already chosen on this builder.</exception>
     public HeadlessDashboardSetupBuilder WithApiKey(string apiKey)
     {
         Argument.IsNotNullOrWhiteSpace(apiKey);
+        _EnsureAuthModeNotConfigured();
 
         Auth.Mode = DashboardAuthenticationMode.ApiKey;
         Auth.ApiKey = apiKey;
@@ -151,8 +167,11 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// network.
     /// </summary>
     /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="InvalidOperationException">An authentication mode was already chosen on this builder.</exception>
     public HeadlessDashboardSetupBuilder WithNoAuth()
     {
+        _EnsureAuthModeNotConfigured();
+
         Auth.Mode = DashboardAuthenticationMode.Anonymous;
         AuthConfigured = true;
 
@@ -160,8 +179,10 @@ public sealed partial class HeadlessDashboardSetupBuilder
     }
 
     /// <summary>
-    /// Sets the path under the host's <c>PathBase</c> at which the dashboard is served. Defaults to
-    /// <see cref="HeadlessDashboardOptions.DefaultBasePath"/>; the root is refused when the host starts.
+    /// Sets the path under the host's <c>PathBase</c> at which the dashboard is served, normalized to start with
+    /// <c>/</c> and drop one trailing <c>/</c>. Defaults to <see cref="HeadlessDashboardOptions.DefaultBasePath"/>;
+    /// the root, empty segments (<c>//</c>), dot segments (<c>.</c> or <c>..</c>), white space, control characters,
+    /// and <c>{</c>, <c>}</c>, <c>?</c>, <c>#</c>, <c>%</c>, or <c>\</c> are refused when the host starts.
     /// </summary>
     /// <param name="basePath">The base path, such as <c>/ops</c>.</param>
     /// <returns>The same builder for chaining.</returns>
@@ -176,7 +197,10 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <summary>
     /// Sets the link to the host's tracing tool, so an object that carries a W3C trace id offers <c>Open in tracing tool</c>.
     /// </summary>
-    /// <param name="template">The link, with <c>{traceId}</c> where the trace id goes.</param>
+    /// <param name="template">
+    /// An absolute <c>http</c> or <c>https</c> URL with <c>{traceId}</c> where the trace id goes, such as
+    /// <c>https://apm.example/trace/{traceId}</c>.
+    /// </param>
     /// <returns>The same builder for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="template"/> is <see langword="null"/>, empty, or white space.</exception>
     public HeadlessDashboardSetupBuilder SetTraceLinkTemplate(string template)
@@ -362,6 +386,28 @@ public sealed partial class HeadlessDashboardSetupBuilder
         return this;
     }
 
+    private void _EnsureAuthModeNotConfigured()
+    {
+        if (!AuthConfigured)
+        {
+            return;
+        }
+
+        var existing = Auth.Mode switch
+        {
+            DashboardAuthenticationMode.Host => nameof(WithHostAuthentication),
+            DashboardAuthenticationMode.Basic => nameof(WithBasicAuth),
+            DashboardAuthenticationMode.ApiKey => nameof(WithApiKey),
+            DashboardAuthenticationMode.Anonymous => nameof(WithNoAuth),
+            _ => Auth.Mode.ToString(),
+        };
+
+        throw new InvalidOperationException(
+            $"Headless dashboard authentication mode was already configured with {existing}. Call only one of "
+                + "WithHostAuthentication, WithBasicAuth, WithApiKey, or WithNoAuth."
+        );
+    }
+
     /// <summary>Checks that the registration chose an authentication mode.</summary>
     /// <exception cref="InvalidOperationException">No authentication mode was chosen.</exception>
     internal void Validate()
@@ -379,8 +425,16 @@ public sealed partial class HeadlessDashboardSetupBuilder
     internal void ApplyTo(HeadlessDashboardOptions options, IServiceProvider serviceProvider)
     {
         options.AuthMode = Auth.Mode;
-        options.BasePath = _basePath;
-        options.TraceLinkTemplate = _traceLinkTemplate;
+
+        if (_basePath is not null)
+        {
+            options.BasePath = _basePath;
+        }
+
+        if (_traceLinkTemplate is not null)
+        {
+            options.TraceLinkTemplate = _traceLinkTemplate;
+        }
 
         foreach (var configure in _contentSecurityPolicyActions)
         {
@@ -399,7 +453,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     }
 
     [GeneratedRegex(
-        "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+        @"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z",
         RegexOptions.None,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]

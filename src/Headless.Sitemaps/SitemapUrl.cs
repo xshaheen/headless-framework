@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Sitemaps;
 
 /// <summary>Represents a sitemap URL node.</summary>
-[PublicAPI]
 public sealed class SitemapUrl
 {
     /// <summary>Initializes a new instance of the <see cref="SitemapUrl"/> class with a single URL location.</summary>

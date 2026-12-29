@@ -67,7 +67,16 @@ internal sealed class RedisStreamWake : IAsyncDisposable
 
             foreach (var channel in _channels)
             {
-                await subscriber.SubscribeAsync(channel, _onWake).WaitAsync(cancellationToken).ConfigureAwait(false);
+                var subscribeTask = subscriber.SubscribeAsync(channel, _onWake);
+                try
+                {
+                    await subscribeTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    _ObserveFault(subscribeTask);
+                    throw;
+                }
             }
 
             _subscriber = subscriber;
@@ -75,7 +84,12 @@ internal sealed class RedisStreamWake : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Shutdown: the loop's next wait observes the token and ends.
+            // Clean up any partial channel subscriptions registered before cancellation so the shared multiplexer does
+            // not retain leaked handlers.
+            if (subscriber is not null)
+            {
+                await _UnsubscribeAsync(subscriber).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -144,22 +158,57 @@ internal sealed class RedisStreamWake : IAsyncDisposable
         }
     }
 
-    // Removes only this loop's handler: other loops of the process may wake on the same channel.
+    // Removes only this loop's handler across all channels concurrently under one shared bound so shutdown on a dead
+    // connection never scales linearly with the number of subscribed streams.
     private async Task _UnsubscribeAsync(ISubscriber subscriber)
     {
-        foreach (var channel in _channels)
+        var tasks = new Task[_channels.Length];
+        for (var i = 0; i < _channels.Length; i++)
         {
-            try
-            {
-                await subscriber.UnsubscribeAsync(channel, _onWake).ConfigureAwait(false);
-            }
-#pragma warning disable ERP022 // Best-effort cleanup: the pool may already be disposed at shutdown, and a handler left on a dropped connection is gone with it.
-            catch
-            {
-                // ignored
-            }
-#pragma warning restore ERP022
+            tasks[i] = _UnsubscribeChannelAsync(subscriber, _channels[i]);
         }
+
+        var all = Task.WhenAll(tasks);
+        try
+        {
+            await all.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System).ConfigureAwait(false);
+        }
+#pragma warning disable ERP022 // Best-effort cleanup: the pool may already be disposed at shutdown, and a handler left on a dropped connection is gone with it.
+        catch
+        {
+            _ObserveFault(all);
+        }
+#pragma warning restore ERP022
+    }
+
+    private async Task _UnsubscribeChannelAsync(ISubscriber subscriber, RedisChannel channel)
+    {
+        try
+        {
+            await subscriber.UnsubscribeAsync(channel, _onWake).ConfigureAwait(false);
+        }
+#pragma warning disable ERP022 // Best-effort cleanup: a dropped connection already drops the handler.
+        catch
+        {
+            // ignored
+        }
+#pragma warning restore ERP022
+    }
+
+    private static void _ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 }
 

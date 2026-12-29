@@ -51,7 +51,6 @@ namespace Headless.Dashboard;
 /// and the request records grow instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardOperationRunner
 {
     /// <summary>
@@ -62,7 +61,9 @@ public interface IDashboardOperationRunner
     /// <param name="cancellationToken">Cancelled when the request ends.</param>
     /// <returns>The exact count, up to one past the limit, a sample, and the mark.</returns>
     /// <exception cref="ArgumentException">
-    /// The filter is not one the module accepts for the command. The shell answers <c>400</c> with the message.
+    /// The filter is not one the module accepts for the command. Throw <see cref="ArgumentException"/> (not a subclass)
+    /// with <see cref="ArgumentException.ParamName"/> set to <c>filter</c>, <c>commandId</c>, or <c>request</c>; the
+    /// shell answers <c>400</c> with the message. Any other exception propagates as a server failure.
     /// </exception>
     Task<DashboardOperationScope> PrepareAsync(
         DashboardOperationScopeRequest request,
@@ -77,8 +78,11 @@ public interface IDashboardOperationRunner
     /// <param name="cancellationToken">Cancelled when the request ends.</param>
     /// <returns>The per-row outcomes and the cursor to resume from; a <see langword="null"/> cursor ends the run.</returns>
     /// <exception cref="ArgumentException">
-    /// The filter, the mark, or the cursor is not one the module returned, checked before any row changes. The shell
-    /// answers <c>400</c> with the message.
+    /// The filter, the mark, or the cursor is not one the module returned, checked before any row changes. Throw
+    /// <see cref="ArgumentException"/> (not a subclass) with <see cref="ArgumentException.ParamName"/> set to
+    /// <c>filter</c>, <c>cursor</c>, <c>mark</c>, <c>highWaterMark</c>, <c>commandId</c>, or <c>request</c>; the shell
+    /// answers <c>400</c> with the message. Any other exception is logged as a failed chunk and propagates as a server
+    /// failure.
     /// </exception>
     Task<DashboardOperationChunk> RunChunkAsync(
         DashboardOperationChunkRequest request,
@@ -88,7 +92,6 @@ public interface IDashboardOperationRunner
 
 /// <summary>A request to freeze an Operation's scope.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationScopeRequest
 {
     /// <summary>Gets the command's id.</summary>
@@ -122,7 +125,6 @@ public sealed record DashboardOperationScopeRequest
 
 /// <summary>An Operation's frozen scope, as the shell signs it into the Operation's token.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationScope
 {
     /// <summary>Gets the number of rows in scope, up to one past the request's limit.</summary>
@@ -148,7 +150,6 @@ public sealed record DashboardOperationScope
 
 /// <summary>A request to run one chunk of an Operation.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationChunkRequest
 {
     /// <summary>Gets the command's id.</summary>
@@ -186,7 +187,6 @@ public sealed record DashboardOperationChunkRequest
 
 /// <summary>The result of one Operation chunk.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationChunk
 {
     /// <summary>Gets one result per row the chunk acted on or skipped.</summary>

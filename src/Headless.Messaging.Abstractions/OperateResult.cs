@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// Use the static <see cref="Success"/> property for successful results, or the static <see cref="Failed"/>,
 /// <see cref="BrokerUnreachable"/>, or <see cref="Permanent"/> methods for failures.
 /// </remarks>
-[PublicAPI]
 public readonly struct OperateResult : IEquatable<OperateResult>
 {
     private readonly OperateError? _operateError;
@@ -176,7 +175,6 @@ public readonly struct OperateResult : IEquatable<OperateResult>
 /// Encapsulates structured error information from a failed operation.
 /// This record provides a standardized way to report operation errors with code and description.
 /// </summary>
-[PublicAPI]
 public readonly record struct OperateError
 {
     /// <summary>

@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.AuditLog;
 
 /// <summary>Health-check registration extensions for EF Core PostgreSQL monthly-partitioned audit logs.</summary>
-[PublicAPI]
 public static class AuditLogPostgreSqlEfHealthChecksExtensions
 {
     /// <summary>

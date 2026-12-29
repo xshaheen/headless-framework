@@ -132,29 +132,39 @@ public static class SandboxSequences
     )
     {
         await using var connection = new SqliteConnection(connectionString);
-        await using var unit = await units.BeginAsync(connection, cancellationToken).ConfigureAwait(false);
-        string line = "";
 
-        for (var i = 0; i < count; i++)
-        {
-            if (partition is null)
-            {
-                line = _Line(
-                    scope,
-                    Invoice,
-                    await unit.Sequences.NextNumberAsync(Invoice, cancellationToken).ConfigureAwait(false)
-                );
-            }
-            else
-            {
-                var value = await unit.Sequences.NextAsync(Invoice, partition, cancellationToken).ConfigureAwait(false);
-                line = string.Create(CultureInfo.InvariantCulture, $"{scope} {Invoice} {partition} {value}");
-            }
-        }
+        return await units
+            .RunAsync(
+                connection,
+                async (unit, ct) =>
+                {
+                    var line = "";
 
-        await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (partition is null)
+                        {
+                            line = _Line(
+                                scope,
+                                Invoice,
+                                await unit.Sequences.NextNumberAsync(Invoice, ct).ConfigureAwait(false)
+                            );
+                        }
+                        else
+                        {
+                            var value = await unit.Sequences.NextAsync(Invoice, partition, ct).ConfigureAwait(false);
+                            line = string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"{scope} {Invoice} {partition} {value}"
+                            );
+                        }
+                    }
 
-        return line;
+                    return line;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     private static async Task<string> _ReportAsync(
@@ -166,11 +176,14 @@ public static class SandboxSequences
     )
     {
         await using var connection = new SqliteConnection(connectionString);
-        await using var unit = await units.BeginAsync(connection, cancellationToken).ConfigureAwait(false);
-        var advance = await unit
-            .Sequences.AdvanceToAsync(Shipment, value, cancellationToken: cancellationToken)
+        var advance = await units
+            .RunAsync(
+                connection,
+                async (unit, ct) =>
+                    await unit.Sequences.AdvanceToAsync(Shipment, value, cancellationToken: ct).ConfigureAwait(false),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
 
         return string.Create(CultureInfo.InvariantCulture, $"{scope} {Shipment} reported {value} ({advance.Status})");
     }

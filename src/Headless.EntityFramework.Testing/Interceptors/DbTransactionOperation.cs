@@ -3,7 +3,6 @@
 namespace Headless.EntityFramework.Testing;
 
 /// <summary>Database transaction lifecycle operations matched by <see cref="DbTransactionFailureInterceptor"/>.</summary>
-[PublicAPI]
 [Flags]
 public enum DbTransactionOperation
 {

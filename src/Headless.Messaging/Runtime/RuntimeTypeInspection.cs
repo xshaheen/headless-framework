@@ -29,11 +29,12 @@ internal static class RuntimeTypeInspection
     }
 
     /// <summary>
-    /// Determines whether <paramref name="type"/> declares an instance or static field of type <typeparamref name="T"/>.
-    /// Storage providers use this to detect whether a <c>DbContext</c> wires an outbox bus/queue.
+    /// Determines whether <paramref name="type"/> or any of its base types declares an instance or static field of
+    /// type <typeparamref name="T"/>. Storage providers use this to detect whether a <c>DbContext</c> wires an outbox
+    /// bus/queue.
     /// </summary>
     /// <typeparam name="T">The field type to look for.</typeparam>
-    /// <param name="type">The type whose declared fields are inspected.</param>
+    /// <param name="type">The type whose inheritance hierarchy is inspected.</param>
     public static bool DeclaresFieldOfType<T>(Type type)
     {
         const BindingFlags flags =
@@ -43,7 +44,15 @@ internal static class RuntimeTypeInspection
             | BindingFlags.Instance
             | BindingFlags.DeclaredOnly;
 
-        return type.GetFields(flags).Any(x => x.FieldType == typeof(T));
+        for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            if (current.GetFields(flags).Any(static x => x.FieldType == typeof(T)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool _CanConvertFromString(Type destinationType)

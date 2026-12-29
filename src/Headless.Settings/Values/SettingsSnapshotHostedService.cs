@@ -46,7 +46,11 @@ internal sealed partial class SettingsSnapshotHostedService(
         var interval = new TimeSpan[_snapshots.Length];
         var retryDelay = new TimeSpan[_snapshots.Length];
         Array.Fill(intervalStartedAt, timeProvider.GetTimestamp());
-        Array.Fill(retryDelay, InitialRetryDelay);
+
+        for (var i = 0; i < _snapshots.Length; i++)
+        {
+            retryDelay[i] = InitialRetryDelay.Min(_snapshots[i].Backstop);
+        }
 
         try
         {

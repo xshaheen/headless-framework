@@ -49,11 +49,12 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
     protected override DbConnection CreateStorageConnection() =>
         new NpgsqlConnection(fixture.PostgreSqlConnectionString);
 
-    protected override ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
+    protected override Task RunUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((NpgsqlConnection)connection, cancellationToken);
+    ) => factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken) =>
         fixture.PauseBrokerAsync(cancellationToken);
@@ -197,13 +198,9 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
 
         // The bus defaults to durable delivery, so the direct path has to be requested explicitly.
         await Publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<Fixtures.TestMessage>(Fixtures.TestMessage.Topic.Name),
             message,
-            new PublishOptions
-            {
-                MessageName = "test-message",
-                MessageId = publishMessageId,
-                DeliveryMode = DeliveryMode.Direct,
-            },
+            new PublishOptions { MessageId = publishMessageId, DeliveryMode = DeliveryMode.Direct },
             AbortToken
         );
 
@@ -262,7 +259,11 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
         var runtimeSubscriber = ServiceProvider.GetRequiredService<IRuntimeSubscriber>();
         var publisher = Publisher;
 
+        // A name the host did not know when it started.
+        var topic = SignalTopic.FromRuntimeName<Fixtures.TestMessage>("runtime-message");
+
         await using var handle = await runtimeSubscriber.SubscribeAsync<Fixtures.TestMessage>(
+            topic,
             static (context, services, _) =>
             {
                 var tcs = services.GetRequiredService<RuntimeDeliveryProbe>();
@@ -271,7 +272,6 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
             },
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime-message",
                 Identity = "runtime-subscriber",
                 HandlerId = "nats-postgresql-runtime-subscriber",
             },
@@ -287,8 +287,9 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
         };
 
         await publisher.PublishAsync(
+            topic,
             message,
-            new PublishOptions { MessageName = "runtime-message", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -316,10 +317,10 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
         };
 
         await Publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<Fixtures.TestMessage>(Fixtures.TestMessage.Topic.Name),
             message,
             new PublishOptions
             {
-                MessageName = "test-message",
                 MessageId = publishMessageId,
                 CorrelationId = correlationId,
                 DeliveryMode = DeliveryMode.Durable,

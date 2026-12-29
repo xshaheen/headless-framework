@@ -37,7 +37,6 @@ namespace Headless.Testing.Testcontainers;
 /// overrides <see cref="DisposeAsyncCore"/> for teardown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessSqlServerFixture : IAsyncLifetime
 {
     private const string _Password = "YourStrong@Passw0rd";
@@ -150,11 +149,28 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("sqlserver", image, "sa") : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
-            .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
-        _ownership = await SqlServerDatabaseOwnership
-            .CreateAsync(() => AdminConnectionString, cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                async (container, ct) =>
+                {
+                    _container = container;
+
+                    try
+                    {
+                        await PortCheck.VerifyAsync(container, allowRestart: !_shared, ct).ConfigureAwait(false);
+                        _ownership = await SqlServerDatabaseOwnership
+                            .CreateAsync(() => AdminConnectionString, ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _container = null;
+                        throw;
+                    }
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

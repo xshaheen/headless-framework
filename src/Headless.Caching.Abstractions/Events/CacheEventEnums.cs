@@ -4,7 +4,6 @@ namespace Headless.Caching;
 
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 /// <summary>Identifies the cache tier that raised an event. Aligns with the <c>headless.cache.tier</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheTier
 {
     /// <summary>Identifies the in-memory, process-local tier (L1).</summary>
@@ -18,7 +17,6 @@ public enum CacheTier
 }
 
 /// <summary>Identifies why an entry was evicted from the in-memory tier. Aligns with the <c>headless.cache.evict_reason</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheEvictionReason
 {
     /// <summary>The entry physical lifetime expired.</summary>
@@ -35,7 +33,6 @@ public enum CacheEvictionReason
 }
 
 /// <summary>Identifies what triggered fail-safe activation. Aligns with the <c>headless.cache.trigger</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheFailSafeTrigger
 {
     /// <summary>The factory threw an exception.</summary>
@@ -49,7 +46,6 @@ public enum CacheFailSafeTrigger
 }
 
 /// <summary>Identifies the kind of refresh executed outside the request path. Aligns with the <c>headless.cache.refresh_kind</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheRefreshKind
 {
     /// <summary>An eager refresh triggered by a hit past the eager refresh threshold.</summary>
@@ -60,7 +56,6 @@ public enum CacheRefreshKind
 }
 
 /// <summary>Identifies the outcome of a factory execution or refresh. Aligns with the <c>headless.cache.outcome</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheFactoryOutcome
 {
     /// <summary>The factory completed successfully.</summary>
@@ -74,7 +69,6 @@ public enum CacheFactoryOutcome
 }
 
 /// <summary>Identifies the kind of hybrid invalidation. Aligns with the <c>headless.cache.invalidation_kind</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheInvalidationKind
 {
     /// <summary>A tag invalidation operation.</summary>
@@ -88,7 +82,6 @@ public enum CacheInvalidationKind
 }
 
 /// <summary>Identifies the direction of hybrid invalidation propagation. Aligns with the <c>headless.cache.direction</c> metric dimension.</summary>
-[PublicAPI]
 public enum CacheInvalidationDirection
 {
     /// <summary>This instance published the invalidation to peers.</summary>

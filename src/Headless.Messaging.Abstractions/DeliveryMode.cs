@@ -10,7 +10,6 @@ namespace Headless.Messaging;
 /// the framework resolves it before any effect and rejects a publish it cannot honor instead of silently
 /// downgrading it.
 /// </summary>
-[PublicAPI]
 public enum DeliveryMode
 {
     /// <summary>

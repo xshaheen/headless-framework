@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Messaging;
 
 /// <summary>Registers immutable messaging-provider capability evidence.</summary>
-[PublicAPI]
 public static class MessagingProviderCapabilityServiceCollectionExtensions
 {
     /// <summary>Adds a factory that snapshots inert configuration and registered destinations before clients start.</summary>

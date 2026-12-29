@@ -3,6 +3,7 @@
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -31,8 +32,7 @@ public sealed class ApiKeyAuthenticationHandler<TUser, TUserId>(
     ILoggerFactory logger,
     UrlEncoder encoder,
     UserManager<TUser> userManager,
-    SignInManager<TUser> signInManager,
-    IApiKeyStore<TUser, TUserId> store
+    SignInManager<TUser> signInManager
 ) : AuthenticationHandler<ApiKeyAuthenticationSchemeOptions>(options, logger, encoder)
     where TUser : IdentityUser<TUserId>
     where TUserId : IEquatable<TUserId>
@@ -76,6 +76,7 @@ public sealed class ApiKeyAuthenticationHandler<TUser, TUserId>(
             return AuthenticateResult.Success(new AuthenticationTicket(cachedPrincipal, Scheme.Name));
         }
 
+        var store = Context.RequestServices.GetRequiredKeyedService<IApiKeyStore<TUser, TUserId>>(Scheme.Name);
         var apiKeyUser = await store
             .GetActiveApiKeyUserAsync(providedApiKey, Context.RequestAborted)
             .ConfigureAwait(false);

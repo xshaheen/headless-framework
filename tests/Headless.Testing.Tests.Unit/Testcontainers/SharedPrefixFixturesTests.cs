@@ -85,6 +85,21 @@ public sealed partial class SharedPrefixFixturesTests : TestBase
         await kafkaAct.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Configure*ShareContainer*");
     }
 
+    [Fact]
+    public async Task should_refuse_flush_all_on_shared_opt_in_redis_fixture_even_when_sharing_is_inactive()
+    {
+        await using var redis = new SharedOptInRedisFixture();
+
+        var act = () => redis.FlushAllAsync(AbortToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ShareContainer*");
+    }
+
+    private sealed class SharedOptInRedisFixture : HeadlessRedisFixture
+    {
+        protected override bool ShareContainer => true;
+    }
+
     private sealed class InvalidSharedRedisFixture : HeadlessRedisFixture
     {
         protected override bool ShareContainer => true;

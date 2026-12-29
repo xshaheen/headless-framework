@@ -420,9 +420,9 @@ public sealed class ConsumerBatcherTests : TestBase
     {
         // given
         _circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
-        _circuitBreaker.GetState(Arg.Any<string>()).Returns(CircuitBreakerState.HalfOpen);
         var sut = _CreateSut();
         var consumer = _Descriptor(maxSize: 5);
+        _circuitBreaker.HoldsHalfOpenProbe(consumer.CircuitBreakerKey, 7).Returns(true);
         var probe = _Message("probe", probeEpoch: 7);
 
         // when
@@ -434,13 +434,61 @@ public sealed class ConsumerBatcherTests : TestBase
         batch.Messages.Should().Equal(probe);
 
         // and: once the circuit closed, rows batch again
-        _circuitBreaker.GetState(Arg.Any<string>()).Returns(CircuitBreakerState.Closed);
+        _circuitBreaker.HoldsHalfOpenProbe(consumer.CircuitBreakerKey, 7).Returns(false);
         await sut.EnqueueAsync(_Message("m-1"), consumer, AbortToken);
         await sut.EnqueueAsync(_Message("m-2"), consumer, AbortToken);
         await _StopAsync(sut);
         _executor.Batches.Should().HaveCount(2);
         _executor.Batches[^1].Completion.Should().Be(ConsumeBatchCompletion.Shutdown);
         _executor.Batches[^1].Messages.Select(_IdOf).Should().Equal("m-1", "m-2");
+    }
+
+    [Fact]
+    public async Task should_batch_ordinary_and_stale_epoch_messages_normally_while_circuit_is_half_open()
+    {
+        // given: a real circuit breaker in HalfOpen with an active probe epoch held
+        var consumer = _Descriptor(maxSize: 5);
+        using var meterFactory = Tests.CircuitBreaker.CircuitBreakerTestHelpers.CreateMeterFactory();
+        await using var realCircuit = new CircuitBreakerStateManager(
+            Microsoft.Extensions.Options.Options.Create(
+                new CircuitBreakerOptions { OpenDuration = TimeSpan.FromSeconds(1) }
+            ),
+            new ConsumerCircuitBreakerRegistry(),
+            NullLogger<CircuitBreakerStateManager>.Instance,
+            new CircuitBreakerMetrics(meterFactory),
+            _clock
+        );
+        realCircuit.RegisterKnownConsumers([consumer.CircuitBreakerKey]);
+        (await realCircuit.ForceOpenAsync(consumer.CircuitBreakerKey, AbortToken)).Should().BeTrue();
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        realCircuit.GetState(consumer.CircuitBreakerKey).Should().Be(CircuitBreakerState.HalfOpen);
+        var activeEpoch = realCircuit.TryAcquireHalfOpenProbe(consumer.CircuitBreakerKey)!.Value;
+
+        _circuitBreaker = realCircuit;
+        var sut = _CreateSut();
+
+        var ordinary = _Message("ordinary", probeEpoch: 0);
+        var stale = _Message("stale", probeEpoch: activeEpoch - 1);
+
+        // when: non-probe messages arrive while the circuit is HalfOpen
+        await sut.EnqueueAsync(ordinary, consumer, AbortToken);
+        await sut.EnqueueAsync(stale, consumer, AbortToken);
+
+        // then: neither fast-tracked as HalfOpen; both wait in the open batch
+        _executor.Batches.Should().BeEmpty();
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(2);
+
+        // when: the actual probe arrives, it runs alone at once; closing flushes the normal batch of two
+        var probe = _Message("probe", probeEpoch: activeEpoch);
+        await sut.EnqueueAsync(probe, consumer, AbortToken);
+        var probeBatch = await _executor.NextAsync();
+        probeBatch.Completion.Should().Be(ConsumeBatchCompletion.HalfOpen);
+        probeBatch.Messages.Should().Equal(probe);
+
+        await _StopAsync(sut);
+        _executor.Batches.Should().HaveCount(2);
+        _executor.Batches[1].Completion.Should().Be(ConsumeBatchCompletion.Shutdown);
+        _executor.Batches[1].Messages.Select(_IdOf).Should().Equal("ordinary", "stale");
     }
 
     [Fact]
@@ -742,6 +790,91 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_an_unleased_copy_that_arrives_after_a_claimed_copy_and_return_room()
+    {
+        // given: a consumer with capacity 2 holding a claimed copy of m-1
+        _circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1);
+        var claimed = _Claimed("m-1");
+        sut.TryEnqueueClaimed(claimed, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        // when: an unleased copy of m-1 arrives later (e.g. a delayed first delivery)
+        var unleased = _Message("m-1", probeEpoch: 9);
+        unleased.StorageId = claimed.StorageId;
+        (await sut.EnqueueAsync(unleased, consumer, AbortToken)).Should().BeTrue();
+
+        // then: the unleased copy was dropped, its probe and room were returned, so m-2 still fits without blocking
+        _circuitBreaker.Received(1).ReleaseHalfOpenProbe(consumer.CircuitBreakerKey, 9);
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(1);
+        var next = _Claimed("m-2");
+        sut.TryEnqueueClaimed(next, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        var batch = await _executor.NextAsync();
+        batch.Messages.Should().Equal(claimed, next);
+        batch.Completion.Should().Be(ConsumeBatchCompletion.Size);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
+    public async Task should_drop_an_older_claim_that_arrives_after_a_newer_claim_and_return_room()
+    {
+        // given: a consumer with capacity 2 holding generation 2 of m-1
+        _circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1);
+        var newer = _Claimed("m-1");
+        newer.Lease = newer.Lease with { Generation = 2 };
+        sut.TryEnqueueClaimed(newer, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        // when: an older generation 1 claim of the same row arrives
+        var older = _Claimed("m-1", newer.StorageId);
+        older.Lease = older.Lease with { Generation = 1 };
+        older.ProbeEpoch = 11;
+        sut.TryEnqueueClaimed(older, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        // then: generation 2 is kept, generation 1 is dropped with its room and probe returned, and m-2 fits
+        _circuitBreaker.Received(1).ReleaseHalfOpenProbe(consumer.CircuitBreakerKey, 11);
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(1);
+        var next = _Claimed("m-2");
+        sut.TryEnqueueClaimed(next, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        var batch = await _executor.NextAsync();
+        batch.Messages.Should().Equal(newer, next);
+        batch.Completion.Should().Be(ConsumeBatchCompletion.Size);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
+    public async Task should_replace_an_older_claim_with_a_newer_claim_and_return_room()
+    {
+        // given: a consumer with capacity 2 holding generation 1 of m-1
+        _circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1);
+        var older = _Claimed("m-1");
+        older.Lease = older.Lease with { Generation = 1 };
+        older.ProbeEpoch = 13;
+        sut.TryEnqueueClaimed(older, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        // when: a newer generation 2 claim of the same row arrives
+        var newer = _Claimed("m-1", older.StorageId);
+        newer.Lease = newer.Lease with { Generation = 2 };
+        sut.TryEnqueueClaimed(newer, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        // then: generation 2 replaced generation 1, room and the replaced probe were returned, and m-2 fits
+        _circuitBreaker.Received(1).ReleaseHalfOpenProbe(consumer.CircuitBreakerKey, 13);
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(1);
+        var next = _Claimed("m-2");
+        sut.TryEnqueueClaimed(next, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+
+        var batch = await _executor.NextAsync();
+        batch.Messages.Should().Equal(newer, next);
+        batch.Completion.Should().Be(ConsumeBatchCompletion.Size);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
     public async Task should_put_back_one_copy_of_a_row_this_host_claimed_twice_across_waiting_batches()
     {
         // given: both slots busy past the deadline, a waiting batch holding a claim that lapsed, and the newer claim this
@@ -995,5 +1128,27 @@ public sealed class ConsumerBatcherTests : TestBase
             RetryExecutionState executionState,
             CancellationToken cancellationToken
         ) => throw new NotSupportedException("The batcher never hands a retried row to the executor.");
+    }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_batch_executor_throws()
+    {
+        // given
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var consumer = _Descriptor(maxSize: 5);
+        circuitBreaker.HoldsHalfOpenProbe(consumer.CircuitBreakerKey, 42).Returns(true);
+        _circuitBreaker = circuitBreaker;
+        _executor.Behavior = (_, _) => ValueTask.FromException(new InvalidOperationException("batch store failure"));
+
+        var sut = _CreateSut();
+        var probe = _Message("probe-1", probeEpoch: 42);
+
+        // when
+        (await sut.EnqueueAsync(probe, consumer, AbortToken)).Should().BeTrue();
+        _ = await _executor.NextAsync();
+        await _StopAsync(sut);
+
+        // then
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(consumer.CircuitBreakerKey, 42);
     }
 }

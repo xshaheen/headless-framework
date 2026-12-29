@@ -177,7 +177,7 @@ internal static class WorkloadRun
                     if (scenario == WorkloadScenario.Message)
                     {
                         await unit
-                            .Outbox.EnqueueAsync(new OrderPlaced(id), cancellationToken: token)
+                            .Outbox.EnqueueAsync(OrderPlaced.Topic, new OrderPlaced(id), cancellationToken: token)
                             .ConfigureAwait(false);
                     }
                     else if (scenario == WorkloadScenario.JobInUnit)
@@ -219,9 +219,9 @@ internal static class WorkloadRun
             }
         });
 
+        builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessMessaging(setup =>
         {
-            setup.AddModule<MessagingModule>();
             setup.UseInMemory();
             // One consumer behind many callers would measure the queue in front of it instead of the framework.
             setup.Tune("workload.order-placed", consumer =>
@@ -237,14 +237,11 @@ internal static class WorkloadRun
                 setup.UseSqlServerEntityFramework<WorkloadDbContext>();
             }
         });
-        builder.Services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>("workload.order-placed", MessageLanes.Queue)
-        );
+        builder.Services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Queue));
 
+        builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessJobs(jobs =>
         {
-            jobs.AddModule<JobsModule>();
-
             if (isPostgreSql)
             {
                 jobs.UsePostgreSql<WorkloadDbContext>(cluster =>

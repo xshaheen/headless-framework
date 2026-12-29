@@ -3,6 +3,7 @@
 using Headless.Messaging.Redis;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -54,5 +55,50 @@ public sealed class AsyncLazyRedisConnectionTests : TestBase
 
         // then - should have a valid awaiter
         awaiter.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_dispose_all_five_disconnected_attempts_and_throw_after_exhausting_retries()
+    {
+        // given
+        var clock = new FakeTimeProvider();
+        var options = new RedisMessagingOptions
+        {
+            Configuration = ConfigurationOptions.Parse("localhost:6379,abortConnect=false"),
+        };
+        var logger = LoggerFactory.CreateLogger<AsyncLazyRedisConnection>();
+        var created = new List<IConnectionMultiplexer>();
+        var lazy = new AsyncLazyRedisConnection(
+            options,
+            logger,
+            clock,
+            (_, _) =>
+            {
+                var mux = Substitute.For<IConnectionMultiplexer>();
+                mux.IsConnected.Returns(false);
+                created.Add(mux);
+                return Task.FromResult(mux);
+            },
+            AbortToken
+        );
+
+        // when
+        var connectTask = lazy.GetValueAsync(AbortToken);
+        for (var i = 0; i < 4; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(2));
+        }
+
+        // then
+        await FluentActions
+            .Awaiting(() => connectTask)
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*[5] attempts*");
+        created.Should().HaveCount(5);
+        foreach (var mux in created)
+        {
+            await mux.Received(1).DisposeAsync();
+        }
     }
 }

@@ -136,6 +136,27 @@ public sealed class InfiniteRetryProcessorTests : TestBase
         inner.Calls.Should().Be(2);
     }
 
+    [Fact]
+    public async Task should_exit_cleanly_when_context_cancels_during_backoff_wait()
+    {
+        // given
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        using var cancellation = new CancellationTokenSource();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        await using var context = new ProcessingContext(provider, timeProvider, cancellation.Token);
+        var inner = new SequenceProcessor(_ => Task.FromException(new InvalidOperationException("transient error")));
+        var sut = new InfiniteRetryProcessor(inner, LoggerFactory);
+
+        // when
+        var run = sut.ProcessAsync(context);
+        _ = await timeProvider.WaitForTimerAsync(AbortToken);
+        await cancellation.CancelAsync();
+
+        // then: cancellation during retry backoff ends the loop without propagating OperationCanceledException
+        await run.Bounded();
+        inner.Calls.Should().Be(1);
+    }
+
     private sealed class SequenceProcessor(params Func<ProcessingContext, Task>[] actions) : IProcessor
     {
         private int _calls;

@@ -9,7 +9,6 @@ namespace Headless.Hosting;
 /// carries <see cref="HostState" />. None carries the liveness tag, so a liveness endpoint that filters on it never restarts a
 /// process because a database or broker is down.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessHealthCheckTags
 {
     /// <summary>Marks a check that decides whether the process can serve traffic (readiness).</summary>

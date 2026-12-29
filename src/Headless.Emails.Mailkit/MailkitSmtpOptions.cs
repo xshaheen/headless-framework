@@ -15,7 +15,6 @@ namespace Headless.Emails.Mailkit;
 /// the options delegate, which <see langword="init"/>-only setters disallow. Do not change these back to
 /// <see langword="init"/>.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class MailkitSmtpOptions
 {
@@ -92,7 +91,6 @@ public sealed class MailkitSmtpOptions
     }
 }
 
-[UsedImplicitly]
 internal sealed class MailkitSmtpOptionsValidator : AbstractValidator<MailkitSmtpOptions>
 {
     public MailkitSmtpOptionsValidator()

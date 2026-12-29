@@ -7,7 +7,8 @@ namespace Headless.OpenApi;
 
 /// <summary>
 /// Adds a 403 response to every operation whose authorization can refuse an authenticated user: a named policy or
-/// roles, a required tenant, or a claims, name, operation, roles, assertion, or tenant requirement in an applied policy.
+/// roles, a required tenant, or a claims, name, operation, roles, assertion, permission, or tenant requirement in an
+/// applied policy.
 /// </summary>
 internal sealed class ForbiddenResponseTransformer : IOpenApiOperationTransformer
 {

@@ -12,7 +12,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Headless.Caching;
 
 /// <summary>Coordinates factory-backed cache operations across cache providers.</summary>
-[PublicAPI]
 public sealed partial class FactoryCacheCoordinator(
     TimeProvider timeProvider,
     ILogger? logger = null,
@@ -1041,7 +1040,6 @@ public sealed partial class FactoryCacheCoordinator(
     /// </summary>
     /// <param name="exception">The exception thrown by the store operation.</param>
     /// <param name="cancellationToken">The caller's cancellation token.</param>
-    [Pure]
     public static bool IsCallerCancellation(Exception exception, CancellationToken cancellationToken)
     {
         if (exception is not OperationCanceledException operationCanceled)

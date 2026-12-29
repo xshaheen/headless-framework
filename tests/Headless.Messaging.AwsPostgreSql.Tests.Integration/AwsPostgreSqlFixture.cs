@@ -5,7 +5,6 @@ using Tests.Fixtures;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class AwsPostgreSqlFixture : MessagingStackFixtureBase
 {
     private readonly BrokerComponent _localStack = new();

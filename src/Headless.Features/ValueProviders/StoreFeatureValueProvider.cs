@@ -15,6 +15,20 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     /// <summary>Gets the underlying feature value store used for persistence.</summary>
     protected internal IFeatureValueStore Store { get; } = store;
 
+    /// <summary>
+    /// Whether this provider requires a non-null resolved key. When <see langword="true"/>, reads with a null resolved
+    /// key return empty results without calling the store, and writes, clears, or deletes throw.
+    /// </summary>
+    internal virtual bool RequiresProviderKey => false;
+
+    /// <summary>Error message used when <see cref="RequiresProviderKey"/> is <see langword="true"/> and the resolved key is null.</summary>
+    private protected virtual string MissingProviderKeyMessage =>
+        $"No provider key is active for provider '{Name}'. Pass an explicit provider key.";
+
+    /// <summary>Creates the exception thrown when <see cref="RequiresProviderKey"/> is <see langword="true"/> and the resolved key is null.</summary>
+    private protected virtual Exception CreateMissingProviderKeyException() =>
+        new InvalidOperationException(MissingProviderKeyMessage);
+
     /// <inheritdoc/>
     public abstract string Name { get; }
 
@@ -26,6 +40,11 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     )
     {
         var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return null;
+        }
 
         return await Store.GetOrDefaultAsync(feature.Name, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -40,6 +59,11 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         var names = features.Select(static x => x.Name).ToHashSet(StringComparer.Ordinal);
         var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
+        if (pk is null && RequiresProviderKey)
+        {
+            return _EmptyValues(names);
+        }
+
         return await Store.GetAllAsync(names, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
@@ -51,7 +75,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         await Store.SetAsync(feature.Name, value, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -63,7 +87,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         await Store.DeleteAsync(feature.Name, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -74,7 +98,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         return await Store.DeleteAsync(Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -97,7 +121,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             valuesByName[feature.Name] = value;
         }
 
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         await Store.SetAllAsync(valuesByName, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -125,6 +149,11 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     {
         var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
+        if (pk is null && RequiresProviderKey)
+        {
+            return null;
+        }
+
         return await Store
             .GetOrDefaultEnlistedAsync(unitOfWork, feature.Name, Name, pk, cancellationToken)
             .ConfigureAwait(false);
@@ -140,6 +169,11 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     {
         var names = features.Select(static x => x.Name).ToHashSet(StringComparer.Ordinal);
         var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return _EmptyValues(names);
+        }
 
         return await Store.GetAllEnlistedAsync(unitOfWork, names, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -159,7 +193,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             valuesByName[feature.Name] = value;
         }
 
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         await Store.SetAllEnlistedAsync(unitOfWork, valuesByName, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -171,7 +205,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         return await Store.DeleteEnlistedAsync(unitOfWork, Name, pk, cancellationToken).ConfigureAwait(false);
     }
@@ -183,16 +217,18 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
+        var names = features.Select(static x => x.Name).ToHashSet(StringComparer.Ordinal);
         var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
-        return await Store
-            .GetAllVersionedAsync(
-                features.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
-                Name,
-                pk,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        if (pk is null && RequiresProviderKey)
+        {
+            return new VersionedFeatureValues(
+                _EmptyValues(names),
+                FeatureValueVersion.Compute(Name, providerKey: null, names, [])
+            );
+        }
+
+        return await Store.GetAllVersionedAsync(names, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -210,7 +246,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             valuesByName[feature.Name] = value;
         }
 
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         return await Store
             .SetAllVersionedAsync(valuesByName, Name, pk, expectedVersion, cancellationToken)
@@ -233,11 +269,28 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             valuesByName[feature.Name] = value;
         }
 
-        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+        var pk = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         return await Store
             .SetAllVersionedEnlistedAsync(unitOfWork, valuesByName, Name, pk, expectedVersion, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask<string?> _RequireProviderKeyAsync(string? providerKey, CancellationToken cancellationToken)
+    {
+        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            throw CreateMissingProviderKeyException();
+        }
+
+        return pk;
+    }
+
+    private static List<FeatureValue> _EmptyValues(HashSet<string> names)
+    {
+        return [.. names.Select(static name => new FeatureValue(name, Value: null))];
     }
 
     /// <summary>The key the default reads use for <paramref name="providerKey"/>.</summary>

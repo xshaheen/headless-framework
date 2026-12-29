@@ -16,12 +16,16 @@ namespace Headless.Api;
 /// <para>
 /// Every single-error factory takes its type-specific arguments first, then an optional
 /// <c>detail</c> that overrides the default <c>Detail</c> text, then an optional
-/// <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c> as a machine-readable
-/// discriminator. When <c>detail</c> is <see langword="null"/> and an <see cref="ErrorDescriptor"/>
-/// is supplied, <c>Detail</c> carries that descriptor's localized <see cref="ErrorDescriptor.Description"/>;
+/// <see cref="Error"/> written to <c>Extensions["error"]</c> as a machine-readable discriminator. The factory
+/// chooses the status, not the kind of the error. When <c>detail</c> is <see langword="null"/> and an
+/// <see cref="Error"/> is supplied, <c>Detail</c> carries that error's localized <see cref="Error.Message"/>;
 /// when both are omitted, <c>Detail</c> falls back to the status's localized default message.
-/// <see cref="Conflict"/> and <see cref="UnprocessableEntity"/> carry a collection of descriptors
-/// instead and keep their summary <c>Detail</c>.
+/// <see cref="UnprocessableEntity"/> carries the broken rules by field instead and keeps its summary <c>Detail</c>.
+/// </para>
+/// <para>
+/// The body holds each error as a <see cref="ProblemDetailsError"/>. A 400, 401, 403, 404, 409, 412, 429, or 503 always
+/// carries an <c>error</c>: when the caller gives none, it has the default code of the status from
+/// <see cref="CommonErrorCodes"/> and the text of <c>Detail</c>.
 /// </para>
 /// <para>
 /// Default details are resolved per call under
@@ -42,9 +46,9 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's endpoint-not-found message, which names the request path when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails EndpointNotFound(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails EndpointNotFound(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 404 <see cref="ProblemDetails"/> for entity-not-found responses
@@ -56,28 +60,28 @@ public interface IProblemDetailsCreator
     /// not the HTTP response.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>. Omit to
-    /// emit a 404 carrying no machine-readable discriminator.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>. Omit to
+    /// answer with the default <see cref="CommonErrorCodes.NotFound"/>.
     /// </param>
     /// <returns>
     /// A <see cref="ProblemDetails"/> already passed through <see cref="Normalize"/>. The default
     /// detail deliberately surfaces no entity name or key.
     /// </returns>
-    ProblemDetails EntityNotFound(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails EntityNotFound(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 400 <see cref="ProblemDetails"/>. Callers attach a stable
-    /// <see cref="ErrorDescriptor"/> to discriminate specific malformed-request cases.
+    /// <see cref="Error"/> to discriminate specific malformed-request cases.
     /// </summary>
     /// <param name="detail">
     /// Optional detail message. Defaults to the framework's generic malformed-syntax message
     /// when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c>. Clients branch
+    /// Optional <see cref="Error"/> written to <c>Extensions["error"]</c>. Clients branch
     /// on this to handle specific 400 cases without relying on detail text.
     /// </param>
-    ProblemDetails BadRequest(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails BadRequest(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 429 <see cref="ProblemDetails"/> for rate-limited responses.
@@ -90,7 +94,7 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's generic rate-limit message when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
     /// <param name="limit">
     /// Optional maximum number of permits allowed per window. Written to <c>Extensions["limit"]</c> when supplied;
@@ -106,7 +110,7 @@ public interface IProblemDetailsCreator
     ProblemDetails TooManyRequests(
         int retryAfterSeconds,
         string? detail = null,
-        ErrorDescriptor? error = null,
+        Error? error = null,
         int? limit = null,
         int? windowSeconds = null
     );
@@ -125,7 +129,7 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's generic service-unavailable message when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>. Describe the
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>. Describe the
     /// failed capability, never the provider or its connection details.
     /// </param>
     /// <remarks>
@@ -133,11 +137,7 @@ public interface IProblemDetailsCreator
     /// unreachable, or a guard that cannot reach the state it guards. Returning it says the request
     /// was not processed, which is the opposite of the 200 a fail-open control would return.
     /// </remarks>
-    ProblemDetails ServiceUnavailable(
-        int? retryAfterSeconds = null,
-        string? detail = null,
-        ErrorDescriptor? error = null
-    );
+    ProblemDetails ServiceUnavailable(int? retryAfterSeconds = null, string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 422 <see cref="ProblemDetails"/> for validation failures (typically
@@ -145,21 +145,24 @@ public interface IProblemDetailsCreator
     /// </summary>
     /// <param name="errors">
     /// Field-keyed map of validation errors written to <c>Extensions["errors"]</c>. Keys are member
-    /// paths (e.g., <c>"email"</c>, <c>"address.city"</c>) and values are the descriptors that
-    /// failed for that field.
+    /// paths (e.g., <c>"email"</c>, <c>"address.city"</c>) and values are the rules that
+    /// field breaks.
     /// </param>
-    ProblemDetails UnprocessableEntity(IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors);
+    ProblemDetails UnprocessableEntity(IReadOnlyDictionary<string, IReadOnlyList<ValidationError>> errors);
 
     /// <summary>
     /// Builds a normalized 409 <see cref="ProblemDetails"/> for conflicts (typically mapped from
     /// <see cref="Headless.Primitives.ConflictException"/>, EF concurrency failures, or duplicate
     /// idempotency keys).
     /// </summary>
-    /// <param name="errors">
-    /// One or more <see cref="ErrorDescriptor"/>s written to <c>Extensions["errors"]</c>. Clients
-    /// branch on the descriptor codes to distinguish concurrency failures from domain conflicts.
+    /// <param name="detail">
+    /// Optional detail message. Defaults to the framework's generic conflict message when <see langword="null"/>.
     /// </param>
-    ProblemDetails Conflict(params IReadOnlyCollection<ErrorDescriptor> errors);
+    /// <param name="error">
+    /// Optional <see cref="Error"/> written to <c>Extensions["error"]</c>. Clients branch on its code to tell a
+    /// concurrency failure from a broken business rule.
+    /// </param>
+    ProblemDetails Conflict(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 403 <see cref="ProblemDetails"/> for authorization failures (typically
@@ -171,11 +174,11 @@ public interface IProblemDetailsCreator
     /// <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c>. Use this for a
-    /// single stable discriminator such as a tenant-context failure. Omit to emit a 403 carrying no
-    /// machine-readable discriminator (the default for opaque permission denials).
+    /// Optional <see cref="Error"/> written to <c>Extensions["error"]</c>. Use this for a
+    /// single stable discriminator such as a tenant-context failure. Omit to answer with the default
+    /// <see cref="CommonErrorCodes.Forbidden"/>, which says nothing about the permission that was missing.
     /// </param>
-    ProblemDetails Forbidden(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails Forbidden(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 401 <see cref="ProblemDetails"/> for unauthenticated requests (typically
@@ -186,9 +189,9 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's generic unauthorized message when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails Unauthorized(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails Unauthorized(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 408 <see cref="ProblemDetails"/> for a client that did not send its request in time.
@@ -198,9 +201,9 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's generic request-timeout message when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails RequestTimeout(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails RequestTimeout(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 412 <see cref="ProblemDetails"/> when a precondition the request sent
@@ -212,9 +215,9 @@ public interface IProblemDetailsCreator
     /// supplied, otherwise the framework's generic precondition-failed message.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails PreconditionFailed(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails PreconditionFailed(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 428 <see cref="ProblemDetails"/> when the operation requires a conditional
@@ -225,9 +228,9 @@ public interface IProblemDetailsCreator
     /// supplied, otherwise the framework's generic precondition-required message.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails PreconditionRequired(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails PreconditionRequired(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Builds a normalized 501 <see cref="ProblemDetails"/> for unimplemented-functionality
@@ -237,9 +240,9 @@ public interface IProblemDetailsCreator
     /// Optional detail message. Defaults to the framework's generic not-implemented message when <see langword="null"/>.
     /// </param>
     /// <param name="error">
-    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// Optional <see cref="Error"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails NotImplemented(string? detail = null, ErrorDescriptor? error = null);
+    ProblemDetails NotImplemented(string? detail = null, Error? error = null);
 
     /// <summary>
     /// Backfills the framework's standard fields on an externally-produced <see cref="ProblemDetails"/>
@@ -255,9 +258,11 @@ public interface IProblemDetailsCreator
     /// Resolves <c>Title</c>/<c>Type</c> from <see cref="Microsoft.AspNetCore.Mvc.ApiBehaviorOptions.ClientErrorMapping"/>,
     /// then fills missing <c>Title</c>/<c>Type</c> for status codes the framework cares about
     /// (404, 408, 412, 413, 428, 500, 501) from <see cref="HeadlessProblemDetailsConstants"/> and a missing
-    /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> descriptor when present). Passes every
-    /// <see cref="ErrorDescriptor"/> in the <c>error</c> and <c>errors</c> extensions through
-    /// <see cref="IErrorDescriptionLocalizer"/>, replacing a descriptor with a localized copy rather than mutating it.
+    /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> when present). Passes every
+    /// <see cref="Error"/> in the <c>error</c> and <c>errors</c> extensions through
+    /// <see cref="IErrorDescriptionLocalizer"/> and replaces it with a <see cref="ProblemDetailsError"/>. Adds the
+    /// default <c>error</c> of a 400, 401, 403, 404, 409, 412, 429, or 503 that has neither extension; a <c>Detail</c> the
+    /// caller already set becomes its message as written, without the localizer.
     /// Always stamps <c>traceId</c>, <c>buildNumber</c>, <c>commitNumber</c>, and <c>timestamp</c>
     /// extensions, plus <c>Instance</c> from the current request path. Idempotent: existing values
     /// are preserved.

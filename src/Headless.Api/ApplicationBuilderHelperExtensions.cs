@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Builder;
 namespace Headless.Api;
 
 /// <summary><see cref="IApplicationBuilder"/> extension methods.</summary>
-[PublicAPI]
 public static class ApplicationBuilderHelperExtensions
 {
     /// <summary>

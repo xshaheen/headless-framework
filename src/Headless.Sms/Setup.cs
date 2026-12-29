@@ -9,7 +9,6 @@ namespace Headless.Sms;
 /// <summary>
 /// Provides extension methods for registering Headless SMS senders.
 /// </summary>
-[PublicAPI]
 public static class SetupSmsCore
 {
     extension(IServiceCollection services)

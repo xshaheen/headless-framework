@@ -258,7 +258,6 @@ using Xunit.Sdk;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class <Provider>Fixture(IMessageSink messageSink)
     : ContainerFixture<<Provider>Builder, <Provider>Container>(messageSink),
@@ -384,12 +383,15 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
     protected override void ConfigureStorage(MessagingSetupBuilder setup) =>
         setup.UsePostgreSql(fixture.StorageConnectionString);
 
-    // The unit-of-work scenarios begin a unit on the messaging database.
+    // The unit-of-work scenarios run a unit on the messaging database.
     protected override DbConnection CreateStorageConnection() => new NpgsqlConnection(fixture.StorageConnectionString);
 
-    protected override ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
-        IUnitOfWorkFactory factory, DbConnection connection, CancellationToken cancellationToken
-    ) => factory.BeginAsync((NpgsqlConnection)connection, cancellationToken);
+    protected override Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    ) => factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
 
     // The outage scenario makes the broker unreachable without losing its state: a paused container.
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken) =>
@@ -427,7 +429,7 @@ Collects received messages for assertions:
 
 ```csharp
 var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-await Publisher.PublishAsync(message, new PublishOptions { MessageName = "topic" });
+await Publisher.PublishAsync(SignalTopic.FromRuntimeName<TestMessage>("topic"), message, AbortToken);
 var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10));
 received.Should().BeTrue();
 subscriber.ReceivedMessages.Should().ContainSingle(m => m.Id == message.Id);

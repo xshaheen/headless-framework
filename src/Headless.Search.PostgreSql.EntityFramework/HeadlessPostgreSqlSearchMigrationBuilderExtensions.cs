@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore.Migrations.Operations.Builders;
 namespace Microsoft.EntityFrameworkCore.Migrations;
 
 /// <summary>Rebuilds stored normalized search keys in an EF Core migration on PostgreSQL.</summary>
-[PublicAPI]
 public static class HeadlessPostgreSqlSearchMigrationBuilderExtensions
 {
     /// <summary>

@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension methods for <see cref="DbContext"/>.</summary>
-[PublicAPI]
 public static class HeadlessDbContextExtensions
 {
     /// <summary>
@@ -69,7 +68,7 @@ public static class HeadlessDbContextExtensions
     public static Task<int> SaveChangesOrConflictAsync(
         this DbContext context,
         string constraintName,
-        ErrorDescriptor conflict,
+        ConflictError conflict,
         CancellationToken cancellationToken = default
     )
     {
@@ -77,7 +76,7 @@ public static class HeadlessDbContextExtensions
         Argument.IsNotNull(conflict);
 
         return context.SaveChangesOrConflictAsync(
-            new Dictionary<string, ErrorDescriptor>(StringComparer.Ordinal) { [constraintName] = conflict },
+            new Dictionary<string, ConflictError>(StringComparer.Ordinal) { [constraintName] = conflict },
             cancellationToken
         );
     }
@@ -100,7 +99,7 @@ public static class HeadlessDbContextExtensions
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
     public static Task<int> SaveChangesOrConflictAsync(
         this DbContext context,
-        IReadOnlyDictionary<string, ErrorDescriptor> conflicts,
+        IReadOnlyDictionary<string, ConflictError> conflicts,
         CancellationToken cancellationToken = default
     )
     {
@@ -119,7 +118,7 @@ public static class HeadlessDbContextExtensions
 
     /// <summary>
     /// Saves the context's changes and turns a unique-key, foreign-key, CHECK, or exclusion constraint violation for
-    /// which <paramref name="describe" /> returns an <see cref="ErrorDescriptor" /> into a
+    /// which <paramref name="describe" /> returns a <see cref="ConflictError" /> into a
     /// <see cref="ConflictException" />.
     /// </summary>
     /// <remarks>
@@ -143,7 +142,7 @@ public static class HeadlessDbContextExtensions
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
     public static async Task<int> SaveChangesOrConflictAsync(
         this DbContext context,
-        Func<ConstraintViolation, ErrorDescriptor?> describe,
+        Func<ConstraintViolation, ConflictError?> describe,
         CancellationToken cancellationToken = default
     )
     {
@@ -158,7 +157,7 @@ public static class HeadlessDbContextExtensions
         {
             if (describe(violation) is { } conflict)
             {
-                throw Error.Conflict(conflict).ToException(exception);
+                throw conflict.ToException(exception);
             }
 
             throw;

@@ -11,7 +11,6 @@ namespace Headless.Fencing;
 /// its 900-byte limit. Past that limit SQL Server creates the table with only a warning and then fails the insert at
 /// runtime, after validation has already accepted the key.
 /// </remarks>
-[PublicAPI]
 public static class FencingFieldLimits
 {
     /// <summary>The maximum length of a tenant id.</summary>

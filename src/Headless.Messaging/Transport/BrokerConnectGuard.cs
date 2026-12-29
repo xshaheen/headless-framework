@@ -33,7 +33,9 @@ public static class BrokerConnectGuard
 
         if (cancellationToken.IsCancellationRequested)
         {
-            return new OperationCanceledException(cancellationToken);
+            return failure is OperationCanceledException oce && oce.CancellationToken == cancellationToken
+                ? oce
+                : new OperationCanceledException(failure.Message, failure, cancellationToken);
         }
 
         return failure is BrokerConnectionException ? failure : new BrokerConnectionException(failure);

@@ -18,7 +18,6 @@ namespace Headless.Caching;
 /// is <c>{scope}:{originalKey}</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ScopedCache<T> : ICache<T>
 {
     private readonly ICache _cache;
@@ -125,6 +124,7 @@ public sealed class ScopedCache<T> : ICache<T>
 
         foreach (var (key, val) in value)
         {
+            Argument.IsNotNullOrEmpty(key);
             scoped[string.Concat(scopePrefix, key)] = val;
         }
 
@@ -156,6 +156,7 @@ public sealed class ScopedCache<T> : ICache<T>
 
         foreach (var (key, val) in value)
         {
+            Argument.IsNotNullOrEmpty(key);
             scoped[string.Concat(scopePrefix, key)] = val;
         }
 
@@ -215,7 +216,13 @@ public sealed class ScopedCache<T> : ICache<T>
         // can pass hundreds of keys.
         var scopePrefix = _Prefix();
         string[] keys = [.. cacheKeys];
-        var scopedKeys = Array.ConvertAll(keys, key => string.Concat(scopePrefix, key));
+        var scopedKeys = new string[keys.Length];
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            Argument.IsNotNullOrEmpty(keys[i]);
+            scopedKeys[i] = string.Concat(scopePrefix, keys[i]);
+        }
 
         var result = await _cache.GetAllAsync<T>(scopedKeys, cancellationToken).ConfigureAwait(false);
 
@@ -239,6 +246,7 @@ public sealed class ScopedCache<T> : ICache<T>
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(prefix);
         var scopePrefix = _Prefix();
         var result = await _cache
             .GetByPrefixAsync<T>($"{scopePrefix}{prefix}", cancellationToken)
@@ -322,6 +330,7 @@ public sealed class ScopedCache<T> : ICache<T>
     /// <inheritdoc />
     public ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(prefix);
         return _cache.RemoveByPrefixAsync($"{_Prefix()}{prefix}", cancellationToken);
     }
 
@@ -357,6 +366,7 @@ public sealed class ScopedCache<T> : ICache<T>
 
         foreach (var key in cacheKeys)
         {
+            Argument.IsNotNullOrEmpty(key);
             scoped.Add(string.Concat(scopePrefix, key));
         }
 
@@ -467,6 +477,7 @@ public sealed class ScopedCache<T> : ICache<T>
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(prefix);
         var scopePrefix = _Prefix();
         var results = await _cache
             .GetAllKeysByPrefixAsync($"{scopePrefix}{prefix}", cancellationToken)

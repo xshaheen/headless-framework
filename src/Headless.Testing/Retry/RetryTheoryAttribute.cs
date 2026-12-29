@@ -10,7 +10,6 @@ namespace Headless.Testing.Retry;
 /// Works just like <c>[Theory]</c> except that failures are retried — each data row runs up to
 /// <see cref="MaxRetries"/> total attempts (default 3) before its last failure is reported.
 /// </summary>
-[PublicAPI]
 [XunitTestCaseDiscoverer(typeof(RetryTheoryDiscoverer))]
 public sealed class RetryTheoryAttribute(
     [CallerFilePath] string? sourceFilePath = null,

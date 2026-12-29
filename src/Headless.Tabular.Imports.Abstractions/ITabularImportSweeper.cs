@@ -2,14 +2,14 @@
 
 namespace Headless.Tabular;
 
-/// <summary>Expires abandoned staged and previewed tabular imports and removes their staged blobs.</summary>
-[PublicAPI]
+/// <summary>Expires abandoned staged and previewed tabular imports and removes staged blobs eligible for cleanup.</summary>
 public interface ITabularImportSweeper
 {
     /// <summary>
     /// Marks up to <paramref name="batchSize" /> expired <see cref="TabularImportStatus.Staged" /> and
     /// <see cref="TabularImportStatus.Previewed" /> runs as <see cref="TabularImportStatus.Expired" /> and deletes
-    /// their staged blobs from blob storage.
+    /// staged blobs for expired, cancelled, and (when <c>TabularImportsOptions.DeleteStagedBlobOnComplete</c> is
+    /// enabled) completed runs.
     /// </summary>
     ValueTask<TabularImportSweepResult> SweepExpiredAsync(
         int? batchSize = null,

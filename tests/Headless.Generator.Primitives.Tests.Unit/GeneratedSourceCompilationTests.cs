@@ -590,6 +590,28 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             { "float", (double)float.MaxValue },
             { "float", (double)float.MinValue },
             { "long", "-42" },
+            { "sbyte", (short)sbyte.MinValue },
+            { "sbyte", (int)sbyte.MaxValue },
+            { "sbyte", (long)sbyte.MaxValue },
+            { "sbyte", "-12" },
+            { "ushort", (byte)10 },
+            { "ushort", (short)100 },
+            { "ushort", (int)ushort.MaxValue },
+            { "ushort", (long)ushort.MaxValue },
+            { "ushort", "65535" },
+            { "uint", (short)100 },
+            { "uint", (int)100 },
+            { "uint", (long)uint.MaxValue },
+            { "uint", "4294967295" },
+            { "ulong", (int)100 },
+            { "ulong", (long)long.MaxValue },
+            { "ulong", (decimal)ulong.MaxValue },
+            { "ulong", "18446744073709551615" },
+            { "decimal", 42 },
+            { "decimal", 42L },
+            { "decimal", 12.5d },
+            { "decimal", 12.5f },
+            { "decimal", "123.45" },
         };
 
     [Theory]
@@ -948,6 +970,850 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         (output.GetTypeByMetadataName("Billing.Converters.AmountTypeConverter") is not null).Should().BeFalse();
     }
 
+    [Fact]
+    public void should_round_trip_unformatted_date_time_time_only_and_time_span_through_xml_losslessly()
+    {
+        // given
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public readonly partial struct UtcStamp : IPrimitive<DateTime>
+            {
+                public static PrimitiveValidationResult Validate(DateTime value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct ShiftTime : IPrimitive<TimeOnly>
+            {
+                public static PrimitiveValidationResult Validate(TimeOnly value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Duration : IPrimitive<TimeSpan>
+            {
+                public static PrimitiveValidationResult Validate(TimeSpan value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+
+        var utcDateTime = new DateTime(2026, 1, 31, 14, 5, 30, 123, 456, DateTimeKind.Utc);
+        var utcStampType = assembly.GetType("Billing.UtcStamp", throwOnError: true)!;
+        var utcStamp = Activator.CreateInstance(utcStampType, utcDateTime)!;
+        var roundTrippedStamp = _XmlRoundTrip(utcStampType, utcStamp);
+        var roundTrippedDateTime = (DateTime)
+            utcStampType.GetMethod("GetUnderlyingPrimitiveValue")!.Invoke(roundTrippedStamp, null)!;
+        roundTrippedDateTime.Should().Be(utcDateTime);
+        roundTrippedDateTime.Kind.Should().Be(DateTimeKind.Utc);
+
+        var timeOnly = new TimeOnly(14, 5, 30, 123, 456);
+        var shiftTimeType = assembly.GetType("Billing.ShiftTime", throwOnError: true)!;
+        var shiftTime = Activator.CreateInstance(shiftTimeType, timeOnly)!;
+        _XmlRoundTrip(shiftTimeType, shiftTime).Should().Be(shiftTime);
+
+        var timeSpan = new TimeSpan(2, 14, 30, 45, 123);
+        var durationType = assembly.GetType("Billing.Duration", throwOnError: true)!;
+        var duration = Activator.CreateInstance(durationType, timeSpan)!;
+        _XmlRoundTrip(durationType, duration).Should().Be(duration);
+    }
+
+    [Fact]
+    public void should_hide_read_xml_from_public_api_reject_reinitialization_and_compile_under_system_shadow()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public static class System { }
+
+            public sealed partial class Label : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var labelType = assembly.GetType("Billing.Label", throwOnError: true)!;
+
+        // then: ReadXml is implemented explicitly, not as a public mutator
+        labelType.GetMethod("ReadXml", BindingFlags.Public | BindingFlags.Instance).Should().BeNull();
+
+        // and: calling IXmlSerializable.ReadXml on an already-initialized instance throws and preserves the original value
+        var label = Activator.CreateInstance(labelType, "original")!;
+        using var reader = XmlReader.Create(new StringReader("<value>mutated</value>"));
+        reader.MoveToContent();
+
+        FluentActions
+            .Invoking(() => ((IXmlSerializable)label).ReadXml(reader))
+            .Should()
+            .Throw<InvalidOperationException>();
+        label.ToString().Should().Be("original");
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("123456789")]
+    public void should_enforce_primitive_length_in_read_xml_and_validate_or_throw(string outOfRange)
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var skuType = _Load(compilation).GetType("Billing.Sku", throwOnError: true)!;
+
+        // when/then: ValidateOrThrow enforces [PrimitiveLength]
+        var valid = Activator.CreateInstance(skuType, "valid")!;
+        var validateOrThrow = skuType.GetMethod("ValidateOrThrow", [typeof(string)])!;
+        FluentActions
+            .Invoking(() => validateOrThrow.Invoke(valid, [outOfRange]))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<InvalidPrimitiveValueException>()
+            .WithMessage("*String length is out of range 2..8");
+
+        // and: ReadXml enforces [PrimitiveLength]
+        var uninitialized = Activator.CreateInstance(skuType)!;
+        using var reader = XmlReader.Create(new StringReader($"<value>{outOfRange}</value>"));
+        reader.MoveToContent();
+        FluentActions
+            .Invoking(() => ((IXmlSerializable)uninitialized).ReadXml(reader))
+            .Should()
+            .Throw<InvalidPrimitiveValueException>()
+            .WithMessage("*String length is out of range 2..8");
+    }
+
+    [Fact]
+    public void should_reject_null_without_null_reference_exception_on_primitive_length_primitives()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var skuType = assembly.GetType("Billing.Sku", throwOnError: true)!;
+
+        // then: TryCreate(null) returns false without NRE
+        var (created, error) = _TryCreate(skuType, null);
+        created.Should().BeFalse();
+        error.Should().NotBeNullOrWhiteSpace();
+
+        // and: ctor(null) throws InvalidPrimitiveValueException, not NullReferenceException
+        FluentActions
+            .Invoking(() => Activator.CreateInstance(skuType, [null]))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<InvalidPrimitiveValueException>();
+    }
+
+    [Fact]
+    public void should_allow_empty_string_in_try_parse_when_valid_and_reject_null_in_parse()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(0, 50)]
+            public sealed partial class OptionalNote : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var noteType = _Load(compilation).GetType("Billing.OptionalNote", throwOnError: true)!;
+
+        // then: TryParse(string) and TryParse(ReadOnlySpan<char>) accept "" when Validate allows it
+        var (parsedString, resultString) = _TryParse(noteType, "", CultureInfo.InvariantCulture);
+        parsedString.Should().BeTrue();
+        resultString!.ToString().Should().BeEmpty();
+
+        var spanTryParseCaller = typeof(GeneratedSourceCompilationTests)
+            .GetMethod(nameof(_InvokeSpanTryParse), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(noteType);
+        var (parsedSpan, resultSpan) = ((bool, object?))spanTryParseCaller.Invoke(null, [""])!;
+        parsedSpan.Should().BeTrue();
+        resultSpan!.ToString().Should().BeEmpty();
+
+        // and: TryParse(null) returns false
+        _TryParse(noteType, null!, CultureInfo.InvariantCulture).Created.Should().BeFalse();
+
+        // and: Parse(null) throws ArgumentNullException instead of coercing to ""
+        FluentActions
+            .Invoking(() => _Parse(noteType, null!))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_throw_invalid_primitive_value_exception_from_string_helpers_on_default_struct_primitive()
+    {
+        // given
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            #pragma warning disable HF1016
+            public readonly partial struct StructCode : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            #pragma warning restore HF1016
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var codeType = _Load(compilation).GetType("Billing.StructCode", throwOnError: true)!;
+        var uninitialized = Activator.CreateInstance(codeType)!;
+
+        // then: every string helper reads _valueOrThrow instead of _value
+        var calls = new Action[]
+        {
+            () => codeType.GetProperty("Length")!.GetValue(uninitialized),
+            () => codeType.GetProperty("Item", [typeof(int)])!.GetValue(uninitialized, [0]),
+            () => codeType.GetProperty("Item", [typeof(Index)])!.GetValue(uninitialized, [Index.Start]),
+            () => codeType.GetProperty("Item", [typeof(Range)])!.GetValue(uninitialized, [Range.All]),
+            () => codeType.GetMethod("Substring", [typeof(int)])!.Invoke(uninitialized, [0]),
+            () => codeType.GetMethod("Substring", [typeof(int), typeof(int)])!.Invoke(uninitialized, [0, 0]),
+            () => codeType.GetMethod("ToCharArray", Type.EmptyTypes)!.Invoke(uninitialized, null),
+        };
+
+        foreach (var call in calls)
+        {
+            call.Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidPrimitiveValueException>()
+                .WithMessage("*has not been initialized*");
+        }
+    }
+
+    [Fact]
+    public void should_compare_string_primitives_ordinally_regardless_of_current_culture()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public sealed partial class Code : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var codeType = _Load(compilation).GetType("Billing.Code", throwOnError: true)!;
+
+        var left = (IComparable)Activator.CreateInstance(codeType, "a\u00ADb")!;
+        var right = (IComparable)Activator.CreateInstance(codeType, "ab")!;
+
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+
+            // then: Equals is ordinal (false), so CompareTo must also be non-zero
+            left.Equals(right).Should().BeFalse();
+            left.CompareTo(right).Should().NotBe(0);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public void should_reject_null_reference_parent_and_default_struct_parent_in_nested_try_create()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [IdPrefix("ord-")]
+            public sealed partial class OrderId : IPrimitive<string>;
+
+            public sealed partial class PriorityOrderId : IPrimitive<OrderId>
+            {
+                public static PrimitiveValidationResult Validate(OrderId value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Amount : IPrimitive<decimal>
+            {
+                public static PrimitiveValidationResult Validate(decimal value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Price : IPrimitive<Amount>
+            {
+                public static PrimitiveValidationResult Validate(Amount value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var priorityOrderIdType = assembly.GetType("Billing.PriorityOrderId", throwOnError: true)!;
+        var amountType = assembly.GetType("Billing.Amount", throwOnError: true)!;
+        var priceType = assembly.GetType("Billing.Price", throwOnError: true)!;
+
+        // when/then: null reference parent returns false without creating an unvalidated instance
+        var tryCreateRef = priorityOrderIdType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name is "TryCreate" && m.GetParameters().Length == 3);
+        object?[] refArgs = [null, null, null];
+        ((bool)tryCreateRef.Invoke(null, refArgs)!).Should().BeFalse();
+        refArgs[1].Should().BeNull();
+        refArgs[2].Should().NotBeNull();
+
+        // and: default struct parent returns false without throwing InvalidPrimitiveValueException
+        var tryCreateStruct = priceType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name is "TryCreate" && m.GetParameters().Length == 3);
+        var defaultAmount = Activator.CreateInstance(amountType)!;
+        object?[] structArgs = [defaultAmount, null, null];
+        ((bool)tryCreateStruct.Invoke(null, structArgs)!).Should().BeFalse();
+        structArgs[1].Should().BeNull();
+        structArgs[2].Should().NotBeNull();
+    }
+
+    private static (bool Parsed, object? Result) _InvokeSpanTryParse<T>(string text)
+        where T : ISpanParsable<T>
+    {
+        var ok = T.TryParse(text.AsSpan(), CultureInfo.InvariantCulture, out var result);
+        return (ok, result);
+    }
+
+    [Fact]
+    public void should_read_time_span_through_time_only_dapper_type_handler_and_reject_out_of_range()
+    {
+        // given
+        var source = _PrimitiveSource("Billing", "ShiftTime", "TimeOnly");
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var handlerType = assembly.GetType("Billing.Converters.ShiftTimeDapperTypeHandler", throwOnError: true)!;
+        var handler = Activator.CreateInstance(handlerType)!;
+        var parse = handlerType.GetMethod("Parse", [typeof(object)])!;
+        var primitiveType = assembly.GetType("Billing.ShiftTime", throwOnError: true)!;
+
+        // when: SQL Server returns TimeSpan for time columns
+        var result = parse.Invoke(handler, [new TimeSpan(14, 30, 15)])!;
+
+        // then
+        primitiveType
+            .GetMethod("GetUnderlyingPrimitiveValue")!
+            .Invoke(result, null)
+            .Should()
+            .Be(new TimeOnly(14, 30, 15));
+
+        // and: out-of-range TimeSpan throws InvalidCastException
+        FluentActions
+            .Invoking(() => parse.Invoke(handler, [TimeSpan.FromHours(25)]))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<InvalidCastException>();
+    }
+
+    [Fact]
+    public void should_reject_out_of_range_floating_point_values_in_decimal_dapper_type_handler()
+    {
+        // given
+        var source = _PrimitiveSource("Billing", "Amount", "decimal");
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var handlerType = assembly.GetType("Billing.Converters.AmountDapperTypeHandler", throwOnError: true)!;
+        var handler = Activator.CreateInstance(handlerType)!;
+        var parse = handlerType.GetMethod("Parse", [typeof(object)])!;
+
+        foreach (
+            var bad in new object[] { double.NaN, double.PositiveInfinity, double.MaxValue, (double)decimal.MaxValue }
+        )
+        {
+            FluentActions
+                .Invoking(() => parse.Invoke(handler, [bad]))
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidCastException>();
+        }
+    }
+
+    [Theory]
+    [InlineData("sbyte")]
+    [InlineData("short")]
+    [InlineData("ushort")]
+    [InlineData("int")]
+    [InlineData("uint")]
+    [InlineData("long")]
+    [InlineData("ulong")]
+    public void should_reject_fractional_decimals_and_accept_whole_decimals_in_integer_dapper_type_handlers(
+        string underlyingType
+    )
+    {
+        // given
+        var source = _PrimitiveSource("Billing", "Count", underlyingType);
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var handlerType = assembly.GetType("Billing.Converters.CountDapperTypeHandler", throwOnError: true)!;
+        var handler = Activator.CreateInstance(handlerType)!;
+        var parse = handlerType.GetMethod("Parse", [typeof(object)])!;
+        var primitiveType = assembly.GetType("Billing.Count", throwOnError: true)!;
+
+        // when/then: whole decimal converts cleanly
+        var whole = parse.Invoke(handler, [12.0m])!;
+        var underlying = primitiveType.GetMethod("GetUnderlyingPrimitiveValue")!.Invoke(whole, null)!;
+        underlying.Should().Be(Convert.ChangeType(12, underlying.GetType(), CultureInfo.InvariantCulture));
+
+        // and: fractional decimal is rejected instead of silently truncated
+        FluentActions
+            .Invoking(() => parse.Invoke(handler, [12.5m]))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<InvalidCastException>();
+    }
+
+    [Fact]
+    public void should_preserve_utc_kind_when_dapper_parses_round_trip_date_time_and_date_time_offset_strings()
+    {
+        // given
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public readonly partial struct UtcStamp : IPrimitive<DateTime>
+            {
+                public static PrimitiveValidationResult Validate(DateTime value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct OffsetStamp : IPrimitive<DateTimeOffset>
+            {
+                public static PrimitiveValidationResult Validate(DateTimeOffset value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+
+        var dtHandlerType = assembly.GetType("Billing.Converters.UtcStampDapperTypeHandler", throwOnError: true)!;
+        var dtHandler = Activator.CreateInstance(dtHandlerType)!;
+        var dtPrimitive = dtHandlerType
+            .GetMethod("Parse", [typeof(object)])!
+            .Invoke(dtHandler, ["2026-01-31T14:05:00.1234567Z"])!;
+        var dtType = assembly.GetType("Billing.UtcStamp", throwOnError: true)!;
+        var dt = (DateTime)dtType.GetMethod("GetUnderlyingPrimitiveValue")!.Invoke(dtPrimitive, null)!;
+        dt.Kind.Should().Be(DateTimeKind.Utc);
+        dt.Should().Be(new DateTime(2026, 1, 31, 14, 5, 0, DateTimeKind.Utc).AddTicks(1234567));
+
+        var dtoHandlerType = assembly.GetType("Billing.Converters.OffsetStampDapperTypeHandler", throwOnError: true)!;
+        var dtoHandler = Activator.CreateInstance(dtoHandlerType)!;
+        var dtoPrimitive = dtoHandlerType
+            .GetMethod("Parse", [typeof(object)])!
+            .Invoke(dtoHandler, ["2026-01-31T14:05:00.1234567Z"])!;
+        var dtoType = assembly.GetType("Billing.OffsetStamp", throwOnError: true)!;
+        var dto = (DateTimeOffset)dtoType.GetMethod("GetUnderlyingPrimitiveValue")!.Invoke(dtoPrimitive, null)!;
+        dto.Offset.Should().Be(TimeSpan.Zero);
+        dto.UtcDateTime.Should().Be(new DateTime(2026, 1, 31, 14, 5, 0, DateTimeKind.Utc).AddTicks(1234567));
+    }
+
+    [Fact]
+    public void should_wrap_and_validate_non_string_values_in_formatted_type_converter_convert_from()
+    {
+        // given
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [SerializationFormat("dd/MM/yyyy")]
+            public readonly partial struct BirthDate : IPrimitive<DateOnly>
+            {
+                public static PrimitiveValidationResult Validate(DateOnly value) =>
+                    value.Year < 2000 ? "Too old" : PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var type = assembly.GetType("Billing.BirthDate", throwOnError: true)!;
+        var converterType = assembly.GetType("Billing.Converters.BirthDateTypeConverter", throwOnError: true)!;
+        var converter = (TypeConverter)Activator.CreateInstance(converterType)!;
+        var dateOnlyCtor = typeof(DateOnly).GetConstructor([typeof(int), typeof(int), typeof(int)])!;
+
+        // when: base TypeConverter converts an InstanceDescriptor to DateOnly
+        var validDescriptor = new System.ComponentModel.Design.Serialization.InstanceDescriptor(
+            dateOnlyCtor,
+            new object[] { 2026, 1, 31 }
+        );
+        var converted = converter.ConvertFrom(null, CultureInfo.InvariantCulture, validDescriptor);
+
+        // then: wrapped as BirthDate, not raw DateOnly
+        converted.Should().BeOfType(type);
+        converted.Should().Be(Activator.CreateInstance(type, new DateOnly(2026, 1, 31)));
+
+        // and: invalid value via InstanceDescriptor is rejected with FormatException
+        var invalidDescriptor = new System.ComponentModel.Design.Serialization.InstanceDescriptor(
+            dateOnlyCtor,
+            new object[] { 1990, 1, 1 }
+        );
+        FluentActions
+            .Invoking(() => converter.ConvertFrom(null, CultureInfo.InvariantCulture, invalidDescriptor))
+            .Should()
+            .Throw<FormatException>()
+            .WithInnerExceptionExactly<InvalidPrimitiveValueException>();
+    }
+
+    [Fact]
+    public void should_format_with_serialization_format_and_culture_in_type_converter_convert_to()
+    {
+        // given
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [SerializationFormat("dd/MM/yyyy")]
+            public readonly partial struct Stamp : IPrimitive<DateOnly>
+            {
+                public static PrimitiveValidationResult Validate(DateOnly value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Amount : IPrimitive<decimal>
+            {
+                public static PrimitiveValidationResult Validate(decimal value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+
+        var stampType = assembly.GetType("Billing.Stamp", throwOnError: true)!;
+        var stampConverter = (TypeConverter)
+            Activator.CreateInstance(assembly.GetType("Billing.Converters.StampTypeConverter", throwOnError: true)!)!;
+        var stamp = Activator.CreateInstance(stampType, new DateOnly(2026, 1, 31))!;
+        var dotCulture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        dotCulture.DateTimeFormat.DateSeparator = ".";
+
+        // then: ConvertTo uses [SerializationFormat] and requested culture
+        stampConverter.ConvertToInvariantString(stamp).Should().Be("31/01/2026");
+        stampConverter.ConvertTo(null, dotCulture, stamp, typeof(string)).Should().Be("31.01.2026");
+
+        // and: unformatted numeric primitive uses caller culture in ConvertTo
+        var amountType = assembly.GetType("Billing.Amount", throwOnError: true)!;
+        var amountConverter = (TypeConverter)
+            Activator.CreateInstance(assembly.GetType("Billing.Converters.AmountTypeConverter", throwOnError: true)!)!;
+        var amount = Activator.CreateInstance(amountType, 12.5m)!;
+        var deCulture = CultureInfo.GetCultureInfo("de-DE");
+        amountConverter.ConvertTo(null, deCulture, amount, typeof(string)).Should().Be("12,5");
+        amountConverter.ConvertToInvariantString(amount).Should().Be("12.5");
+    }
+
+    [Theory]
+    [InlineData("byte", "(byte)10", "(byte)20", "(byte)30", "(byte)200", "(byte)100")]
+    [InlineData("sbyte", "(sbyte)10", "(sbyte)20", "(sbyte)30", "(sbyte)100", "(sbyte)50")]
+    [InlineData("short", "(short)10", "(short)20", "(short)30", "(short)30000", "(short)10000")]
+    [InlineData("ushort", "(ushort)10", "(ushort)20", "(ushort)30", "(ushort)60000", "(ushort)10000")]
+    public void should_compile_and_execute_math_operators_on_small_integer_primitives(
+        string underlyingType,
+        string a,
+        string b,
+        string expectedSum,
+        string overflowA,
+        string overflowB
+    )
+    {
+        // given
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [SupportedOperations(Addition = true, Subtraction = true)]
+            public readonly partial struct SmallNum : IPrimitive<{{underlyingType}}>
+            {
+                public static PrimitiveValidationResult Validate({{underlyingType}} value) => PrimitiveValidationResult.Ok;
+            }
+
+            public static class Runner
+            {
+                public static {{underlyingType}} AddValid() => ({{underlyingType}})(new SmallNum({{a}}) + new SmallNum({{b}}));
+                public static {{underlyingType}} AddOverflow() => ({{underlyingType}})(new SmallNum({{overflowA}}) + new SmallNum({{overflowB}}));
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var runner = assembly.GetType("Billing.Runner", throwOnError: true)!;
+        var expected = Convert.ChangeType(
+            expectedSum.Split(')')[1],
+            runner.GetMethod("AddValid")!.ReturnType,
+            CultureInfo.InvariantCulture
+        );
+        runner.GetMethod("AddValid")!.Invoke(null, null).Should().Be(expected);
+        FluentActions
+            .Invoking(() => runner.GetMethod("AddOverflow")!.Invoke(null, null))
+            .Should()
+            .Throw<TargetInvocationException>()
+            .WithInnerExceptionExactly<InvalidPrimitiveValueException>();
+    }
+
+    [Fact]
+    public void should_compile_and_run_all_converters_for_internal_primitives()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Orders;
+
+            internal readonly partial struct InternalCode : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+
+            internal sealed partial class InternalLabel : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when: all converters (including default-on JSON, EF Core, Dapper, MessagePack, TypeConverter, XML) are enabled
+        var (diagnostics, compilation) = _Compile("Shop", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var codeType = assembly.GetType("Orders.InternalCode", throwOnError: true)!;
+        var code = JsonSerializer.Deserialize("42", codeType)!;
+        JsonSerializer.Serialize(code, codeType).Should().Be("42");
+
+        var labelType = assembly.GetType("Orders.InternalLabel", throwOnError: true)!;
+        var label = JsonSerializer.Deserialize("\"hi\"", labelType)!;
+        JsonSerializer.Serialize(label, labelType).Should().Be("\"hi\"");
+        var labelConverter = (TypeConverter)
+            Activator.CreateInstance(
+                assembly.GetType("Orders.Converters.InternalLabelTypeConverter", throwOnError: true)!
+            )!;
+        labelConverter.ConvertFromInvariantString("hi").Should().Be(label);
+    }
+
+    [Fact]
+    public void should_compile_primitives_colliding_with_system_types_and_same_named_nested_parents()
+    {
+        // given
+        const string source = """
+            namespace MyApp
+            {
+                using Headless.Generator.Primitives;
+
+                public sealed partial class Version : IPrimitive<string>
+                {
+                    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+                }
+
+                public sealed partial class Type : IPrimitive<string>
+                {
+                    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+                }
+
+                public readonly partial struct Range : IPrimitive<int>
+                {
+                    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+                }
+
+                public readonly partial struct Index : IPrimitive<int>
+                {
+                    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+                }
+
+                public sealed partial class Uri : IPrimitive<string>
+                {
+                    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+                }
+            }
+
+            namespace Billing.Money
+            {
+                using Headless.Generator.Primitives;
+
+                public readonly partial struct Amount : IPrimitive<decimal>
+                {
+                    public static PrimitiveValidationResult Validate(decimal value) => PrimitiveValidationResult.Ok;
+                }
+            }
+
+            namespace Billing.Catalog
+            {
+                using Headless.Generator.Primitives;
+
+                public readonly partial struct Amount : IPrimitive<Billing.Money.Amount>
+                {
+                    public static PrimitiveValidationResult Validate(Billing.Money.Amount value) => PrimitiveValidationResult.Ok;
+                }
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Collisions.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var versionType = assembly.GetType("MyApp.Version", throwOnError: true)!;
+        JsonSerializer
+            .Serialize(JsonSerializer.Deserialize("\"1.0\"", versionType), versionType)
+            .Should()
+            .Be("\"1.0\"");
+
+        var catalogAmountType = assembly.GetType("Billing.Catalog.Amount", throwOnError: true)!;
+        var catalogAmount = JsonSerializer.Deserialize("12.5", catalogAmountType)!;
+        JsonSerializer.Serialize(catalogAmount, catalogAmountType).Should().Be("12.5");
+    }
+
+    [Fact]
+    public void should_compile_and_run_record_and_record_struct_primitives()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public sealed partial record OrderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public partial record Tag : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial record struct Amount : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+
+        foreach (var (name, json) in new[] { ("OrderId", "\"ord-1\""), ("Tag", "\"vip\""), ("Amount", "42") })
+        {
+            var type = assembly.GetType($"Billing.{name}", throwOnError: true)!;
+            var a = JsonSerializer.Deserialize(json, type)!;
+            var b = JsonSerializer.Deserialize(json, type)!;
+            a.Should().Be(b, name);
+            a.GetHashCode().Should().Be(b.GetHashCode(), name);
+            JsonSerializer.Serialize(a, type).Should().Be(json, name);
+        }
+    }
+
+    [Fact]
+    public void should_implement_utf8_span_formattable_on_same_assembly_nested_primitives_and_keep_self_operators()
+    {
+        // given
+        const string source = """
+            using System;
+            using System.Numerics;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            public readonly partial struct Amount : IPrimitive<decimal>
+            {
+                public static PrimitiveValidationResult Validate(decimal value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Price : IPrimitive<Amount>
+            {
+                public static PrimitiveValidationResult Validate(Amount value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Money : IPrimitive<decimal>, IAdditionOperators<Money, decimal, Money>
+            {
+                public static PrimitiveValidationResult Validate(decimal value) => PrimitiveValidationResult.Ok;
+                public static Money operator +(Money left, decimal right) => new((decimal)left + right);
+            }
+
+            public static class Runner
+            {
+                public static decimal AddTwoMoney() => (decimal)(new Money(10m) + new Money(5m));
+            }
+            """;
+
+        // when: compile with NET8_0_OR_GREATER defined so #if NET8_0_OR_GREATER interfaces compile
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source, preprocessorSymbols: ["NET8_0_OR_GREATER"]);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+        var priceType = assembly.GetType("Billing.Price", throwOnError: true)!;
+        typeof(IUtf8SpanFormattable).IsAssignableFrom(priceType).Should().BeTrue();
+
+        var price = (IUtf8SpanFormattable)Activator.CreateInstance(priceType, 12.5m)!;
+        Span<byte> buffer = stackalloc byte[32];
+        price.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture).Should().BeTrue();
+        Encoding.UTF8.GetString(buffer[..written]).Should().Be("12.5");
+
+        var runner = assembly.GetType("Billing.Runner", throwOnError: true)!;
+        runner.GetMethod("AddTwoMoney")!.Invoke(null, null).Should().Be(15m);
+    }
+
     private static string _ConversionSource(string statement) => $$"""
         #nullable enable
         using Headless.Generator.Primitives;
@@ -1201,16 +2067,27 @@ public sealed class GeneratedSourceCompilationTests : TestBase
     private static (ImmutableArray<Diagnostic> Diagnostics, Compilation Compilation) _Compile(
         string assemblyName,
         string source,
-        PrimitiveGlobalOptions? options = null
+        PrimitiveGlobalOptions? options = null,
+        string[]? preprocessorSymbols = null
     )
     {
-        var compilation = GeneratorCompilation.Create(assemblyName, [("primitives.cs", source)], _References.Value);
+        var parseOptions = preprocessorSymbols is null
+            ? GeneratorCompilation.ParseOptions
+            : GeneratorCompilation.ParseOptions.WithPreprocessorSymbols(preprocessorSymbols);
+        var compilation = preprocessorSymbols is null
+            ? GeneratorCompilation.Create(assemblyName, [("primitives.cs", source)], _References.Value)
+            : CSharpCompilation.Create(
+                assemblyName,
+                [CSharpSyntaxTree.ParseText(source, parseOptions, "primitives.cs", cancellationToken: AbortToken)],
+                _References.Value,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+            );
 
         CSharpGeneratorDriver
             .Create(new PrimitiveGenerator())
-            .WithUpdatedParseOptions(GeneratorCompilation.ParseOptions)
+            .WithUpdatedParseOptions(parseOptions)
             .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(options ?? _AllConverters))
-            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics, AbortToken);
 
         return (output.GetDiagnostics(AbortToken).AddRange(generatorDiagnostics), output);
     }

@@ -7,7 +7,6 @@
 
 global using Headless.Caching;
 global using Headless.Coordination;
-global using Headless.Hosting;
 global using Headless.Jobs;
 global using Headless.MultiTenancy;
 global using Headless.UnitOfWork;
@@ -23,7 +22,6 @@ namespace DocsPrelude
         protected JobsRequestSerializationOptions requestSerialization = null!;
         protected IUnitOfWorkFactory factory = null!;
         protected AppDbContext db = null!;
-        protected Order order = null!;
         protected string orderId = "";
         protected string conn = "";
     }
@@ -38,6 +36,11 @@ namespace DocsPrelude
     public sealed record OrderReminderRequest(string OrderId);
 
     public sealed record OrderPlaced(string OrderId);
+
+    public static class OrderTopics
+    {
+        public static readonly global::Headless.Messaging.CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    }
 
     public sealed record ProcessOrder(string OrderId);
 

@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json.Nodes;
+using ConformanceHost;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
 
@@ -194,7 +195,10 @@ public sealed class CustomerEndpointsTests : TestBase
     {
         await using var host = _StartHost();
 
-        var act = () => EndpointAssertions.ShouldBeValid(host.Services);
+        var act = () =>
+            EndpointAssertions.ShouldBeValid(host.Services, static options =>
+                options.RequireErrorCodes(typeof(CustomerEndpoints).Assembly)
+            );
 
         act.Should().NotThrow();
     }

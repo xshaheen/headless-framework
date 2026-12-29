@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// Register with <see cref="SetupJobs.AddJobStateObserver"/> on a test host rather than in production,
 /// because recorded transitions are retained in memory until <see cref="Clear"/> is called.
 /// </remarks>
-[PublicAPI]
 public sealed class JobStateObserver : IJobStateObserver
 {
     /// <summary>Default timeout for <c>WaitFor*</c> methods when no explicit timeout is provided.</summary>

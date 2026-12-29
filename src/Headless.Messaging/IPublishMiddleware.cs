@@ -16,7 +16,6 @@ namespace Headless.Messaging;
 /// Register via <c>MessagingBuilder.AddBusPublishMiddleware&lt;T&gt;</c> or
 /// <c>AddPublishMiddlewareFor&lt;TMiddleware, TMessage&gt;</c>.
 /// </remarks>
-[PublicAPI]
 public interface IPublishMiddleware<in TContext>
     where TContext : PublishContext
 {

@@ -12,7 +12,6 @@ namespace Headless.Fencing;
 /// <param name="lease">The refused lease.</param>
 /// <param name="reason">What the fence found; never <see cref="LeaseFenceStatus.Current" />.</param>
 /// <exception cref="ArgumentNullException"><paramref name="lease" /> is <see langword="null" />.</exception>
-[PublicAPI]
 public sealed class StaleLeaseException(FencedLease lease, LeaseFenceStatus reason)
     : InvalidOperationException(_Message(Argument.IsNotNull(lease), reason))
 {

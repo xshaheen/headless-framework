@@ -130,37 +130,34 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
 
     private async Task<Guid> _DispatchAsync(IServiceProvider services, string? tenantId, bool commit)
     {
-        var (unit, connection) = await Fixture.BeginEnlistableUnitAsync(
+        var sendId = Guid.Empty;
+        await Fixture.RunEnlistableAsync(
             services.GetRequiredService<IUnitOfWorkFactory>(),
+            async unit =>
+            {
+                var result = await unit.Notifications.DispatchAsync(
+                    new NotificationRequest
+                    {
+                        EventId = $"evt-job-{Guid.NewGuid():N}",
+                        NotificationType = "orders.shipped",
+                        TemplateCode = "order_shipped",
+                        TenantId = tenantId,
+                        Channels = [NotificationChannels.Email],
+                        Recipients = [new NotificationRecipient { Kind = "user", Id = "ada" }],
+                    },
+                    AbortToken
+                );
+                sendId = result.Entries.Single().SendId!.Value;
+
+                if (!commit)
+                {
+                    await unit.RollbackAsync();
+                }
+            },
             AbortToken
         );
-        await using (connection)
-        await using (unit)
-        {
-            var result = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
-                {
-                    EventId = $"evt-job-{Guid.NewGuid():N}",
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    TenantId = tenantId,
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "ada" }],
-                },
-                AbortToken
-            );
 
-            if (commit)
-            {
-                await unit.CompleteAsync(AbortToken);
-            }
-            else
-            {
-                await unit.RollbackAsync();
-            }
-
-            return result.Entries.Single().SendId!.Value;
-        }
+        return sendId;
     }
 
     private sealed class StubRecipientResolver : INotificationRecipientResolver

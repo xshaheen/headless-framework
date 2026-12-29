@@ -19,7 +19,6 @@ namespace Headless.Dashboard;
 /// and ignore both.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class DashboardModuleOptions
 {
     /// <summary>

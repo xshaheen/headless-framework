@@ -10,7 +10,6 @@ namespace Headless.Sql.PostgreSql;
 /// <see cref="ISqlConnectionFactory"/> implementation that creates open <see cref="NpgsqlConnection"/> instances.
 /// </summary>
 /// <param name="connectionString">The Npgsql connection string used for every created connection.</param>
-[PublicAPI]
 public sealed class NpgsqlConnectionFactory(string connectionString) : ISqlConnectionFactory
 {
     private readonly string _connectionString = Argument.IsNotNullOrWhiteSpace(connectionString);

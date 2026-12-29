@@ -11,6 +11,9 @@ namespace Headless.Dashboard;
 /// <summary>Registers and maps how the dashboard serves its document and build files.</summary>
 internal static class DashboardServing
 {
+    /// <summary>The relative route pattern of the document catch-all endpoint inside the dashboard group.</summary>
+    internal const string DocumentRoutePattern = "/{**path}";
+
     private static readonly string[] _ReadMethods = [HttpMethods.Get, HttpMethods.Head];
 
     /// <summary>
@@ -72,9 +75,10 @@ internal static class DashboardServing
         group.Map("/api/{**path}", static () => Results.NotFound()).AllowAnonymous().ExcludeFromDescription();
 
         group
-            .MapMethods("/{**path}", _ReadMethods, static context =>
+            .MapMethods(DocumentRoutePattern, _ReadMethods, static context =>
                 context.RequestServices.GetRequiredService<ShellDocument>().WriteAsync(context)
             )
+            .WithMetadata(DashboardDocumentEndpointMetadata.Instance)
             .AllowAnonymous()
             .ExcludeFromDescription();
 #pragma warning restore ASP0018
@@ -92,10 +96,19 @@ internal static class DashboardServing
         )
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+            context.Response.Headers.CacheControl = "no-store";
 
             return Task.CompletedTask;
         }
 
         return EmbeddedAssetEndpoints.ServeAsync(context, files, path);
     }
+}
+
+/// <summary>Marks the dashboard shell's document catch-all endpoint so startup validation can check its final route pattern.</summary>
+internal sealed class DashboardDocumentEndpointMetadata
+{
+    public static readonly DashboardDocumentEndpointMetadata Instance = new();
+
+    private DashboardDocumentEndpointMetadata() { }
 }

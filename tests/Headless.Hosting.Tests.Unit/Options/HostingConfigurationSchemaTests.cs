@@ -15,7 +15,7 @@ public sealed class HostingConfigurationSchemaTests
     [Fact]
     public async Task should_validate_hosting_schema_contents_defaults_and_payloads()
     {
-        ProductionGuardOptions.SectionPath.Should().Be("ProductionGuard");
+        DevelopmentOnlyRuleOptions.SectionPath.Should().Be("Headless:DevelopmentOnly");
         HeadlessHealthCheckOptions.SectionPath.Should().Be("Headless:HealthChecks");
 
         var schemaPath = RepositoryFiles.FullPath("src/Headless.Hosting/ConfigurationSchema.json");
@@ -24,11 +24,13 @@ public sealed class HostingConfigurationSchemaTests
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
         using var doc = JsonDocument.Parse(schemaJson);
 
-        var productionGuardProps = doc
+        var developmentOnlyProps = doc
             .RootElement.GetProperty("properties")
-            .GetProperty("ProductionGuard")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("DevelopmentOnly")
             .GetProperty("properties");
-        productionGuardProps
+        developmentOnlyProps
             .GetProperty("AllowedRules")
             .GetProperty("description")
             .GetString()
@@ -52,15 +54,15 @@ public sealed class HostingConfigurationSchemaTests
 
         var schema = await JsonSchema.FromJsonAsync(schemaJson, TestContext.Current.CancellationToken);
 
-        // Valid ProductionGuard and named Headless:HealthChecks payloads
+        // Valid Headless:DevelopmentOnly and named Headless:HealthChecks payloads
         schema
             .Validate(
                 """
                 {
-                  "ProductionGuard": {
-                    "AllowedRules": [ "Fencing.InMemory" ]
-                  },
                   "Headless": {
+                    "DevelopmentOnly": {
+                      "AllowedRules": [ "Fencing.InMemory" ]
+                    },
                     "HealthChecks": {
                       "cache-redis": {
                         "Enabled": false,
@@ -77,8 +79,8 @@ public sealed class HostingConfigurationSchemaTests
             .Should()
             .BeEmpty();
 
-        // Unknown typo under ProductionGuard fails
-        schema.Validate("""{ "ProductionGuard": { "AllowedRuless": [] } }""").Should().NotBeEmpty();
+        // Unknown typo under Headless:DevelopmentOnly fails
+        schema.Validate("""{ "Headless": { "DevelopmentOnly": { "AllowedRuless": [] } } }""").Should().NotBeEmpty();
 
         // Unknown scalar key directly under Headless:HealthChecks fails
         schema.Validate("""{ "Headless": { "HealthChecks": { "Enabledd": false } } }""").Should().NotBeEmpty();
@@ -97,38 +99,41 @@ public sealed class HostingConfigurationSchemaTests
     }
 
     [Fact]
-    public void should_bind_production_guard_from_canonical_section_and_report_key_on_validation_error()
+    public void should_bind_development_only_rules_from_canonical_section_and_report_key_on_validation_error()
     {
         var validConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
-                    ["ProductionGuard:AllowedRules:0"] = ProductionGuardRules.FencingInMemory,
+                    ["Headless:DevelopmentOnly:AllowedRules:0"] = DevelopmentOnlyRules.FencingInMemory,
                 }
             )
             .Build();
 
         var validServices = new ServiceCollection();
         validServices.AddSingleton<IConfiguration>(validConfig);
-        validServices.ConfigureProductionGuard();
+        validServices.ConfigureDevelopmentOnlyRules();
 
         using var validProvider = validServices.BuildServiceProvider();
-        var options = validProvider.GetRequiredService<IOptions<ProductionGuardOptions>>().Value;
-        options.AllowedRules.Should().ContainSingle().Which.Should().Be(ProductionGuardRules.FencingInMemory);
+        var options = validProvider.GetRequiredService<IOptions<DevelopmentOnlyRuleOptions>>().Value;
+        options.AllowedRules.Should().ContainSingle().Which.Should().Be(DevelopmentOnlyRules.FencingInMemory);
 
         var invalidConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(
-                new Dictionary<string, string?>(StringComparer.Ordinal) { ["ProductionGuard:AllowedRules:0"] = "" }
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:DevelopmentOnly:AllowedRules:0"] = "",
+                }
             )
             .Build();
 
         var invalidServices = new ServiceCollection();
         invalidServices.AddSingleton<IConfiguration>(invalidConfig);
-        invalidServices.ConfigureProductionGuard();
+        invalidServices.ConfigureDevelopmentOnlyRules();
 
         using var invalidProvider = invalidServices.BuildServiceProvider();
-        var act = () => invalidProvider.GetRequiredService<IOptions<ProductionGuardOptions>>().Value;
-        act.Should().Throw<OptionsValidationException>().WithMessage("*ProductionGuard:AllowedRules:0*");
+        var act = () => invalidProvider.GetRequiredService<IOptions<DevelopmentOnlyRuleOptions>>().Value;
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:DevelopmentOnly:AllowedRules:0*");
     }
 
     [Fact]

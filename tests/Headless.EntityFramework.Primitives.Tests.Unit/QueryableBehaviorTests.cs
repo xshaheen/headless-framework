@@ -12,15 +12,17 @@ namespace Tests;
 
 public sealed class QueryableBehaviorTests : TestBase
 {
+    private static readonly NotFoundError _Missing = new("row:not_found", "The row does not exist.");
+
     [Fact]
     public async Task should_find_entities_through_each_supported_identifier_contract()
     {
         await using var fixture = await QueryFixture.CreateAsync(AbortToken);
 
-        var generic = await fixture.Context.Rows.FirstByIdAsync<QueryRow, int>(1, AbortToken);
-        var guid = await fixture.Context.GuidRows.FirstByIdAsync(QueryFixture.GuidId, AbortToken);
-        var longKey = await fixture.Context.LongRows.FirstByIdAsync(4_000_000_000L, AbortToken);
-        var stringKey = await fixture.Context.StringRows.FirstByIdAsync("row-key", AbortToken);
+        var generic = await fixture.Context.Rows.FirstByIdAsync<QueryRow, int>(1, _Missing, AbortToken);
+        var guid = await fixture.Context.GuidRows.FirstByIdAsync(QueryFixture.GuidId, _Missing, AbortToken);
+        var longKey = await fixture.Context.LongRows.FirstByIdAsync(4_000_000_000L, _Missing, AbortToken);
+        var stringKey = await fixture.Context.StringRows.FirstByIdAsync("row-key", _Missing, AbortToken);
 
         generic.Name.Should().Be("alpha");
         guid.Name.Should().Be("guid");
@@ -33,12 +35,13 @@ public sealed class QueryableBehaviorTests : TestBase
     {
         await using var fixture = await QueryFixture.CreateAsync(AbortToken);
 
-        var found = await fixture.Context.Rows.FirstByIdAsync(2, AbortToken);
-        Func<Task> missing = async () => await fixture.Context.Rows.FirstByIdAsync(99, AbortToken);
+        var found = await fixture.Context.Rows.FirstByIdAsync(2, _Missing, AbortToken);
+        Func<Task> missing = async () => await fixture.Context.Rows.FirstByIdAsync(99, _Missing, AbortToken);
 
         found.Name.Should().Be("beta");
         var exception = await missing.Should().ThrowAsync<NotFoundException>();
-        exception.Which.Error.Should().Be(Error.NotFound(nameof(QueryRow), 99));
+        exception.Which.Error.Should().BeSameAs(_Missing);
+        exception.Which.Message.Should().NotContain("99", "a log line or a response must not repeat the key");
     }
 
     [Fact]
@@ -49,16 +52,16 @@ public sealed class QueryableBehaviorTests : TestBase
         var found = await fixture
             .Context.Rows.Where(row => row.Id == 2)
             .Select(row => new RowView { Name = row.Name })
-            .FirstOrNotFoundAsync(nameof(QueryRow), 2, AbortToken);
+            .FirstOrNotFoundAsync(_Missing, AbortToken);
         Func<Task> missing = async () =>
             await fixture
                 .Context.GuidRows.Where(row => row.Id == Guid.Empty)
                 .Select(row => new RowView { Name = row.Name })
-                .FirstOrNotFoundAsync(nameof(GuidQueryRow), Guid.Empty, AbortToken);
+                .FirstOrNotFoundAsync(_Missing, AbortToken);
 
         found.Name.Should().Be("beta");
         var exception = await missing.Should().ThrowAsync<NotFoundException>();
-        exception.Which.Error.Should().Be(Error.NotFound(nameof(GuidQueryRow), Guid.Empty));
+        exception.Which.Error.Should().BeSameAs(_Missing);
     }
 
     [Fact]

@@ -120,7 +120,10 @@ public sealed class IdentityLoginCurrentUserTests : TestBase
             .AddAuthentication()
             .AddApiKey<LoginUser, string, LoginApiKeyStore>()
             .AddBasicScheme<LoginUser, string>();
-        services.AddSingleton<IApiKeyStore<LoginUser, string>>(apiKeyStore);
+        services.AddKeyedSingleton<IApiKeyStore<LoginUser, string>>(
+            ApiKeyAuthenticationSchemeOptions.DefaultScheme,
+            apiKeyStore
+        );
 
         return services.BuildServiceProvider();
     }

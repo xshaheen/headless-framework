@@ -176,6 +176,47 @@ public sealed class FormattedStringValueExtractorTests
         values.Should().Equal("", "tail");
     }
 
+    [Fact]
+    public void should_extract_placeholder_values_when_input_equals_format_string()
+    {
+        // when
+        var result = FormattedStringValueExtractor.Extract(
+            "permissions:provider:{0}:{1},name:{2}",
+            "permissions:provider:{0}:{1},name:{2}"
+        );
+
+        // then
+        result.IsMatch.Should().BeTrue();
+        result.Matches.Should().HaveCount(3);
+        result.Matches[0].Should().BeEquivalentTo(new NameValue { Name = "0", Value = "{0}" });
+        result.Matches[1].Should().BeEquivalentTo(new NameValue { Name = "1", Value = "{1}" });
+        result.Matches[2].Should().BeEquivalentTo(new NameValue { Name = "2", Value = "{2}" });
+    }
+
+    [Fact]
+    public void should_throw_format_exception_when_invalid_format_equals_input()
+    {
+        // when / then
+        FluentActions
+            .Invoking(() => FormattedStringValueExtractor.Extract("{unclosed", "{unclosed"))
+            .Should()
+            .Throw<FormatException>();
+    }
+
+    [Fact]
+    public void should_throw_format_exception_when_format_has_adjacent_placeholders()
+    {
+        // when / then
+        FluentActions
+            .Invoking(() => FormattedStringValueExtractor.Extract("hello", "{a}{b}"))
+            .Should()
+            .Throw<FormatException>();
+        FluentActions
+            .Invoking(() => FormattedStringValueExtractor.Extract("x-y", "{a}{b}-y"))
+            .Should()
+            .Throw<FormatException>();
+    }
+
     private static NameValue[] _ConvertToNameValuePairs(string[]? expectedPairs)
     {
         if (expectedPairs is null)

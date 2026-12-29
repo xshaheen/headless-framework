@@ -7,7 +7,6 @@ namespace Headless.Primitives;
 /// bound (<see cref="To"/>). A <see langword="null"/> bound means the interval is unbounded on that side.
 /// </summary>
 /// <typeparam name="T">The comparable element type of the interval bounds.</typeparam>
-[PublicAPI]
 #pragma warning disable CA1036  // Override methods on comparable types
 public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     where T : IComparable<T>
@@ -354,7 +353,6 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
 }
 
 /// <summary>Factory helpers for creating <see cref="Range{T}"/> instances.</summary>
-[PublicAPI]
 public static class Ranges
 {
     /// <summary>Creates a <see cref="Range{T}"/> from a lower and upper bound.</summary>

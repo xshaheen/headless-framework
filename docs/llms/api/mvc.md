@@ -19,7 +19,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
 - Preconfigured JSON and MVC options.
 - **Enum binding.** With an [enum naming](../serialization.md#enum-naming), an enum outside the body binds the text a JSON body accepts. Without one, an enum bound from a route, query, header, or form value binds by member name in any casing (`?status=Active`, `active`), and as comma-separated names for `[Flags]`. A value with a numeric part (`1`, `-1`, `Read,2`) or an unknown name is a binding failure. A `[JsonStringEnumMemberName]` alias binds only from the body. An explicit `[ModelBinder]` on the parameter still wins.
 - **Binding failures.** Under `[ApiController]`, a value that cannot be bound answers 400 before the action runs: `g:invalid_parameter_value` naming the first failing route, query, header, or form value, or the plain bad-request problem for a missing or unreadable body. Headless removes MVC's validator providers, so model state holds only binding failures. A controller without `[ApiController]` gets ASP.NET Core's default behavior.
-- **Argument validation (opt-in).** `services.AddHeadlessMvcArgumentValidation()` validates every action argument whose type has a registered `IValidator<T>` before the action runs, and answers all failures as one 422. `ConfigureHeadlessMvc()` does not add it. A request whose binding failed is not validated: under `[ApiController]` it already answered 400, and without it the action receives the model state as ASP.NET Core leaves it. Leave it off when actions send their arguments through a mediator registered with `AddMediatorValidationRequestBehavior()`, or every validator runs twice.
+- **Argument validation (opt-in).** `services.AddHeadlessMvcArgumentValidation()` validates every action argument whose type has a registered `IValidator<T>` before the action runs, and answers all failures as one 422. `ConfigureHeadlessMvc()` does not add it. A request whose binding failed is not validated: under `[ApiController]` it already answered 400, and without it the action receives the model state as ASP.NET Core leaves it. It skips an argument that is a mediator request (`IRequest`), because [the send validates it](../mediator.md#what-one-send-does), so an action that takes one and never sends it validates nothing.
 - An `ObjectResult` carrying a Headless problem runs `ProblemDetailsOptions.CustomizeProblemDetails` once before serialization.
 - **`Result<T>` and `Result` conversions.** `result.ToActionResult(controller, creator)` answers 200 with the value, or 204 for a `Result`, and maps a failure to the same problem as the equivalent exception. It returns `ApiActionResult<T>`, or `ApiActionResult` for a `Result`. `ToCreatedActionResult(controller, creator, value => location)` answers 201 with the value and a `Location` field (`ApiCreatedActionResult<T>`). `ToAcceptedActionResult(controller, creator)` answers 202 with the value (`ApiAcceptedActionResult<T>`), or with no body for a `Result` (`ApiAcceptedActionResult`). An overload of it adds `Location`: from a callback that receives the value, or from a string for a `Result`.
   - An action that declares one of these as its return type (`Task<ApiActionResult<Order>>`) publishes 200 with `T`, or a bodyless 204, to OpenAPI with no `[ProducesResponseType]` attributes. `Headless.OpenApi` documents the error responses.
@@ -43,8 +43,7 @@ builder.AddHeadless().ConfigureHeadlessMvc();
 builder.Services.AddControllers();
 builder.Services.AddHeadlessMvcEntityTagConcurrency();
 
-// This app validates at the action and does not register AddMediatorValidationRequestBehavior(); an app that does
-// should leave this out, or each request's validators run twice.
+// Validates the arguments that are not mediator requests. The mediator validates the ones that are.
 builder.Services.AddHeadlessMvcArgumentValidation();
 
 var app = builder.Build();
@@ -96,8 +95,8 @@ When `IsCreateOnly` is `true` and the resource already exists, `throw Error.Prec
 | `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
 | `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
 | A deadlock or serialization failure, with or without an accepted `If-Match` tag (the tag may still be current) | 409 `g:concurrency_failure` |
-| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAsync` save) | 412 `g:precondition_failed` |
-| `VersionMismatchException` on a request without an accepted `If-Match` tag | 409 with the exception's `errors` (such as `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
+| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAndCommitAsync` save) | 412 `g:precondition_failed` |
+| `VersionMismatchException` on a request without an accepted `If-Match` tag | 409 with the exception's `error` (such as `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
 
 A 412 for `DbUpdateConcurrencyException` or `VersionMismatchException` means only that the request carried an accepted `If-Match` tag and the save lost a concurrency check. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
 
@@ -109,7 +108,7 @@ To answer 412 for a stale tag even when the request changes nothing, check the d
 
 #### URL Canonicalization
 
-`RedirectToCanonicalUrlRule` answers a non-canonical GET with a 301 to one canonical URL: a trailing slash appended or stripped per `RouteOptions.AppendTrailingSlash`, and the path and query string lowercased per `RouteOptions.LowercaseUrls`. `ConfigureHeadlessDefaultApi()` sets those to `false` and `true`.
+`RedirectToCanonicalUrlRule` answers a non-canonical GET with a 301 to one canonical URL: a trailing slash appended or stripped per `RouteOptions.AppendTrailingSlash`, and the path (`PathBase` included) and query string lowercased per `RouteOptions.LowercaseUrls` while keeping `%XX` percent-encoding hex digits in the query string untouched and writing an ASCII percent-encoded `Location` header. `ConfigureHeadlessDefaultApi()` sets those to `false` and `true`.
 
 Register it after `UseRouting()`:
 
@@ -122,7 +121,7 @@ app.UseRedirectToCanonicalUrl(); // or: UseRedirectToCanonicalUrl(appendTrailing
 
 Two attributes opt an endpoint out. Both are read from endpoint metadata, which exists only after routing matched the request:
 
-- `[NoTrailingSlash]`: stops the rule from appending a trailing slash. The same attribute is a resource filter that answers 404 to trailing-slash requests.
+- `[NoTrailingSlash]`: stops the rule from appending a trailing slash. The same attribute is a resource filter that answers 404 to trailing-slash requests (except the root path `/`, which is always allowed).
 - `[NoLowercaseQueryString]`: keeps query-string casing for case-sensitive tokens such as OAuth `state` and `code` values or signed URLs.
 
 A request with no routed endpoint is left unchanged. Registered before `UseRouting()`, the rule canonicalizes nothing, rather than redirect past an opt-out it cannot see, and logs `HEADLESS_CANONICAL_URL_ENDPOINT_UNAVAILABLE` once.

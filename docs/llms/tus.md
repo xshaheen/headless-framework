@@ -80,7 +80,7 @@ For Cloudflare R2, replace step 1 and `UseAzure` with `UseCloudflareR2` ([Headle
 
 **Verify:** `dotnet MyApp.dll resources provision -k AzureBlob` reports `Ok`, and `resources verify -k AzureBlob` exits `0` (the `resources` verb needs [`RunHeadlessAsync(args)`](utilities.md#resource-provisioning)). Until the container exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. In a test, `await host.Services.WaitForWarmupAsync(ct)` returns once it exists. An authenticated `POST /files` with `Tus-Resumable: 1.0.0`, `Upload-Length`, and `Upload-Metadata` carrying `filename` and `filetype` (`video/mp4`) returns `201` with a `Location` header. With no signed-in user it returns `401`.
 
-Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/Headless.Tus.Demo](../../demo/Headless.Tus.Demo/README.md) runs an Azure-backed host with a React frontend that uses Uppy Dashboard and `use-tus`. It maps its endpoint with tusdotnet's `MapTus`, so it shows the protocol and the store, not the upload endpoint layer.
+Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/Headless.Tus.Demo](https://github.com/xshaheen/headless-framework/blob/main/demo/Headless.Tus.Demo/README.md) runs an Azure-backed host with a React frontend that uses Uppy Dashboard and `use-tus`. It maps its endpoint with tusdotnet's `MapTus`, so it shows the protocol and the store, not the upload endpoint layer.
 
 ## Agent Rules
 
@@ -341,8 +341,8 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | --- | --- | --- |
 | `MaxSize` | none (required) | The largest upload, in bytes. Must be positive. Also the request body limit of the endpoint. Lowering it below the length of an existing upload makes a write return `413`. |
 | `PublicPathPrefix` | `null` | A fixed prefix such as `/api` to prepend to the creation `Location`. Use unescaped URL segments without `.` or `..` segments. An empty string or `/` adds nothing. |
-| `Expiration` | 24 hours | How long an incomplete upload stays resumable after its last write (sliding). Past it the upload answers `404` and the cleanup removes it. Must be positive. A store without expiration support ignores it. |
-| `FinishedUploadRetention` | `null` (never removed) | How long a finished upload stays before the cleanup removes it, unless the application called `TusUpload.KeepAsync` or deleted it. Must be positive when set. Needs a store that implements `ITusUploadLifecycleStore` ([Finished-upload retention](#finished-upload-retention)). |
+| `Expiration` | 24 hours | How long an incomplete upload stays resumable after its last write (sliding). Past it the upload answers `404` and the cleanup removes it. Must be positive and at most 3,650 days. A store without expiration support ignores it. |
+| `FinishedUploadRetention` | `null` (never removed) | How long a finished upload stays before the cleanup removes it, unless the application called `TusUpload.KeepAsync` or deleted it. Must be positive and at most 3,650 days when set. Needs a store that implements `ITusUploadLifecycleStore` ([Finished-upload retention](#finished-upload-retention)). |
 | `AllowedContentTypes` | empty (every type) | Content types an upload may declare, such as `image/png`. An entry turns on the type rule and the first-bytes check. |
 | `AllowedFileExtensions` | empty (every extension) | File name extensions an upload may declare, such as `png`, with or without the dot. An entry turns on the extension rule and the first-bytes check. |
 | `RequiredMetadata` | empty | Metadata keys every upload must carry with a value, compared by exact case. |
@@ -358,7 +358,7 @@ No list may hold a blank entry. The options are read on every request and are no
 | Option | Default | Notes |
 | --- | --- | --- |
 | `Enabled` | `true` | Turn it off on hosts that should not sweep, for example when a dedicated worker sweeps for the deployment. |
-| `Interval` | 5 minutes | Wait between the end of one pass and the start of the next. Each pass scans the store, so choose a longer interval for a large container or bucket. Must be at least 1 millisecond. |
+| `Interval` | 5 minutes | Wait between the end of one pass and the start of the next. Each pass scans the store, so choose a longer interval for a large container or bucket. Must be between 1 ms and about 49.7 days (`4,294,967,294` ms). |
 
 `AddHeadlessTus` contributes `TusCorsDefaults.ExposedHeaders` to every `AddHeadlessCors` policy with `ExposeFrameworkHeaders` enabled, in either registration order. This leaves the policy's origins, credentials, allowed request headers and methods unchanged. If you restrict the latter two, include `TusCorsDefaults.AllowedHeaders` and `TusCorsDefaults.AllowedMethods`. For plain `AddCors`, `WithTusHeaders()` applies all three lists.
 
@@ -445,6 +445,7 @@ A creating request is checked before the store creates anything, in this order. 
 | --- | --- | --- |
 | The declared length is above the maximum | `MaxSize` | `413` |
 | A metadata key holds white space or a control character | always | `400` |
+| A metadata key starts with `headless-` (reserved for the server) | always | `400` |
 | A required field is missing or has no value | `RequiredMetadata` | `400`, naming the field |
 | No content type, or one not in the list | `AllowedContentTypes` (when non-empty) | `415` |
 | No file name, no extension, or one not in the list | `AllowedFileExtensions` (when non-empty) | `415` |
@@ -770,7 +771,7 @@ tusdotnet only reports `Upload-Expires`. `AddHeadlessTus` registers a job, on by
 - **What it removes.** Unfinished uploads past their `Expiration`, and finished uploads past the deadline `FinishedUploadRetention` gave them. A Headless store never reports a finished upload as expired to a tus client, and removes none without a deadline.
 - **Observers first.** On a store that implements `ITusUploadLifecycleStore`, each upload's [observers](#removal-observers) run before its delete. One that throws keeps that upload for the next pass, logged at `Error`, and the pass goes on.
 - **Schedule.** The first pass runs at host start, reclaiming uploads that expired while it was down, then each next one `Interval` after the previous pass ends, on the registered `TimeProvider`. Advancing a fake clock past many intervals at once runs one pass, not one per interval. A failed pass, for example before the bucket is provisioned, is logged and the next pass runs normally. A store with neither `ITusExpirationStore` nor `ITusUploadLifecycleStore` gets no passes.
-- **Several nodes.** With `UseDistributedLocks`, a node runs a pass only when it takes the `{resourcePrefix}:expired-uploads-cleanup` lease. The lease lasts for 90% of the interval, so the cluster sweeps about once per interval. Without it, each node runs its own pass. A `UseFileSystem` folder that several nodes share needs `UseDistributedLocks` on every node that writes or sweeps it.
+- **Several nodes.** With `UseDistributedLocks`, a node runs a pass only when it takes the `{resourcePrefix}:expired-uploads-cleanup` lease. On TTL-backed lock providers (such as Redis), the lease lasts for 90% of the interval (capped at `2,147,483,646` ms, about 24.8 days) so the cluster sweeps about once per interval; on connection-scoped database lock providers (PostgreSQL, SQL Server), the lock is held for the duration of the pass and released when it finishes so no database connection is leaked. Without it, each node runs its own pass. A `UseFileSystem` folder that several nodes share needs `UseDistributedLocks` on every node that writes or sweeps it.
 - **File system.** For each unfinished `UseFileSystem` candidate, cleanup tries the upload lock used by `MapHeadlessTus`. It skips a busy upload and checks again on a later pass. With the lock held, cleanup deletes the upload only if it still exists, is expired, and is incomplete. A `TusDiskStore` passed to `UseStore` gets tusdotnet's own `RemoveExpiredFilesAsync`, which takes no lock and tells no observer.
 - **Azure and S3.** Azure conditions deletion on the blob ETag. S3 conditions deletion on the upload state object's ETag. A resume that changed the state after selection survives. A resume that has yet to change the state can still lose its expired upload.
 
@@ -898,7 +899,7 @@ The headers apply at creation and on every later commit, so a custom content typ
 | `TusAzureStoreOptions` | Default | Notes |
 | --- | --- | --- |
 | `ContainerName` | `"tus-uploads"` | Azure Blob container. Required. |
-| `BlobPrefix` | `"uploads/"` | Prefix of every blob name the store writes. |
+| `BlobPrefix` | `"uploads/"` | Prefix of every blob name the store writes. Must not be empty or start with `/`. A missing trailing `/` is added. |
 | `ContainerPublicAccessType` | `PublicAccessType.None` | Access type `resources provision` applies when it creates the container. Ignored for an existing one. |
 | `EnableChunkSplitting` | `true` | Splits a PATCH body into several Azure blocks. |
 | `BlobDefaultChunkSize` | 4 MB | Block size for medium uploads. 1 byte to 100 MB, and at most `BlobMaxChunkSize`. |
@@ -1096,8 +1097,8 @@ builder.Services.AddSingleton<ITusS3ObjectHeadersProvider, DownloadHeadersProvid
 | `MaxConcurrentPartUploads` | `2` | Parts one PATCH uploads in parallel. At least 1. |
 | `PartClaimWindow` | `64` | Part numbers one state write reserves. 1 to 250. A wider window lowers both length limits. |
 | `MaxTailSegments` | `16` | Tail segments an upload holds before the store merges them. At least 1. |
-| `PersistTimeout` | 30 seconds | How long the store keeps storing received bytes after a client disconnects. Must be positive. Keep it below the distributed lock lease. |
-| `MultipartUploadLifetime` | `null` (7 days with `Provider = R2`) | When the server aborts an incomplete multipart upload. Set it to match a bucket abort rule. Must be positive when set. |
+| `PersistTimeout` | 30 seconds | How long the store keeps storing received bytes after a client disconnects. Must be positive and at most about 49.7 days (`4,294,967,294` ms). Keep it below the distributed lock lease. |
+| `MultipartUploadLifetime` | `null` (7 days with `Provider = R2`) | When the server aborts an incomplete multipart upload. Set it to match a bucket abort rule. Must be positive and at most 3,650 days when set. |
 
 ### Design and runtime behavior
 
@@ -1299,4 +1300,4 @@ A raw `MapTus` endpoint does not pick the provider up: set `FileLockProvider` in
 - `ITusFileLockProvider` is a singleton. `IDistributedLock` resolves once the host is built, so the order of `AddHeadlessDistributedLocks` and `AddHeadlessTus` does not matter.
 - A lock attempt does not wait. When another node holds the upload, tusdotnet answers `423 Locked`, and `ITusUploads.FindAsync` returns `null`.
 - The lease does not expire while held and extends itself. A crashed holder's lease expires, freeing the upload.
-- The lock gives mutual exclusion, not fencing. A holder that loses its lease during a backend partition keeps writing until its request ends, and the store's write fencing fails its write with a retryable `500`. What the application does with a finished upload has no such fence, so keep that step safe to repeat.
+- The lock implements `ITusLeasedFileLock` and forwards `IDistributedLease.LostToken` to tusdotnet, which aborts an in-flight write with `409 Conflict` once lease loss is observed (including through the snapshot-refreshing wrapper used by Azure and S3 stores). Writes that landed before loss was observed still rely on the store's write fencing, which rejects a stale write with a retryable `500`. What the application does with a finished upload has no such fence, so keep that step safe to repeat.

@@ -8,7 +8,6 @@ namespace Headless.Encryption;
 /// <summary>Configures common relational database settings for data-key stores.</summary>
 /// <param name="defaultTableName">The default key table name for the specific database dialect.</param>
 /// <param name="defaultScopesTableName">The default scopes table name for the specific database dialect.</param>
-[PublicAPI]
 public abstract class RelationalEncryptionKeyStoreOptions(string defaultTableName, string defaultScopesTableName)
 {
     /// <summary>

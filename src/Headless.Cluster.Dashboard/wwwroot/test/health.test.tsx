@@ -258,6 +258,27 @@ describe('cluster health', () => {
     expect(screen.getByRole('row', { name: /jobs/ })).toBeTruthy()
   })
 
+  it('refreshes health summary, checks, open check detail, and module summary from StaleNotice Refresh', async () => {
+    const actor = user()
+    const view = open({ checks: [check('jobs', { latest: result('Healthy') })] }, { path: 'health?open=jobs' })
+    await screen.findByRole('region', { name: 'Check jobs' })
+
+    act(() => view.stream.setStatus('stale'))
+    const refresh = await screen.findByRole('button', { name: 'Refresh' })
+
+    const summaryBefore = reads(view, 'cluster/summary')
+    const healthBefore = reads(view, 'cluster/health')
+    const checksBefore = reads(view, 'cluster/health/checks')
+    const detailBefore = reads(view, 'cluster/health/checks/jobs')
+
+    await actor.click(refresh)
+
+    await waitFor(() => expect(reads(view, 'cluster/health/checks')).toBeGreaterThan(checksBefore))
+    await waitFor(() => expect(reads(view, 'cluster/health')).toBeGreaterThan(healthBefore))
+    await waitFor(() => expect(reads(view, 'cluster/health/checks/jobs')).toBeGreaterThan(detailBefore))
+    await waitFor(() => expect(reads(view, 'cluster/summary')).toBeGreaterThan(summaryBefore))
+  })
+
   it('announces a gone check as an alert empty state', async () => {
     open(
       {

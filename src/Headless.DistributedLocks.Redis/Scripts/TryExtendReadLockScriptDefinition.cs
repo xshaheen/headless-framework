@@ -44,7 +44,7 @@ internal sealed class TryExtendReadLockScriptDefinition : RedisScriptDefinition
               end
               local readerTtl = redis.call('pttl', @readerKey)
               local safetyTtl = tonumber(@expires) * 2
-              if readerTtl < safetyTtl then
+              if readerTtl ~= -1 and readerTtl < safetyTtl then
                 redis.call('pexpire', @readerKey, safetyTtl)
               end
             end

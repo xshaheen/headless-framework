@@ -33,7 +33,6 @@ namespace Headless.Blobs;
 /// <see cref="InvalidOperationException"/> at call time.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPresignedUrlBlobStorage
 {
     /// <summary>

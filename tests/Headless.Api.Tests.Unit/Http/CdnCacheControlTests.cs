@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -361,6 +362,47 @@ public sealed class CdnCacheControlTests : TestBase
         _CdnHeader(await client.GetAsync("/mvc/plain/longer", AbortToken)).Should().Be("max-age=300");
     }
 
+    [Fact]
+    public async Task should_write_no_store_when_no_cdn_cache_action_is_short_circuited_by_mvc_authorization_filter()
+    {
+        await using var app = await _StartAsync(app => app.MapControllers(), typeof(CdnAuthShortCircuitController));
+
+        using var response = await app.GetTestClient().GetAsync("/mvc/auth-short-circuit/secret", AbortToken);
+
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.Forbidden);
+        _CdnHeader(response).Should().Be("no-store");
+    }
+
+    [Fact]
+    public async Task should_treat_multi_identity_principal_with_authenticated_secondary_identity_as_authenticated()
+    {
+        await using var app = await _StartAsync(app =>
+        {
+            app.Use(
+                (context, next) =>
+                {
+                    if (context.Request.Headers.ContainsKey("X-Multi-Identity"))
+                    {
+                        context.User = new ClaimsPrincipal([
+                            new ClaimsIdentity(),
+                            new ClaimsIdentity([new Claim(ClaimTypes.Name, "alice")], "Test"),
+                        ]);
+                    }
+
+                    return next(context);
+                }
+            );
+            app.MapGet("/multi-id", () => "ok").WithCdnCacheControl(_OneMinute);
+        });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/multi-id");
+        request.Headers.Add("X-Multi-Identity", "1");
+
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
+
+        _CdnHeader(response).Should().Be("no-store");
+    }
+
     private static string? _CdnHeader(HttpResponseMessage response)
     {
         using (response)
@@ -473,4 +515,21 @@ public sealed class CdnPlainController : ControllerBase
 
         return "ok";
     }
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+public sealed class ShortCircuitAuthorizationFilterAttribute : Attribute, IAuthorizationFilter
+{
+    public void OnAuthorization(AuthorizationFilterContext context) =>
+        context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+}
+
+[ApiController]
+[Route("mvc/auth-short-circuit")]
+public sealed class CdnAuthShortCircuitController : ControllerBase
+{
+    [HttpGet("secret")]
+    [ShortCircuitAuthorizationFilter]
+    [NoCdnCache]
+    public string Secret() => "ok";
 }

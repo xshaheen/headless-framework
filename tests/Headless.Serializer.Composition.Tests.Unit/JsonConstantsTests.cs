@@ -1,4 +1,7 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
 using Headless.Serializer;
+using Headless.Serializer.Converters;
 
 namespace Tests;
 
@@ -284,6 +287,53 @@ public sealed class JsonConstantsTests
         json.Should().Be("""{"Value":null}""");
         result.Should().NotBeNull();
         result!.Value.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_replace_storage_enum_converter_when_configuring_web_options()
+    {
+        var snakeCase = new EnumNaming(JsonNamingPolicy.SnakeCaseLower);
+        var kebabCase = new EnumNaming(JsonNamingPolicy.KebabCaseLower);
+
+        var defaultWeb = JsonConstants.ConfigureWebJsonOptions(JsonConstants.CreateStorageJsonOptions(snakeCase));
+        var namedWeb = JsonConstants.ConfigureWebJsonOptions(
+            JsonConstants.CreateStorageJsonOptions(snakeCase),
+            kebabCase
+        );
+
+        JsonSerializer.Serialize(WireOrderStatus.PendingPayment, defaultWeb).Should().Be("\"PendingPayment\"");
+        JsonSerializer.Serialize(WireOrderStatus.PendingPayment, namedWeb).Should().Be("\"pending-payment\"");
+    }
+
+    [Fact]
+    public void should_replace_storage_enum_converter_when_configuring_internal_options()
+    {
+        var snakeCase = new EnumNaming(JsonNamingPolicy.SnakeCaseLower);
+
+        var kebabInternal = JsonConstants.ConfigureInternalJsonOptions(
+            JsonConstants.CreateStorageJsonOptions(snakeCase),
+            JsonNamingPolicy.KebabCaseLower
+        );
+        var defaultInternal = JsonConstants.ConfigureInternalJsonOptions(
+            JsonConstants.CreateStorageJsonOptions(snakeCase)
+        );
+
+        JsonSerializer.Serialize(WireOrderStatus.PendingPayment, kebabInternal).Should().Be("\"pending-payment\"");
+        JsonSerializer.Serialize(WireOrderStatus.PendingPayment, defaultInternal).Should().Be("\"pendingPayment\"");
+    }
+
+    [Fact]
+    public void should_remove_all_existing_enum_converters_while_keeping_other_converters()
+    {
+        var options = JsonConstants.CreateStorageJsonOptions(new EnumNaming(JsonNamingPolicy.SnakeCaseLower));
+        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseUpper));
+        options.Converters.Add(new EnumNaming(JsonNamingPolicy.SnakeCaseUpper).CreateJsonConverter());
+        options.Converters.Add(new UnixTimeJsonConverter());
+
+        JsonConstants.ConfigureWebJsonOptions(options);
+
+        JsonSerializer.Serialize(WireOrderStatus.PendingPayment, options).Should().Be("\"PendingPayment\"");
+        options.Converters.Should().Contain(c => c is UnixTimeJsonConverter);
     }
 
     private sealed class CachedValue(string? value)

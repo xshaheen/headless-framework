@@ -15,6 +15,8 @@ internal static class SqlServerTabularSchemaContribution
 {
     public const string StepVersion = "1";
     public const string RowResultsStepVersion = "2";
+    public const string RetentionIndexStepVersion = "3";
+    public const string SweepRetryAndOwnerCollationStepVersion = "4";
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
@@ -26,6 +28,9 @@ internal static class SqlServerTabularSchemaContribution
         var active = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Active);
         var revoked = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
+        var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
+        var failed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Failed);
+        var expired = TabularImportRunTable.StatusLiteral(TabularImportStatus.Expired);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
         var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
         var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
@@ -33,6 +38,7 @@ internal static class SqlServerTabularSchemaContribution
         var sequenceName = $"{schema}.{t.SequenceName}";
         var ixCreated = $"IX_{t.TableName}_Tenant_CreatedAt";
         var ixSweep = $"IX_{t.TableName}_Sweep";
+        var ixRetention = $"IX_{t.TableName}_Retention";
         const string collation = _KeyCollation;
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
@@ -133,6 +139,31 @@ internal static class SqlServerTabularSchemaContribution
                 );
             """;
 
+        var retentionIndexSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixRetention}')
+                CREATE INDEX {dialect.Quote(
+                ixRetention
+            )} ON {t.Table} ({t.UpdatedAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC)
+                INCLUDE ({t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted})
+                WHERE {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) AND {t.LeaseState} <> {active};
+            """;
+
+        var sweepRetryAndOwnerCollationSql = $"""
+            IF EXISTS (
+                SELECT 1
+                FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{tableName}')
+                  AND name = N'{dialect.Name("OwnerId")}'
+                  AND ISNULL(collation_name, N'') <> N'{collation}'
+            )
+                ALTER TABLE {t.Table} ALTER COLUMN {t.OwnerId} nvarchar({TabularImportFieldLimits.OwnerIdMaxLength}) COLLATE {collation} NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("BlobDeleteAttempts")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.BlobDeleteAttempts} int NOT NULL
+                    CONSTRAINT {name("DF_TabularImportRuns_BlobDeleteAttempts")} DEFAULT 0
+                    CONSTRAINT {name("CK_TabularImportRuns_BlobDeleteAttempts")} CHECK ({t.BlobDeleteAttempts} >= 0);
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: SqlServerSchemaDialect.Instance,
@@ -149,6 +180,16 @@ internal static class SqlServerTabularSchemaContribution
                     RowResultsStepVersion,
                     "Create the table of skipped and refused import rows.",
                     rowResultsSql
+                ),
+                new SchemaStep(
+                    RetentionIndexStepVersion,
+                    "Create the filtered retention index on terminal tabular import runs.",
+                    retentionIndexSql
+                ),
+                new SchemaStep(
+                    SweepRetryAndOwnerCollationStepVersion,
+                    "Apply binary collation to OwnerId and add BlobDeleteAttempts for non-starving sweep retries.",
+                    sweepRetryAndOwnerCollationSql
                 ),
             ],
             objects:

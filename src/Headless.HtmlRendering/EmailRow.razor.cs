@@ -8,7 +8,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// Email-safe horizontal presentation table row for composing side-by-side <see cref="EmailColumn"/> cells.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailRow : HtmlComponentBase
 {
     [CascadingParameter]

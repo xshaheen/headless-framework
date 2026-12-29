@@ -13,14 +13,13 @@ namespace System.Linq;
 /// LINQ query extensions for filtering and ordering EF Core queries over <see cref="LocalizedText"/> columns and
 /// save-synced cross-language search columns.
 /// </summary>
-[PublicAPI]
 public static class HeadlessLocalizedTextQueryableExtensions
 {
     /// <summary>
     /// Orders the query ascending by the translation resolved for <paramref name="culture"/> (walking
     /// <see cref="CultureInfo.Parent"/>) then <paramref name="defaultCulture"/>, translated to SQL <c>COALESCE</c>.
     /// </summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> OrderByLocalized<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -34,7 +33,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <inheritdoc cref="OrderByLocalized{TEntity}(IQueryable{TEntity}, Expression{Func{TEntity, LocalizedText?}}, string, string?)"/>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> OrderByLocalized<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -51,7 +50,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     /// Orders the query descending by the translation resolved for <paramref name="culture"/> then
     /// <paramref name="defaultCulture"/>, translated to SQL <c>COALESCE</c>.
     /// </summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> OrderByLocalizedDescending<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -65,7 +64,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <inheritdoc cref="OrderByLocalizedDescending{TEntity}(IQueryable{TEntity}, Expression{Func{TEntity, LocalizedText?}}, string, string?)"/>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> OrderByLocalizedDescending<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -79,7 +78,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <summary>Performs a subsequent ascending ordering by the resolved translation.</summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> ThenByLocalized<TEntity>(
         this IOrderedQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -93,7 +92,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <inheritdoc cref="ThenByLocalized{TEntity}(IOrderedQueryable{TEntity}, Expression{Func{TEntity, LocalizedText?}}, string, string?)"/>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> ThenByLocalized<TEntity>(
         this IOrderedQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -107,7 +106,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <summary>Performs a subsequent descending ordering by the resolved translation.</summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> ThenByLocalizedDescending<TEntity>(
         this IOrderedQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -121,7 +120,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <inheritdoc cref="ThenByLocalizedDescending{TEntity}(IOrderedQueryable{TEntity}, Expression{Func{TEntity, LocalizedText?}}, string, string?)"/>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<TEntity> ThenByLocalizedDescending<TEntity>(
         this IOrderedQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -135,7 +134,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     }
 
     /// <summary>Keeps rows that store a non-null translation for the exact <paramref name="culture"/> key.</summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<TEntity> WhereHasTranslation<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -164,7 +163,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     /// Keeps rows whose resolved translation for <paramref name="culture"/> (with optional
     /// <paramref name="defaultCulture"/> fallback) equals <paramref name="value"/>.
     /// </summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<TEntity> WhereLocalizedEquals<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -192,7 +191,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     /// <paramref name="defaultCulture"/> fallback) contains <paramref name="term"/> (case-insensitive substring match).
     /// A blank or <see langword="null"/> term matches no rows.
     /// </summary>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<TEntity> WhereLocalizedContains<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, LocalizedText?>> selector,
@@ -218,7 +217,7 @@ public static class HeadlessLocalizedTextQueryableExtensions
     /// On PostgreSQL with <c>Headless.Search.PostgreSql.EntityFramework</c>, prefer <c>WhereTrigramMatches</c> or
     /// <c>WhereArabicSearchMatches</c> over a GIN <c>gin_trgm_ops</c> index for large tables.
     /// </remarks>
-    [MustUseReturnValue]
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<TEntity> WhereLocalizedSearchContains<TEntity>(
         this IQueryable<TEntity> query,
         Expression<Func<TEntity, string?>> searchColumn,

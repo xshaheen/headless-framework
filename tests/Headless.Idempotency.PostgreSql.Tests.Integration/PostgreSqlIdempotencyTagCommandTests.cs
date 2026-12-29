@@ -25,13 +25,19 @@ public sealed class PostgreSqlIdempotencyTagCommandTests(PostgreSqlIdempotencyFi
             retention: TimeSpan.FromHours(1),
             cancellationToken: AbortToken
         );
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+        IReadOnlyList<string> inserts = null!;
 
-        // when
-        var inserts = await _CaptureTagInsertsAsync(() =>
-            unit.Unit.Idempotency.AddTagsAsync(admitted, ["order:1", "customer:2", "item:3"], AbortToken)
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                // when
+                inserts = await _CaptureTagInsertsAsync(() =>
+                    unit.Idempotency.AddTagsAsync(admitted, ["order:1", "customer:2", "item:3"], AbortToken)
+                );
+            },
+            AbortToken
         );
-        await unit.CommitAsync(AbortToken);
 
         // then
         inserts.Should().ContainSingle("one command inserts every tag of the call");

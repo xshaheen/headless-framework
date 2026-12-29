@@ -7,7 +7,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace Headless.Api.ServiceDefaults;
 
 /// <summary>Options for <see cref="SetupApi.MapHeadlessEndpoints(WebApplication, Action{HeadlessApiDefaultEndpointOptions}?)"/>.</summary>
-[PublicAPI]
 public sealed class HeadlessApiDefaultEndpointOptions
 {
     internal const string AppliedKey = "Headless.Api.MapHeadlessEndpoints.Applied";

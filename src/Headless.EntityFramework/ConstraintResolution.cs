@@ -17,7 +17,6 @@ namespace Headless.EntityFramework;
 /// constructor for a row that exists, because C# applies no implicit conversion from an interface.
 /// </remarks>
 /// <typeparam name="TResult">The type of the value the call returns.</typeparam>
-[PublicAPI]
 public sealed class ConstraintResolution<TResult>
 {
     /// <summary>Answers with the value the call returns.</summary>

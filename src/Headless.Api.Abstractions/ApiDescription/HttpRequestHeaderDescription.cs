@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>A request header an endpoint reads, as part of <see cref="HttpContractMetadata"/>.</summary>
-[PublicAPI]
 public sealed record HttpRequestHeaderDescription
 {
     /// <summary>Initializes a request header description.</summary>

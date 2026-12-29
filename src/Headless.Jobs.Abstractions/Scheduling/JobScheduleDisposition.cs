@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>The outcome of one keyed operation, independently of the observed execution state.</summary>
-[PublicAPI]
 public enum JobScheduleDisposition
 {
     Created,
