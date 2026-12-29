@@ -29,7 +29,6 @@ namespace Tests
             title = "123456",
             nickname = "1",
             email = "nope",
-            tag = "1",
         };
 
         [Theory]
@@ -40,8 +39,7 @@ namespace Tests
             "يجب أن تقع قيمة الحقل Quantity ضمن النطاق من 1 إلى 10.",
             "يجب أن يتراوح عدد أحرف الحقل Title بين 0 و5.",
             "يجب أن يتراوح عدد أحرف الحقل Nickname بين 2 و5.",
-            "عنوان البريد الإلكتروني في الحقل Email غير صالح.",
-            "يجب أن يتراوح طول الحقل Tag بين 2 و5."
+            "عنوان البريد الإلكتروني في الحقل Email غير صالح."
         )]
         [InlineData(
             "ar-EG",
@@ -50,8 +48,7 @@ namespace Tests
             "لازم قيمة الحقل Quantity تكون في النطاق من 1 لحد 10.",
             "لازم عدد حروف الحقل Title يكون من 0 لحد 5.",
             "لازم عدد حروف الحقل Nickname يكون من 2 لحد 5.",
-            "البريد الإلكتروني في الحقل Email مش صحيح.",
-            "لازم طول الحقل Tag يكون من 2 لحد 5."
+            "البريد الإلكتروني في الحقل Email مش صحيح."
         )]
         [InlineData(
             "en",
@@ -60,8 +57,7 @@ namespace Tests
             "The field Quantity must be between 1 exclusive and 10.",
             "The field Title must be a string with a maximum length of 5.",
             "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
-            "The Email field is not a valid e-mail address.",
-            "The field Tag must be a string or collection type with a minimum length of '2' and maximum length of '5'."
+            "The Email field is not a valid e-mail address."
         )]
         [InlineData(
             null,
@@ -70,8 +66,7 @@ namespace Tests
             "The field Quantity must be between 1 exclusive and 10.",
             "The field Title must be a string with a maximum length of 5.",
             "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
-            "The Email field is not a valid e-mail address.",
-            "The field Tag must be a string or collection type with a minimum length of '2' and maximum length of '5'."
+            "The Email field is not a valid e-mail address."
         )]
         public async Task should_word_member_messages_in_the_request_language(
             string? language,
@@ -80,8 +75,7 @@ namespace Tests
             string quantity,
             string title,
             string nickname,
-            string email,
-            string tag
+            string email
         )
         {
             // given
@@ -100,7 +94,6 @@ namespace Tests
             errors["title"].Should().Equal(title);
             errors["nickname"].Should().Equal(nickname);
             errors["email"].Should().Equal(email);
-            errors["tag"].Should().Equal(tag);
             body.TryGetProperty("error", out _).Should().BeFalse("native validation problems carry no error code");
         }
 
@@ -233,6 +226,30 @@ namespace Tests
         }
 
         [Theory]
+        [InlineData("ar", "/wrapped", "The value value has the wrong size.")]
+        [InlineData("en", "/wrapped", "The value value has the wrong size.")]
+        [InlineData("ar", "/address", "The value value is not an address of this application.")]
+        [InlineData("en", "/address", "The value value is not an address of this application.")]
+        public async Task should_keep_a_shadowing_message_on_a_parameter_named_like_a_member(
+            string language,
+            string path,
+            string expected
+        )
+        {
+            // given - the parameter is "value" and its type has a member of that name with the built-in attribute
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.PostAsJsonAsync(path, new { value = "1" }, AbortToken);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var (errors, _) = await _ReadProblemAsync(response);
+            errors["value"].Should().Contain(expected);
+        }
+
+        [Theory]
         [InlineData("ar")]
         [InlineData("en")]
         public async Task should_leave_mvc_model_validation_in_english(string language)
@@ -279,6 +296,10 @@ namespace Tests
             app.MapPost("/custom", (LocalizedCustomRequest request) => TypedResults.Ok(request.Literal));
             app.MapGet("/shadowed", ([ShadowedAttributes.Length] string value) => TypedResults.Ok(value));
             app.MapPost("/mixed", (LocalizedMixedRequest request) => TypedResults.Ok(request.Tag));
+            app.MapPost("/wrapped", ([ShadowedAttributes.Length] LocalizedWrapper value) =>
+                TypedResults.Ok(value.Value)
+            );
+            app.MapPost("/address", ([ShadowedAttributes.Url] LocalizedAddress value) => TypedResults.Ok(value.Value));
             await app.StartAsync(AbortToken);
 
             return app;
@@ -305,9 +326,12 @@ namespace Tests
             var body = document.RootElement.Clone();
             var errors = body.GetProperty("errors")
                 .EnumerateObject()
+                // A handler parameter and a member of its type can differ only in case, so their messages are merged.
+                .GroupBy(property => property.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(
-                    property => property.Name,
-                    property => property.Value.EnumerateArray().Select(_ReadMessage).ToArray(),
+                    group => group.Key,
+                    group =>
+                        group.SelectMany(property => property.Value.EnumerateArray().Select(_ReadMessage)).ToArray(),
                     StringComparer.OrdinalIgnoreCase
                 );
 
@@ -360,9 +384,6 @@ namespace Tests
 
         [EmailAddress]
         public string? Email { get; init; }
-
-        [System.ComponentModel.DataAnnotations.Length(2, 5)]
-        public string? Tag { get; init; }
     }
 
     public sealed class LocalizedPage<T>
@@ -391,6 +412,10 @@ namespace Tests
         [ShadowedAttributes.Length] [property: System.ComponentModel.DataAnnotations.Length(2, 5)] string? Tag
     );
 
+    public sealed record LocalizedWrapper([System.ComponentModel.DataAnnotations.Length(2, 5)] string? Value);
+
+    public sealed record LocalizedAddress([System.ComponentModel.DataAnnotations.Url] string? Value);
+
     public sealed record LocalizedMvcRequest
     {
         [Required]
@@ -410,6 +435,13 @@ namespace Tests.ShadowedAttributes
     /// <summary>An application attribute that shares a built-in attribute's name without deriving from it.</summary>
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
     public sealed class LengthAttribute() : ValidationAttribute("The {0} value has the wrong size.")
+    {
+        public override bool IsValid(object? value) => false;
+    }
+
+    /// <summary>An application attribute that shares a built-in attribute's name and takes no format arguments.</summary>
+    [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
+    public sealed class UrlAttribute() : ValidationAttribute("The {0} value is not an address of this application.")
     {
         public override bool IsValid(object? value) => false;
     }

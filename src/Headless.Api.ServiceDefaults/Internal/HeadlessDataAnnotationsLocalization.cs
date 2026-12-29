@@ -79,7 +79,8 @@ internal static class HeadlessDataAnnotationsLocalization
 
     // An application or library attribute can share a built-in attribute's name without deriving from it. The keys
     // carry only the simple name, so the built-in wording would replace that attribute's own message, or throw
-    // FormatException when it names arguments the other attribute does not pass.
+    // FormatException when it names arguments the other attribute does not pass. The guard covers the whole process
+    // because nothing the localizer receives says whether the attribute sits on a member or on a handler parameter.
     private static bool _IsShadowed(string key)
     {
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
@@ -134,7 +135,6 @@ internal static class HeadlessDataAnnotationsLocalization
     {
         private bool _isFirstLookup = true;
         private bool _hasExplicitErrorMessage;
-        private string? _firstConventionKey;
 
         public LocalizedString this[string name]
         {
@@ -149,12 +149,8 @@ internal static class HeadlessDataAnnotationsLocalization
                     return result;
                 }
 
-                if (_IsConventionKey(name))
-                {
-                    _firstConventionKey ??= name;
-                }
                 // An ErrorMessage the application wrote and did not translate is the message it wants.
-                else if (isFirstLookup && !_DefaultErrorMessages.Contains(name))
+                if (isFirstLookup && !_IsConventionKey(name) && !_DefaultErrorMessages.Contains(name))
                 {
                     _hasExplicitErrorMessage = true;
                 }
@@ -165,7 +161,7 @@ internal static class HeadlessDataAnnotationsLocalization
                     _hasExplicitErrorMessage
                     || !string.Equals(language, "ar", StringComparison.Ordinal)
                     || !_Messages.TryGetValue(name, out var message)
-                    || (!_IsOnBuiltInMember(name, message.Attribute) && _IsShadowed(name))
+                    || _IsShadowed(name)
                 )
                 {
                     return result;
@@ -182,56 +178,15 @@ internal static class HeadlessDataAnnotationsLocalization
             return inner.GetAllStrings(includeParentCultures);
         }
 
-        private bool _IsConventionKey(string key)
-        {
-            return key.EndsWith(_KeySuffix, StringComparison.Ordinal)
-                && key.StartsWith(_KeyPrefix(), StringComparison.Ordinal);
-        }
-
         // The key segment ASP.NET Core builds: a nullable's underlying type, without the generic arity.
-        private string _KeyPrefix()
+        private bool _IsConventionKey(string key)
         {
             var typeName = (Nullable.GetUnderlyingType(declaringType) ?? declaringType).Name;
             var arityIndex = typeName.IndexOf('`', StringComparison.Ordinal);
+            var segment = arityIndex < 0 ? typeName : typeName[..arityIndex];
 
-            return (arityIndex < 0 ? typeName : typeName[..arityIndex]) + "_";
-        }
-
-        // True when every attribute of that name on the failing member is the built-in one, which makes another
-        // assembly's attribute of the same name irrelevant. A handler parameter has no member to look at.
-        private bool _IsOnBuiltInMember(string key, Type builtIn)
-        {
-            // The member key is {Type}_{Member}_{Attribute}_Error, and the key asked for here is its last part.
-            var prefixLength = _KeyPrefix().Length;
-
-            if (_firstConventionKey is null || _firstConventionKey.Length <= prefixLength + key.Length + 1)
-            {
-                return false;
-            }
-
-            var attributes = _GetMemberAttributes(_firstConventionKey[prefixLength..^(key.Length + 1)])
-                .Where(attribute => string.Equals(attribute.GetType().Name + _KeySuffix, key, StringComparison.Ordinal))
-                .ToArray();
-
-            return attributes.Length > 0 && Array.TrueForAll(attributes, builtIn.IsInstanceOfType);
-        }
-
-        // ASP.NET Core's generated resolver validates a member with the attributes of the property and of the
-        // constructor parameter named like it, so a positional record can carry them on either.
-        private IEnumerable<Attribute> _GetMemberAttributes(string member)
-        {
-            var type = Nullable.GetUnderlyingType(declaringType) ?? declaringType;
-
-            var onProperties = type.GetProperties()
-                .Where(property => string.Equals(property.Name, member, StringComparison.Ordinal))
-                .SelectMany(property => Attribute.GetCustomAttributes(property, typeof(ValidationAttribute)));
-
-            var onParameters = type.GetConstructors()
-                .SelectMany(constructor => constructor.GetParameters())
-                .Where(parameter => string.Equals(parameter.Name, member, StringComparison.OrdinalIgnoreCase))
-                .SelectMany(parameter => Attribute.GetCustomAttributes(parameter, typeof(ValidationAttribute)));
-
-            return onProperties.Concat(onParameters);
+            return key.EndsWith(_KeySuffix, StringComparison.Ordinal)
+                && key.StartsWith(segment + "_", StringComparison.Ordinal);
         }
     }
 }
