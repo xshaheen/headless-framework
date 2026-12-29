@@ -35,14 +35,16 @@ internal sealed class TabularImportSweeper(
             throw new ArgumentOutOfRangeException(nameof(batchSize), limit, "Batch size must be positive.");
         }
 
-        var candidates = await store
+        var claim = await store
             .ClaimExpiredForSweepAsync(limit, current.DeleteStagedBlobOnComplete, cancellationToken)
             .ConfigureAwait(false);
+        var expiredCount = claim.ExpiredRuns;
+        var candidates = claim.Candidates;
         if (candidates.Count == 0)
         {
             return new TabularImportSweepResult
             {
-                ExpiredRuns = 0,
+                ExpiredRuns = expiredCount,
                 DeletedBlobs = 0,
                 FailedBlobDeletes = 0,
             };
@@ -52,7 +54,6 @@ internal sealed class TabularImportSweeper(
             ? serviceProvider.GetRequiredService<IBlobStorage>()
             : serviceProvider.GetRequiredKeyedService<IBlobStorage>(current.BlobStoreName);
 
-        var expiredCount = 0;
         var deletedCount = 0;
         var failedCount = 0;
         var failedKeys = new List<TabularImportRunKey>();
@@ -62,11 +63,6 @@ internal sealed class TabularImportSweeper(
             foreach (var candidate in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                if (candidate.NewlyExpired)
-                {
-                    expiredCount++;
-                }
 
                 var deleted = false;
                 try

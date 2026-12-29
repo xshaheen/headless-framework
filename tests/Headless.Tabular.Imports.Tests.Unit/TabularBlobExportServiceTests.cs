@@ -279,4 +279,96 @@ public sealed class TabularBlobExportServiceTests : TestBase
         await actMulti.Should().ThrowAsync<ArgumentException>();
         enumerated.Should().BeFalse();
     }
+
+    [Fact]
+    public async Task should_strip_matching_extension_in_multi_part_blob_paths()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.SweepInterval = null);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var exporter = sp.GetRequiredService<ITabularBlobExportService>();
+        TabularColumn[] columns = [new() { Key = "k", Header = "Key" }];
+
+        static async IAsyncEnumerable<IReadOnlyList<TabularCellValue>> rows()
+        {
+            yield return ["R1"];
+            yield return ["R2"];
+            yield return ["R3"];
+            await Task.CompletedTask;
+        }
+
+        var csvResult = await exporter.ExportToBlobsAsync(
+            new TabularBlobExportRequest
+            {
+                Container = "exports",
+                PathPrefix = "exports/report.csv",
+                Format = TabularFormat.Csv,
+                MaxRowsPerPart = 2,
+            },
+            columns,
+            rows(),
+            AbortToken
+        );
+
+        csvResult
+            .Parts.Select(static p => p.Location.Path)
+            .Should()
+            .Equal("exports/report-part-0001.csv", "exports/report-part-0002.csv");
+
+        var upperCsvResult = await exporter.ExportToBlobsAsync(
+            new TabularBlobExportRequest
+            {
+                Container = "exports",
+                PathPrefix = "exports/report.CSV",
+                Format = TabularFormat.Csv,
+                MaxRowsPerPart = 10,
+            },
+            columns,
+            rows(),
+            AbortToken
+        );
+
+        upperCsvResult.Parts.Select(static p => p.Location.Path).Should().Equal("exports/report-part-0001.csv");
+
+        var xlsxResult = await exporter.ExportToBlobsAsync(
+            new TabularBlobExportRequest
+            {
+                Container = "exports",
+                PathPrefix = "exports/report.xlsx",
+                Format = TabularFormat.Xlsx,
+                MaxRowsPerPart = 10,
+            },
+            columns,
+            rows(),
+            AbortToken
+        );
+
+        xlsxResult.Parts.Select(static p => p.Location.Path).Should().Equal("exports/report-part-0001.xlsx");
+
+        // A different extension in the prefix is not the format's extension and stays intact.
+        var mismatchedExtResult = await exporter.ExportToBlobsAsync(
+            new TabularBlobExportRequest
+            {
+                Container = "exports",
+                PathPrefix = "exports/report.csv",
+                Format = TabularFormat.Xlsx,
+                MaxRowsPerPart = 10,
+            },
+            columns,
+            rows(),
+            AbortToken
+        );
+
+        mismatchedExtResult
+            .Parts.Select(static p => p.Location.Path)
+            .Should()
+            .Equal("exports/report.csv-part-0001.xlsx");
+    }
 }

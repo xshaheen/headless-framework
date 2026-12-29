@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
@@ -10,6 +11,9 @@ namespace Headless.Tabular.Pipeline;
 internal sealed class TabularImportHandlerRegistry(IEnumerable<ITabularImportHandlerAdapter> adapters)
 {
     private readonly Dictionary<string, ITabularImportHandlerAdapter> _byType = _Build(adapters);
+
+    public bool TryGet(string importType, [NotNullWhen(true)] out ITabularImportHandlerAdapter? adapter) =>
+        _byType.TryGetValue(importType, out adapter);
 
     /// <summary>
     /// Gets the handler of a stored run. The run was staged with a handler, so a missing one is this host's setup and not

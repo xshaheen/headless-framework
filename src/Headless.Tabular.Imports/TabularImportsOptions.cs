@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Blobs;
 using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
@@ -88,7 +89,11 @@ internal sealed class TabularImportsOptionsValidator : AbstractValidator<Tabular
         RuleFor(x => x.StagingPrefix)
             .MaximumLength(128)
             .Must(static v => v is null || v.Trim().Length == v.Length)
-            .WithMessage("StagingPrefix must not have leading or trailing whitespace.");
+            .WithMessage("StagingPrefix must not have leading or trailing whitespace.")
+            .Must(_IsValidStagingPrefix)
+            .WithMessage(
+                "StagingPrefix must be empty or a valid relative blob path without path traversal, control characters, or unpaired surrogates."
+            );
 
         RuleFor(x => x.DefaultPreviewTtl).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.MaxPreviewTtl).GreaterThanOrEqualTo(x => x.DefaultPreviewTtl).LessThanOrEqualTo(_MaxPreviewTtl);
@@ -105,5 +110,52 @@ internal sealed class TabularImportsOptionsValidator : AbstractValidator<Tabular
             );
         RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 5_000);
         RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
+    }
+
+    private static bool _IsValidStagingPrefix(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return true;
+        }
+
+        var trimmed = value.Trim('/');
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (c < 32)
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= trimmed.Length || !char.IsLowSurrogate(trimmed[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            PathValidation.ValidatePathSegment(trimmed);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }
