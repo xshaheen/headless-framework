@@ -890,7 +890,9 @@ internal sealed partial class RelationalJobPersistenceProvider
             && !unfinished
             && undoCounts.Count == 0
             && !armedOrStarted
-            && await CanOfferWorkflowRetryAsync(session, instance.Id, cancellationToken).ConfigureAwait(false);
+            && await CanOfferWorkflowRetryAsync(session, instance.Id, cancellationToken).ConfigureAwait(false)
+            && !await _RetryWouldOverlapAsync(session, instance.Id, holdDefinition: false, cancellationToken)
+                .ConfigureAwait(false);
         var actions = instance.Status switch
         {
             JobWorkflowStatus.Running when instance.EndReason is null && !pastDeadline && unfinished =>

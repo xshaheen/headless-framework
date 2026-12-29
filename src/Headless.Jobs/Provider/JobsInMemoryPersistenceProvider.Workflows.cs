@@ -333,6 +333,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 && !pastDeadline
                 && compensationStepCounts.Count == 0
                 && _PlanWorkflowRetryLocked(workflowId, instance, now, out _, out _).CanRetry
+                && !(instance.CronJobId is { } definitionId && _RetryWouldOverlap(definitionId))
             )
             {
                 actions |= JobWorkflowActions.Retry;

@@ -219,6 +219,10 @@ public static class JobsRecurringWorkflowScenarios
 
         stored.Culture = "ar-EG";
         (await manager.UpdateAsync(stored, ct)).IsSucceeded.Should().BeFalse();
+
+        var reread = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        reread.UICulture = "ar-EG";
+        (await manager.UpdateAsync(reread, ct)).IsSucceeded.Should().BeFalse();
     }
 
     /// <summary>
@@ -254,10 +258,52 @@ public static class JobsRecurringWorkflowScenarios
             };
 
             (await scheduler.RetryWorkflowAsync(failedId, repair, ct)).Should().BeFalse();
+            (await scheduler.GetWorkflowAsync(failedId, ct))!
+                .AvailableActions.Should()
+                .NotHaveFlag(JobWorkflowActions.Retry, "an action that would be refused is not offered");
 
             gate.Release.TrySetResult();
             await _WaitForWorkflowAsync(scheduler, newerId, ct);
+            (await scheduler.GetWorkflowAsync(failedId, ct))!
+                .AvailableActions.Should()
+                .HaveFlag(JobWorkflowActions.Retry);
             (await scheduler.RetryWorkflowAsync(failedId, repair, ct)).Should().BeTrue();
+            await _WaitForWorkflowAsync(scheduler, failedId, ct);
+        }
+
+        // A definition that allows overlap retries beside a newer run.
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var gate = RecurringWorkflowTestModule.Gate(key);
+            gate.FailuresLeft = 1;
+            var builder = JobWorkflow.Start(new RecurringFirstArgs(key));
+            builder.Root.Then(new RecurringSecondArgs(key));
+            var cronJobId = await scheduler.ScheduleRecurringAsync(
+                builder.Build(),
+                _EveryYear,
+                new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Allow },
+                ct
+            );
+
+            var (_, failedId) = await _RunNowAsync(services, cronJobId, ct);
+            var failed = await _WaitForStatusAsync(scheduler, failedId, JobWorkflowStatus.Failed, ct);
+            var (_, newerId) = await _RunNowAsync(services, cronJobId, ct);
+            await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+
+            var accepted = await scheduler.RetryWorkflowAsync(
+                failedId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = failed.Revision,
+                    Actor = "conformance",
+                    Reason = "retry beside a newer run",
+                },
+                ct
+            );
+
+            accepted.Should().BeTrue();
+            gate.Release.TrySetResult();
+            await _WaitForWorkflowAsync(scheduler, newerId, ct);
             await _WaitForWorkflowAsync(scheduler, failedId, ct);
         }
 

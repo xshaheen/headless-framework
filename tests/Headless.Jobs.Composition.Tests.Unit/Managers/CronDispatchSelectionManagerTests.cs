@@ -181,6 +181,10 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             .Subject;
         receipt.Status.Should().Be(expected);
         receipt.WorkflowInstanceId.HasValue.Should().Be(expected == JobStatus.Succeeded);
+        (await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken))
+            .Count(x => x.WorkflowInstanceId is not null)
+            .Should()
+            .Be(expected == JobStatus.Succeeded ? 1 : 0, "a backlog of three missed instants starts one workflow");
     }
 
     [Fact]

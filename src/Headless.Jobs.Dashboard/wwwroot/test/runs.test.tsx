@@ -2137,12 +2137,42 @@ describe('jobs runs of a recurring workflow', () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000))
     const before = reads
     act(() => view.stream.push('change', workflowChange()))
+    // Past the settle delay: a reread sent now would only join the first read and take its old answer.
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
     await act(async () => {
       answer!({ items: [receipt], count: 1, countCapped: false })
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(0)
     })
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
 
     expect(before).toBe(1)
+    expect(await screen.findByRole('link', { name: 'Workflow succeeded' })).toBeTruthy()
+  })
+
+  it('reads the workflow status again after switching back to an earlier filter', async () => {
+    const runs = [receipt]
+    // The second search hides the row, so no row on screen asks for a reread when its workflow finishes.
+    const view = open(
+      {
+        runs,
+        extra: (request) =>
+          request.path === 'jobs/runs' && request.query?.search
+            ? { items: [], count: 0, countCapped: false }
+            : undefined,
+      },
+      { path: 'runs' },
+    )
+    await screen.findByRole('link', { name: 'Workflow running' })
+
+    await act(() => view.navigate('runs?q=other'))
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Workflow running' })).toBeNull())
+    runs[0] = { ...receipt, workflowStatus: 'Succeeded' }
+    await act(async () => {
+      view.stream.push('change', workflowChange())
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    await act(() => view.navigate('runs'))
+
     expect(await screen.findByRole('link', { name: 'Workflow succeeded' })).toBeTruthy()
   })
 })

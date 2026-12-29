@@ -1857,7 +1857,9 @@ public partial interface IJobPersistenceProvider
     /// <see cref="JobWorkflowEndReason.Failure"/>, no rollback jobs, and an absent or unexpired deadline on the store
     /// clock) by resetting the unhandled failure frontier, its causal descendants, and the workflow completion row,
     /// clearing <c>EndReason</c>, <c>CompletedAt</c>, and <c>PurgeAfter</c>, advancing <c>Revision</c> and the root
-    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event.
+    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event. A workflow that a
+    /// recurring definition started is refused while that definition forbids overlap and has another unfinished
+    /// occurrence or workflow; the definition is locked before the workflow instance.
     /// </summary>
     Task<WorkflowRepairResult> RetryWorkflowAsync(
         Guid workflowId,
@@ -2127,7 +2129,8 @@ public partial interface IJobPersistenceProvider
     /// <summary>
     /// Atomically resumes a paused definition and inserts its single replacement occurrence. The schedule revision
     /// fences stale callers. Returns the updated definition, or <see langword="null"/> when the transition loses the
-    /// fence.
+    /// fence. For a definition with a <c>WorkflowTemplate</c>, persist the schedule position from the factory result
+    /// but do not insert the returned occurrence, which would run the job alone.
     /// </summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
     /// <param name="expectedScheduleRevision">The exact durable revision the caller observed.</param>
@@ -2149,7 +2152,8 @@ public partial interface IJobPersistenceProvider
     /// <summary>
     /// Atomically applies a definition batch. Schedule-changing edits retire pending occurrences and insert their
     /// replacement occurrence while metadata-only edits preserve both the schedule revision and pending work.
-    /// Stored correlation and causation are preserved regardless of the supplied values.
+    /// Stored correlation and causation are preserved regardless of the supplied values. A definition with a
+    /// <c>WorkflowTemplate</c> takes its schedule position from the factory result and gets no inserted occurrence.
     /// </summary>
     /// <param name="updates">
     /// The definitions, expected revisions, and optional factories that derive active schedule replacements from the

@@ -100,6 +100,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     private async Task<bool> _RetryWouldOverlapAsync(
         JobsSession session,
         Guid workflowId,
+        bool holdDefinition,
         CancellationToken cancellationToken
     )
     {
@@ -117,7 +118,10 @@ internal sealed partial class RelationalJobPersistenceProvider
             return false;
         }
 
-        if (await _CronHoldDefinitionAsync(session, cronJobId, cancellationToken).ConfigureAwait(false) is null)
+        if (
+            holdDefinition
+            && await _CronHoldDefinitionAsync(session, cronJobId, cancellationToken).ConfigureAwait(false) is null
+        )
         {
             return false;
         }
@@ -144,7 +148,10 @@ internal sealed partial class RelationalJobPersistenceProvider
         CancellationToken cancellationToken
     )
     {
-        if (await _RetryWouldOverlapAsync(session, workflowId, cancellationToken).ConfigureAwait(false))
+        if (
+            await _RetryWouldOverlapAsync(session, workflowId, holdDefinition: true, cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             return WorkflowRepairResult.Refused;
         }

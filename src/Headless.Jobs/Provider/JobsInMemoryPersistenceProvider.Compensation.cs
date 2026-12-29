@@ -1386,21 +1386,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
         lock (_GetCronDefinitionLock(definitionId))
         {
-            if (
-                _cronJobs.TryGetValue(definitionId, out var definition)
-                && CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
-                && (
-                    _cronOccurrences.Values.Any(x =>
-                        x.CronJobId == definitionId && CronOverlapRule.IsUnfinished(x.Status)
-                    ) || _HasUnfinishedRecurringWorkflow(definitionId)
-                )
-            )
+            if (_RetryWouldOverlap(definitionId))
             {
                 return Task.FromResult(WorkflowRepairResult.Refused);
             }
 
             return Task.FromResult(_RetryWorkflow(workflowId, repair, callerTenantId, rejectCrossTenant));
         }
+    }
+
+    private bool _RetryWouldOverlap(Guid definitionId)
+    {
+        return _cronJobs.TryGetValue(definitionId, out var definition)
+            && CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
+            && (
+                _cronOccurrences.Values.Any(x => x.CronJobId == definitionId && CronOverlapRule.IsUnfinished(x.Status))
+                || _HasUnfinishedRecurringWorkflow(definitionId)
+            );
     }
 
     private WorkflowRepairResult _RetryWorkflow(

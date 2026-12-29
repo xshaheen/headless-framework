@@ -686,7 +686,9 @@ internal sealed class JobsCommands(
                     request,
                     id,
                     (wfId, repair, ct) => _writer.RetryWorkflowAsync(wfId, repair, ct),
-                    cancellationToken
+                    cancellationToken,
+                    "Workflow state or revision changed, or another run of its recurring definition started, before "
+                        + "your retry was applied."
                 ),
         };
 
@@ -1560,7 +1562,8 @@ internal sealed class JobsCommands(
                 ? $"Workflow is {workflow.Status}; retry is only available when Failed."
             : workflow.EndReason == JobWorkflowEndReason.Deadline
                 ? "Workflow ended because its deadline elapsed and cannot be retried."
-            : "Workflow is not eligible for forward retry.";
+            : "Workflow is not eligible for forward retry, for example while another run of its recurring "
+                + "definition is unfinished.";
 
         if (workflow.Status != JobWorkflowStatus.CompensationFailed)
         {
@@ -1604,7 +1607,8 @@ internal sealed class JobsCommands(
         DashboardCommandRequest request,
         string id,
         Func<Guid, JobWorkflowRepair, CancellationToken, Task<bool>> execute,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string refusal = "Workflow state or revision changed before your repair was applied."
     )
     {
         if (!Guid.TryParse(id, out var workflowId))
@@ -1659,7 +1663,7 @@ internal sealed class JobsCommands(
         var accepted = await execute(workflowId, repair, cancellationToken).ConfigureAwait(false);
         if (!accepted)
         {
-            return (_Skipped(id, "Workflow state or revision changed before your repair was applied."), true);
+            return (_Skipped(id, refusal), true);
         }
 
         // The repair has already committed. A readback or publication failure must never turn a committed repair

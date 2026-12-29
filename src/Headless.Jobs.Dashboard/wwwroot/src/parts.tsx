@@ -201,9 +201,30 @@ export function useWorkflowsReread(queryKey: readonly unknown[], moves: (change:
   useEffect(() => {
     void client.invalidateQueries({ predicate: (query) => unwatched.has(query.queryHash) }, { cancelRefetch: false })
   }, [client, unwatched])
+  // A read in flight may not show the row yet, and may already hold its old status. Reading over it would join a
+  // first fetch and lose the change, or drop a next page, so the reread waits for it to settle.
+  const owed = useRef(false)
+  useEffect(
+    () =>
+      client.getQueryCache().subscribe(() => {
+        if (owed.current && client.isFetching({ queryKey: JSON.parse(keyText) as unknown[] }) === 0) {
+          owed.current = false
+          reread()
+        }
+      }),
+    [client, keyText, reread],
+  )
   useStreamEvent('change', (change) => {
-    // A read in flight may not show the row yet, and may already hold its old status.
-    if (change.topic === workflowsTopic && (moves(change) || client.isFetching({ queryKey }) > 0)) {
+    if (change.topic !== workflowsTopic) {
+      return
+    }
+
+    // An answer for a filter or search left behind holds the old status, and nothing else would read it again.
+    void client.invalidateQueries({ queryKey, type: 'inactive', refetchType: 'none' })
+
+    if (client.isFetching({ queryKey }) > 0) {
+      owed.current = true
+    } else if (moves(change)) {
       reread()
     }
   })

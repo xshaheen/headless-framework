@@ -2538,8 +2538,6 @@ internal sealed partial class RelationalJobPersistenceProvider
         await command.Guid("cronJobId", cronJobId).ExecuteAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    // A definition cannot gain or lose a workflow without a new schedule revision, which the fence already checked.
-
     private Task<bool> _CronHasUnfinishedAsync(
         JobsSession session,
         Guid cronJobId,

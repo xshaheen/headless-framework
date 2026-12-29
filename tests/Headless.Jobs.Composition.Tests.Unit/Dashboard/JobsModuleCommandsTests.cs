@@ -118,7 +118,7 @@ public sealed class JobsModuleCommandsTests : TestBase
         // when
         var started = await node.Module.ExecuteAsync(_Request("jobs.run-now", cronJob.Id), AbortToken);
         var again = await node.Module.ExecuteAsync(_Request("jobs.run-now", cronJob.Id), AbortToken);
-        var deleted = await node.Module.ExecuteAsync(_Request("jobs.delete", cronJob.Id), AbortToken);
+        var deleted = await node.Module.ExecuteAsync(_Request("jobs.delete-cron", cronJob.Id), AbortToken);
         var receipt = (await node.Store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJob.Id, AbortToken))
             .Should()
             .ContainSingle()
@@ -128,9 +128,9 @@ public sealed class JobsModuleCommandsTests : TestBase
         // then
         started.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
         receipt.WorkflowInstanceId.Should().NotBeNull();
-        again.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
-        deleted.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
-        requeued.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
+        again.Rows.Should().ContainSingle().Which.Reason.Should().Be(JobsRules.OverlapForbidden);
+        deleted.Rows.Should().ContainSingle().Which.Reason.Should().Be(JobsRules.UnfinishedWorkflowCronDelete);
+        requeued.Rows.Should().ContainSingle().Which.Reason.Should().Be(JobsRules.RecurringWorkflowRequeue);
         (await node.Store.GetCronJobByIdAsync(cronJob.Id, AbortToken)).Should().NotBeNull();
     }
 
