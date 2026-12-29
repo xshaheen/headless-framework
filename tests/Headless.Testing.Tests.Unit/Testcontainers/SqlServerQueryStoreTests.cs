@@ -14,7 +14,7 @@ public sealed class SqlServerQueryStoreTests : TestBase
     {
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
-        var sqlException = _CreateSqlException(0, "Operation cancelled by user.");
+        var sqlException = CreateSqlException(0, "Operation cancelled by user.");
 
         var disableThrown = await FluentActions
             .Awaiting(() => SqlServerQueryStore.DisableCoreAsync(_ => Task.FromException(sqlException), cts.Token))
@@ -83,7 +83,7 @@ public sealed class SqlServerQueryStoreTests : TestBase
             .ThrowAsync<InvalidOperationException>();
 
         var invalidOperation = new InvalidOperationException("Connection is closed.");
-        var sqlException = _CreateSqlException(50000, "Database error.");
+        var sqlException = CreateSqlException(50000, "Database error.");
 
         (
             await FluentActions
@@ -189,7 +189,7 @@ public sealed class SqlServerQueryStoreTests : TestBase
             .BeSameAs(unrelated);
     }
 
-    private static SqlException _CreateSqlException(int number, string message)
+    internal static SqlException CreateSqlException(int number, string message)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
 
