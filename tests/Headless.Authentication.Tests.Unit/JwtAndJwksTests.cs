@@ -577,6 +577,86 @@ public sealed class JwtAndJwksTests : TestBase
     }
 
     [Fact]
+    public async Task should_reject_non_portable_active_key_id_and_previous_pepper_keys_in_session_and_challenge_options()
+    {
+        const string validPepper = "valid-pepper-at-least-32-characters-long-0001";
+        const string previousPepper = "previous-pepper-at-least-32-characters-long-2";
+
+        // Build the unpaired surrogate at runtime: [InlineData] metadata UTF-8 encodes it into U+FFFD.
+        string[] invalidKeyIds = [" v1", "v1 ", "v1\0", "v1" + '\uD800'];
+
+        static async Task assertSessionFailsAsync(Action<SessionOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddSessions(s =>
+                {
+                    s.Pepper = validPepper;
+                    mutate(s);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<SessionOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        static async Task assertChallengeFailsAsync(Action<ChallengeOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddChallenges(c =>
+                {
+                    c.Pepper = validPepper;
+                    mutate(c);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<ChallengeOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        foreach (var invalidKeyId in invalidKeyIds)
+        {
+            await assertSessionFailsAsync(s => s.ActiveKeyId = invalidKeyId);
+            await assertSessionFailsAsync(s => s.PreviousPeppers[invalidKeyId] = previousPepper);
+            await assertChallengeFailsAsync(c => c.ActiveKeyId = invalidKeyId);
+            await assertChallengeFailsAsync(c => c.PreviousPeppers[invalidKeyId] = previousPepper);
+        }
+
+        // Valid portable key IDs continue to pass.
+        var validServices = new ServiceCollection();
+        validServices.AddLogging();
+        validServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s =>
+            {
+                s.ActiveKeyId = "v2";
+                s.Pepper = validPepper;
+                s.PreviousPeppers["v1"] = previousPepper;
+            });
+            auth.AddChallenges(c =>
+            {
+                c.ActiveKeyId = "v2";
+                c.Pepper = validPepper;
+                c.PreviousPeppers["v1"] = previousPepper;
+            });
+        });
+
+        await using var validProvider = validServices.BuildServiceProvider();
+        validProvider.GetRequiredService<IOptions<SessionOptions>>().Value.ActiveKeyId.Should().Be("v2");
+        validProvider.GetRequiredService<IOptions<ChallengeOptions>>().Value.ActiveKeyId.Should().Be("v2");
+    }
+
+    [Fact]
     public async Task should_clamp_max_value_access_token_lifetime_without_overflow_and_reject_non_positive_before_store_write()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));

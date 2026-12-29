@@ -249,6 +249,130 @@ public sealed class EfAuditLogRetentionTests : TestBase
         tracker.OpenedCount.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_translate_cancelled_database_exception_to_operation_canceled_and_still_close_purge_window()
+    {
+        // given — simulate SQL Server reporting mid-flight cancel as DbException while token is cancelled
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync(AbortToken);
+
+        var setupOptions = new DbContextOptionsBuilder<AuditStoreDbContext>().UseSqlite(conn).Options;
+        await using (var setupDb = new AuditStoreDbContext(setupOptions))
+        {
+            await setupDb.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        using var cts = new CancellationTokenSource();
+        var cancelFault = new FakeDbException("Operation cancelled by user.");
+        var interceptor = new MidFlightCancelCommandInterceptor(cts, cancelFault);
+        var dbOptions = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(conn)
+            .AddInterceptors(interceptor)
+            .Options;
+
+        await using var metricServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var retention = new TrackingWindowEfRetention(
+            new SqliteContextFactory(dbOptions),
+            new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)),
+            new AuditLogMetrics(metricServices.GetRequiredService<IMeterFactory>())
+        );
+
+        // when — mid-flight cancel during ExecuteDeleteAsync
+        var cancelAct = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, cts.Token);
+
+        // then — translated to OperationCanceledException carrying inner DbException and token, and window still closes
+        var caught = await cancelAct.Should().ThrowAsync<OperationCanceledException>();
+        caught.Which.CancellationToken.Should().Be(cts.Token);
+        caught.Which.InnerException.Should().BeSameAs(cancelFault);
+        retention.Opened.Should().Be(1);
+        retention.Closed.Should().Be(1);
+        retention.ClosedOutsideTransaction.Should().BeTrue();
+
+        // when — uncancelled DbException propagates unchanged
+        interceptor.CancelBeforeThrowing = false;
+        var faultAct = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, AbortToken);
+
+        // then
+        (await faultAct.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(cancelFault);
+    }
+
+    [Fact]
+    public async Task should_translate_cancelled_database_exception_to_operation_canceled_in_ef_read_audit_log()
+    {
+        // given
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync(AbortToken);
+
+        var setupOptions = new DbContextOptionsBuilder<AuditStoreDbContext>().UseSqlite(conn).Options;
+        await using (var setupDb = new AuditStoreDbContext(setupOptions))
+        {
+            await setupDb.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        using var cts = new CancellationTokenSource();
+        var cancelFault = new FakeDbException("Operation cancelled by user.");
+        var interceptor = new MidFlightCancelCommandInterceptor(cts, cancelFault);
+        var dbOptions = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(conn)
+            .AddInterceptors(interceptor)
+            .Options;
+
+        var reader = new EfReadAuditLog<AuditStoreDbContext>(new SqliteContextFactory(dbOptions));
+
+        // when — mid-flight cancel during query execution
+        var cancelAct = () => reader.QueryAsync(new AuditLogQuery(), cts.Token);
+
+        // then — translated to OperationCanceledException carrying inner DbException and token
+        var caught = await cancelAct.Should().ThrowAsync<OperationCanceledException>();
+        caught.Which.CancellationToken.Should().Be(cts.Token);
+        caught.Which.InnerException.Should().BeSameAs(cancelFault);
+
+        // when — uncancelled DbException propagates unchanged
+        interceptor.CancelBeforeThrowing = false;
+        var faultAct = () => reader.QueryAsync(new AuditLogQuery(), AbortToken);
+
+        // then
+        (await faultAct.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(cancelFault);
+    }
+
+    private sealed class FakeDbException(string message) : DbException(message);
+
+    private sealed class MidFlightCancelCommandInterceptor(CancellationTokenSource cts, DbException fault)
+        : DbCommandInterceptor
+    {
+        public bool CancelBeforeThrowing { get; set; } = true;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (CancelBeforeThrowing)
+            {
+                cts.Cancel();
+            }
+
+            throw fault;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (CancelBeforeThrowing)
+            {
+                cts.Cancel();
+            }
+
+            throw fault;
+        }
+    }
+
     private sealed class TrackingWindowEfRetention(
         IDbContextFactory<AuditStoreDbContext> dbFactory,
         TimeProvider timeProvider,

@@ -3,6 +3,7 @@
 using System.Globalization;
 using FluentValidation;
 using Headless.Api;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -153,6 +154,96 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
+    }
+
+    [Fact]
+    public async Task should_answer_400_when_a_typed_filter_gets_no_body_for_an_optional_value_type_request()
+    {
+        // given
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+            collection.AddScoped<IValidator<StructFilterRequest>, StructFilterRequestValidator>()
+        );
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapPost("/orders", (string? tag, StructFilterRequest? request) => TypedResults.Ok(request?.Name + tag))
+            .Validate<StructFilterRequest>();
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "null");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        httpContext.SetEndpoint(endpoint);
+
+        // when
+        await endpoint.RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
+    }
+
+    [Fact]
+    public async Task should_validate_nullable_value_type_arguments_and_skip_nullable_mediator_requests()
+    {
+        // given
+        var mediatorValidator = new CountingStructMediatorValidator();
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddScoped<IValidator<StructFilterRequest>, StructFilterRequestValidator>();
+            collection.AddSingleton<IValidator<StructMediatorRequest>>(mediatorValidator);
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        var group = endpoints.MapGroup("/api").ValidateArguments();
+        var handlerCalls = 0;
+        group.MapPost(
+            "/orders",
+            ([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] StructFilterRequest? request) =>
+            {
+                handlerCalls++;
+                return TypedResults.Ok(request?.Name ?? "empty");
+            }
+        );
+        group.MapPost(
+            "/mediator-orders",
+            ([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] StructMediatorRequest? request) =>
+                TypedResults.Ok(request?.Name ?? "empty")
+        );
+
+        var built = endpoints.DataSources.SelectMany(source => source.Endpoints).ToList();
+        var ordersEndpoint = built[0];
+        var mediatorEndpoint = built[1];
+
+        // when — invalid non-null nullable struct answers 422 without invoking the handler
+        var invalidContext = MinimalApiTestHost.CreatePostContext(services, """{"name":""}""");
+        await ordersEndpoint.RequestDelegate!(invalidContext);
+
+        // then
+        handlerCalls.Should().Be(0);
+        invalidContext.Response.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
+        var errors = (await MinimalApiTestHost.ReadJsonAsync(invalidContext, AbortToken)).GetProperty("errors");
+        errors.TryGetProperty("name", out _).Should().BeTrue();
+
+        // when — valid non-null nullable struct reaches the handler
+        var validContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"Lamp"}""");
+        await ordersEndpoint.RequestDelegate!(validContext);
+
+        // then
+        handlerCalls.Should().Be(1);
+        validContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+
+        // when — omitted nullable struct is skipped as optional
+        var emptyContext = MinimalApiTestHost.CreatePostContext(services, "null");
+        await ordersEndpoint.RequestDelegate!(emptyContext);
+
+        // then
+        handlerCalls.Should().Be(2);
+        emptyContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+
+        // when — nullable value-type mediator request is skipped so sending it does not validate twice
+        var mediatorContext = MinimalApiTestHost.CreatePostContext(services, """{"name":""}""");
+        await mediatorEndpoint.RequestDelegate!(mediatorContext);
+
+        // then
+        mediatorContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        mediatorValidator.Calls.Should().Be(0);
     }
 
     [Fact]
@@ -553,5 +644,28 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         {
             RuleFor(x => x).Must(_ => false).WithMessage("Should not run");
         }
+    }
+
+    public readonly record struct StructFilterRequest(string Name);
+
+    public sealed class StructFilterRequestValidator : AbstractValidator<StructFilterRequest>
+    {
+        public StructFilterRequestValidator()
+        {
+            RuleFor(x => x.Name).NotEmpty();
+        }
+    }
+
+    public readonly record struct StructMediatorRequest(string Name) : IRequest<string>;
+
+    private sealed class CountingStructMediatorValidator : AbstractValidator<StructMediatorRequest>
+    {
+        public CountingStructMediatorValidator()
+        {
+            RuleFor(x => x.Name).NotEmpty();
+            RuleFor(x => x.Name).Must(_ => ++Calls > 0);
+        }
+
+        public int Calls { get; private set; }
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Authentication.Internal;
 using Headless.Hosting;
 
 namespace Headless.Authentication;
@@ -157,8 +158,13 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
         RuleFor(x => x.ActiveKeyId)
             .NotEmpty()
             .MaximumLength(SessionFieldLimits.KeyIdMaxLength)
-            .Must(static id => !string.IsNullOrWhiteSpace(id) && !id.Contains('.', StringComparison.Ordinal))
-            .WithMessage("ActiveKeyId must be non-empty and must not contain '.'.");
+            .Must(static id =>
+                PortableField.IsValid(id, SessionFieldLimits.KeyIdMaxLength)
+                && !id.Contains('.', StringComparison.Ordinal)
+            )
+            .WithMessage(
+                "ActiveKeyId must be portable key text without leading/trailing whitespace, NUL, unpaired surrogates, or '.'."
+            );
         RuleFor(x => x.Pepper)
             .NotEmpty()
             .MinimumLength(32)
@@ -167,15 +173,14 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
         RuleForEach(x => x.PreviousPeppers)
             .Must(
                 (options, kvp) =>
-                    !string.IsNullOrWhiteSpace(kvp.Key)
-                    && kvp.Key.Length <= SessionFieldLimits.KeyIdMaxLength
+                    PortableField.IsValid(kvp.Key, SessionFieldLimits.KeyIdMaxLength)
                     && !kvp.Key.Contains('.', StringComparison.Ordinal)
                     && !string.Equals(kvp.Key, options.ActiveKeyId, StringComparison.Ordinal)
                     && !string.IsNullOrWhiteSpace(kvp.Value)
                     && kvp.Value.Length >= 32
             )
             .WithMessage(
-                "Each PreviousPeppers entry must have a distinct key id without '.' and a secret of at least 32 characters."
+                "Each PreviousPeppers entry must have a distinct portable key id without '.' and a secret of at least 32 characters."
             );
         RuleFor(x => x.AccountTypeLifetimes).NotNull();
         RuleForEach(x => x.AccountTypeLifetimes)

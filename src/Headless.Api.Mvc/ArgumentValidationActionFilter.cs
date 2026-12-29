@@ -102,13 +102,15 @@ internal sealed class ArgumentValidationActionFilter : IAsyncActionFilter
                 continue;
             }
 
+            var parameterType = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
+
             // The mediator validates its own requests when they are sent, so here they would be validated twice.
-            if (parameter.ParameterType.IsAssignableTo(typeof(IBaseRequest)))
+            if (parameterType.IsAssignableTo(typeof(IBaseRequest)))
             {
                 continue;
             }
 
-            if (ArgumentValidation.For(parameter.ParameterType, isService) is { } validate)
+            if (ArgumentValidation.For(parameterType, isService) is { } validate)
             {
                 (arguments ??= []).Add(new ValidatedArgument(parameter.Name, validate));
             }

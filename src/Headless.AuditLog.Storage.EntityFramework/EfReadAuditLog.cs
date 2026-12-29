@@ -105,8 +105,14 @@ internal sealed class EfReadAuditLog<TContext>(IDbContextFactory<TContext> dbFac
             : entriesQuery.OrderBy(e => e.CreatedAt).ThenBy(e => e.Id);
 
         // One extra row tells whether another page exists without a second count query.
-        var entries = await context
-            .RunStatementAsync(ct => ordered.Take(query.Size + 1).ToListAsync(ct), cancellationToken)
+        var entries = await RelationalAuditLogCancellation
+            .ObserveAsync(
+                context.RunStatementAsync(
+                    ct => RelationalAuditLogCancellation.ObserveAsync(ordered.Take(query.Size + 1).ToListAsync(ct), ct),
+                    cancellationToken
+                ),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         string? continuationToken = null;
 

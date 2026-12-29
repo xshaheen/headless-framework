@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -183,6 +184,63 @@ public sealed class ArgumentValidationActionFilterTests : TestBase
         validator.Calls.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_validate_nullable_value_type_arguments_and_skip_nullable_mediator_requests()
+    {
+        // given
+        var mediatorValidator = new RenameStructOrderValidator();
+        await using var app = await _StartAsync(configure: services =>
+        {
+            services.AddSingleton<IValidator<CreateStructOrder>, CreateStructOrderValidator>();
+            services.AddRequestHandler<RenameStructOrder, string, RenameStructOrderHandler>();
+            services.AddSingleton<IValidator<RenameStructOrder>>(mediatorValidator);
+        });
+        var client = app.GetTestClient();
+
+        // when — invalid non-null nullable struct answers 422
+        using var invalidResponse = await client.PostAsJsonAsync(
+            "/orders/struct",
+            new { name = "", quantity = 0 },
+            AbortToken
+        );
+
+        // then
+        invalidResponse.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        using var body = JsonDocument.Parse(await invalidResponse.Content.ReadAsStringAsync(AbortToken));
+        var errors = body.RootElement.GetProperty("errors").EnumerateObject().Select(x => x.Name.ToUpperInvariant());
+        errors.Should().BeEquivalentTo(["NAME", "QUANTITY"]);
+
+        // when — valid non-null nullable struct runs the action
+        using var validResponse = await client.PostAsJsonAsync(
+            "/orders/struct",
+            new { name = "Lamp", quantity = 2 },
+            AbortToken
+        );
+
+        // then
+        validResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("Lamp x2");
+
+        // when — omitted nullable struct is skipped as optional
+        using var emptyRequest = new HttpRequestMessage(HttpMethod.Post, "/orders/struct");
+        using var emptyResponse = await client.SendAsync(emptyRequest, AbortToken);
+
+        // then
+        emptyResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await emptyResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("empty");
+
+        // when — nullable value-type mediator request runs its validator once (in the mediator), not twice
+        using var mediatorResponse = await client.PostAsJsonAsync(
+            "/orders/rename-struct",
+            new RenameStructOrder("Lamp"),
+            AbortToken
+        );
+
+        // then
+        mediatorResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        mediatorValidator.Calls.Should().Be(1);
+    }
+
     private static List<object> _Filters(WebApplication app)
     {
         return
@@ -270,6 +328,47 @@ public sealed class OrdersController : ControllerBase
         [FromServices] ISender sender,
         CancellationToken cancellationToken
     ) => await sender.Send(request, cancellationToken);
+
+    [HttpPost("struct")]
+    public string CreateStruct([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateStructOrder? order) =>
+        order is { } value ? $"{value.Name} x{value.Quantity}" : "empty";
+
+    [HttpPost("rename-struct")]
+    public async Task<string> RenameStruct(
+        RenameStructOrder? request,
+        [FromServices] ISender sender,
+        CancellationToken cancellationToken
+    ) => request is { } value ? await sender.Send(value, cancellationToken) : "empty";
+}
+
+public readonly record struct CreateStructOrder(string Name, int Quantity);
+
+public sealed class CreateStructOrderValidator : AbstractValidator<CreateStructOrder>
+{
+    public CreateStructOrderValidator()
+    {
+        RuleFor(x => x.Name).NotEmpty();
+        RuleFor(x => x.Quantity).GreaterThan(0);
+    }
+}
+
+public readonly record struct RenameStructOrder(string Name) : IRequest<string>;
+
+public sealed class RenameStructOrderHandler : IRequestHandler<RenameStructOrder, string>
+{
+    public ValueTask<string> Handle(RenameStructOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(request.Name);
+}
+
+public sealed class RenameStructOrderValidator : AbstractValidator<RenameStructOrder>
+{
+    public RenameStructOrderValidator()
+    {
+        RuleFor(x => x.Name).NotEmpty();
+        RuleFor(x => x.Name).Must(_ => ++Calls > 0);
+    }
+
+    public int Calls { get; private set; }
 }
 
 public sealed record RenameOrder(string Name) : IRequest<string>;

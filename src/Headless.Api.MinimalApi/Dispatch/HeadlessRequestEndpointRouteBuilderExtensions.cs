@@ -31,8 +31,8 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// The two-type-parameter overloads return 200 OK with the handler's value; the one-type-parameter overloads, for a
-/// request whose handler returns <see cref="Result"/>, return 204 No Content. Every route publishes its success type and the 400/401/403/404/409/422 problem responses to
-/// OpenAPI.
+/// request whose handler returns <see cref="Result"/>, return 204 No Content. Every route publishes its success type to
+/// OpenAPI; <c>Headless.OpenApi</c> documents the problem responses on every operation.
 /// </para>
 /// <para>
 /// A request whose handler returns a plain value instead of a result maps through the same method

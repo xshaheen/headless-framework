@@ -19,12 +19,14 @@ public sealed partial class SwaggerInformationTests : TestBase
 
         examples.Select(x => x.Key).Should().BeEquivalentTo([400, 401, 403, 404, 409, 422, 500]);
 
-        foreach (var body in new[] { 401, 403, 404, 409 }.SelectMany(status => examples[status]))
+        foreach (var body in new[] { 400, 401, 403, 404, 409 }.SelectMany(status => examples[status]))
         {
             _ShouldBeAnError(body["error"]!);
             ((string?)body["error"]!["message"]).Should().Be((string?)body["detail"]);
             body.Should().NotContainKey("errors");
         }
+
+        ((string?)examples[400].Single()["error"]!["code"]).Should().Be("g:invalid_request");
 
         foreach (var error in examples[422].Single()["errors"]!.AsObject().SelectMany(field => field.Value!.AsArray()))
         {

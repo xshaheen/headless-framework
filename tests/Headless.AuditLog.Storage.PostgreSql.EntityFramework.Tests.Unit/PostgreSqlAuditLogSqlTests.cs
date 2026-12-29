@@ -35,6 +35,25 @@ public sealed class PostgreSqlAuditLogSqlTests
     }
 
     [Fact]
+    public void should_include_schema_and_table_metadata_in_updated_append_only_trigger_functions()
+    {
+        // when
+        var sessionSql = PostgreSqlAuditLogSql.AppendOnlyFunctionSql("headless", "audit_log_entries");
+        var ownerSql = PostgreSqlAuditLogSql.OwnerAppendOnlyFunctionSql("headless", "audit_log_entries");
+
+        // then
+        sessionSql.Should().Contain("ERRCODE = 'insufficient_privilege'");
+        sessionSql.Should().Contain("SCHEMA = TG_TABLE_SCHEMA");
+        sessionSql.Should().Contain("TABLE = TG_TABLE_NAME");
+        sessionSql.Should().NotContain("pg_has_role");
+
+        ownerSql.Should().Contain("ERRCODE = 'insufficient_privilege'");
+        ownerSql.Should().Contain("SCHEMA = TG_TABLE_SCHEMA");
+        ownerSql.Should().Contain("TABLE = TG_TABLE_NAME");
+        ownerSql.Should().Contain("pg_has_role");
+    }
+
+    [Fact]
     public void should_run_every_owner_function_with_a_pinned_search_path_and_close_it_to_public()
     {
         // when

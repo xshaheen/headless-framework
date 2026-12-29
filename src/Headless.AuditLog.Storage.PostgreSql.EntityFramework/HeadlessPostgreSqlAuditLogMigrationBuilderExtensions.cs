@@ -82,14 +82,18 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
         _ValidateMinimumRetention(minimumRetention);
 
         var tableName = AuditLogMigrationNames.Resolve(StorageProvider.PostgreSql, schema, table);
-        var sql = new StringBuilder(PostgreSqlAuditLogSql.AppendOnly(schema, tableName)).AppendLine();
+        var sql = new StringBuilder();
 
         if (ownerPurge)
         {
-            sql.AppendLine(PostgreSqlAuditLogSql.OwnerPurge(schema, tableName, minimumRetention));
+            sql.AppendLine(PostgreSqlAuditLogSql.OwnerAppendOnlyFunctionSql(schema, tableName));
+            sql.AppendLine(PostgreSqlAuditLogSql.AppendOnlyTriggersSql(schema, tableName));
+            sql.AppendLine(PostgreSqlAuditLogSql.OwnerPurgeFunctionSql(schema, tableName, minimumRetention));
         }
         else
         {
+            sql.AppendLine(PostgreSqlAuditLogSql.AppendOnlyFunctionSql(schema, tableName));
+            sql.AppendLine(PostgreSqlAuditLogSql.AppendOnlyTriggersSql(schema, tableName));
             // Remove any SECURITY DEFINER purge function left behind when downgrading from Owner to SessionSetting.
             sql.AppendLine(
                 $"DROP FUNCTION IF EXISTS {PostgreSqlAuditLogSql.Qualify(schema, PostgreSqlAuditLogSql.PurgeFunction(tableName))};"
