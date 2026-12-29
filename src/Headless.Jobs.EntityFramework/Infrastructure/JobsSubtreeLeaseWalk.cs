@@ -36,6 +36,12 @@ internal static class JobsSubtreeLeaseWalk
     /// so a test can deterministically invalidate the root's lease and drive the fence. Always
     /// <see langword="null"/> in production.
     /// </param>
+    /// <param name="sqliteStoreNow">The host clock bound for SQLite workflow-deadline gates.</param>
+    /// <param name="claimedByRoot">
+    /// Optional caller-owned accumulator populated with each root and every granted descendant generation as each
+    /// frontier commits, so an aborted walk can release already-granted descendants.
+    /// </param>
+    /// <param name="cancellationToken">Token observed between frontier statements.</param>
     public static async Task<Dictionary<Guid, Dictionary<Guid, long>>> LeaseNonTimedDescendantsAsync<TTimeJob>(
         DbContext context,
         IReadOnlyCollection<JobsGrantedRow> roots,
@@ -44,6 +50,7 @@ internal static class JobsSubtreeLeaseWalk
         int maxChainDepth,
         Func<Task>? onBeforeFirstLease = null,
         DateTimeOffset? sqliteStoreNow = null,
+        Dictionary<Guid, Dictionary<Guid, long>>? claimedByRoot = null,
         CancellationToken cancellationToken = default
     )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
@@ -59,7 +66,7 @@ internal static class JobsSubtreeLeaseWalk
             indexes.Index(nameof(TimeJobEntity.ParentId))
         );
         var jobsById = JobsSqlDialects.Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
-        var claimedByRoot = new Dictionary<Guid, Dictionary<Guid, long>>(roots.Count);
+        claimedByRoot ??= [];
         var rootGenerations = new Dictionary<Guid, long>(roots.Count);
 
         // Each frontier node carries the root whose lease it inherits, so one discovery SELECT serves the batch.
@@ -67,7 +74,13 @@ internal static class JobsSubtreeLeaseWalk
 
         foreach (var root in roots)
         {
-            claimedByRoot[root.Id] = new Dictionary<Guid, long> { [root.Id] = root.Generation };
+            if (!claimedByRoot.TryGetValue(root.Id, out var claimedNodes))
+            {
+                claimedNodes = [];
+                claimedByRoot[root.Id] = claimedNodes;
+            }
+
+            claimedNodes[root.Id] = root.Generation;
             rootGenerations[root.Id] = root.Generation;
             frontier.Add((root.Id, root.Id));
         }
@@ -76,6 +89,8 @@ internal static class JobsSubtreeLeaseWalk
 
         for (var depth = 1; frontier.Count != 0 && depth < maxChainDepth; depth++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var rootsByParent = frontier.ToLookup(x => x.NodeId, x => x.RootId);
             var parentIdsByRoot = frontier
                 .GroupBy(x => x.RootId)
@@ -140,6 +155,8 @@ internal static class JobsSubtreeLeaseWalk
 
             foreach (var (rootId, childIds) in childIdsByRoot)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 // The statement re-asserts every eligibility arm on the updated row rather than trusting discovery: a
                 // child rescheduled, re-parented, or started since must not be claimed as an in-tree continuation. The
                 // root fence refuses the whole level once the walk outlived the root's lease or another attempt took
@@ -181,7 +198,7 @@ internal static class JobsSubtreeLeaseWalk
                         // root. A stale walk racing a newer claim of the same tree meets a child lease that outlives
                         // the root deadline its own snapshot reads, and refuses it.
                         supersededBefore: JobsLeaseGrant.StoredDeadline(columns, "jobs_superseded", rootParameter),
-                        cancellationToken
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false);
 
