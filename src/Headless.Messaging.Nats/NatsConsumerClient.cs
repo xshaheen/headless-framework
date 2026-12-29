@@ -583,6 +583,10 @@ internal sealed class NatsConsumerClient(
                 while (!cancellationToken.IsCancellationRequested && !IsDisposed)
                 {
                     await PauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+                    if (cancellationToken.IsCancellationRequested || IsDisposed)
+                    {
+                        break;
+                    }
 
                     using var receiveLease = AcquireReceiveLease(cancellationToken);
 
@@ -631,6 +635,10 @@ internal sealed class NatsConsumerClient(
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 startupReady.TrySetCanceled(cancellationToken);
+                break;
+            }
+            catch (ObjectDisposedException) when (IsDisposed)
+            {
                 break;
             }
             catch (ResourceProvisioningException ex)
@@ -1712,6 +1720,7 @@ internal sealed class NatsConsumerClient(
         ReceiveTokenState receiveTokenState;
         lock (_receiveLock)
         {
+            Ensure.NotDisposed(_receiveTokenState.Retired, this);
             receiveTokenState = _receiveTokenState;
             receiveTokenState.RefCount++;
         }

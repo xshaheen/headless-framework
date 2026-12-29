@@ -137,15 +137,26 @@ public static class SetupMessagingAzureServiceBus
             var routes = sp.GetRequiredService<IMessageMetadataRegistry>().GetAll();
             var options = sp.GetRequiredService<IOptions<AzureServiceBusMessagingOptions>>().Value;
             return routes.Where(route =>
-                options.EnableSessions
-                || (
-                    route.Route.Lane == MessageLane.Bus
-                    && options.CustomProducers.Any(producer =>
-                        producer.EnableSessions
-                        && string.Equals(producer.MessageTypeName, route.Route.MessageName, StringComparison.Ordinal)
+            {
+                if (options.EnableSessions)
+                {
+                    return true;
+                }
+
+                if (route.Route.Lane != MessageLane.Bus)
+                {
+                    return false;
+                }
+
+                var topicPath = options
+                    .CustomProducers.FirstOrDefault(producer =>
+                        string.Equals(producer.MessageTypeName, route.Route.MessageName, StringComparison.Ordinal)
                     )
-                )
-            );
+                    ?.TopicPath
+                    ?? options.TopicPath;
+
+                return AzureServiceBusTopologyProvisioner.RequiresSessions(options, topicPath);
+            });
         }
 
         public void AddServices(IServiceCollection services)

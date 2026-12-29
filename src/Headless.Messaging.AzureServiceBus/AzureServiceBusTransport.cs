@@ -74,7 +74,7 @@ internal sealed class AzureServiceBusTransport(
             message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
                 MessageLane.Bus,
-                busOptions.Value.EnableSessions || producer.EnableSessions,
+                AzureServiceBusTopologyProvisioner.RequiresSessions(busOptions.Value, producer.TopicPath),
                 _timeProvider.GetUtcNow()
             );
         }

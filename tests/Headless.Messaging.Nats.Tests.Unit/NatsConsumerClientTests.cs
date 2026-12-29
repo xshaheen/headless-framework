@@ -2203,6 +2203,43 @@ public sealed class NatsConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_exit_durable_loop_cleanly_without_error_when_paused_client_shuts_down()
+    {
+        var timeProvider = new FakeTimeProvider();
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+
+        var consumer = Substitute.For<INatsJSConsumer>();
+        consumer.Info.Returns(
+            new ConsumerInfo
+            {
+                StreamName = "test-stream",
+                Name = "test-durable",
+                Config = new ConsumerConfig { AckWait = TimeSpan.FromSeconds(30) },
+            }
+        );
+
+        await using var client = _CreateClient(
+            consumer: consumer,
+            timeProvider: timeProvider,
+            onMessage: (_, _) => Task.CompletedTask,
+            onLog: args => logs.Enqueue(args)
+        );
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await client.PauseAsync(AbortToken);
+
+        using var listenCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), listenCts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken).AsTask().Bounded(TimeSpan.FromSeconds(5));
+
+        // Shut down while parked at PauseGate without cancelling the listener token: the loop must exit cleanly
+        // with no errors and without entering retry backoff on the fake clock.
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await listening.Bounded(TimeSpan.FromSeconds(5));
+
+        logs.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_preserve_delivery_order_for_sequential_concurrency_one_consumer()
     {
         var timeProvider = new TimerSignalingFakeTimeProvider();

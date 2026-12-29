@@ -157,26 +157,44 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
                             continue; // Already reported as a missing topic.
                         }
 
+                        ILookup<string, string> subscriptions;
+                        try
+                        {
+                            subscriptions = await AwsTopology
+                                .ListQueueSubscriptionsAsync(sns, topicArn, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Amazon.SimpleNotificationService.Model.NotFoundException)
+                        {
+                            topicArns.Remove(topic);
+                            missing.Add($"SNS topic '{topic}'");
+                            continue;
+                        }
+
                         if (!policy.HasSqsPermission(topicArn, queueArn))
                         {
                             missing.Add($"SQS queue policy of '{queue.Name}' allowing SNS topic '{topic}'");
                         }
 
-                        var subscriptions = await AwsTopology
-                            .ListQueueSubscriptionsAsync(sns, topicArn, cancellationToken)
-                            .ConfigureAwait(false);
                         var raw = false;
 
                         foreach (var subscriptionArn in subscriptions[queueArn])
                         {
-                            if (
-                                await AwsTopology
-                                    .IsRawDeliveryAsync(sns, subscriptionArn, cancellationToken)
-                                    .ConfigureAwait(false)
-                            )
+                            try
                             {
-                                raw = true;
-                                break;
+                                if (
+                                    await AwsTopology
+                                        .IsRawDeliveryAsync(sns, subscriptionArn, cancellationToken)
+                                        .ConfigureAwait(false)
+                                )
+                                {
+                                    raw = true;
+                                    break;
+                                }
+                            }
+                            catch (Amazon.SimpleNotificationService.Model.NotFoundException)
+                            {
+                                // Unsubscribed concurrently; continue checking any remaining subscriptions.
                             }
                         }
 

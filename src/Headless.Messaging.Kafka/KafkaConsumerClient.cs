@@ -204,8 +204,15 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
         Connect();
 
-        // ReSharper disable once InconsistentlySynchronizedField -- volatile read after Connect guarantees the instance is published.
-        _consumerClient!.Subscribe(topicList);
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _consumerClient is not { } consumerClient)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            consumerClient.Subscribe(topicList);
+        }
 
         _arrivalNames = arrivalNames.ToFrozenDictionary(StringComparer.Ordinal);
 

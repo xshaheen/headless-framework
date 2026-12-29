@@ -1180,6 +1180,39 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
 
         _logs.Entries.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task should_not_create_aws_clients_or_resolve_queue_when_connecting_after_shutdown()
+    {
+        // given: a queue-lane client that has never created SDK clients and a bus-lane client without a resolved URL
+        await using var queueClient = _CreateClientWithSqs(lane: MessageLane.Queue, attachSqs: false);
+        await using var busClient = _CreateClientWithSqs(lane: MessageLane.Bus, queueUrl: string.Empty);
+
+        await queueClient.ShutdownAsync(TimeSpan.FromSeconds(1), AbortToken);
+        await busClient.ShutdownAsync(TimeSpan.FromSeconds(1), AbortToken);
+
+        // when: lifecycle methods enter _ConnectAsync after shutdown completed
+        await queueClient.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken);
+        await queueClient.SubscribeAsync(["https://sqs.local/1/orders"], AbortToken);
+        var fetched = await queueClient.FetchMessageNamesAsync(["orders"], AbortToken);
+        await busClient.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken);
+
+        // then: no SDK clients are leaked and no outbound queue lookup runs
+        fetched.Should().BeEmpty();
+        _GetField<IAmazonSQS>(queueClient, "_sqsClient").Should().BeNull();
+        _GetField<IAmazonSimpleNotificationService>(queueClient, "_snsClient").Should().BeNull();
+        await _sqs.DidNotReceiveWithAnyArgs().GetQueueUrlAsync(default(string)!, AbortToken);
+        await _sqs.DidNotReceiveWithAnyArgs().CreateQueueAsync(default(CreateQueueRequest)!, AbortToken);
+    }
+
+    private static T? _GetField<T>(AmazonSqsConsumerClient client, string name)
+        where T : class
+    {
+        return (T?)
+            typeof(AmazonSqsConsumerClient)
+                .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
+                .GetValue(client);
+    }
 }
 
 file sealed class SignalingLogger<T>(ILogger<T> inner, Action<LogLevel, EventId> onLog) : ILogger<T>

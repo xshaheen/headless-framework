@@ -341,6 +341,72 @@ public sealed class PeerChangeReaderTests : TestBase
     }
 
     [Fact]
+    public async Task should_mark_peer_stale_when_changes_batch_reports_unavailable_sources_and_recover_when_cleared()
+    {
+        // given: node B starts normally, then answers /peer/changes with a partial batch naming an unavailable store
+        await using var nodeB = await _StartPeerAsync("node-b");
+        await using var nodeA = await _StartAAsync();
+        using var reader = _Reader(nodeA);
+        var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Watch("node-b");
+        await started.WaitAsync(_WaitTimeout, AbortToken);
+
+        const string degradedBody = """
+            {
+              "cursor": "c2",
+              "unavailableSources": ["secondary"],
+              "changes": [
+                {
+                  "target": { "module": "messaging", "kind": "received", "id": "msg-healthy" },
+                  "version": "10",
+                  "projection": { "id": "msg-healthy" }
+                }
+              ],
+              "hasMore": false
+            }
+            """;
+
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(degradedBody, System.Text.Encoding.UTF8, "application/json"),
+                }
+                : null
+        );
+        var stale = _publisher.NextAsync(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+        var healthyChange = _publisher.NextAsync(e =>
+            string.Equals(e.Kind, "change", StringComparison.Ordinal)
+            && string.Equals(e.Change?.Target.Id, "msg-healthy", StringComparison.Ordinal)
+        );
+
+        // when: degraded batch arrives, then peer's unavailable sources clear on a subsequent poll
+        _time.Advance(PeerChangeReader.PollInterval);
+        await Task.WhenAll(stale, healthyChange).WaitAsync(_WaitTimeout, AbortToken);
+
+        var recovered = _publisher.NextAsync(e => string.Equals(e.Kind, "fresh", StringComparison.Ordinal));
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"cursor":"c3","unavailableSources":[],"changes":[],"hasMore":false}""",
+                        System.Text.Encoding.UTF8,
+                        "application/json"
+                    ),
+                }
+                : null
+        );
+        await _AdvanceUntilAsync(recovered, "the reader should clear stale once unavailableSources is empty");
+
+        // then: node B was marked stale while still relaying healthy-store changes, and cleared stale when recovered
+        (await stale).Node.Should().Be("node-b");
+        (await healthyChange).Node.Should().Be("node-b");
+        (await recovered).Node.Should().Be("node-b");
+        _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task should_mark_peer_stale_log_one_warning_and_recover_when_a_change_read_throws_an_unexpected_exception()
     {
         // given: node B starts normally, then the next /peer/changes read throws an unexpected non-JSON exception

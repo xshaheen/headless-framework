@@ -131,6 +131,70 @@ public sealed class KafkaConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_exit_subscribe_cleanly_without_throwing_when_client_is_already_shut_down()
+    {
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        var factoryCalls = 0;
+        await using var client = _CreateClient(consumerFactory: _ =>
+        {
+            Interlocked.Increment(ref factoryCalls);
+            return consumer;
+        });
+        await client.ShutdownAsync(TimeSpan.FromSeconds(1), AbortToken);
+
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+
+        factoryCalls.Should().Be(0);
+        consumer.DidNotReceive().Subscribe(Arg.Any<IEnumerable<string>>());
+    }
+
+    [Fact]
+    public async Task should_serialize_subscribe_with_concurrent_shutdown_so_close_waits_for_subscribe()
+    {
+        var subscribeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSubscribe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeCalledDuringSubscribe = false;
+        var insideSubscribe = 0;
+
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        consumer
+            .When(c => c.Subscribe(Arg.Any<IEnumerable<string>>()))
+            .Do(_ =>
+            {
+                Volatile.Write(ref insideSubscribe, 1);
+                subscribeEntered.TrySetResult();
+                releaseSubscribe.Task.GetAwaiter().GetResult();
+                Volatile.Write(ref insideSubscribe, 0);
+            });
+        consumer
+            .When(c => c.Close())
+            .Do(_ =>
+            {
+                if (Volatile.Read(ref insideSubscribe) != 0)
+                {
+                    closeCalledDuringSubscribe = true;
+                }
+            });
+
+        await using var client = _CreateClient(consumer: consumer);
+        var subscribeTask = Task.Run(() => client.SubscribeAsync(["orders.created"], AbortToken).AsTask(), AbortToken);
+        await subscribeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        var shutdownTask = Task.Run(
+            () => client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask(),
+            AbortToken
+        );
+        await Task.Run(static () => { }, AbortToken);
+
+        releaseSubscribe.TrySetResult();
+        await Task.WhenAll(subscribeTask, shutdownTask).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        closeCalledDuringSubscribe.Should().BeFalse();
+        consumer.Received(1).Subscribe(Arg.Any<IEnumerable<string>>());
+        consumer.Received(1).Close();
+    }
+
+    [Fact]
     public async Task should_throw_when_fetching_null_topics()
     {
         await using var client = _CreateClient();

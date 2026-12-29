@@ -100,6 +100,80 @@ public sealed class ServiceBusTransportTests : TestBase
     }
 
     [Fact]
+    public async Task should_enable_sessions_for_other_messages_sharing_a_session_enabled_topic()
+    {
+        // given: global sessions are disabled, one custom producer enables sessions on the default topic, and
+        // another enables sessions on a shared custom topic alongside a non-session producer on that same topic
+        var options = new AzureServiceBusMessagingOptions { EnableSessions = false, TopicPath = "shared-default" };
+        options.CustomProducers.Add(
+            new Headless.Messaging.AzureServiceBus.ServiceBusProducerDescriptor(
+                "orders.session",
+                "shared-default",
+                createSubscription: true,
+                enableSessions: true
+            )
+        );
+        options.CustomProducers.Add(
+            new Headless.Messaging.AzureServiceBus.ServiceBusProducerDescriptor(
+                "billing.session",
+                "shared-custom",
+                createSubscription: true,
+                enableSessions: true
+            )
+        );
+        options.CustomProducers.Add(
+            new Headless.Messaging.AzureServiceBus.ServiceBusProducerDescriptor(
+                "billing.plain",
+                "shared-custom",
+                createSubscription: true,
+                enableSessions: false
+            )
+        );
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        var defaultSender = Substitute.For<ServiceBusSender>();
+        var customSender = Substitute.For<ServiceBusSender>();
+        pool.GetSender("shared-default").Returns(defaultSender);
+        pool.GetSender("shared-custom").Returns(customSender);
+        await using var transport = _CreateTransport(Options.Create(options), pool);
+
+        // when: sending an unconfigured message on the default topic and a plain producer on the shared custom topic
+        var defaultResult = await transport.SendAsync(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = "msg-default",
+                    [Headers.MessageName] = "orders.unconfigured",
+                    [Headers.RoutingAffinityKey] = "tenant-1",
+                },
+                "payload"u8.ToArray()
+            ),
+            AbortToken
+        );
+        var customResult = await transport.SendAsync(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = "msg-custom",
+                    [Headers.MessageName] = "billing.plain",
+                    [Headers.RoutingAffinityKey] = "tenant-2",
+                },
+                "payload"u8.ToArray()
+            ),
+            AbortToken
+        );
+
+        // then: both messages carry SessionId because their destination topics require sessions
+        defaultResult.Succeeded.Should().BeTrue();
+        customResult.Succeeded.Should().BeTrue();
+        await defaultSender
+            .Received(1)
+            .SendMessageAsync(Arg.Is<ServiceBusMessage>(message => message.SessionId == "tenant-1"), AbortToken);
+        await customSender
+            .Received(1)
+            .SendMessageAsync(Arg.Is<ServiceBusMessage>(message => message.SessionId == "tenant-2"), AbortToken);
+    }
+
+    [Fact]
     public async Task should_have_correct_broker_address()
     {
         // given, when
