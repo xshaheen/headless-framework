@@ -41,6 +41,11 @@ public static class JobsMaxLatenessScenarios
             job.RetryCount.Should().Be(0);
             (await store.GetTimeJobAttemptsAsync(jobId, ct)).Should().BeEmpty();
             MaxLatenessTestModule.Invocations(correlation).Should().Be(0);
+
+            // A requeue re-stamps the due time, so the run gets a fresh window.
+            (await scheduler.RequeueAsync(jobId, ct)).Should().Be(JobRequeueOutcome.Requeued);
+            await _WaitForSuccessAsync(store, jobId, ct);
+            MaxLatenessTestModule.Invocations(correlation).Should().Be(1);
         }
 
         // A run past its due time but inside the window runs.
@@ -53,7 +58,7 @@ public static class JobsMaxLatenessScenarios
                 ct
             );
 
-            await _WaitForJobAsync(store, jobId, JobStatus.Succeeded, ct);
+            await _WaitForSuccessAsync(store, jobId, ct);
             MaxLatenessTestModule.Invocations(correlation).Should().Be(1);
         }
 
@@ -221,7 +226,8 @@ public static class JobsMaxLatenessScenarios
         {
             var builder = JobWorkflow
                 .Named("lateness-precedence")
-                .Deadline(TimeSpan.FromMilliseconds(100))
+                // Wide enough that the claim below always precedes it: an expired workflow cannot be claimed.
+                .Deadline(TimeSpan.FromSeconds(3))
                 .Start(
                     new LatenessArgs(Guid.NewGuid().ToString("N")),
                     _Now().AddHours(-1),
@@ -262,6 +268,18 @@ public static class JobsMaxLatenessScenarios
 
         await _WaitForJobAsync(store, jobId, JobStatus.Skipped, ct);
         MaxLatenessTestModule.Invocations(correlation).Should().Be(0);
+    }
+
+    // A past-due run settles as DueDone when the fallback sweep claims it before immediate dispatch does.
+    private static async Task _WaitForSuccessAsync(IJobPersistenceProvider store, Guid jobId, CancellationToken ct)
+    {
+        await Eventually.UntilAsync(
+            probeCt => JobsScenarioReads.ReadAsync(store, jobId, probeCt),
+            j => j?.Status is JobStatus.Succeeded or JobStatus.DueDone,
+            timeout: _WaitBudget,
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: ct
+        );
     }
 
     private static async Task<TimeJobEntity> _WaitForJobAsync(
