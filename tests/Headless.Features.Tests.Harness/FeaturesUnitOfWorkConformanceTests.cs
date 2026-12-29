@@ -174,7 +174,8 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await manager.SetAndCommitAsync(_FeatureKey, "c", provider, "wsX1:user-c", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "d", provider, "ws%1:user-d", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "e", provider, "ws_%_a[1]\\:user-e", AbortToken);
-        await manager.SetAndCommitAsync(_FeatureKey, "f", provider, "ws_XX_a1\\:user-f", AbortToken);
+        await manager.SetAndCommitAsync(_FeatureKey, "f", provider, "ws_XX_a[1]\\:user-f", AbortToken);
+        await manager.SetAndCommitAsync(_FeatureKey, "g", provider, "ws_%_a1\\:user-g", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "t1", provider, "tenant-a:ws-1:u1", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "t10", provider, "tenant-a:ws-10:u1", AbortToken);
         await manager.SetAndCommitAsync(_FeatureKey, "tb", provider, "tenant-b:ws-1:u1", AbortToken);
@@ -184,7 +185,8 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _ValueAsync(manager, provider, "wsX1:user-c")).Should().Be("c");
         (await _ValueAsync(manager, provider, "ws%1:user-d")).Should().Be("d");
         (await _ValueAsync(manager, provider, "ws_%_a[1]\\:user-e")).Should().Be("e");
-        (await _ValueAsync(manager, provider, "ws_XX_a1\\:user-f")).Should().Be("f");
+        (await _ValueAsync(manager, provider, "ws_XX_a[1]\\:user-f")).Should().Be("f");
+        (await _ValueAsync(manager, provider, "ws_%_a1\\:user-g")).Should().Be("g");
         (await _ValueAsync(manager, provider, "tenant-a:ws-1:u1")).Should().Be("t1");
         _bus.ClearReceivedCalls();
 
@@ -206,12 +208,13 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _ValueAsync(manager, provider, "ws%1:user-d")).Should().Be("d");
         _bus.ReceivedCalls().Should().HaveCount(2);
 
-        // when — autonomous prefix delete matches literal '%', '_', '[', and '\'
+        // when — autonomous prefix delete matches literal '%', '_', '[', and '\' (isolated '%' and '[' decoys survive)
         await manager.DeleteByProviderKeyPrefixAndCommitAsync(provider, "ws_%_a[1]\\:", AbortToken);
 
         // then
         (await _ValueAsync(manager, provider, "ws_%_a[1]\\:user-e")).Should().BeNull();
-        (await _ValueAsync(manager, provider, "ws_XX_a1\\:user-f")).Should().Be("f");
+        (await _ValueAsync(manager, provider, "ws_XX_a[1]\\:user-f")).Should().Be("f");
+        (await _ValueAsync(manager, provider, "ws_%_a1\\:user-g")).Should().Be("g");
 
         // when — enlisted prefix delete rolls back: rows, warm cache, and announcements stay untouched
         _bus.ClearReceivedCalls();
@@ -930,6 +933,8 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             await values.FindAllAsync(_Feature, FeatureValueProviderNames.Tenant, "t1", AbortToken);
             await values.GetListAsync([.. _Group], FeatureValueProviderNames.Tenant, "t1", AbortToken);
             await values.GetListAsync(FeatureValueProviderNames.Tenant, "t1", AbortToken);
+            await values.GetListAsync(FeatureValueProviderNames.Tenant, ["t1"], AbortToken);
+            await values.GetListByProviderKeyPrefixAsync(FeatureValueProviderNames.Tenant, "t", AbortToken);
             await definitions.GetGroupsListAsync(AbortToken);
             await definitions.GetFeaturesListAsync(AbortToken);
             scope.Complete();

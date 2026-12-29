@@ -81,15 +81,11 @@ public interface IFeatureValueRecordRepository
     /// <param name="providerKeys">The provider-specific scope keys.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>All matching <see cref="FeatureValueRecord"/> instances.</returns>
-    /// <exception cref="NotSupportedException">This storage cannot query multiple provider keys in one batch.</exception>
     Task<List<FeatureValueRecord>> GetListAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw _NotBulkQueryable();
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Returns all feature value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
@@ -99,15 +95,11 @@ public interface IFeatureValueRecordRepository
     /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>All matching <see cref="FeatureValueRecord"/> instances.</returns>
-    /// <exception cref="NotSupportedException">This storage cannot query values by provider key prefix.</exception>
     Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw _NotBulkQueryable();
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>Inserts a new <see cref="FeatureValueRecord"/> into the store.</summary>
     /// <param name="featureValue">The record to insert.</param>
@@ -235,16 +227,12 @@ public interface IFeatureValueRecordRepository
     /// <param name="providerKeys">The provider-specific scope keys.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
-    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
     Task<List<FeatureValueRecord>> GetListEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     /// <summary>
     /// Returns all value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
@@ -255,16 +243,12 @@ public interface IFeatureValueRecordRepository
     /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
-    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
     Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     /// <summary>
     /// Inserts, updates, and deletes the given records inside <paramref name="unitOfWork" />'s transaction, with the
@@ -329,14 +313,6 @@ public interface IFeatureValueRecordRepository
         return new NotSupportedException(
             "The configured feature value repository cannot run inside a unit of work. Use the PostgreSQL, SQL Server, "
                 + "or SQLite features storage, or write through the injected IFeatureManager."
-        );
-    }
-
-    private static NotSupportedException _NotBulkQueryable()
-    {
-        return new NotSupportedException(
-            "The configured feature value repository does not implement multi-key or prefix queries. Use the PostgreSQL, "
-                + "SQL Server, or SQLite features storage, or implement the bulk read members."
         );
     }
 }

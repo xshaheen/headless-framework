@@ -1060,6 +1060,29 @@ public sealed class FeatureManagerTests : TestBase
 
             return Task.FromResult(removed);
         }
+
+        public Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+            IReadOnlyCollection<string> providerKeys,
+            CancellationToken cancellationToken
+        )
+        {
+            IReadOnlyList<string> removed = [.. Values.Keys];
+            Values.Clear();
+
+            return Task.FromResult<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>>(
+                removed.Count == 0 ? [] : [new KeyValuePair<string?, IReadOnlyList<string>>(null, removed)]
+            );
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+            string providerKeyPrefix,
+            CancellationToken cancellationToken
+        )
+        {
+            return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+                new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            );
+        }
     }
 
     [Fact]

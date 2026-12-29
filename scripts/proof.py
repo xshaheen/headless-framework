@@ -391,6 +391,8 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 CONDITION = re.compile(r"\((?P<covered>\d+)/(?P<total>\d+)\)")
 # The coverage settings exclude these assemblies (test helpers shipped as packages), so no run ever measures them.
 UNMEASURED_ASSEMBLY = re.compile(r"\.Testing(\.[^.]+)?$")
+# Matches RELATIONAL_STORAGE_PROVIDERS in scripts/project-graph.py.
+RELATIONAL_STORAGE_PROVIDERS = ("PostgreSql", "SqlServer", "Sqlite")
 
 
 @dataclass
@@ -460,9 +462,13 @@ def line_hits(report: ET.Element | None) -> tuple[dict[str, dict[int, LineHit]],
 
 
 def has_integration_project(assembly: str) -> bool:
-    # A package that talks to a broker, a database, or an HTTP host owns a tests/<Package>.Tests.Integration project;
-    # that is the repository's marker for "needs an external dependency", so its coverage counts integration runs.
-    return (REPO_ROOT / "tests" / f"{assembly}.Tests.Integration").is_dir()
+    # A package that talks to a broker, a database, or an HTTP host owns either a tests/<Package>.Tests.Integration
+    # project or per-engine tests/<Package>.Storage.<Provider>.Tests.Integration suites; that is the repository's
+    # marker for "needs an external dependency", so its coverage counts integration runs.
+    tests = REPO_ROOT / "tests"
+    if (tests / f"{assembly}.Tests.Integration").is_dir():
+        return True
+    return any((tests / f"{assembly}.Storage.{provider}.Tests.Integration").is_dir() for provider in RELATIONAL_STORAGE_PROVIDERS)
 
 
 def percent(covered: int, total: int) -> float:

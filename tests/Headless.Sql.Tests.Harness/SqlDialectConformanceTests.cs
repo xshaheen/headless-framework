@@ -1015,16 +1015,39 @@ public abstract class SqlDialectConformanceTests : TestBase
     {
         var table = await _CreateTableAsync();
         var stamp = new DateTimeOffset(2026, 10, 1, 10, 0, 0, TimeSpan.Zero);
+        var maxLenOwner = new string('p', 64);
         await _ExecuteAsync(
             $"INSERT INTO {table} ({_Column("Key")}, {_Column("Value")}, {_Column("Stamp")}, {_Column("Owner")}) VALUES "
                 + "('k1', 1, @s, 'ws_a:u1'), "
                 + "('k2', 2, @s, 'WS_A:u1'), "
                 + "('k3', 3, @s, 'wsXa:u1'), "
                 + "('k4', 4, @s, 'a%b[c]\\*?:1'), "
-                + "('k5', 5, @s, 'aXb1'), "
-                + "('k6', 6, @s, 'prefix:ws_a:u1'), "
-                + "('k7', 7, @s, NULL)",
-            command => Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, stamp)
+                + "('k5', 5, @s, 'aXb[c]\\*?:1'), "
+                + "('k6', 6, @s, 'a%bc\\*?:1'), "
+                + "('k7', 7, @s, 'prefix:ws_a:u1'), "
+                + "('k8', 8, @s, NULL), "
+                + "('k9', 9, @s, 'abc\\1'), "
+                + "('k10', 10, @s, 'abc1'), "
+                + "('k11', 11, @s, 'ws_a '), "
+                + "('k12', 12, @s, 'ws_a'), "
+                + "('k13', 13, @s, @maxLen), "
+                + "('k14', 14, @s, @fwPercent), "
+                + "('k15', 15, @s, 'ws_%:u1'), "
+                + "('k16', 16, @s, @fwUnderscore), "
+                + "('k17', 17, @s, 'ws__:u1'), "
+                + "('k18', 18, @s, @fwBracket), "
+                + "('k19', 19, @s, 'ws_[:u1'), "
+                + "('k20', 20, @s, @fwBackslash), "
+                + "('k21', 21, @s, 'ws_\\:u1')",
+            command =>
+            {
+                Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, stamp);
+                Dialect.AddParameter(command, "maxLen", SqlColumnType.Text(64), maxLenOwner);
+                Dialect.AddParameter(command, "fwPercent", SqlColumnType.Text(64), "ws_\uFF05:u1");
+                Dialect.AddParameter(command, "fwUnderscore", SqlColumnType.Text(64), "ws_\uFF3F:u1");
+                Dialect.AddParameter(command, "fwBracket", SqlColumnType.Text(64), "ws_\uFF3B:u1");
+                Dialect.AddParameter(command, "fwBackslash", SqlColumnType.Text(64), "ws_\uFF3C:u1");
+            }
         );
 
         (
@@ -1035,6 +1058,7 @@ public abstract class SqlDialectConformanceTests : TestBase
             .Should()
             .Equal("k1");
 
+        // Isolates '%' (k5 differs only at '%') and '[' (k6 differs only at '[').
         (
             await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
                 Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "a%b[c]\\*?:")
@@ -1042,6 +1066,66 @@ public abstract class SqlDialectConformanceTests : TestBase
         )
             .Should()
             .Equal("k4");
+
+        // Trailing backslash must stay a literal backslash rather than escaping the trailing LIKE wildcard.
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "abc\\")
+            )
+        )
+            .Should()
+            .Equal("k9");
+
+        // Trailing space must remain distinct under ordinal comparison.
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_a ")
+            )
+        )
+            .Should()
+            .Equal("k11");
+
+        // A prefix wider than the 64-character column must not truncate and match a 64-character row.
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(128), new string('p', 65))
+            )
+        )
+            .Should()
+            .BeEmpty();
+
+        // Fullwidth Unicode wildcard lookalikes must match their own code points rather than folding to ASCII wildcards.
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_\uFF05:")
+            )
+        )
+            .Should()
+            .Equal("k14");
+
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_\uFF3F:")
+            )
+        )
+            .Should()
+            .Equal("k16");
+
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_\uFF3B:")
+            )
+        )
+            .Should()
+            .Equal("k18");
+
+        (
+            await _KeysWhereAsync(table, Dialect.StartsWithOrdinal(_Column("Owner"), "prefix"), command =>
+                Dialect.AddParameter(command, "prefix", SqlColumnType.Text(64), "ws_\uFF3C:")
+            )
+        )
+            .Should()
+            .Equal("k20");
     }
 
     [Fact]

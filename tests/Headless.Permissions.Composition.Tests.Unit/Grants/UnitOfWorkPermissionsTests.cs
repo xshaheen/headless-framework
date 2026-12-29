@@ -151,6 +151,10 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
         var act = () => _unit.Permissions;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessPermissions*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*AddHeadlessPermissions*UsePostgreSql, UseSqlServer, or UseSqlite.*")
+            .Which.Message.Should()
+            .NotContain("UseEntityFramework");
     }
 }

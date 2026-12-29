@@ -228,7 +228,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     public Task<List<SettingValueRecord>> GetListAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
@@ -269,7 +269,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     public Task<List<SettingValueRecord>> GetListByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);

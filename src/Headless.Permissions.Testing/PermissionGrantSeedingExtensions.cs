@@ -58,13 +58,18 @@ public static class PermissionGrantSeedingExtensions
 
             var records = _BuildRecords(services, names, providerName, providerKey, tenantId);
             var currentTenant = services.GetService<ICurrentTenant>();
+            var cache = services.GetService<ICache<PermissionGrantCacheItem>>();
 
             using (currentTenant?.Change(tenantId))
             {
                 await repository.InsertManyAsync(records, cancellationToken).ConfigureAwait(false);
             }
 
-            await _RemoveCachedAsync(services, names, providerName, providerKey, tenantId).ConfigureAwait(false);
+            if (cache is not null && currentTenant is not null)
+            {
+                await _RemoveCachedAsync(cache, currentTenant, names, providerName, providerKey, tenantId)
+                    .ConfigureAwait(false);
+            }
         }
 
         /// <summary>
@@ -110,20 +115,33 @@ public static class PermissionGrantSeedingExtensions
             var names = _ValidateAndDeduplicate(permissionNames, providerName, providerKey, tenantId);
             var repository = _GetRepository(services);
 
+            var currentTenant = services.GetService<ICurrentTenant>();
+
             if (names.Length == 0)
             {
+                // Still enlist so an inactive, disposed, or wrong-database unit fails as the repository contract requires.
+                using (currentTenant?.Change(tenantId))
+                {
+                    await repository.InsertManyEnlistedAsync(unitOfWork, [], cancellationToken).ConfigureAwait(false);
+                }
+
                 return;
             }
 
             var records = _BuildRecords(services, names, providerName, providerKey, tenantId);
-            var currentTenant = services.GetService<ICurrentTenant>();
+            var cache = services.GetService<ICache<PermissionGrantCacheItem>>();
 
             using (currentTenant?.Change(tenantId))
             {
                 await repository.InsertManyEnlistedAsync(unitOfWork, records, cancellationToken).ConfigureAwait(false);
             }
 
-            unitOfWork.OnCompleted(() => _RemoveCachedAsync(services, names, providerName, providerKey, tenantId));
+            if (cache is not null && currentTenant is not null)
+            {
+                unitOfWork.OnCompleted(() =>
+                    _RemoveCachedAsync(cache, currentTenant, names, providerName, providerKey, tenantId)
+                );
+            }
         }
     }
 
@@ -177,10 +195,11 @@ public static class PermissionGrantSeedingExtensions
     )
     {
         var createdAt = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+        var guidGenerator = services.GetService<IGuidGenerator>();
 
         return Array.ConvertAll(names, name =>
             PermissionGrantRecord.FromStorage(
-                Guid.CreateVersion7(createdAt),
+                guidGenerator?.Create() ?? Guid.CreateVersion7(createdAt),
                 name,
                 providerName,
                 providerKey,
@@ -193,21 +212,14 @@ public static class PermissionGrantSeedingExtensions
     }
 
     private static async ValueTask _RemoveCachedAsync(
-        IServiceProvider services,
+        ICache<PermissionGrantCacheItem> cache,
+        ICurrentTenant currentTenant,
         string[] names,
         string providerName,
         string providerKey,
         string? tenantId
     )
     {
-        if (
-            services.GetService<ICache<PermissionGrantCacheItem>>() is not { } cache
-            || services.GetService<ICurrentTenant>() is not { } currentTenant
-        )
-        {
-            return;
-        }
-
         // Cache keys are scoped by the ambient tenant, which need not be the tenant being seeded. The rows are already
         // committed, so the caller's token must not leave the statuses they replaced in the cache.
         using (currentTenant.Change(tenantId))

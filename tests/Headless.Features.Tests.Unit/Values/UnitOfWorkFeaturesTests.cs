@@ -224,7 +224,11 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         var act = () => _unit.Features;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessFeatures*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*AddHeadlessFeatures*UsePostgreSql, UseSqlServer, or UseSqlite.*")
+            .Which.Message.Should()
+            .NotContain("UseEntityFramework");
     }
 
     [Fact]

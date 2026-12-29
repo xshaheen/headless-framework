@@ -1769,6 +1769,26 @@ public sealed class SettingManagerTests : TestBase
             StoredValue = null;
             return Task.FromResult<IReadOnlyList<string>>([]);
         }
+
+        public Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
+            IReadOnlyCollection<string> providerKeys,
+            CancellationToken cancellationToken
+        )
+        {
+            StoredValue = null;
+            return Task.FromResult<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>>([]);
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+            string providerKeyPrefix,
+            CancellationToken cancellationToken
+        )
+        {
+            StoredValue = null;
+            return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string>>>(
+                new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            );
+        }
     }
 
     #endregion

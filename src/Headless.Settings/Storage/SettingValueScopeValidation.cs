@@ -4,7 +4,7 @@ using Headless.Checks;
 
 namespace Headless.Settings;
 
-/// <summary>Shared scope key checks for relational and EF Core setting value repositories.</summary>
+/// <summary>Shared scope key checks for relational setting value repositories.</summary>
 internal static class SettingValueScopeValidation
 {
     public static void ValidateName(string name)

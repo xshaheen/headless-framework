@@ -217,6 +217,137 @@ public abstract class PermissionGrantSeedConformanceTests<TFixture>(TFixture fix
             .WithMessage("*IPermissionGrantRepository*AddHeadlessPermissions*");
     }
 
+    [Fact]
+    public async Task should_use_registered_guid_generator_when_seeding()
+    {
+        // given
+        var expectedId = Guid.Parse("01960000-0000-7000-8000-000000000042");
+        var guidGenerator = Substitute.For<IGuidGenerator>();
+        guidGenerator.Create().Returns(expectedId);
+        using var host = await _StartHostAsync(new TestCurrentTenant(), services =>
+            services.AddSingleton(guidGenerator)
+        );
+
+        // when
+        await host.Services.SeedPermissionGrantsAsync(["Users.Create"], _Role, "admin", tenantId: null, AbortToken);
+
+        // then
+        var stored = await _Repository(host).GetListAsync(_Role, "admin", AbortToken);
+        stored.Should().ContainSingle().Which.Id.Should().Be(expectedId);
+    }
+
+    [Fact]
+    public async Task should_evict_cache_on_commit_even_when_seeding_service_scope_is_disposed_first()
+    {
+        // given — warm "undefined" cache entry under tenant-a
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var host = await _StartHostAsync(tenant);
+        var store = _CreateStore(host, tenant);
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        (await store.IsGrantedAsync("Users.Create", _Role, "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        await using var connection = fixture.CreateConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // when — seed using a short-lived scope that is disposed before the unit commits
+        await fixture.RunUnitOfWorkAsync(
+            factory,
+            connection,
+            async unit =>
+            {
+                await using var scope = host.Services.CreateAsyncScope();
+                await scope.ServiceProvider.SeedPermissionGrantsAsync(
+                    unit,
+                    ["Users.Create"],
+                    _Role,
+                    "admin",
+                    "tenant-a",
+                    AbortToken
+                );
+            },
+            AbortToken
+        );
+
+        // then — OnCompleted ran cleanly without ObjectDisposedException and evicted the stale cache entry
+        (await store.IsGrantedAsync("Users.Create", _Role, "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+    }
+
+    [Fact]
+    public async Task should_validate_unit_and_arguments_on_enlisted_seeding_including_empty_batches()
+    {
+        // given
+        using var host = await _StartHostAsync(new TestCurrentTenant());
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // when — completed unit must be rejected even on an empty names batch
+        await using var connection = fixture.CreateConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        IUnitOfWork? completedUnit = null;
+        await fixture.RunUnitOfWorkAsync(
+            factory,
+            connection,
+            unit =>
+            {
+                completedUnit = unit;
+                return Task.CompletedTask;
+            },
+            AbortToken
+        );
+
+        var services = host.Services;
+        var completedEmptyAct = async () =>
+            await services.SeedPermissionGrantsAsync(completedUnit!, [], _Role, "admin", tenantId: null, AbortToken);
+
+        // then
+        await completedEmptyAct.Should().ThrowAsync<InvalidOperationException>();
+
+        // when — wrong database unit must be rejected on both empty and non-empty batches
+        await using var otherConnection = fixture.CreateConnection(fixture.OtherDatabaseConnectionString);
+        await otherConnection.OpenAsync(AbortToken);
+        await fixture.RunUnitOfWorkAsync(
+            factory,
+            otherConnection,
+            async wrongDbUnit =>
+            {
+                var wrongDbEmptyAct = () =>
+                    host.Services.SeedPermissionGrantsAsync(
+                        wrongDbUnit,
+                        [],
+                        _Role,
+                        "admin",
+                        tenantId: null,
+                        AbortToken
+                    );
+                var wrongDbNonEmptyAct = () =>
+                    host.Services.SeedPermissionGrantsAsync(
+                        wrongDbUnit,
+                        ["Users.Create"],
+                        _Role,
+                        "admin",
+                        tenantId: null,
+                        AbortToken
+                    );
+                var paddedKeyAct = () =>
+                    host.Services.SeedPermissionGrantsAsync(
+                        wrongDbUnit,
+                        ["Users.Create"],
+                        _Role,
+                        "admin ",
+                        tenantId: null,
+                        AbortToken
+                    );
+
+                await wrongDbEmptyAct.Should().ThrowAsync<InvalidOperationException>();
+                await wrongDbNonEmptyAct.Should().ThrowAsync<InvalidOperationException>();
+                await paddedKeyAct.Should().ThrowAsync<ArgumentException>().WithParameterName("providerKey");
+            },
+            AbortToken
+        );
+    }
+
     private async Task<IHost> _StartHostAsync(
         TestCurrentTenant tenant,
         Action<IServiceCollection>? configureServices = null

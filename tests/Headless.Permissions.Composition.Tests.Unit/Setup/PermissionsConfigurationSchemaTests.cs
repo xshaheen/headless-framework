@@ -356,4 +356,90 @@ public sealed class PermissionsConfigurationSchemaTests
 
         monitor.CurrentValue.CommandTimeout.Should().Be(TimeSpan.FromMinutes(2));
     }
+
+    [Fact]
+    public void should_bind_reload_and_validate_sqlite_permissions_options_across_setup_overloads()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Permissions:Storage:Sqlite:CommandTimeout"] = "00:00:45",
+                    ["Custom:Sqlite:ConnectionString"] = "Data Source=custom-permissions.db",
+                    ["Custom:Sqlite:CommandTimeout"] = "00:01:05",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSqliteSql("Data Source=shared-permissions.db");
+        services.AddHeadlessPermissions(setup => setup.UseSqlite());
+
+        using (var provider = services.BuildServiceProvider())
+        {
+            var monitor = provider.GetRequiredService<IOptionsMonitor<SqlitePermissionsOptions>>();
+            monitor.CurrentValue.ConnectionString.Should().Be("Data Source=shared-permissions.db");
+            monitor.CurrentValue.CommandTimeout.Should().Be(TimeSpan.FromSeconds(45));
+
+            configuration["Headless:Permissions:Storage:Sqlite:CommandTimeout"] = "00:02:00";
+            configuration.Reload();
+            monitor.CurrentValue.CommandTimeout.Should().Be(TimeSpan.FromMinutes(2));
+        }
+
+        var configServices = new ServiceCollection();
+        configServices.AddHeadlessPermissions(setup => setup.UseSqlite(configuration.GetSection("Custom:Sqlite")));
+        using (var provider = configServices.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<SqlitePermissionsOptions>>().Value;
+            opts.ConnectionString.Should().Be("Data Source=custom-permissions.db");
+            opts.CommandTimeout.Should().Be(TimeSpan.FromSeconds(65));
+        }
+
+        var factoryServices = new ServiceCollection();
+        factoryServices.AddSingleton("Data Source=di-permissions.db");
+        factoryServices.AddHeadlessPermissions(setup =>
+            setup.UseSqlite(
+                (options, sp) =>
+                {
+                    options.ConnectionString = sp.GetRequiredService<string>();
+                    options.CommandTimeout = TimeSpan.FromSeconds(50);
+                }
+            )
+        );
+        using (var provider = factoryServices.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<SqlitePermissionsOptions>>().Value;
+            opts.ConnectionString.Should().Be("Data Source=di-permissions.db");
+            opts.CommandTimeout.Should().Be(TimeSpan.FromSeconds(50));
+        }
+
+        var invalidConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Permissions:Storage:Sqlite:CommandTimeout"] = "00:00:00",
+                }
+            )
+            .Build();
+        var invalidServices = new ServiceCollection();
+        invalidServices.AddSingleton<IConfiguration>(invalidConfig);
+        invalidServices.AddHeadlessPermissions(setup => setup.UseSqlite());
+        using (var provider = invalidServices.BuildServiceProvider())
+        {
+            var act = () => provider.GetRequiredService<IOptions<SqlitePermissionsOptions>>().Value;
+            act.Should()
+                .Throw<OptionsValidationException>()
+                .WithMessage("*Headless:Permissions:Storage:Sqlite:ConnectionString*")
+                .WithMessage("*Headless:Permissions:Storage:Sqlite:CommandTimeout*");
+        }
+
+        var bareServices = new ServiceCollection();
+        bareServices.AddHeadlessPermissions(setup => setup.UseSqlite());
+        using (var provider = bareServices.BuildServiceProvider())
+        {
+            var act = () => provider.GetRequiredService<IOptions<SqlitePermissionsOptions>>().Value;
+            act.Should().Throw<InvalidOperationException>().WithMessage("*AddSqliteSql(connectionString)*");
+        }
+    }
 }

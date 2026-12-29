@@ -21,30 +21,31 @@ public sealed class FeaturesStorageOptions
 
     /// <summary>
     /// Gets or sets the name of the table that stores per-provider feature values. Default: <see langword="null"/>,
-    /// which uses the database's conventional name: <c>feature_values</c> on PostgreSQL, <c>FeatureValues</c>
-    /// elsewhere. A configured name is used verbatim, and the table's key and index names derive from it.
+    /// which uses the database's conventional name: <c>feature_values</c> on PostgreSQL and SQLite,
+    /// <c>FeatureValues</c> on SQL Server. A configured name is used verbatim, and the table's key and index names
+    /// derive from it.
     /// </summary>
     public string? FeatureValuesTableName { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the table that stores feature definitions. Default: <see langword="null"/>, which uses
-    /// the database's conventional name: <c>feature_definitions</c> on PostgreSQL, <c>FeatureDefinitions</c>
-    /// elsewhere. A configured name is used verbatim.
+    /// the database's conventional name: <c>feature_definitions</c> on PostgreSQL and SQLite,
+    /// <c>FeatureDefinitions</c> on SQL Server. A configured name is used verbatim.
     /// </summary>
     public string? FeatureDefinitionsTableName { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the table that stores feature group definitions. Default: <see langword="null"/>,
-    /// which uses the database's conventional name: <c>feature_group_definitions</c> on PostgreSQL,
-    /// <c>FeatureGroupDefinitions</c> elsewhere. A configured name is used verbatim.
+    /// which uses the database's conventional name: <c>feature_group_definitions</c> on PostgreSQL and SQLite,
+    /// <c>FeatureGroupDefinitions</c> on SQL Server. A configured name is used verbatim.
     /// </summary>
     public string? FeatureGroupDefinitionsTableName { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the table that holds one lock row for each scope a feature value was written to. Default:
-    /// <see langword="null"/>, which uses the database's conventional name: <c>feature_value_scopes</c> on PostgreSQL,
-    /// <c>FeatureValueScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the lengths of the
-    /// values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
+    /// <see langword="null"/>, which uses the database's conventional name: <c>feature_value_scopes</c> on PostgreSQL
+    /// and SQLite, <c>FeatureValueScopes</c> on SQL Server. A configured name is used verbatim. Its key columns take the
+    /// lengths of the values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
     /// </summary>
     public string? FeatureValueScopesTableName { get; set; }
 

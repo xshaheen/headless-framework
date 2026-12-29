@@ -4,7 +4,7 @@ using Headless.Checks;
 
 namespace Headless.Features;
 
-/// <summary>Shared scope key checks for relational and EF Core feature value repositories.</summary>
+/// <summary>Shared scope key checks for relational feature value repositories.</summary>
 internal static class FeatureValueScopeValidation
 {
     public static void ValidateName(string name)

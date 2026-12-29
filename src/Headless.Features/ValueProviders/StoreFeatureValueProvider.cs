@@ -105,23 +105,23 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     }
 
     /// <inheritdoc/>
-    public virtual async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+    public virtual async Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(providerKeys);
 
         if (providerKeys.Count == 0)
         {
-            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            return [];
         }
 
-        var (nonNullKeys, firstNullCallerKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
+        var (nonNullKeys, hasNullKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
             .ConfigureAwait(false);
-        var removedByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
-        if (firstNullCallerKey is not null)
+        if (hasNullKey)
         {
             var committedNullNames = new HashSet<string>(StringComparer.Ordinal);
 
@@ -134,15 +134,15 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
 
                 if (nullRemoved.Count > 0)
                 {
-                    _MergeNames(removedByKey, firstNullCallerKey, nullRemoved);
+                    removedGroups.Add(providerKey: null, nullRemoved);
                 }
             }
             catch
             {
                 if (committedNullNames.Count > 0)
                 {
-                    _MergeNames(removedByKey, firstNullCallerKey, committedNullNames);
-                    CommittedFeatureDeletes.Report(removedByKey);
+                    removedGroups.Add(providerKey: null, committedNullNames);
+                    CommittedFeatureDeletes.Report(removedGroups);
                 }
 
                 throw;
@@ -154,34 +154,26 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             try
             {
                 var batchRemoved = await Store.DeleteAsync(Name, nonNullKeys, cancellationToken).ConfigureAwait(false);
-
-                foreach (var (key, names) in batchRemoved)
-                {
-                    _MergeNames(removedByKey, key, names);
-                }
+                removedGroups.AddRange(batchRemoved);
             }
             catch
             {
-                if (removedByKey.Count > 0)
+                if (!removedGroups.IsEmpty)
                 {
-                    CommittedFeatureDeletes.Report(removedByKey);
+                    CommittedFeatureDeletes.Report(removedGroups);
                 }
 
                 throw;
             }
         }
 
-        return removedByKey.ToDictionary(
-            static x => x.Key,
-            static x => (IReadOnlyList<string>)x.Value,
-            StringComparer.Ordinal
-        );
+        return removedGroups.ToResult();
     }
 
     /// <inheritdoc/>
     public virtual Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
@@ -300,7 +292,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
     }
 
     /// <inheritdoc/>
-    public virtual async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllEnlistedAsync(
+    public virtual async Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken
@@ -313,14 +305,14 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         {
             UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
 
-            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            return [];
         }
 
-        var (nonNullKeys, firstNullCallerKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
+        var (nonNullKeys, hasNullKey) = await _NormalizeProviderKeysAsync(providerKeys, cancellationToken)
             .ConfigureAwait(false);
-        var removedByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
-        if (firstNullCallerKey is not null)
+        if (hasNullKey)
         {
             var nullRemoved = await Store
                 .DeleteEnlistedAsync(unitOfWork, Name, providerKey: null, cancellationToken)
@@ -328,7 +320,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
 
             if (nullRemoved.Count > 0)
             {
-                _MergeNames(removedByKey, firstNullCallerKey, nullRemoved);
+                removedGroups.Add(providerKey: null, nullRemoved);
             }
         }
 
@@ -337,18 +329,10 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             var batchRemoved = await Store
                 .DeleteEnlistedAsync(unitOfWork, Name, nonNullKeys, cancellationToken)
                 .ConfigureAwait(false);
-
-            foreach (var (key, names) in batchRemoved)
-            {
-                _MergeNames(removedByKey, key, names);
-            }
+            removedGroups.AddRange(batchRemoved);
         }
 
-        return removedByKey.ToDictionary(
-            static x => x.Key,
-            static x => (IReadOnlyList<string>)x.Value,
-            StringComparer.Ordinal
-        );
+        return removedGroups.ToResult();
     }
 
     /// <inheritdoc/>
@@ -456,21 +440,24 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
         return NormalizeProviderKeyAsync(providerKey, cancellationToken);
     }
 
-    private async ValueTask<(HashSet<string> NonNullKeys, string? FirstNullCallerKey)> _NormalizeProviderKeysAsync(
+    private async ValueTask<(HashSet<string> NonNullKeys, bool HasNullKey)> _NormalizeProviderKeysAsync(
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken
     )
     {
         var nonNullKeys = new HashSet<string>(providerKeys.Count, StringComparer.Ordinal);
-        string? firstNullCallerKey = null;
+        var hasNullKey = false;
 
         foreach (var providerKey in providerKeys)
         {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+
             var normalized = await _RequireProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
             if (normalized is null)
             {
-                firstNullCallerKey ??= providerKey;
+                hasNullKey = true;
             }
             else
             {
@@ -478,28 +465,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             }
         }
 
-        return (nonNullKeys, firstNullCallerKey);
-    }
-
-    private static void _MergeNames(
-        Dictionary<string, List<string>> target,
-        string providerKey,
-        IEnumerable<string> names
-    )
-    {
-        if (!target.TryGetValue(providerKey, out var list))
-        {
-            list = [];
-            target[providerKey] = list;
-        }
-
-        foreach (var name in names)
-        {
-            if (!list.Contains(name, StringComparer.Ordinal))
-            {
-                list.Add(name);
-            }
-        }
+        return (nonNullKeys, hasNullKey);
     }
 
     /// <summary>Transforms the caller-supplied <paramref name="providerKey"/> before passing it to the store. Returns <paramref name="providerKey"/> unchanged by default.</summary>

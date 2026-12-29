@@ -33,8 +33,12 @@ builder
         )
     );
 
-// Nothing seeds on its own, so this demo seeds as it starts; a deployed app runs `dotnet <app>.dll seed` instead.
-builder.Services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None);
+// Nothing provisions or seeds on its own, so this demo runs both in development; a deployed app runs
+// `dotnet <app>.dll deploy` instead.
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddDeployStepsOnStartup();
+}
 
 var app = builder.Build();
 

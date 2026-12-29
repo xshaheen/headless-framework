@@ -53,36 +53,13 @@ public interface IEnlistableSettingValueProvider : ISettingValueProvider
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
     /// <param name="providerKeys">The provider-specific scope keys to delete. An empty collection does nothing.</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
+    /// <returns>The deleted names per normalized provider key; a key that stored nothing is absent.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllEnlistedAsync(
+    Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken
-    )
-    {
-        if (providerKeys.Count == 0)
-        {
-            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
-
-            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-        }
-
-        var removedByKey = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-
-        foreach (var providerKey in providerKeys.Distinct(StringComparer.Ordinal))
-        {
-            var removed = await DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (removed.Count > 0)
-            {
-                removedByKey[providerKey] = removed;
-            }
-        }
-
-        return removedByKey;
-    }
+    );
 
     /// <summary>
     /// Does what <see cref="ISettingValueProvider.DeleteByProviderKeyPrefixAsync"/> does inside
@@ -93,19 +70,11 @@ public interface IEnlistableSettingValueProvider : ISettingValueProvider
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>The deleted names per provider key; empty when no key matched.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">This provider does not support prefix deletion inside a unit of work.</exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerKeyPrefix,
         CancellationToken cancellationToken
-    )
-    {
-        throw new NotSupportedException(
-            $"The setting value provider '{Name}' cannot delete values by provider key prefix inside a unit of work. "
-                + $"Derive it from {nameof(StoreSettingValueProvider)}, or implement "
-                + $"{nameof(DeleteByProviderKeyPrefixEnlistedAsync)}."
-        );
-    }
+    );
 
     /// <summary>
     /// Persists <paramref name="values"/> like <see cref="SetAllEnlistedAsync"/>, but only while their group still has

@@ -556,9 +556,10 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         );
         await manager.GrantToRoleAndCommitAsync(
             Permission.FromRuntimeName("Users.Create"),
-            "ws_XX_a1\\:u1",
+            "ws_XX_a[1]\\:u1",
             AbortToken
         );
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "ws_%_a1\\:u1", AbortToken);
 
         // Warm caches
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
@@ -567,18 +568,24 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
-        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a1\\:u1", AbortToken))
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a1\\:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
 
-        // when — autonomous prefix delete with literal wildcard characters
+        // when — autonomous prefix delete with literal wildcard characters (isolated '%' and '[' decoys survive)
         await manager.DeleteByProviderKeyPrefixAndCommitAsync("Role", "ws_%_a[1]\\:", AbortToken);
 
-        // then — only the literal-matching key is removed; wildcard-expanding lookalike survives
+        // then — only the literal-matching key is removed; wildcard-expanding lookalikes survive
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Undefined);
-        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a1\\:u1", AbortToken))
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a1\\:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
 
@@ -599,7 +606,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             await committed.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
         });
 
-        // then — ws_a:* deleted and cache synced; WS_A:u1, ws_ab:u1, and ws_XX_a1\:u1 remain
+        // then — ws_a:* deleted and cache synced; WS_A:u1, ws_ab:u1, and both wildcard decoys remain
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Undefined);
@@ -612,7 +619,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_ab:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
-        (await _CountGrantsAsync()).Should().Be(3);
+        (await _CountGrantsAsync()).Should().Be(4);
     }
 
     [Fact]

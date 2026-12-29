@@ -21,6 +21,20 @@ internal static class HeadlessDbConnectionAutonomousExtensions
         /// <param name="cancellationToken">Token to cancel the open.</param>
         public async Task OpenAutonomousAsync(CancellationToken cancellationToken)
         {
+            if (
+                string.Equals(
+                    connection.GetType().FullName,
+                    "Microsoft.Data.Sqlite.SqliteConnection",
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                // Microsoft.Data.Sqlite executes OpenAsync, BEGIN IMMEDIATE, and commands synchronously on the caller's
+                // thread while waiting out another writer's busy timeout; yielding first returns a pending task instead
+                // of blocking or self-deadlocking an async flow that holds an open SQLite unit of work.
+                await Task.Yield();
+            }
+
             await AmbientTransaction
                 .RunSuppressedAsync((connection, cancellationToken), static state =>
                     state.connection.OpenAsync(state.cancellationToken)

@@ -185,7 +185,11 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         var act = () => _unit.Settings;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessSettings*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*AddHeadlessSettings*UsePostgreSql, UseSqlServer, or UseSqlite.*")
+            .Which.Message.Should()
+            .NotContain("UseEntityFramework");
     }
 
     [Fact]

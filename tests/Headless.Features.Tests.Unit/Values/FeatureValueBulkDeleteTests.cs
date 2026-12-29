@@ -415,6 +415,146 @@ public sealed class FeatureValueBulkDeleteTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_null_provider_key_for_null_normalizing_feature_provider_on_batch_delete()
+    {
+        // given — a custom StoreFeatureValueProvider that collapses keys into a single null-keyed scope
+        var store = Substitute.For<IFeatureValueStore>();
+        store.DeleteAsync("SingletonScope", (string?)null, AbortToken).Returns(["Reports.Seats"]);
+        store
+            .DeleteEnlistedAsync(Arg.Any<IUnitOfWork>(), "SingletonScope", (string?)null, AbortToken)
+            .Returns(["Reports.Seats"]);
+        var bus = Substitute.For<IBus>();
+        var provider = new NullNormalizingFeatureProvider(store);
+        var manager = _CreateManager(store, bus, [provider]);
+
+        // when — autonomous
+        await manager.DeleteAndCommitAsync("SingletonScope", ["k1", "k2"], AbortToken);
+
+        // then
+        await store.Received(1).DeleteAsync("SingletonScope", (string?)null, AbortToken);
+        await bus.Received(1)
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Is<FeatureChangedMessage>(m =>
+                    m.ProviderName == "SingletonScope"
+                    && m.ProviderKey == null
+                    && m.FeatureNames.SequenceEqual(new[] { "Reports.Seats" })
+                ),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+
+        // when — enlisted
+        bus.ClearReceivedCalls();
+        var (unit, commitAsync) = _CreateUnitOfWork(manager);
+        await unit.Features.DeleteAsync("SingletonScope", ["k1", "k2"], AbortToken);
+        await commitAsync();
+
+        // then
+        await bus.Received(1)
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Is<FeatureChangedMessage>(m =>
+                    m.ProviderName == "SingletonScope"
+                    && m.ProviderKey == null
+                    && m.FeatureNames.SequenceEqual(new[] { "Reports.Seats" })
+                ),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(" ws_1:u1")]
+    [InlineData("ws_1:u1 ")]
+    [InlineData("ws_\0:u1")]
+    public async Task should_reject_invalid_provider_key_element_in_batch_delete_before_touching_storage(string badKey)
+    {
+        // given
+        var repository = Substitute.For<IFeatureValueRecordRepository>();
+        var store = _CreateStore(repository, ["Reports.Seats"]);
+        var provider = new TenantScopedWorkspaceFeatureProvider(store, new TestCurrentTenant());
+        var manager = _CreateManager(store, Substitute.For<IBus>(), [provider]);
+        var (unit, _) = _CreateUnitOfWork(manager);
+
+        // when
+        var managerAuto = () => manager.DeleteAndCommitAsync(_Provider, ["ws_1:ok", badKey], AbortToken);
+        var managerEnlisted = () => unit.Features.DeleteAsync(_Provider, ["ws_1:ok", badKey], AbortToken);
+        var providerDirect = () => provider.DeleteAllAsync(["ws_1:ok", badKey], AbortToken);
+        var providerNullElement = () => provider.DeleteAllAsync(["ws_1:ok", null!], AbortToken);
+
+        // then
+        await managerAuto.Should().ThrowAsync<ArgumentException>();
+        await managerEnlisted.Should().ThrowAsync<ArgumentException>();
+        await providerDirect.Should().ThrowAsync<ArgumentException>();
+        await providerNullElement.Should().ThrowAsync<ArgumentException>();
+        repository.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_repair_stale_cache_on_batch_delete_retry_when_repository_rows_are_already_deleted()
+    {
+        // given — warm cache entries, then simulate an earlier attempt that deleted DB rows before a cache outage
+        var records = new List<FeatureValueRecord>
+        {
+            new(Guid.NewGuid(), "Reports.Seats", "10", _Provider, "ws_1:u1"),
+            new(Guid.NewGuid(), "Reports.Seats", "20", _Provider, "ws_1:u2"),
+        };
+        var (store, _) = _CreateStore(records, ["Reports.Seats"]);
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u1", AbortToken)).Should().Be("10");
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u2", AbortToken)).Should().Be("20");
+        records.Clear();
+
+        // when — retry finds 0 DB rows but must still clear stale cached entries for every requested key
+        var removed = await store.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+
+        // then
+        removed.Keys.Should().BeEquivalentTo(["ws_1:u1", "ws_1:u2"]);
+        removed["ws_1:u1"].Should().Equal("Reports.Seats");
+        removed["ws_1:u2"].Should().Equal("Reports.Seats");
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u1", AbortToken)).Should().BeNull();
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u2", AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_continue_invalidating_remaining_keys_when_first_key_cache_faults_in_batch_delete()
+    {
+        // given — two deleted keys warmed in a real cache where the first key's post-delete cache sync fails
+        var repository = Substitute.For<IFeatureValueRecordRepository>();
+        repository
+            .GetListAsync(_Provider, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([
+                new FeatureValueRecord(Guid.NewGuid(), "Reports.Seats", "10", _Provider, "ws_1:u1"),
+                new FeatureValueRecord(Guid.NewGuid(), "Reports.Seats", "20", _Provider, "ws_1:u2"),
+            ]);
+        repository
+            .GetListAsync(_Provider, "ws_1:u1", AbortToken)
+            .Returns([new FeatureValueRecord(Guid.NewGuid(), "Reports.Seats", "10", _Provider, "ws_1:u1")]);
+        repository
+            .GetListAsync(_Provider, "ws_1:u2", AbortToken)
+            .Returns([new FeatureValueRecord(Guid.NewGuid(), "Reports.Seats", "20", _Provider, "ws_1:u2")]);
+        repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, "ws_1:u1", Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("u1 sync fault"));
+        repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, "ws_1:u2", Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        var store = _CreateStore(repository, ["Reports.Seats"]);
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u1", AbortToken)).Should().Be("10");
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u2", AbortToken)).Should().Be("20");
+
+        // when
+        var act = () => store.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+
+        // then — first fault surfaces, and the second key's warm cache entry was still settled to null
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("u1 sync fault");
+        (await store.GetOrDefaultAsync("Reports.Seats", _Provider, "ws_1:u2", AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_delete_nothing_for_read_only_provider_and_refuse_non_enlistable_provider()
     {
         // given
@@ -525,6 +665,13 @@ public sealed class FeatureValueBulkDeleteTests : TestBase
         });
     }
 
+    private sealed class NullNormalizingFeatureProvider(IFeatureValueStore store) : StoreFeatureValueProvider(store)
+    {
+        public override string Name => "SingletonScope";
+
+        protected override string? NormalizeProviderKey(string? providerKey) => null;
+    }
+
     private sealed class TenantScopedWorkspaceFeatureProvider(IFeatureValueStore store, ICurrentTenant currentTenant)
         : StoreFeatureValueProvider(store)
     {
@@ -631,7 +778,7 @@ public sealed class FeatureValueBulkDeleteTests : TestBase
         public Task<List<FeatureValueRecord>> GetListAsync(
             string providerName,
             IReadOnlyCollection<string> providerKeys,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             QueryCount++;
@@ -650,7 +797,7 @@ public sealed class FeatureValueBulkDeleteTests : TestBase
         public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
             string providerName,
             string providerKeyPrefix,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             QueryCount++;

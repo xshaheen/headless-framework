@@ -232,7 +232,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
     public Task<List<FeatureValueRecord>> GetListAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
@@ -273,7 +273,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
     public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);

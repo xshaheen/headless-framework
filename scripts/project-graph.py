@@ -495,6 +495,20 @@ def _lock_packages(directory: str) -> frozenset[str] | None:
 # The coverage settings exclude these packages (test helpers shipped as packages), so no suite can report their lines.
 # Matches UNMEASURED_ASSEMBLY in scripts/proof.py.
 UNMEASURED_PACKAGE = re.compile(r"\.Testing(\.[^.]+)?$")
+# Matches RELATIONAL_STORAGE_PROVIDERS in scripts/proof.py.
+RELATIONAL_STORAGE_PROVIDERS = ("PostgreSql", "SqlServer", "Sqlite")
+
+
+def own_integration_suites(package_name: str, by_name: dict[str, str]) -> list[str]:
+    suites: list[str] = []
+    direct = f"{package_name}.Tests.Integration"
+    if direct in by_name:
+        suites.append(by_name[direct])
+    for provider in RELATIONAL_STORAGE_PROVIDERS:
+        storage = f"{package_name}.Storage.{provider}.Tests.Integration"
+        if storage in by_name:
+            suites.append(by_name[storage])
+    return suites
 
 
 def select_affected(
@@ -611,19 +625,21 @@ def select_affected(
     def of_kind(keys: set[str], *kinds: str) -> list[str]:
         return sorted(key for key in keys if projects[key].kind in kinds)
 
-    # An edited package that owns a <Package>.Tests.Integration project is one whose coverage only the integration
-    # gate can judge, so that gate runs, beside the integration suites, every unit suite that references one of these
-    # packages directly. A package's unit tests do not always sit in <Package>.Tests.Unit (Headless.Permissions is
-    # tested in Headless.Permissions.Composition.Tests.Unit), and a suite the gate skips leaves the lines it runs
-    # reported as uncovered.
+    # An edited package that owns a <Package>.Tests.Integration project or per-engine
+    # <Package>.Storage.<Provider>.Tests.Integration suites is one whose coverage only the integration gate can judge,
+    # so that gate runs, beside the integration suites, every unit suite that references one of these packages directly.
+    # A package's unit tests do not always sit in <Package>.Tests.Unit (Headless.Permissions is tested in
+    # Headless.Permissions.Composition.Tests.Unit), and a suite the gate skips leaves the lines it runs reported as
+    # uncovered.
     by_name = {project.name: key for key, project in projects.items()}
-    integration_packages = sorted(
-        key
+    integration_suites_by_package = {
+        key: suites
         for key in edited
         if projects[key].kind == "src"
-        and f"{projects[key].name}.Tests.Integration" in by_name
         and not UNMEASURED_PACKAGE.search(projects[key].name)
-    )
+        and (suites := own_integration_suites(projects[key].name, by_name))
+    }
+    integration_packages = sorted(integration_suites_by_package)
     integration_unit_tests = sorted(
         {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "unit"}
     )
@@ -634,7 +650,7 @@ def select_affected(
     integration_tests = of_kind(covering, "integration")
     if direct_suites and integration_packages:
         integration_tests = sorted(
-            {by_name[f"{projects[key].name}.Tests.Integration"] for key in integration_packages}
+            {suite for key in integration_packages for suite in integration_suites_by_package[key]}
             | {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "integration"}
         )
         build_projects = sorted({*integration_tests, *integration_unit_tests})

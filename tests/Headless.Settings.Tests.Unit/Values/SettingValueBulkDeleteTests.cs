@@ -430,11 +430,124 @@ public sealed class SettingValueBulkDeleteTests : TestBase
                 SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(m =>
                     m.ProviderName == SettingValueProviderNames.Global
+                    && m.ProviderKey == null
                     && m.SettingNames.SequenceEqual(new[] { "App.Theme" })
                 ),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
             );
+
+        // when — enlisted batch delete on Global also announces ProviderKey = null after commit
+        bus.ClearReceivedCalls();
+        store
+            .DeleteEnlistedAsync(Arg.Any<IUnitOfWork>(), SettingValueProviderNames.Global, (string?)null, AbortToken)
+            .Returns(["App.Theme"]);
+        var (unit, commitAsync) = _CreateUnitOfWork(manager);
+        await unit.Settings.DeleteAsync(SettingValueProviderNames.Global, ["k1", "k2"], AbortToken);
+        await commitAsync();
+
+        // then
+        await bus.Received(1)
+            .PublishAsync(
+                SettingTopics.Changed,
+                Arg.Is<SettingChangedMessage>(m =>
+                    m.ProviderName == SettingValueProviderNames.Global
+                    && m.ProviderKey == null
+                    && m.SettingNames.SequenceEqual(new[] { "App.Theme" })
+                ),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(" ws_1:u1")]
+    [InlineData("ws_1:u1 ")]
+    [InlineData("ws_\0:u1")]
+    public async Task should_reject_invalid_provider_key_element_in_batch_delete_before_touching_storage(string badKey)
+    {
+        // given
+        var repository = Substitute.For<ISettingValueRecordRepository>();
+        var store = _CreateStore(repository, ["App.Theme"]);
+        var provider = new TenantScopedWorkspaceSettingProvider(store, new TestCurrentTenant());
+        var manager = _CreateManager(store, Substitute.For<IBus>(), [provider]);
+        var (unit, _) = _CreateUnitOfWork(manager);
+
+        // when
+        var managerAuto = () => manager.DeleteAndCommitAsync(_Provider, ["ws_1:ok", badKey], AbortToken);
+        var managerEnlisted = () => unit.Settings.DeleteAsync(_Provider, ["ws_1:ok", badKey], AbortToken);
+        var providerDirect = () => provider.DeleteAllAsync(["ws_1:ok", badKey], AbortToken);
+        var providerNullElement = () => provider.DeleteAllAsync(["ws_1:ok", null!], AbortToken);
+
+        // then
+        await managerAuto.Should().ThrowAsync<ArgumentException>();
+        await managerEnlisted.Should().ThrowAsync<ArgumentException>();
+        await providerDirect.Should().ThrowAsync<ArgumentException>();
+        await providerNullElement.Should().ThrowAsync<ArgumentException>();
+        repository.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_repair_stale_cache_on_batch_delete_retry_when_repository_rows_are_already_deleted()
+    {
+        // given — warm cache entries, then simulate an earlier attempt that deleted DB rows before a cache outage
+        var records = new List<SettingValueRecord>
+        {
+            new(Guid.NewGuid(), "App.Theme", "dark", _Provider, "ws_1:u1"),
+            new(Guid.NewGuid(), "App.Theme", "light", _Provider, "ws_1:u2"),
+        };
+        var (store, _) = _CreateStore(records, ["App.Theme"]);
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u1", AbortToken)).Should().Be("dark");
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u2", AbortToken)).Should().Be("light");
+        records.Clear();
+
+        // when — retry finds 0 DB rows but must still clear stale cached entries for every requested key
+        var removed = await store.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+
+        // then
+        removed.Keys.Should().BeEquivalentTo(["ws_1:u1", "ws_1:u2"]);
+        removed["ws_1:u1"].Should().Equal("App.Theme");
+        removed["ws_1:u2"].Should().Equal("App.Theme");
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u1", AbortToken)).Should().BeNull();
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u2", AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_continue_invalidating_remaining_keys_when_first_key_cache_faults_in_batch_delete()
+    {
+        // given — two deleted keys warmed in a real cache where the first key's post-delete cache sync fails
+        var repository = Substitute.For<ISettingValueRecordRepository>();
+        repository
+            .GetListAsync(_Provider, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([
+                new SettingValueRecord(Guid.NewGuid(), "App.Theme", "dark", _Provider, "ws_1:u1"),
+                new SettingValueRecord(Guid.NewGuid(), "App.Theme", "light", _Provider, "ws_1:u2"),
+            ]);
+        repository
+            .GetListAsync(_Provider, "ws_1:u1", AbortToken)
+            .Returns([new SettingValueRecord(Guid.NewGuid(), "App.Theme", "dark", _Provider, "ws_1:u1")]);
+        repository
+            .GetListAsync(_Provider, "ws_1:u2", AbortToken)
+            .Returns([new SettingValueRecord(Guid.NewGuid(), "App.Theme", "light", _Provider, "ws_1:u2")]);
+        repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, "ws_1:u1", Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("u1 sync fault"));
+        repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, "ws_1:u2", Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        var store = _CreateStore(repository, ["App.Theme"]);
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u1", AbortToken)).Should().Be("dark");
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u2", AbortToken)).Should().Be("light");
+
+        // when
+        var act = () => store.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+
+        // then — first fault surfaces, and the second key's warm cache entry was still settled to null
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("u1 sync fault");
+        (await store.GetOrDefaultAsync("App.Theme", _Provider, "ws_1:u2", AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -658,7 +771,7 @@ public sealed class SettingValueBulkDeleteTests : TestBase
         public Task<List<SettingValueRecord>> GetListAsync(
             string providerName,
             IReadOnlyCollection<string> providerKeys,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             QueryCount++;
@@ -677,7 +790,7 @@ public sealed class SettingValueBulkDeleteTests : TestBase
         public Task<List<SettingValueRecord>> GetListByProviderKeyPrefixAsync(
             string providerName,
             string providerKeyPrefix,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             QueryCount++;

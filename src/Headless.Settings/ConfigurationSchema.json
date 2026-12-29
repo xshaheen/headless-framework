@@ -117,14 +117,14 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that stores setting definitions. Default: null, which uses the database's conventional name: setting_definitions on PostgreSQL, SettingDefinitions elsewhere. A configured name is used verbatim."
+                  "description": "Gets or sets the name of the table that stores setting definitions. Default: null, which uses the database's conventional name: setting_definitions on PostgreSQL and SQLite, SettingDefinitions on SQL Server. A configured name is used verbatim."
                 },
                 "SettingValueScopesTableName": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that holds one lock row for each scope a setting value was written to. Default: null, which uses the database's conventional name: setting_value_scopes on PostgreSQL, SettingValueScopes elsewhere. A configured name is used verbatim. Its key columns take the lengths of the values table's ProviderName and ProviderKey columns."
+                  "description": "Gets or sets the name of the table that holds one lock row for each scope a setting value was written to. Default: null, which uses the database's conventional name: setting_value_scopes on PostgreSQL and SQLite, SettingValueScopes on SQL Server. A configured name is used verbatim. Its key columns take the lengths of the values table's ProviderName and ProviderKey columns."
                 },
                 "SettingValuesNameMaxLength": {
                   "type": "integer",
@@ -146,7 +146,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of the table that stores setting values. Default: null, which uses the database's conventional name: setting_values on PostgreSQL, SettingValues elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                  "description": "Gets or sets the name of the table that stores setting values. Default: null, which uses the database's conventional name: setting_values on PostgreSQL and SQLite, SettingValues on SQL Server. A configured name is used verbatim, and the table's key and index names derive from it."
                 },
                 "SettingValuesValueMaxLength": {
                   "type": "integer",

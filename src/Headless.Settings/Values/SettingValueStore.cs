@@ -427,7 +427,7 @@ internal sealed class SettingValueStore(
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
@@ -448,7 +448,7 @@ internal sealed class SettingValueStore(
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
@@ -1561,17 +1561,11 @@ public interface ISettingValueStore
     /// <param name="providerKeys">The provider-scoped keys to delete. An empty collection does nothing.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>The deleted setting names grouped by affected provider key; empty when none existed.</returns>
-    /// <exception cref="NotSupportedException">This store does not implement bulk deletion.</exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException(
-            $"{GetType().Name} does not implement deleting multiple provider targets' setting values."
-        );
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Deletes every value whose provider key starts with <paramref name="providerKeyPrefix"/> for
@@ -1583,18 +1577,13 @@ public interface ISettingValueStore
     /// <returns>The deleted setting names grouped by affected provider key; empty when none matched.</returns>
     /// <exception cref="NotSupportedException">
     /// <paramref name="providerName"/> is a built-in single-identity provider (<c>"Global"</c>, <c>"Tenant"</c>,
-    /// <c>"Edition"</c>, or <c>"User"</c>), or this store does not implement prefix deletion.
+    /// <c>"Edition"</c>, or <c>"User"</c>).
     /// </exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException(
-            $"{GetType().Name} does not implement deleting setting values by provider key prefix."
-        );
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Reads the stored values of <paramref name="names"/> in one scope straight from the repository, with the group's
@@ -1746,16 +1735,12 @@ public interface ISettingValueStore
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>The deleted setting names grouped by affected provider key; empty when none existed.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     /// <summary>
     /// Deletes every value whose provider key starts with <paramref name="providerKeyPrefix"/> inside
@@ -1769,17 +1754,14 @@ public interface ISettingValueStore
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
     /// <exception cref="NotSupportedException">
     /// <paramref name="providerName"/> is a built-in single-identity provider (<c>"Global"</c>, <c>"Tenant"</c>,
-    /// <c>"Edition"</c>, or <c>"User"</c>), or this store or its repository cannot run inside a unit of work.
+    /// <c>"Edition"</c>, or <c>"User"</c>).
     /// </exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     /// <summary>
     /// Writes the same changes as <see cref="SetAllEnlistedAsync"/>, but only while the group of the dictionary's names

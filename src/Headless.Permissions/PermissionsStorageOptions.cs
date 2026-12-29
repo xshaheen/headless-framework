@@ -24,30 +24,31 @@ public sealed class PermissionsStorageOptions
 
     /// <summary>
     /// Table name for permission grant records. Default: <see langword="null"/>, which uses the database's
-    /// conventional name: <c>permission_grants</c> on PostgreSQL, <c>PermissionGrants</c> elsewhere. A configured
-    /// name is used verbatim, and the table's key and index names derive from it.
+    /// conventional name: <c>permission_grants</c> on PostgreSQL and SQLite, <c>PermissionGrants</c> on SQL Server.
+    /// A configured name is used verbatim, and the table's key and index names derive from it.
     /// </summary>
     public string? PermissionGrantsTableName { get; set; }
 
     /// <summary>
     /// Table name for static permission definition records. Default: <see langword="null"/>, which uses the
-    /// database's conventional name: <c>permission_definitions</c> on PostgreSQL, <c>PermissionDefinitions</c>
-    /// elsewhere. A configured name is used verbatim.
+    /// database's conventional name: <c>permission_definitions</c> on PostgreSQL and SQLite,
+    /// <c>PermissionDefinitions</c> on SQL Server. A configured name is used verbatim.
     /// </summary>
     public string? PermissionDefinitionsTableName { get; set; }
 
     /// <summary>
     /// Table name for permission group definition records. Default: <see langword="null"/>, which uses the
-    /// database's conventional name: <c>permission_group_definitions</c> on PostgreSQL,
-    /// <c>PermissionGroupDefinitions</c> elsewhere. A configured name is used verbatim.
+    /// database's conventional name: <c>permission_group_definitions</c> on PostgreSQL and SQLite,
+    /// <c>PermissionGroupDefinitions</c> on SQL Server. A configured name is used verbatim.
     /// </summary>
     public string? PermissionGroupDefinitionsTableName { get; set; }
 
     /// <summary>
     /// Table name for the lock rows, one for each tenant and target a grant was written to. Default:
     /// <see langword="null"/>, which uses the database's conventional name: <c>permission_grant_scopes</c> on
-    /// PostgreSQL, <c>PermissionGrantScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the
-    /// lengths of the grants table's <c>TenantId</c>, <c>ProviderName</c>, and <c>ProviderKey</c> columns.
+    /// PostgreSQL and SQLite, <c>PermissionGrantScopes</c> on SQL Server. A configured name is used verbatim. Its key
+    /// columns take the lengths of the grants table's <c>TenantId</c>, <c>ProviderName</c>, and <c>ProviderKey</c>
+    /// columns.
     /// </summary>
     public string? PermissionGrantScopesTableName { get; set; }
 

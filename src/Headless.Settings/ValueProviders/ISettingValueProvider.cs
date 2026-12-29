@@ -40,32 +40,17 @@ public interface ISettingValueProvider : ISettingValueReadProvider
     /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> as one operation.
     /// </summary>
     /// <remarks>
-    /// The default implementation calls <see cref="DeleteAllAsync(string?, CancellationToken)"/> once per distinct key;
-    /// override it when the backing source can apply the batch in one operation, as
-    /// <see cref="StoreSettingValueProvider"/> does.
+    /// <see cref="ISettingManager"/> announces the deleted names this returns. A call that deletes some keys and then
+    /// throws leaves those deletes unannounced, so a peer keeps serving the values it cached. A keyless or
+    /// null-normalizing provider reports its deleted names under a <see langword="null"/> key.
     /// </remarks>
     /// <param name="providerKeys">The provider-specific scope keys to delete.</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
-    async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+    /// <returns>The deleted names per normalized provider key; a key that stored nothing is absent.</returns>
+    Task<IReadOnlyList<KeyValuePair<string?, IReadOnlyList<string>>>> DeleteAllAsync(
         IReadOnlyCollection<string> providerKeys,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var removedByKey = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-
-        foreach (var providerKey in providerKeys.Distinct(StringComparer.Ordinal))
-        {
-            var removed = await DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
-
-            if (removed.Count > 0)
-            {
-                removedByKey[providerKey] = removed;
-            }
-        }
-
-        return removedByKey;
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Deletes every value this provider stores under a key that starts with <paramref name="providerKeyPrefix"/>,
@@ -74,17 +59,10 @@ public interface ISettingValueProvider : ISettingValueReadProvider
     /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>The deleted names per provider key; empty when no key matched.</returns>
-    /// <exception cref="NotSupportedException">This provider does not support prefix deletion.</exception>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
         string providerKeyPrefix,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException(
-            $"The setting value provider '{Name}' cannot delete values by provider key prefix. Derive it from "
-                + $"{nameof(StoreSettingValueProvider)}, or implement {nameof(DeleteByProviderKeyPrefixAsync)}."
-        );
-    }
+        CancellationToken cancellationToken
+    );
 
     /// <summary>Stores or clears several values scoped to <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>

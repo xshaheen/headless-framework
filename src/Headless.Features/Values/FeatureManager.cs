@@ -743,31 +743,29 @@ internal sealed class FeatureManager(
         }
 
         var providers = _ProvidersNamed(providerName);
-        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
         try
         {
-            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedByKey);
+            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedGroups);
 
             if (providers.Count == 0)
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await valueStore.DeleteAsync(providerName, providerKeys, cancellationToken).ConfigureAwait(false)
                 );
             }
 
             foreach (var provider in providers.OfType<IFeatureValueProvider>())
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await provider.DeleteAllAsync(providerKeys, cancellationToken).ConfigureAwait(false)
                 );
             }
         }
         finally
         {
-            await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+            await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
         }
     }
 
@@ -782,16 +780,15 @@ internal sealed class FeatureManager(
         FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
 
         var providers = _ProvidersNamed(providerName);
-        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
         try
         {
-            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedByKey);
+            using var committedDeletes = CommittedFeatureDeletes.CollectGroupedInto(removedGroups);
 
             if (providers.Count == 0)
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await valueStore
                         .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
                         .ConfigureAwait(false)
@@ -800,8 +797,7 @@ internal sealed class FeatureManager(
 
             foreach (var provider in providers.OfType<IFeatureValueProvider>())
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await provider
                         .DeleteByProviderKeyPrefixAsync(providerKeyPrefix, cancellationToken)
                         .ConfigureAwait(false)
@@ -810,7 +806,7 @@ internal sealed class FeatureManager(
         }
         finally
         {
-            await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+            await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
         }
     }
 
@@ -874,12 +870,11 @@ internal sealed class FeatureManager(
         }
 
         var providers = _ProvidersNamed(providerName);
-        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
         if (providers.Count == 0)
         {
-            _MergeRemovedByKey(
-                removedByKey,
+            removedGroups.AddRange(
                 await valueStore
                     .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
                     .ConfigureAwait(false)
@@ -897,8 +892,7 @@ internal sealed class FeatureManager(
 
             foreach (var provider in enlistable)
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await provider
                         .DeleteAllEnlistedAsync(unitOfWork, providerKeys, cancellationToken)
                         .ConfigureAwait(false)
@@ -906,7 +900,7 @@ internal sealed class FeatureManager(
             }
         }
 
-        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
+        _PublishChangedBatchAfterCommit(unitOfWork, removedGroups, providerName);
     }
 
     /// <inheritdoc/>
@@ -922,12 +916,11 @@ internal sealed class FeatureManager(
         FeatureValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
 
         var providers = _ProvidersNamed(providerName);
-        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var removedGroups = new CommittedFeatureDeleteGroups();
 
         if (providers.Count == 0)
         {
-            _MergeRemovedByKey(
-                removedByKey,
+            removedGroups.AddRange(
                 await valueStore
                     .DeleteByProviderKeyPrefixEnlistedAsync(
                         unitOfWork,
@@ -950,8 +943,7 @@ internal sealed class FeatureManager(
 
             foreach (var provider in enlistable)
             {
-                _MergeRemovedByKey(
-                    removedByKey,
+                removedGroups.AddRange(
                     await provider
                         .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerKeyPrefix, cancellationToken)
                         .ConfigureAwait(false)
@@ -959,54 +951,32 @@ internal sealed class FeatureManager(
             }
         }
 
-        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
+        _PublishChangedBatchAfterCommit(unitOfWork, removedGroups, providerName);
     }
 
-    private static void _MergeRemovedByKey(
-        Dictionary<string, HashSet<string>> target,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> source
-    )
+    private async Task _PublishChangedBatchAsync(CommittedFeatureDeleteGroups removedGroups, string providerName)
     {
-        foreach (var (providerKey, names) in source)
-        {
-            if (names.Count == 0)
-            {
-                continue;
-            }
-
-            if (!target.TryGetValue(providerKey, out var set))
-            {
-                set = [with(StringComparer.Ordinal)];
-                target[providerKey] = set;
-            }
-
-            set.UnionWith(names);
-        }
-    }
-
-    private async Task _PublishChangedBatchAsync(Dictionary<string, HashSet<string>> removedByKey, string providerName)
-    {
-        if (bus is null || removedByKey.Count == 0)
+        if (bus is null || removedGroups.IsEmpty)
         {
             return;
         }
 
-        foreach (var (providerKey, removedNames) in removedByKey)
+        foreach (var (providerKey, removedNames) in removedGroups.Snapshot())
         {
-            if (removedNames.Count > 0)
+            if (removedNames.Length > 0)
             {
-                await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+                await _PublishChangedAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
             }
         }
     }
 
     private void _PublishChangedBatchAfterCommit(
         IUnitOfWork unitOfWork,
-        Dictionary<string, HashSet<string>> removedByKey,
+        CommittedFeatureDeleteGroups removedGroups,
         string providerName
     )
     {
-        if (bus is null || removedByKey.Count == 0)
+        if (bus is null || removedGroups.IsEmpty)
         {
             return;
         }
@@ -1018,7 +988,7 @@ internal sealed class FeatureManager(
         {
             using (currentTenant.Change(tenantId, tenantName))
             {
-                await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+                await _PublishChangedBatchAsync(removedGroups, providerName).ConfigureAwait(false);
             }
         });
     }

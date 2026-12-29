@@ -119,8 +119,11 @@ public sealed class SqlServerDialect : ISqlDialect
         Argument.IsNotNullOrWhiteSpace(expression);
         Argument.IsNotNullOrWhiteSpace(prefixParameter);
 
+        // COLLATE on the input expression ensures REPLACE runs with binary width-sensitive matching, so fullwidth
+        // Unicode wildcard lookalikes (e.g., U+FF05 '％', U+FF3F '＿', U+FF3B '［', U+FF3C '＼') are never folded into
+        // escaped ASCII wildcards on a width-insensitive default database collation.
         return $"{expression} COLLATE {_KeyCollation} LIKE "
-            + $"REPLACE(REPLACE(REPLACE(REPLACE(CAST(@{prefixParameter} AS nvarchar(max)), N'\\', N'\\\\'), N'%', N'\\%'), N'_', N'\\_'), N'[', N'\\[') + N'%' ESCAPE N'\\'";
+            + $"REPLACE(REPLACE(REPLACE(REPLACE(CAST(@{prefixParameter} AS nvarchar(max)) COLLATE {_KeyCollation}, N'\\', N'\\\\'), N'%', N'\\%'), N'_', N'\\_'), N'[', N'\\[') + N'%' ESCAPE N'\\'";
     }
 
     public string JsonText(string jsonExpression, string keyParameter)

@@ -852,13 +852,13 @@ builder.Services.AddAlwaysAllowAuthorization();
 ### API and behavior
 
 - `services.AddAlwaysAllowAuthorization()` replaces `IPermissionManager` with `AlwaysAllowPermissionManager` and `IAuthorizationService` with `AlwaysAllowAuthorizationService`, both singletons.
-- `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAndCommitAsync`, `SetVersionedAndCommitAsync`, and `DeleteAndCommitAsync` do nothing.
+- `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAndCommitAsync`, `SetVersionedAndCommitAsync`, `UnsetAndCommitAsync`, `DeleteAndCommitAsync`, and `DeleteByProviderKeyPrefixAndCommitAsync` do nothing.
 - `AlwaysAllowAuthorizationService` returns `AuthorizationResult.Success()` for every call.
 - Policy resolution is unchanged. On the endpoint path, `[Authorize("<name>")]` still resolves the policy first, so an undefined name still throws "policy not found". A direct `IAuthorizationService.AuthorizeAsync(user, name)` call succeeds for any name, typos included.
 
 ### Seeding real grants in bulk
 
-A test that exercises real authorization often creates a role holding every permission. `SeedPermissionGrantsAsync` writes them in batches of 1,000 names through `IPermissionGrantRepository`:
+A test that exercises real authorization often creates a role holding every permission. `SeedPermissionGrantsAsync` writes them in atomic 100-row batches through `IPermissionGrantRepository`:
 
 ```csharp
 await services.SeedPermissionGrantsAsync(

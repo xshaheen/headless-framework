@@ -21,23 +21,23 @@ public sealed class SettingsStorageOptions
 
     /// <summary>
     /// Gets or sets the name of the table that stores setting values. Default: <see langword="null"/>, which uses the
-    /// database's conventional name: <c>setting_values</c> on PostgreSQL, <c>SettingValues</c> elsewhere. A configured
-    /// name is used verbatim, and the table's key and index names derive from it.
+    /// database's conventional name: <c>setting_values</c> on PostgreSQL and SQLite, <c>SettingValues</c> on SQL
+    /// Server. A configured name is used verbatim, and the table's key and index names derive from it.
     /// </summary>
     public string? SettingValuesTableName { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the table that stores setting definitions. Default: <see langword="null"/>, which uses
-    /// the database's conventional name: <c>setting_definitions</c> on PostgreSQL, <c>SettingDefinitions</c> elsewhere.
-    /// A configured name is used verbatim.
+    /// the database's conventional name: <c>setting_definitions</c> on PostgreSQL and SQLite,
+    /// <c>SettingDefinitions</c> on SQL Server. A configured name is used verbatim.
     /// </summary>
     public string? SettingDefinitionsTableName { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the table that holds one lock row for each scope a setting value was written to. Default:
-    /// <see langword="null"/>, which uses the database's conventional name: <c>setting_value_scopes</c> on PostgreSQL,
-    /// <c>SettingValueScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the lengths of the
-    /// values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
+    /// <see langword="null"/>, which uses the database's conventional name: <c>setting_value_scopes</c> on PostgreSQL
+    /// and SQLite, <c>SettingValueScopes</c> on SQL Server. A configured name is used verbatim. Its key columns take the
+    /// lengths of the values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
     /// </summary>
     public string? SettingValueScopesTableName { get; set; }
 
