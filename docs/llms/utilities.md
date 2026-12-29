@@ -483,6 +483,7 @@ The host's deploy verbs, health checks, startup validation, seeders, resource pr
 | Data the code declares | the `seed` verb, `ISeeder` | [Database seeders](#database-seeders) |
 | Work that prepares the first requests | `IWarmup` | [Warm-up](#warm-up) |
 | Refuse to start on a misconfiguration | `IHeadlessStartupValidator` | [Startup validators](#startup-validators) |
+| Test that a host composes, without starting it | `HostCompositionValidator` | [Validating composition](#validating-composition-without-starting) |
 | How long the host takes to start and become ready | `AddHostingInstrumentation()`, `HostingDiagnostics.MeterName` | [Startup metrics](#startup-metrics) |
 | Fail at start when a provider package is missing | `RequireRegisteredService<T>` | [Required services](#required-services) |
 | Validated options | `Configure<TOptions, TValidator>` | [Options with validation](#options-with-validation) |
@@ -1110,6 +1111,32 @@ services.AddStartupValidator<OrdersModelValidator>();
 - **Registration.** `AddStartupValidator<T>()` and `AddStartupValidator(Type)` add a validator type once. `AddStartupValidator(Func<IServiceProvider, IHeadlessStartupValidator>)` adds one on every call, for one validator per named instance.
 - **Cheap checks only.** Validators run on every instance on every start and cannot be turned off. Keep them to in-memory checks: options, EF model metadata, DI registrations, and wiring flags. Put network I/O in a [warm-up](#warm-up) or a [resource provisioner](#resource-provisioning).
 - **Warnings.** A validator that only warns logs through an injected logger and returns normally.
+
+### Validating composition without starting
+
+`HostCompositionValidator.ValidateAsync` (namespace `Headless.Hosting.Testing`) runs the validation the `describe` verb runs, from a unit test: the `ValidateOnStart` options, then every [startup validator](#startup-validators) except the live resource check. It starts no hosted service and probes no resource.
+
+```csharp
+using Headless.Hosting.Testing;
+
+var builder = Host.CreateApplicationBuilder();
+builder.Services.AddMyApplication(builder.Configuration);
+using var host = builder.Build();
+
+await HostCompositionValidator.ValidateAsync(host, cancellationToken: ct);
+```
+
+| You have | Pass | Notes |
+| --- | --- | --- |
+| A built host, including a `WebApplication` | `IHost` | Make the pipeline calls first (`UseHeadless()`, `MapHeadlessEndpoints()`), so the checks that require them see them. You keep and dispose the host. |
+| A root service provider | `IServiceProvider` | You keep and dispose it. |
+| An `IHostBuilder` | `IHostBuilder` | Builds the host, validates it, and disposes it. |
+| A `HostApplicationBuilder` or `WebApplicationBuilder` | the built host | Neither is an `IHostBuilder`: call `Build()` and pass the result. |
+| A `Program` entry point | `WebApplicationFactory<TProgram>.ValidateCompositionAsync` | See [testing.md](testing.md#validating-composition-without-starting). |
+
+To check a partly registered graph, such as an offline command that needs one scoped reader, name the roots in `scopedServiceTypes` or resolve them in `validateScope`. Both run in one temporary scope that is disposed whether the check passes or fails. The host must be built without `ValidateOnBuild`, which rejects every unresolvable registration: the default builders turn it on in `Development`, so build with another environment or call `UseDefaultServiceProvider` to turn it off.
+
+**Verify:** remove a registration a named root depends on, and the call throws `InvalidOperationException` naming the missing service.
 
 ### Startup metrics
 

@@ -1,0 +1,308 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Hosting;
+using Headless.Hosting.Testing;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+
+#pragma warning disable CA2025 // False positive: every act is awaited before its host or factory is disposed.
+
+namespace Tests.Testing;
+
+public sealed class HostCompositionValidatorTests : TestBase
+{
+    [Fact]
+    public async Task should_throw_when_a_required_service_is_missing()
+    {
+        // given
+        using var host = _Build(services => services.RequireRegisteredService<IClock>("the sample", "Register one."));
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MissingRequiredServiceException>();
+    }
+
+    [Fact]
+    public async Task should_pass_when_the_composition_is_complete()
+    {
+        // given
+        using var host = _Build(services =>
+        {
+            services.RequireRegisteredService<IClock>("the sample", "Register one.");
+            services.AddSingleton<IClock, Clock>();
+        });
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host.Services, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_fail_on_invalid_options_before_any_startup_validator_runs()
+    {
+        // given
+        var validator = new FailingValidator("never reached");
+        using var host = _Build(services =>
+        {
+            services
+                .AddOptions<SampleOptions>()
+                .Validate(static o => o.Name is not null, "Name is required.")
+                .ValidateOnStart();
+            services.AddStartupValidator(_ => validator);
+        });
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*Name is required.*");
+        validator.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_rethrow_a_single_validator_failure_unwrapped()
+    {
+        // given
+        using var host = _Build(services => services.AddStartupValidator(_ => new FailingValidator("only")));
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<NotSupportedException>().WithMessage("only");
+    }
+
+    [Fact]
+    public async Task should_report_every_failing_validator()
+    {
+        // given
+        using var host = _Build(services =>
+        {
+            services.AddStartupValidator(_ => new FailingValidator("first"));
+            services.AddStartupValidator(_ => new FailingValidator("second"));
+        });
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        var thrown = await act.Should().ThrowAsync<StartupValidationException>();
+        thrown.Which.InnerExceptions.Select(static e => e.Message).Should().Equal("first", "second");
+    }
+
+    [Fact]
+    public async Task should_resolve_only_the_named_roots_of_a_partial_graph_and_dispose_the_scope()
+    {
+        // given
+        var tracker = new DisposalTracker();
+        using var host = _Build(services =>
+        {
+            services.AddScoped(_ => new ScopedDisposable(tracker));
+            services.AddScoped<Reader>();
+            services.AddSingleton<IClock, Clock>();
+            services.AddScoped<BrokenHandler>();
+        });
+
+        // when
+        var act = () =>
+            HostCompositionValidator.ValidateAsync(
+                host,
+                [typeof(ScopedDisposable), typeof(Reader)],
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+        tracker.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_fail_when_a_named_root_loses_a_dependency_and_still_dispose_the_scope()
+    {
+        // given
+        var tracker = new DisposalTracker();
+        using var host = _Build(services =>
+        {
+            services.AddScoped(_ => new ScopedDisposable(tracker));
+            services.AddScoped<Reader>();
+        });
+
+        // when
+        var act = () =>
+            HostCompositionValidator.ValidateAsync(
+                host,
+                [typeof(ScopedDisposable), typeof(Reader)],
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{nameof(IClock)}*");
+        tracker.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_run_the_scope_callback_in_the_temporary_scope()
+    {
+        // given
+        var tracker = new DisposalTracker();
+        using var host = _Build(services => services.AddScoped(_ => new ScopedDisposable(tracker)));
+        var resolved = false;
+
+        // when
+        await HostCompositionValidator.ValidateAsync(
+            host,
+            validateScope: scope => resolved = scope.GetService<ScopedDisposable>() is not null,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        resolved.Should().BeTrue();
+        tracker.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_start_no_hosted_service_and_probe_no_resource()
+    {
+        // given
+        var worker = new RecordingWorker();
+        var provisioner = new RecordingProvisioner();
+        using var host = _Build(services =>
+        {
+            services.AddSingleton<IHostedService>(worker);
+            services.AddResourceProvisioner(_ => provisioner);
+        });
+
+        // when
+        await HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        worker.Started.Should().BeFalse();
+        provisioner.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_build_validate_and_dispose_the_host_of_a_host_builder()
+    {
+        // given
+        var worker = new RecordingWorker();
+        var tracker = new DisposalTracker();
+        var builder = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton<IHostedService>(worker);
+            services.AddSingleton(_ => new ScopedDisposable(tracker));
+        });
+
+        // when
+        await HostCompositionValidator.ValidateAsync(
+            builder,
+            validateScope: static scope => scope.GetRequiredService<ScopedDisposable>(),
+            cancellationToken: AbortToken
+        );
+
+        // then
+        worker.Started.Should().BeFalse();
+        tracker.Disposed.Should().Be(1);
+    }
+
+    private static IHost _Build(Action<IServiceCollection> configure)
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = "Production" }
+        );
+        configure(builder.Services);
+
+        return builder.Build();
+    }
+
+    private interface IClock;
+
+    private sealed class Clock : IClock;
+
+    private sealed class Reader(IClock clock)
+    {
+        public IClock Clock { get; } = clock;
+    }
+
+    private interface IMissing;
+
+    private sealed class BrokenHandler(IMissing missing)
+    {
+        public IMissing Missing { get; } = missing;
+    }
+
+    private sealed class SampleOptions
+    {
+        public string? Name { get; set; }
+    }
+
+    private sealed class DisposalTracker
+    {
+        public int Disposed { get; set; }
+    }
+
+    private sealed class ScopedDisposable(DisposalTracker tracker) : IDisposable
+    {
+        public void Dispose() => tracker.Disposed++;
+    }
+
+    private sealed class FailingValidator(string message) : IHeadlessStartupValidator
+    {
+        public int Calls { get; private set; }
+
+        public Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+
+            throw new NotSupportedException(message);
+        }
+    }
+
+    private sealed class RecordingWorker : IHostedService
+    {
+        public bool Started { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started = true;
+
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class RecordingProvisioner : IResourceProvisioner
+    {
+        public int Calls { get; private set; }
+
+        public string Kind => "Sample";
+
+        public string Name => "sample";
+
+        public ResourceStartupCheck StartupCheck => ResourceStartupCheck.FailStart;
+
+        public Task ProvisionAsync(CancellationToken cancellationToken) => _Record();
+
+        public Task VerifyAsync(CancellationToken cancellationToken) => _Record();
+
+        public Task PurgeAsync(CancellationToken cancellationToken) => _Record();
+
+        public Task DeleteAsync(CancellationToken cancellationToken) => _Record();
+
+        public Task<IReadOnlyList<KeyValuePair<string, string>>> GetStatusAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<KeyValuePair<string, string>>>([]);
+
+        private Task _Record()
+        {
+            Calls++;
+
+            return Task.CompletedTask;
+        }
+    }
+}

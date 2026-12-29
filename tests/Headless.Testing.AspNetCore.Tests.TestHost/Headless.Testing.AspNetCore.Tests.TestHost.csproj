@@ -5,6 +5,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Testing.AspNetCore.Tests.Unit" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Api.ServiceDefaults\Headless.Api.ServiceDefaults.csproj" />
+  </ItemGroup>
   <!-- Remove test-only items inherited from tests/Directory.Build.props -->
   <ItemGroup>
     <Using Remove="Xunit" />

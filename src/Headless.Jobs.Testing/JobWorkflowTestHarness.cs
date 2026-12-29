@@ -137,15 +137,9 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     {
         Ensure.NotDisposed(_disposed, this);
 
-        // The order of a real start: the host validates ValidateOnStart options before any lifecycle service.
-        foreach (var validator in _serviceProvider.GetServices<IAsyncStartupValidator>())
-        {
-            await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        var runner = new StartupValidationRunner(_serviceProvider.GetServices<IHeadlessStartupValidator>());
-
-        await runner.StartingAsync(cancellationToken).ConfigureAwait(false);
+        await StartupValidationSequence
+            .ValidateAsync(_serviceProvider, includeResourceChecks: true, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Clears recorded invocations.</summary>
