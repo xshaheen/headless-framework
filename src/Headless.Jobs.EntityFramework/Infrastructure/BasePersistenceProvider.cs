@@ -1293,10 +1293,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                             .ConfigureAwait(false);
                     }
 
-                    // The rows that may end here. The conditional update re-judges each under its row lock, so one a
-                    // concurrent claim takes in between keeps its new status and is filtered out again below.
-                    var waitingIds = await jobs.AsNoTracking()
-                        .Where(x => (x.Id == join || x.JoinId == join) && x.Status == JobStatus.Idle)
+                    // Every live non-cancel-requested member may end Cancelled here: an Idle row ends immediately,
+                    // and a Queued/InProgress row released to Idle before _RequestCancellationAsync runs ends
+                    // Cancelled under that update too.
+                    var candidateIds = await jobs.AsNoTracking()
+                        .Where(x =>
+                            (x.Id == join || x.JoinId == join)
+                            && (
+                                x.Status == JobStatus.Idle
+                                || x.Status == JobStatus.Queued
+                                || x.Status == JobStatus.InProgress
+                            )
+                        )
                         .Where(x => !x.CancelRequested)
                         .Select(x => x.Id)
                         .ToArrayAsync(ct)
@@ -1333,11 +1341,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                             .ConfigureAwait(false);
                     }
 
-                    var cancelledIds = await jobs.AsNoTracking()
-                        .Where(x => ((IEnumerable<Guid>)waitingIds).Contains(x.Id) && x.Status == JobStatus.Cancelled)
-                        .Select(x => x.Id)
-                        .ToArrayAsync(ct)
-                        .ConfigureAwait(false);
+                    var cancelledIds =
+                        candidateIds.Length == 0
+                            ? []
+                            : await jobs.AsNoTracking()
+                                .Where(x =>
+                                    ((IEnumerable<Guid>)candidateIds).Contains(x.Id) && x.Status == JobStatus.Cancelled
+                                )
+                                .Select(x => x.Id)
+                                .ToArrayAsync(ct)
+                                .ConfigureAwait(false);
 
                     var skippedUnderCancel = await _ApplyCancelledParentRunConditionsAsync(
                             attempt.DbContext,
@@ -2790,8 +2803,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
 
                     if (skippedCollector.Count > 0)
                     {
-                        await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, ct).ConfigureAwait(false);
-
+                        // Preserve lock order: Level 2 (TimeJobs) -> Level 3 (completion) -> Level 4 (JobSignalKeys).
                         foreach (
                             var workflowChunk in affectedWorkflows.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement)
                         )
@@ -2814,6 +2826,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                                 )
                                 .ConfigureAwait(false);
                         }
+
+                        await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, ct).ConfigureAwait(false);
                     }
 
                     markCommitStarted();
@@ -3719,39 +3733,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                     ended.AddRange(cancelledIds);
 
                     // A row that never started has no attempt to close.
-                    var notStartedCancelledIds = await dbContext
-                        .Set<TimeJobEntity>()
-                        .AsNoTracking()
-                        .WhereOwnedBy(instanceIdentifier)
-                        .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
-                        .WhereCancelledWorkflowOrGroupMember()
-                        .Select(x => x.Id)
-                        .ToArrayAsync(CancellationToken.None)
+                    cancelled += await _CancelDeadNodeNotStartedRowsAsync(
+                            dbContext,
+                            instanceIdentifier,
+                            deadNodeNow,
+                            cancelledIds,
+                            ended
+                        )
                         .ConfigureAwait(false);
-                    if (notStartedCancelledIds.Length > 0)
-                    {
-                        cancelled += await dbContext
-                            .Set<TimeJobEntity>()
-                            .Where(x =>
-                                ((IEnumerable<Guid>)notStartedCancelledIds).Contains(x.Id)
-                                && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
-                            )
-                            .WhereOwnedBy(instanceIdentifier)
-                            .ExecuteUpdateAsync(
-                                setter =>
-                                    setter
-                                        .SetChangedAt()
-                                        .SetProperty(x => x.Status, JobStatus.Cancelled)
-                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
-                                        .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.ExecutedAt, deadNodeNow)
-                                        .SetProperty(x => x.UpdatedAt, deadNodeNow),
-                                CancellationToken.None
-                            )
-                            .ConfigureAwait(false);
-                        cancelledIds.AddRange(notStartedCancelledIds);
-                        ended.AddRange(notStartedCancelledIds);
-                    }
 
                     var (undoReleasedDead, undoFailedDead) = await _ReclaimExpiredUndoAttemptsAsync(
                             dbContext,
@@ -3903,39 +3892,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                         ended.Add(cancelledIds[i]);
                     }
 
-                    var trailingNotStartedCancelledIds = await dbContext
-                        .Set<TimeJobEntity>()
-                        .AsNoTracking()
-                        .WhereOwnedBy(instanceIdentifier)
-                        .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
-                        .WhereCancelledWorkflowOrGroupMember()
-                        .Select(x => x.Id)
-                        .ToArrayAsync(CancellationToken.None)
+                    cancelled += await _CancelDeadNodeNotStartedRowsAsync(
+                            dbContext,
+                            instanceIdentifier,
+                            deadNodeNow,
+                            cancelledIds,
+                            ended
+                        )
                         .ConfigureAwait(false);
-                    if (trailingNotStartedCancelledIds.Length > 0)
-                    {
-                        cancelled += await dbContext
-                            .Set<TimeJobEntity>()
-                            .Where(x =>
-                                ((IEnumerable<Guid>)trailingNotStartedCancelledIds).Contains(x.Id)
-                                && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
-                            )
-                            .WhereOwnedBy(instanceIdentifier)
-                            .ExecuteUpdateAsync(
-                                setter =>
-                                    setter
-                                        .SetChangedAt()
-                                        .SetProperty(x => x.Status, JobStatus.Cancelled)
-                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
-                                        .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.ExecutedAt, deadNodeNow)
-                                        .SetProperty(x => x.UpdatedAt, deadNodeNow),
-                                CancellationToken.None
-                            )
-                            .ConfigureAwait(false);
-                        cancelledIds.AddRange(trailingNotStartedCancelledIds);
-                        ended.AddRange(trailingNotStartedCancelledIds);
-                    }
 
                     await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended, deferredSkippedIds)
                         .ConfigureAwait(false);
@@ -4138,7 +4102,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                             $"({idColumn} = {set.Parameter(nameof(TimeJobEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), c.UpdatedAt)})"
                         )
                     );
-                    var tokens = $"({tokenPairs}) AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
+                    var tokens =
+                        $"({tokenPairs})"
+                        + $" AND {JobsLeaseGrant.StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
+                        + $" AND {JobsLeaseGrant.InlineTimeJobDue(set)}"
+                        + $" AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
                     if (
                         WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, TimeProvider.GetUtcNow()) is
                         { } deadlineGate
@@ -4590,6 +4558,73 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    private static async Task<int> _CancelDeadNodeNotStartedRowsAsync(
+        TDbContext dbContext,
+        string instanceIdentifier,
+        DateTimeOffset deadNodeNow,
+        List<Guid> cancelledIds,
+        List<Guid> ended
+    )
+    {
+        var set = dbContext.Set<TimeJobEntity>();
+        var candidateIds = await set.AsNoTracking()
+            .WhereOwnedBy(instanceIdentifier)
+            .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+            .WhereCancelledWorkflowOrGroupMember()
+            .Select(x => x.Id)
+            .ToArrayAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+
+        if (candidateIds.Length == 0)
+        {
+            return 0;
+        }
+
+        var totalAffected = 0;
+
+        foreach (var chunk in candidateIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            var affected = await set.Where(x =>
+                    ((IEnumerable<Guid>)chunk).Contains(x.Id)
+                    && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                )
+                .WhereOwnedBy(instanceIdentifier)
+                .WhereCancelledWorkflowOrGroupMember()
+                .ExecuteUpdateAsync(
+                    setter =>
+                        setter
+                            .SetChangedAt()
+                            .SetProperty(x => x.Status, JobStatus.Cancelled)
+                            .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                            .EndLease(RowLeaseState.Revoked)
+                            .SetProperty(x => x.ExecutedAt, deadNodeNow)
+                            .SetProperty(x => x.UpdatedAt, deadNodeNow),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+
+            if (affected == chunk.Length)
+            {
+                cancelledIds.AddRange(chunk);
+                ended.AddRange(chunk);
+            }
+            else if (affected > 0)
+            {
+                var moved = await set.AsNoTracking()
+                    .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Cancelled)
+                    .Select(x => x.Id)
+                    .ToListAsync(CancellationToken.None)
+                    .ConfigureAwait(false);
+                cancelledIds.AddRange(moved);
+                ended.AddRange(moved);
+            }
+
+            totalAffected += affected;
+        }
+
+        return totalAffected;
     }
 
     private static async Task<int> _CancelExpiredQueuedRowsAsync(
@@ -5642,89 +5677,117 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                     // disagree — recovery treated every non-live row as occupying the instant while the native claim
                     // path re-materialized the identical row. It also keeps the raw status out of materialization, so a
                     // value written by a newer binary cannot throw here.
-                    var inWindow = await occurrences
-                        .AsNoTracking()
-                        .Where(x =>
-                            x.CronJobId == cronJobId && x.ScheduledAt > windowStart && x.ScheduledAt <= windowEnd
-                        )
-                        .Select(CronOccurrenceAccounting.InstantViewSelector())
-                        .ToArrayAsync(cancellationToken)
-                        .ConfigureAwait(false);
-
-                    // The decision itself is storage-agnostic and shared with every other provider (#834). What remains
-                    // below is this backend's mechanics: fenced writes inside the transaction already open.
-                    var plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
+                    CronRecoveryPlan plan;
                     CronJobOccurrenceEntity? coalescedRun = null;
                     var preservedOccurrenceId = Guid.Empty;
+                    var maxPlanAttempts = Math.Max(1, request.MissedInstants.Count + 1);
 
-                    foreach (var step in plan.RunSteps)
+                    for (var planAttempt = 0; ; planAttempt++)
                     {
-                        var stepInstant = step.ScheduledAt;
+                        var inWindow = await occurrences
+                            .AsNoTracking()
+                            .Where(x =>
+                                x.CronJobId == cronJobId && x.ScheduledAt > windowStart && x.ScheduledAt <= windowEnd
+                            )
+                            .Select(CronOccurrenceAccounting.InstantViewSelector())
+                            .ToArrayAsync(cancellationToken)
+                            .ConfigureAwait(false);
 
-                        if (step.Kind is CronRecoveryRunStepKind.Create)
+                        // The decision itself is storage-agnostic and shared with every other provider. What remains
+                        // below is this backend's mechanics: fenced writes inside the transaction already open.
+                        plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
+                        var retryAfterCreateConflict = false;
+
+                        foreach (var step in plan.RunSteps)
                         {
-                            coalescedRun = new CronJobOccurrenceEntity
-                            {
-                                Id = step.OccurrenceId,
-                                CronJobId = cronJobId,
-                                Status = JobStatus.Idle,
-                                ScheduledAt = stepInstant,
-                                RecoveredFrom = stepInstant,
-                                OnNodeDeath = request.OnNodeDeath,
-                                CreatedAt = request.AuditAt,
-                                UpdatedAt = request.AuditAt,
-                            };
+                            var stepInstant = step.ScheduledAt;
 
-                            var definition = await dbContext
-                                .Set<CronJobEntity>()
-                                .AsNoTracking()
-                                .SingleAsync(x => x.Id == cronJobId, cancellationToken)
+                            if (step.Kind is CronRecoveryRunStepKind.Create)
+                            {
+                                var candidateRun = new CronJobOccurrenceEntity
+                                {
+                                    Id = step.OccurrenceId,
+                                    CronJobId = cronJobId,
+                                    Status = JobStatus.Idle,
+                                    ScheduledAt = stepInstant,
+                                    RecoveredFrom = stepInstant,
+                                    OnNodeDeath = request.OnNodeDeath,
+                                    CreatedAt = request.AuditAt,
+                                    UpdatedAt = request.AuditAt,
+                                };
+
+                                var definition = await dbContext
+                                    .Set<CronJobEntity>()
+                                    .AsNoTracking()
+                                    .SingleAsync(x => x.Id == cronJobId, cancellationToken)
+                                    .ConfigureAwait(false);
+                                candidateRun.SnapshotContract(definition);
+
+                                if (
+                                    await _TryInsertCronOccurrenceInTransactionAsync(
+                                            attempt,
+                                            candidateRun,
+                                            "jobs_cron_recovery_insert",
+                                            cancellationToken
+                                        )
+                                        .ConfigureAwait(false)
+                                )
+                                {
+                                    coalescedRun = candidateRun;
+                                    preservedOccurrenceId = candidateRun.Id;
+                                    break;
+                                }
+
+                                // A concurrent RunNow or occurrence insert committed a live row at stepInstant after
+                                // the unlocked window read. Re-read and re-plan so an Idle/Queued row is repurposed
+                                // and an executing row steps recovery forward to the next missed instant.
+                                retryAfterCreateConflict = planAttempt + 1 < maxPlanAttempts;
+                                break;
+                            }
+
+                            // Revoking the lease is the whole mechanism. The claim path's in-progress transition is
+                            // fenced on the claim's generation, so a prior owner that was holding this row simply fails
+                            // that fence and drops it — no new machinery, and no cost on the normal execution path.
+                            //
+                            // The status predicate makes this a CAS rather than a blind write: the window read above
+                            // takes no lock, so the row can begin executing between the read and this statement. Zero
+                            // rows affected means exactly that — the instant is now accounted for, and the walk moves
+                            // on to the planner's next step.
+                            var candidateId = step.OccurrenceId;
+                            var repurposed = await occurrences
+                                .Where(x =>
+                                    x.Id == candidateId && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                                )
+                                .ExecuteUpdateAsync(
+                                    setter =>
+                                        setter
+                                            .SetChangedAt()
+                                            .SetProperty(x => x.Status, JobStatus.Idle)
+                                            .EndLease(RowLeaseState.Revoked)
+                                            .SetProperty(x => x.RecoveredFrom, stepInstant)
+                                            .SetProperty(x => x.UpdatedAt, request.AuditAt),
+                                    cancellationToken
+                                )
                                 .ConfigureAwait(false);
-                            coalescedRun.SnapshotContract(definition);
-                            await occurrences.AddAsync(coalescedRun, cancellationToken).ConfigureAwait(false);
-                            await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
-                            dbContext.Entry(coalescedRun).State = EntityState.Detached;
-                            preservedOccurrenceId = coalescedRun.Id;
+
+                            if (repurposed == 0)
+                            {
+                                continue;
+                            }
+
+                            preservedOccurrenceId = candidateId;
+                            coalescedRun = await occurrences
+                                .AsNoTracking()
+                                .Include(x => x.CronJob)
+                                .SingleAsync(x => x.Id == candidateId, cancellationToken)
+                                .ConfigureAwait(false);
                             break;
                         }
 
-                        // Revoking the lease is the whole mechanism. The claim path's in-progress transition is fenced
-                        // on the claim's generation, so a prior owner that was holding this row simply fails that
-                        // fence and drops it — no new machinery, and no cost on the normal execution path.
-                        //
-                        // The status predicate makes this a CAS rather than a blind write: the window read above takes
-                        // no lock, so the row can begin executing between the read and this statement. Zero rows
-                        // affected means exactly that — the instant is now accounted for, and the walk moves on to the
-                        // planner's next step.
-                        var candidateId = step.OccurrenceId;
-                        var repurposed = await occurrences
-                            .Where(x =>
-                                x.Id == candidateId && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
-                            )
-                            .ExecuteUpdateAsync(
-                                setter =>
-                                    setter
-                                        .SetChangedAt()
-                                        .SetProperty(x => x.Status, JobStatus.Idle)
-                                        .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.RecoveredFrom, stepInstant)
-                                        .SetProperty(x => x.UpdatedAt, request.AuditAt),
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
-
-                        if (repurposed == 0)
+                        if (!retryAfterCreateConflict)
                         {
-                            continue;
+                            break;
                         }
-
-                        preservedOccurrenceId = candidateId;
-                        coalescedRun = await occurrences
-                            .AsNoTracking()
-                            .Include(x => x.CronJob)
-                            .SingleAsync(x => x.Id == candidateId, cancellationToken)
-                            .ConfigureAwait(false);
-                        break;
                     }
 
                     // Everything else not yet executing in the window is retired: under skip because nothing may run,
@@ -6150,71 +6213,98 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                     // instant (the filtered unique index constrains only the live ones), and any single accounting row
                     // takes it. The raw status is never materialized, so a value written by a newer binary fails closed
                     // instead of throwing.
-                    var rowsAtInstant = await occurrences
-                        .AsNoTracking()
-                        .Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAt)
-                        .Select(CronOccurrenceAccounting.InstantViewSelector())
-                        .ToArrayAsync(cancellationToken)
-                        .ConfigureAwait(false);
+                    Guid occurrenceId = Guid.Empty;
+                    DateTimeOffset occurrenceCreatedAt = default;
+                    CronScheduleMaterializationOutcome outcome = default;
 
-                    // R3a: live-first, THEN CreatedAt/Id. Ordering by CreatedAt alone lets an older terminal row mask a
-                    // live one sharing the instant and report the wrong occurrence identity to the dispatcher.
-                    var existing = rowsAtInstant
-                        .OrderBy(CronOccurrenceAccounting.LiveFirstRank)
-                        .ThenBy(x => x.CreatedAt)
-                        .ThenBy(x => x.Id)
-                        .FirstOrDefault();
-
-                    Guid occurrenceId;
-                    DateTimeOffset occurrenceCreatedAt;
-                    CronScheduleMaterializationOutcome outcome;
-
-                    if (!CronOccurrenceAccounting.IsInstantAccountedFor(rowsAtInstant))
+                    for (var materializeAttempt = 0; ; materializeAttempt++)
                     {
-                        // Nothing here accounts for the instant — either no row at all, or only rows a seeding
-                        // migration retired without a replacement. Both owe the fire, so both materialize. The
-                        // definition row lock taken by the fenced update above is also what makes the overlap check
-                        // sound: no other scheduled occurrence of this definition can be created until this transaction
-                        // ends.
-                        var skipForOverlap =
-                            CronOverlapRule.ForbidsOverlap(committedDefinition.OnOverlap)
-                            && await occurrences
-                                .AnyAsync(CronOverlapRule.UnfinishedOccurrenceOf(advance.CronJobId), cancellationToken)
-                                .ConfigureAwait(false);
+                        var rowsAtInstant = await occurrences
+                            .AsNoTracking()
+                            .Where(x =>
+                                x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAt
+                            )
+                            .Select(CronOccurrenceAccounting.InstantViewSelector())
+                            .ToArrayAsync(cancellationToken)
+                            .ConfigureAwait(false);
 
-                        var now = TimeProvider.GetUtcNow();
-                        var created = new CronJobOccurrenceEntity
-                        {
-                            Id = GuidGenerator.Create(),
-                            CronJobId = advance.CronJobId,
-                            ScheduledAt = materialization.ScheduledAt,
-                            Status = skipForOverlap ? JobStatus.Skipped : JobStatus.Idle,
-                            OnNodeDeath = committedDefinition.OnNodeDeath,
-                            CreatedAt = now,
-                            UpdatedAt = now,
-                        };
+                        // Live-first, then CreatedAt/Id: ordering by CreatedAt alone lets an older terminal row mask a
+                        // live one sharing the instant and report the wrong occurrence identity to the dispatcher.
+                        var existing = rowsAtInstant
+                            .OrderBy(CronOccurrenceAccounting.LiveFirstRank)
+                            .ThenBy(x => x.CreatedAt)
+                            .ThenBy(x => x.Id)
+                            .FirstOrDefault();
 
-                        if (skipForOverlap)
+                        if (!CronOccurrenceAccounting.IsInstantAccountedFor(rowsAtInstant))
                         {
-                            // A durable skipped row, not just a moved watermark: the instant is visibly accounted for,
-                            // so neither recovery nor a claim-time insert fires it later, and the dashboard shows why
-                            // it did not run.
-                            created.ExecutedAt = now;
-                            created.SkippedReason = CronOverlapRule.SkippedReason;
-                            created.Disposition = CronOccurrenceDisposition.Accounted;
+                            // Nothing here accounts for the instant — either no row at all, or only rows a seeding
+                            // migration retired without a replacement. Both owe the fire, so both materialize. The
+                            // definition row lock taken by the fenced update above is also what makes the overlap check
+                            // sound: no other scheduled occurrence of this definition can be created until this
+                            // transaction ends.
+                            var skipForOverlap =
+                                CronOverlapRule.ForbidsOverlap(committedDefinition.OnOverlap)
+                                && await occurrences
+                                    .AnyAsync(
+                                        CronOverlapRule.UnfinishedOccurrenceOf(advance.CronJobId),
+                                        cancellationToken
+                                    )
+                                    .ConfigureAwait(false);
+
+                            var now = TimeProvider.GetUtcNow();
+                            var created = new CronJobOccurrenceEntity
+                            {
+                                Id = GuidGenerator.Create(),
+                                CronJobId = advance.CronJobId,
+                                ScheduledAt = materialization.ScheduledAt,
+                                Status = skipForOverlap ? JobStatus.Skipped : JobStatus.Idle,
+                                OnNodeDeath = committedDefinition.OnNodeDeath,
+                                CreatedAt = now,
+                                UpdatedAt = now,
+                            };
+
+                            if (skipForOverlap)
+                            {
+                                // A durable skipped row, not just a moved watermark: the instant is visibly accounted
+                                // for, so neither recovery nor a claim-time insert fires it later, and the dashboard
+                                // shows why it did not run.
+                                created.ExecutedAt = now;
+                                created.SkippedReason = CronOverlapRule.SkippedReason;
+                                created.Disposition = CronOccurrenceDisposition.Accounted;
+                            }
+
+                            created.SnapshotContract(committedDefinition);
+                            if (
+                                await _TryInsertCronOccurrenceInTransactionAsync(
+                                        attempt,
+                                        created,
+                                        "jobs_cron_materialize_insert",
+                                        cancellationToken
+                                    )
+                                    .ConfigureAwait(false)
+                            )
+                            {
+                                occurrenceId = created.Id;
+                                occurrenceCreatedAt = created.CreatedAt;
+                                outcome = skipForOverlap
+                                    ? CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap
+                                    : CronScheduleMaterializationOutcome.OccurrenceCreated;
+                                break;
+                            }
+
+                            // Another writer inserted a live occurrence at this instant after our unlocked read; re-read
+                            // to resolve against the committed row.
+                            if (materializeAttempt == 0)
+                            {
+                                continue;
+                            }
+
+                            throw new InvalidOperationException(
+                                $"Could not materialize cron occurrence for definition '{advance.CronJobId}' at '{materialization.ScheduledAt:O}' after concurrent unique conflicts."
+                            );
                         }
 
-                        created.SnapshotContract(committedDefinition);
-                        await occurrences.AddAsync(created, cancellationToken).ConfigureAwait(false);
-                        await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
-                        occurrenceId = created.Id;
-                        occurrenceCreatedAt = created.CreatedAt;
-                        outcome = skipForOverlap
-                            ? CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap
-                            : CronScheduleMaterializationOutcome.OccurrenceCreated;
-                    }
-                    else
-                    {
                         occurrenceId = existing!.Id;
                         occurrenceCreatedAt = existing.CreatedAt;
                         outcome = existing.IsLive
@@ -6256,6 +6346,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                                 outcome = CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap;
                             }
                         }
+
+                        break;
                     }
 
                     await attempt.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -6277,6 +6369,50 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    private static async Task<bool> _TryInsertCronOccurrenceInTransactionAsync(
+        JobsStoreTransactionAttempt<TDbContext> attempt,
+        CronJobOccurrenceEntity occurrence,
+        string savepointName,
+        CancellationToken cancellationToken
+    )
+    {
+        var dbContext = attempt.DbContext;
+        await dbContext.Set<CronJobOccurrenceEntity>().AddAsync(occurrence, cancellationToken).ConfigureAwait(false);
+
+        // Guard single-row SaveChanges with an explicit savepoint so a PostgreSQL unique violation never leaves the
+        // surrounding recovery/materialization transaction aborted.
+        var useSavepoint = attempt.Transaction.SupportsSavepoints;
+        if (useSavepoint)
+        {
+            await attempt.Transaction.CreateSavepointAsync(savepointName, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
+            if (useSavepoint)
+            {
+                await attempt.Transaction.ReleaseSavepointAsync(savepointName, cancellationToken).ConfigureAwait(false);
+            }
+
+            dbContext.Entry(occurrence).State = EntityState.Detached;
+            return true;
+        }
+        catch (DbUpdateException ex) when (RelationalFaults.IsUniqueViolation(ex))
+        {
+            if (useSavepoint)
+            {
+                await attempt
+                    .Transaction.RollbackToSavepointAsync(savepointName, cancellationToken)
+                    .ConfigureAwait(false);
+                await attempt.Transaction.ReleaseSavepointAsync(savepointName, cancellationToken).ConfigureAwait(false);
+            }
+
+            dbContext.Entry(occurrence).State = EntityState.Detached;
+            return false;
+        }
     }
 
     #endregion

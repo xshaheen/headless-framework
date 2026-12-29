@@ -312,8 +312,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
                             .WhereClaimableUnderParentTerminalGate(jobs)
                             .WhereJoinGroupComplete(jobs)
                             .WhereWorkflowCompletionReady(jobs),
-                    set =>
-                        $"(({set.Column(nameof(TimeJobEntity.Function))} = {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NOT NULL AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.Zero)}) OR ({set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND ({set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL OR {set.Column(nameof(TimeJobEntity.ScheduledAt))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})))",
+                    JobsLeaseGrant.InlineTimeJobDue,
                     rootId,
                     owner,
                     cancellationToken
@@ -509,7 +508,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
             var set = JobsRowSet.For<CronJobOccurrenceEntity>(dbContext);
             var condition =
                 $"{set.Column(nameof(CronJobOccurrenceEntity.UpdatedAt))} = {set.Parameter(nameof(CronJobOccurrenceEntity.UpdatedAt), cronJobOccurrence.UpdatedAt)}"
-                + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}";
+                + $" AND {JobsLeaseGrant.StatusIn(set, JobStatus.Idle, JobStatus.Queued)}";
             set.Value(nameof(CronJobOccurrenceEntity.Status), JobStatus.Queued)
                 .DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
 
@@ -564,7 +563,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
 
                 cronJobOccurrence.UpdatedAt = reloadedUpdatedAt;
                 cronJobOccurrence.Status = JobStatus.Queued;
-                _StampLease(cronJobOccurrence, grant, owner);
+                JobsLeaseGrant.StampCronOccurrence(cronJobOccurrence, grant, owner);
                 yielded = true;
 
                 yield return cronJobOccurrence;
@@ -794,7 +793,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
         // LEASE-DEADLINE WRITE — commits on its own, outside the wave's transaction, so the expiry is the statement's
         // database clock and not a transaction start. Only the rows this grant takes are returned.
         var set = JobsRowSet.For<CronJobOccurrenceEntity>(dbContext);
-        var condition = _StatusIn(set, JobStatus.Idle, JobStatus.Queued);
+        var condition = JobsLeaseGrant.StatusIn(set, JobStatus.Idle, JobStatus.Queued);
         set.Value(nameof(CronJobOccurrenceEntity.Status), JobStatus.Queued)
             .DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
 
@@ -857,7 +856,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
 
                 result.Status = JobStatus.Queued;
                 result.UpdatedAt = updatedAt;
-                _StampLease(result, grant, owner);
+                JobsLeaseGrant.StampCronOccurrence(result, grant, owner);
                 pendingRelease.Remove(result.Id);
                 yield return result;
             }
@@ -933,7 +932,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
             : set.Parameter(nameof(TimeJobEntity.IncompatibleBackoffUntil), timeProvider.GetUtcNow());
         var condition =
             $"{set.Column(nameof(TimeJobEntity.UpdatedAt))} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), candidate.UpdatedAt)}"
-            + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
+            + $" AND {JobsLeaseGrant.StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
             + $" AND ({backoffCol} IS NULL OR {backoffCol} <= {backoffNow})"
             + $" AND {inlineDue(set)}";
         if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, timeProvider.GetUtcNow()) is { } deadlineGate)
@@ -1180,25 +1179,6 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
         Message = "Failed to release {Count} portable-claim lease(s) after an aborted claim; the rows will be reclaimed once their lease expires."
     )]
     private static partial void LogAbortedClaimReleaseFailed(ILogger logger, Exception exception, int count);
-
-    private static string _StatusIn(JobsRowSet set, JobStatus first, JobStatus second)
-    {
-        var status = set.Column(nameof(TimeJobEntity.Status));
-
-        return $"{status} IN ({set.Parameter(nameof(TimeJobEntity.Status), first)}, {set.Parameter(nameof(TimeJobEntity.Status), second)})";
-    }
-
-    private static void _StampLease(CronJobOccurrenceEntity occurrence, JobsGrantedRow grant, string owner)
-    {
-        occurrence.Lease = occurrence.Lease with
-        {
-            Generation = grant.Generation,
-            State = Headless.Fencing.RowLeaseState.Active,
-            ExpiresAt = grant.ExpiresAt,
-            Holder = owner,
-            TakeoverCount = grant.TakeoverCount,
-        };
-    }
 
     private sealed record JobsClaimedTree(
         Dictionary<Guid, long> Generations,

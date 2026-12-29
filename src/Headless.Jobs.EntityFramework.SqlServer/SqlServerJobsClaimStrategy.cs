@@ -441,7 +441,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext>(
         await using var command = new SqlCommand(
             $"""
             SELECT 1
-            FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+            FROM {mapping.Table} WITH (UPDLOCK, ROWLOCK)
             WHERE {mapping.Id} = @id
               AND {mapping.IsPaused} = 0
               AND {mapping.ScheduleRevision} = @scheduleRevision
@@ -627,28 +627,48 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext>(
         snapshot.SnapshotContract(definition);
         await using var command = _CreateCommand(dbContext, transaction);
         // Hand-written rather than SqlInsertIfAbsent: the guard is the occupied-instant accounting predicate over
-        // (ScheduledAt, CronJobId), not a key.
+        // (CronJobId, ScheduledAt), not a simple key. Existing rows take only a point UPDLOCK with REPEATABLEREAD and
+        // FORCESEEK (never HOLDLOCK range locks, which deadlock concurrent disjoint-key writers); when absent, a
+        // per-(CronJobId, ScheduledAt) transaction-owned sp_getapplock serializes first writers of that exact instant.
+        var tableLiteral = mapping.Table.Replace("'", "''", StringComparison.Ordinal);
+        var keySignature = $"{mapping.CronJobId},{mapping.ScheduledAt}".Replace("'", "''", StringComparison.Ordinal);
 #pragma warning disable CA2100
         command.CommandText = dialect.Render(
             new SqlClockedStatement(
                 $"""
-                INSERT INTO {mapping.Table}
-                    ({mapping.Id}, {mapping.Status}, {mapping.ScheduledAt}, {mapping.CronJobId},
-                     {mapping.OnNodeDeath}, {mapping.ElapsedMilliseconds}, {mapping.RetryCount},
-                     {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
-                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
-                OUTPUT inserted.{mapping.Id}
-                SELECT
-                    @id, @status, @scheduledAt, @cronJobId,
-                    @onNodeDeath, @elapsedMilliseconds, @retryCount,
-                    {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
-                    @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
-                WHERE NOT EXISTS (
+                IF NOT EXISTS (
                     SELECT 1
-                    FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-                    WHERE {mapping.ScheduledAt} = @scheduledAt AND {mapping.CronJobId} = @cronJobId
+                    FROM {mapping.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK)
+                    WHERE {mapping.CronJobId} = @cronJobId AND {mapping.ScheduledAt} = @scheduledAt
                       AND {mapping.AccountsForInstantPredicate("@unaccountedStatus", "@unaccountedDisposition")}
-                );
+                )
+                BEGIN
+                    IF @@TRANCOUNT = 0 THROW 51004, N'This statement requires an active transaction on SQL Server.', 1;
+                    DECLARE @hfLockResource nvarchar(255) = N'hf:key:' + CONVERT(nvarchar(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max), N'{tableLiteral}') + 0x00000000 + CONVERT(varbinary(max), N'{keySignature}') + 0x00000000 + CONVERT(binary(4), ISNULL(DATALENGTH(@cronJobId), -1)) + ISNULL(CONVERT(varbinary(max), @cronJobId), 0x) + CONVERT(binary(4), ISNULL(DATALENGTH(@scheduledAt), -1)) + ISNULL(CONVERT(varbinary(max), @scheduledAt), 0x)), 2);
+                    DECLARE @hfLockResult int, @hfLockError int, @hfLockMessage nvarchar(2048);
+                    EXEC @hfLockResult = sp_getapplock @Resource = @hfLockResource, @LockMode = N'Exclusive', @LockOwner = N'Transaction';
+                    IF @hfLockResult < 0 BEGIN SET @hfLockError = CASE @hfLockResult WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET @hfLockMessage = CASE @hfLockResult WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW @hfLockError, @hfLockMessage, 1; END;
+                    IF NOT EXISTS (
+                        SELECT 1
+                        FROM {mapping.Table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK)
+                        WHERE {mapping.CronJobId} = @cronJobId AND {mapping.ScheduledAt} = @scheduledAt
+                          AND {mapping.AccountsForInstantPredicate("@unaccountedStatus", "@unaccountedDisposition")}
+                    )
+                    BEGIN
+                        INSERT INTO {mapping.Table}
+                            ({mapping.Id}, {mapping.Status}, {mapping.ScheduledAt}, {mapping.CronJobId},
+                             {mapping.OnNodeDeath}, {mapping.ElapsedMilliseconds}, {mapping.RetryCount},
+                             {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
+                             {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
+                        OUTPUT inserted.{mapping.Id}
+                        VALUES (
+                            @id, @status, @scheduledAt, @cronJobId,
+                            @onNodeDeath, @elapsedMilliseconds, @retryCount,
+                            {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
+                            @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
+                        );
+                    END;
+                END;
                 """
             )
         );

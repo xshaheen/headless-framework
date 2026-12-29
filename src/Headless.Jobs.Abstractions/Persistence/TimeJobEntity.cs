@@ -12,14 +12,73 @@ namespace Headless.Jobs;
 /// </summary>
 public class TimeJobEntity : BaseJobEntity
 {
-    internal TimeJobEntity Clone()
+    internal TimeJobEntity Clone() => _CloneSubtree(parentClone: null, visited: null);
+
+    private TimeJobEntity _CloneSubtree(TimeJobEntity? parentClone, HashSet<TimeJobEntity>? visited)
     {
         var clone = (TimeJobEntity)MemberwiseClone();
         clone.Request = Request?.ToArray();
         clone.RetryDelays = RetryDelays?.ToArray();
         clone.DeclaredDecisionPaths = DeclaredDecisionPaths?.ToArray();
-        clone.Children = [.. Children];
+        if (parentClone is not null)
+        {
+            clone.Parent = parentClone;
+        }
+
+        if (Children.Count == 0)
+        {
+            clone.Children = [];
+            return clone;
+        }
+
+        visited ??= [with(ReferenceEqualityComparer.Instance), this];
+        List<TimeJobEntity> clonedChildren = [with(Children.Count)];
+        foreach (var child in Children)
+        {
+            if (visited.Add(child))
+            {
+                clonedChildren.Add(child._CloneSubtree(clone, visited));
+            }
+        }
+
+        clone.Children = clonedChildren;
         return clone;
+    }
+
+    internal void CopyPersistedChildrenFrom(TimeJobEntity persisted)
+    {
+        if (Children.Count == 0 || persisted.Children.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<TimeJobEntity> visited = [with(ReferenceEqualityComparer.Instance), this];
+        _CopyPersistedChildrenCore(this, persisted, visited);
+    }
+
+    private static void _CopyPersistedChildrenCore(
+        TimeJobEntity target,
+        TimeJobEntity source,
+        HashSet<TimeJobEntity> visited
+    )
+    {
+        using var targetEnum = target.Children.GetEnumerator();
+        using var sourceEnum = source.Children.GetEnumerator();
+
+        while (targetEnum.MoveNext() && sourceEnum.MoveNext())
+        {
+            var targetChild = targetEnum.Current;
+            var sourceChild = sourceEnum.Current;
+            if (!visited.Add(targetChild))
+            {
+                continue;
+            }
+
+            targetChild.Id = sourceChild.Id;
+            targetChild.ParentId = sourceChild.ParentId;
+            targetChild.ScheduledAt = sourceChild.ScheduledAt;
+            _CopyPersistedChildrenCore(targetChild, sourceChild, visited);
+        }
     }
 
     /// <summary>Reserved business identity. All keyed metadata is null on ordinary jobs.</summary>

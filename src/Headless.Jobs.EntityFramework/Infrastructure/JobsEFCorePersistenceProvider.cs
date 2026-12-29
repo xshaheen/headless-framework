@@ -3187,7 +3187,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
         // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again, and
         // the caller's cancellation is ignored, because a caller that gets the rows can hand them back.
-        return await JobsClaimRetry
+        var acquired = await JobsClaimRetry
             .RunAsync(
                 JobsClaimRetry.LoadImmediateCronOccurrences,
                 DbContextFactory,
@@ -3215,6 +3215,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
                 CancellationToken.None
             )
             .ConfigureAwait(false);
+
+        var grantsById = granted.ToDictionary(static x => x.Id);
+        foreach (var occurrence in acquired)
+        {
+            if (grantsById.TryGetValue(occurrence.Id, out var grant))
+            {
+                JobsLeaseGrant.StampCronOccurrence(occurrence, grant, owner);
+            }
+        }
+
+        return acquired;
     }
 
     private async Task<List<JobsGrantedRow>> _GrantImmediateCronOccurrencesAsync(
@@ -3259,12 +3270,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
                     var set = JobsRowSet.For<CronJobOccurrenceEntity>(dbContext);
                     var idColumn = set.Column(nameof(CronJobOccurrenceEntity.Id));
                     var updatedColumn = set.Column(nameof(CronJobOccurrenceEntity.UpdatedAt));
-                    var tokens = string.Join(
+                    var tokenPairs = string.Join(
                         " OR ",
                         chunk.Select(c =>
                             $"({idColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity.UpdatedAt), c.UpdatedAt)})"
                         )
                     );
+                    var tokens = $"({tokenPairs}) AND {JobsLeaseGrant.StatusIn(set, JobStatus.Idle, JobStatus.Queued)}";
                     set.Value(nameof(CronJobOccurrenceEntity.Status), status)
                         .DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
 

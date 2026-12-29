@@ -66,6 +66,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         if (result.Created)
         {
             job.ScheduledAt = persisted.ScheduledAt;
+            job.CopyPersistedChildrenFrom(persisted);
         }
 
         return result;
@@ -169,6 +170,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     )
     {
         JobsIdempotencyModelConfiguration.ValidateOrdinalScope(context);
+        JobIntentFingerprint.RejectOrdinaryMutation(job);
         _RejectCallerWorkflowMetadata(job);
         var scopeKey = JobContract.CanonicalScopeKey(job.TenantId);
         await JobsKeyLock
@@ -248,6 +250,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         }
 
         await context.Set<TimeJobEntity>().AddAsync(job, cancellationToken).ConfigureAwait(false);
+        var hasParentReferences = job.ParentId is not null || job.Parent is not null || job.Children is { Count: > 0 };
+        if (hasParentReferences)
+        {
+            await _GuardTimeJobParentReferencesAsync(
+                    context,
+                    context.ChangeTracker.Entries<TimeJobEntity>().Select(entry => entry.Entity.Id),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
         await context.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
         return new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : now };
     }

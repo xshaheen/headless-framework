@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Headless.Fencing;
+using Headless.Jobs.Internal;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
@@ -239,6 +240,48 @@ internal static class JobsLeaseGrant
         {
             StampClaimedTree(child, claimed, expiresAt, holder);
         }
+    }
+
+    /// <summary>
+    /// Stamps the granted lease onto a reloaded cron occurrence so the worker fences its subsequent writes on the
+    /// generation this claim won rather than a competing claim's row state.
+    /// </summary>
+    public static void StampCronOccurrence(CronJobOccurrenceEntity occurrence, JobsGrantedRow grant, string holder)
+    {
+        occurrence.Lease = occurrence.Lease with
+        {
+            Generation = grant.Generation,
+            State = RowLeaseState.Active,
+            ExpiresAt = grant.ExpiresAt,
+            Holder = holder,
+            TakeoverCount = grant.TakeoverCount,
+        };
+    }
+
+    /// <summary>Builds an inline <c>Status IN (@first, @second)</c> predicate over <paramref name="set"/>.</summary>
+    public static string StatusIn(JobsRowSet set, JobStatus first, JobStatus second)
+    {
+        var status = set.Column(nameof(TimeJobEntity.Status));
+
+        return $"{status} IN ({set.Parameter(nameof(TimeJobEntity.Status), first)}, {set.Parameter(nameof(TimeJobEntity.Status), second)})";
+    }
+
+    /// <summary>
+    /// Builds the inline database-clock due-time predicate for a time-job grant: wait timeouts require an armed due
+    /// time with zero early slack, and ordinary time jobs allow <see cref="JobsDueSlack.Seconds"/>.
+    /// </summary>
+    public static string InlineTimeJobDue(JobsRowSet set)
+    {
+        var functionColumn = set.Column(nameof(TimeJobEntity.Function));
+        var scheduledAtColumn = set.Column(nameof(TimeJobEntity.ScheduledAt));
+        var waitFunction = set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction);
+        var waitNow = set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.Zero);
+        var slackNow = set.DatabaseNowSql(
+            nameof(TimeJobEntity.ScheduledAt),
+            TimeSpan.FromSeconds(JobsDueSlack.Seconds)
+        );
+
+        return $"(({functionColumn} = {waitFunction} AND {scheduledAtColumn} IS NOT NULL AND {scheduledAtColumn} <= {waitNow}) OR ({functionColumn} <> {waitFunction} AND ({scheduledAtColumn} IS NULL OR {scheduledAtColumn} <= {slackNow})))";
     }
 
     /// <summary>The delimited table, key, and lease columns of <typeparamref name="TEntity"/>.</summary>

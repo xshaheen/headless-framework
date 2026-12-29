@@ -156,6 +156,167 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         (await manager.DeleteExpiredIdempotencyReservationsAsync(ct)).Should().Be(0);
     }
 
+    [Fact]
+    public virtual async Task coordinated_and_autonomous_idempotent_enqueue_reject_keyed_metadata_and_protected_parents()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("idem-guards", cancellationToken: ct);
+        var store = host.Persistence;
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+
+        var keyed = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            ScheduledAt = new DateTimeOffset(2035, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        };
+        var keyedScheduled = await store.ScheduleKeyedTimeJobAsync(
+            new JobKey("guarded-parent-key"),
+            keyed,
+            cancellationToken: ct
+        );
+        keyedScheduled.Disposition.Should().Be(JobScheduleDisposition.Created);
+        var storedKeyed = (await store.GetTimeJobByIdAsync(keyedScheduled.RunId!.Value, ct))!;
+
+        var wfRoot = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            ScheduledAt = new DateTimeOffset(2035, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        };
+        var wfCompletion = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobContract.WorkflowCompletionFunction,
+            ScheduledAt = new DateTimeOffset(2035, 1, 1, 1, 0, 0, TimeSpan.Zero),
+        };
+        await using (var prep = await dbFactory.CreateDbContextAsync(ct))
+        {
+            prep.Entry(wfRoot).Property(x => x.WorkflowId).CurrentValue = wfRoot.Id;
+            prep.Entry(wfCompletion).Property(x => x.WorkflowId).CurrentValue = wfRoot.Id;
+        }
+
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = wfRoot.Id,
+                Name = "guarded-wf",
+                RootFunction = wfRoot.Function,
+                Status = JobWorkflowStatus.Running,
+            },
+            wfRoot,
+            wfCompletion,
+            [],
+            deadlineDuration: null,
+            seeder: null,
+            ct
+        );
+
+        var fanOut = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            ScheduledAt = new DateTimeOffset(2035, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            Children =
+            [
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                    RunCondition = RunCondition.OnSuccess,
+                    JoinPolicy = JoinPolicy.AllSucceeded,
+                },
+            ],
+        };
+        var joinId = fanOut.Children.Single().Id;
+        await store.AddTimeJobsAsync([fanOut], ct);
+
+        // 1. Coordinated UoW idempotent enqueue must reject a job carrying keyed metadata.
+        var rogueKeyed = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = storedKeyed.Function,
+            ScheduledAt = storedKeyed.ScheduledAt,
+        };
+        await using (var prep = await dbFactory.CreateDbContextAsync(ct))
+        {
+            prep.Entry(rogueKeyed).Property(x => x.BusinessKey).CurrentValue = "rogue-business-key";
+            prep.Entry(rogueKeyed).Property(x => x.IntentFingerprint).CurrentValue = storedKeyed.IntentFingerprint;
+            prep.Entry(rogueKeyed).Property(x => x.FingerprintAlgorithm).CurrentValue =
+                storedKeyed.FingerprintAlgorithm;
+            prep.Entry(rogueKeyed).Property(x => x.Generation).CurrentValue = 1L;
+            prep.Entry(rogueKeyed).Property(x => x.IsCurrentGeneration).CurrentValue = true;
+        }
+
+        var keyedMetaAct = () =>
+            fixture.RunCoordinatedTransactionAsync(
+                host.Services,
+                async (_, unitOfWork, _, _, innerCt) =>
+                {
+                    _ = await unitOfWork.TimeJobs.AddIdempotentAsync(rogueKeyed, "uow-keyed-meta", _Ttl, innerCt);
+                },
+                ct
+            );
+        await keyedMetaAct
+            .Should()
+            .ThrowAsync<InvalidOperationException>("coordinated idempotent enqueue must reject keyed metadata");
+
+        // 2. Autonomous and coordinated idempotent enqueue must reject attaching under keyed, workflow, or fan-out parents.
+        foreach (
+            var (label, parentId) in new[] { ("keyed", storedKeyed.Id), ("workflow", wfRoot.Id), ("fanout", joinId) }
+        )
+        {
+            var autonomousChild = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                RunCondition = RunCondition.OnSuccess,
+            };
+            await using (var prep = await dbFactory.CreateDbContextAsync(ct))
+            {
+                prep.Entry(autonomousChild).Property(x => x.ParentId).CurrentValue = parentId;
+            }
+
+            var autoAct = () =>
+                store.AddIdempotentTimeJobAsync(autonomousChild, $"auto-attach-{label}", _Ttl, seeder: null, ct);
+            await autoAct
+                .Should()
+                .ThrowAsync<InvalidOperationException>($"autonomous idempotent enqueue must reject {label} parent");
+
+            var uowChild = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                RunCondition = RunCondition.OnSuccess,
+            };
+            await using (var prep = await dbFactory.CreateDbContextAsync(ct))
+            {
+                prep.Entry(uowChild).Property(x => x.ParentId).CurrentValue = parentId;
+            }
+
+            var uowAct = () =>
+                fixture.RunCoordinatedTransactionAsync(
+                    host.Services,
+                    async (_, unitOfWork, _, _, innerCt) =>
+                    {
+                        var resource = (IRelationalUnitOfWorkResource)unitOfWork.Resource!;
+                        _ = await ((ICoordinatedJobWriter)store).WriteIdempotentTimeJobAsync(
+                            uowChild,
+                            $"uow-attach-{label}",
+                            _Ttl,
+                            seeder: null,
+                            resource,
+                            innerCt
+                        );
+                    },
+                    ct
+                );
+            await uowAct
+                .Should()
+                .ThrowAsync<InvalidOperationException>($"coordinated idempotent enqueue must reject {label} parent");
+        }
+    }
+
     private static JobOptions _Options(string key, string? tenantId = null) =>
         new()
         {
