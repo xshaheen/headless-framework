@@ -500,40 +500,37 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
                 try
                 {
                     // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
-                    await using (
-                        var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadUncommitted, ct)
-                    )
-                    {
-                        var instance = await db.Set<JobWorkflowInstanceEntity>()
-                            .AsNoTracking()
-                            .Where(x => x.Id == workflowId)
-                            .Select(x => new
-                            {
-                                x.Status,
-                                x.Revision,
-                                x.DeadlineAt,
-                            })
-                            .FirstOrDefaultAsync(ct);
-                        var completion = await db.Set<TimeJobEntity>()
-                            .AsNoTracking()
-                            .Where(x =>
-                                x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction
-                            )
-                            .Select(x => new
-                            {
-                                x.Status,
-                                LeaseState = x.Lease.State,
-                                x.Lease.Holder,
-                                x.RetryCount,
-                                x.ScheduledAt,
-                                x.UpdatedAt,
-                            })
-                            .FirstOrDefaultAsync(ct);
+                    await using var transaction = await db.Database.BeginTransactionAsync(
+                        IsolationLevel.ReadUncommitted,
+                        ct
+                    );
+                    var instance = await db.Set<JobWorkflowInstanceEntity>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == workflowId)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            x.Revision,
+                            x.DeadlineAt,
+                        })
+                        .FirstOrDefaultAsync(ct);
+                    var completion = await db.Set<TimeJobEntity>()
+                        .AsNoTracking()
+                        .Where(x => x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            LeaseState = x.Lease.State,
+                            x.Lease.Holder,
+                            x.RetryCount,
+                            x.ScheduledAt,
+                            x.UpdatedAt,
+                        })
+                        .FirstOrDefaultAsync(ct);
 
-                        return $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
-                            + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
-                            + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
-                    }
+                    return $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
+                        + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
+                        + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
                 }
                 finally
                 {
