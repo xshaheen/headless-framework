@@ -57,6 +57,8 @@ internal sealed class JobsHostManifestSection(
         if (_registry.Descriptors.TryGetValue(name, out var descriptor))
         {
             writer.WriteString("contractVersion", descriptor.ContractVersion);
+            _WriteJson(writer, "requestSchema", descriptor.RequestJsonSchema);
+            _WriteJson(writer, "requestExample", descriptor.RequestExampleJson);
         }
 
         // An empty expression is how the registry marks a job that runs only when scheduled, never on a cadence.
@@ -102,6 +104,19 @@ internal sealed class JobsHostManifestSection(
         writer.WriteString("runState", runsHere ? "runs-here" : "registered-not-run-here");
 
         writer.WriteEndObject();
+    }
+
+    // Written as a value rather than as a string, so a reader of the manifest does not parse it twice.
+    private static void _WriteJson(Utf8JsonWriter writer, string name, string? json)
+    {
+        if (json is null)
+        {
+            return;
+        }
+
+        using var document = JsonDocument.Parse(json);
+        writer.WritePropertyName(name);
+        document.RootElement.WriteTo(writer);
     }
 
     // A value this binary does not name, such as a member added later, is written as its number rather than failing

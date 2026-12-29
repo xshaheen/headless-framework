@@ -56,6 +56,7 @@ A scheduling-only host (`DisableBackgroundServices()`) gets only the storage che
 - **Effective tuning.** `priority` is `normal`, `high`, `low`, or `long-running`. `maxConcurrency` and `clusterMaxConcurrency` are the values after every `Tune` call and configuration entry, so `Headless:Jobs:Jobs:billing.close-day:Concurrency = 2` shows as `"maxConcurrency": 2`. `timeoutSeconds` appears when the job resolves to an execution timeout and is omitted when timeouts are off.
 - **`failurePolicy`** always carries `immediateRetries` and `delayedRetries`. The delay fields appear only when `delayedRetries` is above zero, `failOn` (exception type names) only when the policy lists types, and `failWhenRules` (a count) only when it has predicates.
 - **`runState`** is `runs-here` when this host runs background services and its `RunOnly` filter admits the job, and `registered-not-run-here` otherwise.
+- **Request shape.** `requestSchema` and `requestExample` are JSON values that describe a typed job's request ([request schema](declaring.md#request-schema)). Both are omitted for a job that takes no request, was registered by hand, or has a request the generator cannot describe.
 - **Not described:** the store, connection strings, and runtime state such as paused definitions or queued rows.
 
 ## OpenTelemetry instrumentation

@@ -214,11 +214,12 @@ internal sealed class JobsCreateEndpoints(
         string.Equals(exception.ParamName, "function", StringComparison.Ordinal)
         || string.Equals(exception.ParamName, "json", StringComparison.Ordinal);
 
-    // The backend refuses a request its function cannot bind, or a function it does not register; the request it
-    // names may be any step's, so the refusal names the request field and its message names the function.
+    // The backend refuses a request its function cannot bind, or a function it does not register, and names the step
+    // of a chain it refused.
     private static ValidationProblem _Refused(ArgumentException exception) =>
         DashboardValidation.Problem(
-            string.Equals(exception.ParamName, "function", StringComparison.Ordinal) ? "function" : "request",
+            (exception as JobsDraftStepException)?.StepPath
+                + (string.Equals(exception.ParamName, "function", StringComparison.Ordinal) ? "function" : "request"),
             DashboardValidation.InvalidRule,
             _Reason(exception)
         );
