@@ -3241,7 +3241,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token it was read at, so an occurrence edited or claimed since is left alone.
         var candidates = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     occurrences
                         .AsNoTracking()

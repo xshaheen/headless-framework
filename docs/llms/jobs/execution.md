@@ -149,6 +149,7 @@ When the host stop begins, the scheduler stops claiming and drains:
 - When only a release window remains (5 seconds, or half the budget when that is shorter), the scheduler cancels jobs still running and settles each by its node-death policy without charging the budget ([failures.md](failures.md#graceful-stop)).
 - A job that ignores cancellation through the release window stays `InProgress` and is reclaimed like a crash.
 - The node stays a coordination member until the drain finishes, so jobs that end during the stop still renew and settle.
+- A stop or a membership loss cancels the store statement a poll or sweep is running. The error a driver raises for that, a `DbException` or a cancellation, is not reported as a host error or a failed sweep. The same error while the host is running is reported.
 
 Set `ShutdownTimeout` to the same value as `HostOptions.ShutdownTimeout`, because Jobs cannot read the host's timeout and a shorter host timeout ends the stop before the release window opens. Give the platform's termination grace period at least that long. The value must be greater than zero and has no upper limit.
 

@@ -254,7 +254,8 @@ internal sealed class JobsFallbackBackgroundService(
                     await _WaitForNextPassAsync(loopToken).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException) when (loopToken.IsCancellationRequested)
+            catch (Exception exception)
+                when (loopToken.IsCancellationRequested && JobsStoreCancellation.Explains(exception))
             {
                 break;
             }
@@ -379,7 +380,10 @@ internal sealed class JobsFallbackBackgroundService(
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
             _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
-            logger.LogJobsStallSweepFailed(exception, _fallbackJobPeriod);
+            if (!cancellationToken.IsCancellationRequested || !JobsStoreCancellation.Explains(exception))
+            {
+                logger.LogJobsStallSweepFailed(exception, _fallbackJobPeriod);
+            }
 
             // A stop or a membership loss ends the pass here. The next sweep would only stamp its gate and be cancelled,
             // and a node that rejoins would then wait out that sweep's interval.
@@ -593,7 +597,10 @@ internal sealed class JobsFallbackBackgroundService(
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
             _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
-            logger.LogJobsOrphanSweepFailed(exception, OrphanSweepInterval);
+            if (!cancellationToken.IsCancellationRequested || !JobsStoreCancellation.Explains(exception))
+            {
+                logger.LogJobsOrphanSweepFailed(exception, OrphanSweepInterval);
+            }
 
             // Ends a cancelled pass, as the stall sweep does. The release ignores the token, so it can fail after it.
             cancellationToken.ThrowIfCancellationRequested();

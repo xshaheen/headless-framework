@@ -219,7 +219,10 @@ internal interface IInternalJobManager
     /// Recovers the time jobs and cron occurrences one dead owner held, applying each row's <c>OnNodeDeath</c> policy.
     /// </summary>
     /// <returns>The rows moved, by transition.</returns>
-    /// <exception cref="JobReclaimException">A store sweep or the reconcile failed; it carries the rows that moved.</exception>
+    /// <exception cref="JobReclaimException">
+    /// A store sweep or the reconcile failed, or was cancelled after rows moved; it carries the rows that moved.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Cancelled with nothing moved and nothing failed.</exception>
     Task<JobReclaimCounts> ReleaseDeadNodeResources(
         string instanceIdentifier,
         CancellationToken cancellationToken = default
@@ -231,8 +234,10 @@ internal interface IInternalJobManager
     /// </summary>
     /// <returns>The rows moved across every owner, by transition.</returns>
     /// <exception cref="JobReclaimException">
-    /// An owner's sweep or the reconcile failed; it carries the rows every owner moved.
+    /// An owner's sweep or the reconcile failed, or was cancelled after rows moved; it carries the rows every owner
+    /// moved.
     /// </exception>
+    /// <exception cref="OperationCanceledException">Cancelled with nothing moved and nothing failed.</exception>
     Task<JobReclaimCounts> ReleaseDeadNodeResources(
         IReadOnlyCollection<string> instanceIdentifiers,
         CancellationToken cancellationToken = default
@@ -246,7 +251,10 @@ internal interface IInternalJobManager
     /// fallback cadence so a job stalled on a still-live node is recovered within ≈ one lease TTL.
     /// </summary>
     /// <returns>The rows moved, by transition.</returns>
-    /// <exception cref="JobReclaimException">A store sweep or the reconcile failed; it carries the rows that moved.</exception>
+    /// <exception cref="JobReclaimException">
+    /// A store sweep or the reconcile failed, or was cancelled after rows moved; it carries the rows that moved.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Cancelled with nothing moved and nothing failed.</exception>
     Task<JobReclaimCounts> ReclaimStalledResources(CancellationToken cancellationToken = default);
 
     /// <summary>

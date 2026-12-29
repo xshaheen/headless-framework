@@ -646,6 +646,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     }
 
     /// <summary>Runs stalled-lease reclamation at the current <see cref="Clock"/> instant.</summary>
+    /// <exception cref="JobReclaimException">A step failed, or was cancelled after rows moved.</exception>
     public Task<JobReclaimCounts> ReclaimStalledAsync(CancellationToken cancellationToken = default)
     {
         Ensure.NotDisposed(_disposed, this);

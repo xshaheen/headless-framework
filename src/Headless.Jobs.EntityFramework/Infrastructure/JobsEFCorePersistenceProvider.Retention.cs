@@ -215,7 +215,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         }
 
         return await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct => expired.OrderBy(x => x.ExecutedAt).ThenBy(x => x.Id).Take(pageSize).ToArrayAsync(ct),
                 cancellationToken
             )

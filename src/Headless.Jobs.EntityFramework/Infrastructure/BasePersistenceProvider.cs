@@ -2988,6 +2988,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                     lastDeadlock.Throw();
                     throw;
                 }
+                catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+                {
+                    throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+                }
                 catch (Exception ex)
                     when (!inCallerTransaction
                         && retry + 1 < MaxDeadlockRetryAttempts
@@ -4101,7 +4105,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token the candidate was read at, so a row edited, rescheduled, or claimed since is left alone.
         var candidates = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     jobs.AsNoTracking()
                         .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
@@ -5608,7 +5612,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
             .ConfigureAwait(false);
         var definitions = dbContext.Set<CronJobEntity>();
         var current = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     definitions
                         .AsNoTracking()
@@ -5642,7 +5646,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         var maxRemainingTicks = Math.Max(0L, (maxDeferralInstant - storeNow).Ticks);
         var retryAfter = storeNow.AddTicks(Math.Min(delayTicks, maxRemainingTicks));
         var affected = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     definitions
                         .Where(x =>
@@ -6118,7 +6122,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // crash in between leaves a watermark with no occurrence, and the next wake re-derives the projection from the
         // persisted watermark and materializes it, idempotently against the filtered uniqueness index.
         var affected = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct => fenced.ExecuteUpdateAsync(setter => setter.SetCronSchedulePosition(advance), ct),
                 cancellationToken
             )
@@ -6134,7 +6138,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // translated to server time, which is how the store's clock reaches the caller without a scalar clock query
         // and without hijacking UpdatedAt — that column is observational time and stays on the injected TimeProvider.
         var committed = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     definitions
                         .AsNoTracking()

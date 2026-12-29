@@ -109,7 +109,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
             }
 
             var deleted = await dbContext
-                .RunStatementAsync(ct => _DeleteExpiredReservationBatchAsync(dbContext, ct), cancellationToken)
+                .RunCancellableStatementAsync(
+                    ct => _DeleteExpiredReservationBatchAsync(dbContext, ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             // A short batch is not the last one: a locked row counts toward the batch and is then skipped.
