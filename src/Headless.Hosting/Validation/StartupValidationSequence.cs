@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -25,11 +26,10 @@ internal static class StartupValidationSequence
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // The same order as a real start: the host validates ValidateOnStart options before any lifecycle service.
-        foreach (var validator in services.GetServices<IAsyncStartupValidator>())
-        {
-            await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await _ValidateOptionsAsync(services, cancellationToken).ConfigureAwait(false);
 
         var validators = services.GetServices<IHeadlessStartupValidator>();
 
@@ -39,5 +39,42 @@ internal static class StartupValidationSequence
         }
 
         await new StartupValidationRunner(validators).StartingAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // As a real start does, every options validator runs and their failures are reported together.
+    private static async Task _ValidateOptionsAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var failures = new List<Exception>();
+
+        foreach (var validator in services.GetServices<IAsyncStartupValidator>())
+        {
+            try
+            {
+                await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (_IsOptionsFailure(exception))
+            {
+                failures.Add(exception);
+            }
+        }
+
+        if (failures.Count == 1)
+        {
+            ExceptionDispatchInfo.Throw(failures[0]);
+        }
+
+        if (failures.Count > 1)
+        {
+            throw new AggregateException(failures);
+        }
+    }
+
+    private static bool _IsOptionsFailure(Exception exception)
+    {
+        return exception is OptionsValidationException
+            || (
+                exception is AggregateException aggregate
+                && aggregate.InnerExceptions.All(static inner => inner is OptionsValidationException)
+            );
     }
 }

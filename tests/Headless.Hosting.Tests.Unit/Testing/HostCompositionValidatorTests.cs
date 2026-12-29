@@ -157,7 +157,7 @@ public sealed class HostCompositionValidatorTests : TestBase
         // when
         await HostCompositionValidator.ValidateAsync(
             host,
-            validateScope: async scope =>
+            validateScope: async (scope, _) =>
             {
                 await Task.Yield();
                 resolved = scope.GetService<ScopedDisposable>() is not null;
@@ -205,7 +205,7 @@ public sealed class HostCompositionValidatorTests : TestBase
         // when
         await HostCompositionValidator.ValidateAsync(
             builder,
-            validateScope: static scope =>
+            validateScope: static (scope, _) =>
             {
                 scope.GetRequiredService<ScopedDisposable>();
 
@@ -229,7 +229,7 @@ public sealed class HostCompositionValidatorTests : TestBase
         var act = () =>
             HostCompositionValidator.ValidateAsync(
                 host,
-                validateScope: static async _ =>
+                validateScope: static async (_, _) =>
                 {
                     await Task.Yield();
 
@@ -240,6 +240,81 @@ public sealed class HostCompositionValidatorTests : TestBase
 
         // then
         await act.Should().ThrowAsync<NotSupportedException>().WithMessage("late");
+    }
+
+    [Fact]
+    public async Task should_report_every_invalid_options_type()
+    {
+        // given
+        using var host = _Build(services =>
+        {
+            services.AddOptions<SampleOptions>().Validate(static _ => false, "First.").ValidateOnStart();
+            services.AddOptions<SampleOptions>("other").Validate(static _ => false, "Second.").ValidateOnStart();
+        });
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        var thrown = await act.Should().ThrowAsync<AggregateException>();
+        thrown.Which.InnerExceptions.Should().HaveCount(2).And.AllBeOfType<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_stop_before_any_check_when_already_cancelled()
+    {
+        // given
+        using var host = _Build(static _ => { });
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+        var called = false;
+
+        // when
+        var act = () =>
+            HostCompositionValidator.ValidateAsync(
+                host,
+                validateScope: (_, _) =>
+                {
+                    called = true;
+
+                    return Task.CompletedTask;
+                },
+                cancellationToken: source.Token
+            );
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        called.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_give_the_scope_callback_the_token_and_the_scope_of_the_named_roots()
+    {
+        // given
+        var tracker = new DisposalTracker();
+        using var host = _Build(services => services.AddScoped(_ => new AsyncOnlyDisposable(tracker)));
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        object? resolved = null;
+        var token = CancellationToken.None;
+
+        // when
+        await HostCompositionValidator.ValidateAsync(
+            host,
+            [typeof(AsyncOnlyDisposable)],
+            (scope, cancellationToken) =>
+            {
+                resolved = scope.GetRequiredService<AsyncOnlyDisposable>();
+                token = cancellationToken;
+
+                return Task.CompletedTask;
+            },
+            source.Token
+        );
+
+        // then
+        resolved.Should().NotBeNull();
+        token.Should().Be(source.Token);
+        tracker.Disposed.Should().Be(1);
     }
 
     private static IHost _Build(Action<IServiceCollection> configure)
@@ -281,6 +356,16 @@ public sealed class HostCompositionValidatorTests : TestBase
     private sealed class ScopedDisposable(DisposalTracker tracker) : IDisposable
     {
         public void Dispose() => tracker.Disposed++;
+    }
+
+    private sealed class AsyncOnlyDisposable(DisposalTracker tracker) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            tracker.Disposed++;
+
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class FailingValidator(string message) : IHeadlessStartupValidator

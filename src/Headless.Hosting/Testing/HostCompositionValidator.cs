@@ -41,7 +41,7 @@ public static class HostCompositionValidator
     public static async Task ValidateAsync(
         IServiceProvider services,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Func<IServiceProvider, Task>? validateScope = null,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -68,7 +68,8 @@ public static class HostCompositionValidator
 
             if (validateScope is not null)
             {
-                await validateScope(scope.ServiceProvider).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                await validateScope(scope.ServiceProvider, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -91,7 +92,7 @@ public static class HostCompositionValidator
     public static Task ValidateAsync(
         IHost host,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Func<IServiceProvider, Task>? validateScope = null,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -122,11 +123,13 @@ public static class HostCompositionValidator
     public static async Task ValidateAsync(
         IHostBuilder builder,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Func<IServiceProvider, Task>? validateScope = null,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(builder);
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         var host = builder.Build();
 

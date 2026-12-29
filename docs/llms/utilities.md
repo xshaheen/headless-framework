@@ -1134,7 +1134,7 @@ await HostCompositionValidator.ValidateAsync(host, cancellationToken: ct);
 | A `HostApplicationBuilder` or `WebApplicationBuilder` | the built host | Neither is an `IHostBuilder`: call `Build()` and pass the result. |
 | A `Program` entry point | `WebApplicationFactory<TProgram>.ValidateCompositionAsync` | See [testing.md](testing.md#validating-composition-without-starting). |
 
-To check a partly registered graph, such as an offline command that needs one scoped reader, name the roots in `scopedServiceTypes` or resolve them in `validateScope`. Both run in one temporary scope that is disposed whether the check passes or fails. The host must be built without `ValidateOnBuild`, which rejects every unresolvable registration: the default builders turn it on in `Development`, so build with another environment or call `UseDefaultServiceProvider` to turn it off.
+To check a partly registered graph, such as an offline command that needs one scoped reader, name the roots in `scopedServiceTypes` or resolve them in `validateScope`. Both run in one temporary scope that is disposed whether the check passes or fails, and `validateScope` also receives the `CancellationToken`. The host must be built without `ValidateOnBuild`, which rejects every unresolvable registration: the default builders turn it on in `Development`, so build with another environment or call `UseDefaultServiceProvider` to turn it off.
 
 **Verify:** remove a registration a named root depends on, and the call throws `InvalidOperationException` naming the missing service.
 

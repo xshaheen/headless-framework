@@ -143,6 +143,7 @@ public sealed class HostCompositionValidationTests : TestBase
                 services.AddScoped<Reader>();
                 services.AddSingleton<IClock, Clock>();
                 services.AddScoped<BrokenHandler>();
+                services.AddHostedService<BrokenWorker>();
             },
             "UseHeadlessDefaults"
         );
@@ -186,6 +187,70 @@ public sealed class HostCompositionValidationTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Call UseHeadless*");
     }
 
+    [Fact]
+    public async Task should_run_the_scope_callback_on_a_partial_graph()
+    {
+        // given
+        await using var factory = _Factory(
+            services =>
+            {
+                services.AddSingleton<IClock, Clock>();
+                services.AddScoped<BrokenHandler>();
+            },
+            "UseHeadlessDefaults"
+        );
+        object? resolved = null;
+
+        // when
+        await factory.ValidateCompositionAsync(
+            validateScope: (scope, _) =>
+            {
+                resolved = scope.GetRequiredService<IClock>();
+
+                return Task.CompletedTask;
+            },
+            cancellationToken: AbortToken
+        );
+
+        // then
+        resolved.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_when_the_factory_never_starts_its_host()
+    {
+        // given
+        await using var factory = new NeverStartingFactory();
+
+        // when
+        var act = () => factory.ValidateCompositionAsync(cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*never started its host*");
+    }
+
+    [Fact]
+    public async Task should_dispose_the_services_of_a_host_the_factory_never_received()
+    {
+        // given
+        var tracked = new TrackedDisposable();
+        await using var factory = new HostBuilderFactory(tracked);
+
+        // when
+        await factory.ValidateCompositionAsync(
+            validateScope: static (scope, _) =>
+            {
+                scope.GetRequiredService<TrackedDisposable>();
+
+                return Task.CompletedTask;
+            },
+            cancellationToken: AbortToken
+        );
+
+        // then
+        tracked.Disposed.Should().BeTrue();
+    }
+
     private static WebApplicationBuilder _CreateBuilder() =>
         WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
 
@@ -226,6 +291,37 @@ public sealed class HostCompositionValidationTests : TestBase
 
             return base.CreateHost(builder);
         }
+    }
+
+    private sealed class NeverStartingFactory : WebApplicationFactory<Program>
+    {
+        // A builder of its own, because an entry point starts its host whatever the factory does with it.
+        protected override IHostBuilder CreateHostBuilder() =>
+            new HostBuilder().ConfigureWebHost(static web => web.Configure(static _ => { }));
+
+        protected override IHost CreateHost(IHostBuilder builder) => builder.Build();
+    }
+
+    private sealed class HostBuilderFactory(TrackedDisposable tracked) : WebApplicationFactory<Program>
+    {
+        protected override IHostBuilder CreateHostBuilder() =>
+            new HostBuilder().ConfigureWebHost(web =>
+                web.Configure(static _ => { })
+                    // Registered through a factory, so the container owns and disposes the instance.
+                    .ConfigureServices(services => services.AddSingleton(_ => tracked))
+            );
+    }
+
+    private sealed class TrackedDisposable : IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class BrokenWorker(IMissing missing) : BackgroundService
+    {
+        protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.FromResult(missing);
     }
 
     private interface IClock;

@@ -86,8 +86,13 @@ public static class HeadlessWebApplicationFactoryExtensions
     /// </para>
     /// <para>
     /// Passing <paramref name="scopedServiceTypes"/> or <paramref name="validateScope"/> turns off
-    /// <c>ValidateOnBuild</c> for the derived host, so a registration that no named root needs may be incomplete.
-    /// Without them the application's own service provider settings apply.
+    /// <c>ValidateOnBuild</c> for the derived host and removes its hosted services, so a registration that no named root
+    /// needs may be incomplete. Without them the application's own service provider settings apply.
+    /// </para>
+    /// <para>
+    /// <paramref name="factory"/> keeps a reference to each derived factory until it is disposed, as
+    /// <c>WithWebHostBuilder</c> does. Checks that only need the entry point can use the static overload, which disposes
+    /// its own factory.
     /// </para>
     /// </remarks>
     /// <typeparam name="TEntryPoint">The application entry point type.</typeparam>
@@ -107,7 +112,7 @@ public static class HeadlessWebApplicationFactoryExtensions
     public static async Task ValidateCompositionAsync<TEntryPoint>(
         this WebApplicationFactory<TEntryPoint> factory,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Func<IServiceProvider, Task>? validateScope = null,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
         where TEntryPoint : class
@@ -124,6 +129,13 @@ public static class HeadlessWebApplicationFactoryExtensions
             {
                 services.RemoveAll<IHostLifetime>();
                 services.AddSingleton<IHostLifetime>(provider => new CompositionValidationHostLifetime(provider, gate));
+
+                if (isPartialGraph)
+                {
+                    // An entry point such as RunHeadlessAsync constructs every hosted service before the start, and
+                    // one that no named root needs may not be constructible.
+                    services.RemoveAll<IHostedService>();
+                }
             });
 
             if (isPartialGraph)
@@ -149,6 +161,13 @@ public static class HeadlessWebApplicationFactoryExtensions
 #pragma warning restore ERP022, CA1031
         }
 
+        // A host built with CreateHostBuilder is never assigned to the factory when its start aborts, so nothing else
+        // disposes its services. Disposing a provider twice does nothing.
+        if (gate.Services is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
+        }
+
         if (!gate.IsReached)
         {
             throw new InvalidOperationException(
@@ -172,7 +191,7 @@ public static class HeadlessWebApplicationFactoryExtensions
     public static async Task ValidateCompositionAsync<TEntryPoint>(
         Action<IWebHostBuilder>? configure = null,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Func<IServiceProvider, Task>? validateScope = null,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
         where TEntryPoint : class
@@ -191,7 +210,7 @@ public static class HeadlessWebApplicationFactoryExtensions
 
     private sealed class CompositionValidationGate(
         IReadOnlyCollection<Type>? scopedServiceTypes,
-        Func<IServiceProvider, Task>? validateScope,
+        Func<IServiceProvider, CancellationToken, Task>? validateScope,
         CancellationToken cancellationToken
     )
     {
@@ -199,8 +218,12 @@ public static class HeadlessWebApplicationFactoryExtensions
 
         public ExceptionDispatchInfo? Failure { get; private set; }
 
+        public IServiceProvider? Services { get; private set; }
+
         public async Task RunAsync(IServiceProvider services, CancellationToken startCancellationToken)
         {
+            Services = services;
+
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 startCancellationToken
