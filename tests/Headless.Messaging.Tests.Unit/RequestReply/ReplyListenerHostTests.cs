@@ -27,6 +27,13 @@ public sealed class ReplyListenerHostTests : TestBase
         _host = _CreateHost(_transport);
     }
 
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await _host.DisposeAsync();
+        _pending.Dispose();
+        await base.DisposeAsyncCore();
+    }
+
     private ReplyListenerHost _CreateHost(IReplyTransport? transport)
     {
         return new ReplyListenerHost(
@@ -171,5 +178,90 @@ public sealed class ReplyListenerHostTests : TestBase
             );
         var wait = () => _host.WaitForAddressAsync(AbortToken).AsTask();
         await wait.Should().ThrowAsync<RequestNotSentException>().WithMessage("*requester is stopping*");
+    }
+
+    [Fact]
+    public async Task should_release_tombstone_retention_timers_when_host_stops()
+    {
+        // given: a started host with one completed tombstone call and one still-pending call
+        var listener = Substitute.For<IReplyListener>();
+        _transport
+            .OpenListenerAsync(
+                Arg.Any<Func<TransportMessage, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => ValueTask.FromResult(listener));
+        await _host.StartAsync(AbortToken);
+
+        var clock = new CountingTimerProvider();
+        var replied = new PendingRequest(
+            "request-replied",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromMinutes(10),
+            clock
+        );
+        var waiting = new PendingRequest(
+            "request-waiting",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromMinutes(10),
+            clock
+        );
+        _pending.TryRegister(replied, TimeSpan.FromMinutes(10), CancellationToken.None);
+        _pending.TryRegister(waiting, TimeSpan.FromMinutes(10), CancellationToken.None);
+        replied.TryClaimForReply().Should().BeTrue();
+        replied.CompleteClaimed(
+            new ReceivedReply(new PriceQuote(1m), new Dictionary<string, string?>(StringComparer.Ordinal), null, null)
+        );
+        clock.LiveTimers.Should().Be(2, "replied holds a tombstone timer and waiting holds a timeout timer");
+
+        // when: the reply listener host stops and disposes the listener
+        await _host.StopAsync(TimeSpan.FromSeconds(5));
+
+        // then: the waiting call was aborted and no tombstone or timeout timers remain live
+        await waiting.Awaiting(x => x.Outcome).Should().ThrowExactlyAsync<RequestAbortedException>();
+        clock.LiveTimers.Should().Be(0, "no retention or timeout timer should outlive the stopped reply listener");
+        _pending.TrackedCount.Should().Be(0);
+    }
+
+    // create-timer: counts every live timeout and retention timer created through this provider
+    private sealed class CountingTimerProvider : TimeProvider
+    {
+        private int _liveTimers;
+
+        public int LiveTimers => Volatile.Read(ref _liveTimers);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var inner = base.CreateTimer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Interlocked.Increment(ref _liveTimers);
+            return new CountedTimer(inner, () => Interlocked.Decrement(ref _liveTimers));
+        }
+
+        private sealed class CountedTimer(ITimer inner, Action onDisposed) : ITimer
+        {
+            private int _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    onDisposed();
+                }
+
+                inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }

@@ -136,6 +136,21 @@ public sealed class ConsumerDeclarationTests : TestBase
         add.Should().Throw<ArgumentException>();
     }
 
+    public static TheoryData<string> NonPortableIdentities =>
+        [" billing.price-cache", "billing.price-cache ", "billing\0cache", "billing\uD800cache"];
+
+    [Theory]
+    [MemberData(nameof(NonPortableIdentities))]
+    public void should_reject_non_portable_identity(string identity)
+    {
+        var catalog = new MessagingCatalogBuilder();
+
+        var add = () =>
+            catalog.AddBusConsumer<PriceCacheConsumer, PriceChanged>(identity, everyInstance: false, _NoDispatch);
+
+        add.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public void should_reject_a_missing_dispatch()
     {

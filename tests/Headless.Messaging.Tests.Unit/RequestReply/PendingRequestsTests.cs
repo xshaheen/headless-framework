@@ -19,7 +19,7 @@ public sealed class PendingRequestsTests : TestBase
     public async Task should_release_the_timeout_timer_when_the_requester_stops_while_a_call_registers()
     {
         // given — a clock that starts the shutdown on another thread while the call's timeout timer is being created
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         var clock = new ClosingWhileArmingTimeProvider(pending);
         var call = new PendingRequest(
             "request-1",
@@ -44,7 +44,7 @@ public sealed class PendingRequestsTests : TestBase
     public async Task should_dispose_timeout_timer_and_cancellation_registration_when_timeout_fires_synchronously_during_arm()
     {
         // given — a clock whose CreateTimer fires the timeout callback synchronously before returning the timer
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         var clock = new ImmediateTimeoutTimeProvider();
         var call = new PendingRequest(
             "request-immediate-timeout",
@@ -77,7 +77,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_dispose_retention_timer_when_discard_runs_synchronously_during_retire()
     {
         // given — a clock that calls Discard on the entry while Retire is creating the retention timer
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         PendingRequest? call = null;
         var clock = new DiscardingDuringRetireTimeProvider(() => pending.Discard(call!));
         call = new PendingRequest(
@@ -101,10 +101,69 @@ public sealed class PendingRequestsTests : TestBase
     }
 
     [Fact]
+    public void should_prevent_late_fault_after_discard_when_racing_a_claimed_reply_failure()
+    {
+        // given — ReplyDispatcher won TryClaimForReply before Discard ran, and FailClaimed runs after Discard returns
+        using var pending = new PendingRequests();
+        var time = new FakeTimeProvider();
+        var call = _Call("request-discard-race", time);
+        pending.TryRegister(call, _Timeout, CancellationToken.None).Should().Be(PendingRegistration.Registered);
+
+        call.TryClaimForReply().Should().BeTrue();
+
+        // when — Discard runs before FailClaimed completes the outcome task
+        pending.Discard(call);
+        call.FailClaimed(new InvalidOperationException("reply deserialization failed"));
+
+        // then — Discard cancelled the abandoned outcome so FailClaimed cannot fault it unobserved
+        call.Outcome.IsFaulted.Should().BeFalse();
+        call.Outcome.IsCanceled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_stop_all_tombstone_retention_timers_when_disposed()
+    {
+        // given — one completed tombstone and one still-pending call using a clock that counts all timers
+        using var pending = new PendingRequests();
+        var clock = new AllTimersCountingTimeProvider();
+        var replied = new PendingRequest(
+            "request-replied",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromMinutes(10),
+            clock
+        );
+        var waiting = new PendingRequest(
+            "request-waiting",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromMinutes(10),
+            clock
+        );
+        pending.TryRegister(replied, TimeSpan.FromMinutes(10), CancellationToken.None);
+        pending.TryRegister(waiting, TimeSpan.FromMinutes(10), CancellationToken.None);
+        replied.TryClaimForReply().Should().BeTrue();
+        replied.CompleteClaimed(_Reply(new PriceQuote(1m)));
+        clock.LiveTimers.Should().Be(2);
+
+        // when — PendingRequests is disposed (idempotently)
+        pending.Dispose();
+        pending.Dispose();
+
+        // then — waiting call aborted, all timers released, and no entries remain tracked
+        await waiting.Awaiting(x => x.Outcome).Should().ThrowExactlyAsync<RequestAbortedException>();
+        clock.LiveTimers.Should().Be(0);
+        pending.TrackedCount.Should().Be(0);
+        pending.PendingCount.Should().Be(0);
+    }
+
+    [Fact]
     public void should_refuse_a_call_once_the_requester_stopped()
     {
         // given
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         pending.Close();
         var call = _Call("request-1", new FakeTimeProvider());
 
@@ -120,7 +179,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_refuse_a_call_over_the_limit_without_tracking_it()
     {
         // given
-        var pending = new PendingRequests(maxPending: 2);
+        using var pending = new PendingRequests(maxPending: 2);
         var time = new FakeTimeProvider();
         pending.TryRegister(_Call("request-1", time), _Timeout, CancellationToken.None);
         pending.TryRegister(_Call("request-2", time), _Timeout, CancellationToken.None);
@@ -139,7 +198,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_not_limit_the_calls_when_no_limit_is_set()
     {
         // given
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         var time = new FakeTimeProvider();
 
         // when
@@ -162,7 +221,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_free_the_slot_when_a_call_ends(CompletionPath path)
     {
         // given — the only slot is taken
-        var pending = new PendingRequests(maxPending: 1);
+        using var pending = new PendingRequests(maxPending: 1);
         var time = new FakeTimeProvider();
         using var cancellation = new CancellationTokenSource();
         var call = _Call("request-1", time);
@@ -187,7 +246,7 @@ public sealed class PendingRequestsTests : TestBase
     public async Task should_free_every_slot_when_the_requester_stops()
     {
         // given
-        var pending = new PendingRequests(maxPending: 3);
+        using var pending = new PendingRequests(maxPending: 3);
         var time = new FakeTimeProvider();
         var calls = Enumerable.Range(0, 3).Select(i => _Call($"request-{i}", time)).ToList();
         foreach (var call in calls)
@@ -210,7 +269,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_free_the_slot_once_when_a_call_ends_again()
     {
         // given
-        var pending = new PendingRequests(maxPending: 2);
+        using var pending = new PendingRequests(maxPending: 2);
         var time = new FakeTimeProvider();
         using var cancellation = new CancellationTokenSource();
         var other = _Call("request-other", time);
@@ -235,7 +294,7 @@ public sealed class PendingRequestsTests : TestBase
     {
         // given
         const int limit = 50;
-        var pending = new PendingRequests(limit);
+        using var pending = new PendingRequests(limit);
         var time = new FakeTimeProvider();
         var calls = Enumerable.Range(0, 1_000).Select(i => _Call($"request-{i}", time)).ToList();
 
@@ -256,7 +315,7 @@ public sealed class PendingRequestsTests : TestBase
     public void should_not_drift_when_every_completion_path_races_for_the_same_calls()
     {
         // given — calls that a reply, a failure, a cancellation, a timeout, a discard, and the shutdown all try to end
-        var pending = new PendingRequests(maxPending: 500);
+        using var pending = new PendingRequests(maxPending: 500);
         var time = new FakeTimeProvider();
         var calls = Enumerable
             .Range(0, 500)
@@ -456,6 +515,21 @@ public sealed class PendingRequestsTests : TestBase
             var counted = new CountedTimer(timer, () => Interlocked.Decrement(ref _liveRetentionTimers));
             onRetireTimerCreating();
             return counted;
+        }
+    }
+
+    // create-timer: counts every live timeout and retention timer created through this provider
+    private sealed class AllTimersCountingTimeProvider : TimeProvider
+    {
+        private int _liveTimers;
+
+        public int LiveTimers => Volatile.Read(ref _liveTimers);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Interlocked.Increment(ref _liveTimers);
+            return new CountedTimer(timer, () => Interlocked.Decrement(ref _liveTimers));
         }
     }
 }

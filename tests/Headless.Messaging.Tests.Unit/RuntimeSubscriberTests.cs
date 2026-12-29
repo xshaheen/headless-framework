@@ -283,6 +283,82 @@ public sealed class RuntimeSubscriberTests : TestBase
         runtimeRegistry.GetDescriptors().Should().BeEmpty();
     }
 
+    public static TheoryData<string> InvalidRuntimeSubscriptionIdentities =>
+        [
+            new string('a', ConsumerMetadata.ConsumerIdentityMaxLength + 1),
+            " leading.space",
+            "trailing.space ",
+            "bad\0identity",
+            "bad\nidentity",
+            "bad\uD800identity",
+            "bad\uDC00identity",
+        ];
+
+    [Theory]
+    [MemberData(nameof(InvalidRuntimeSubscriptionIdentities))]
+    public async Task should_reject_invalid_runtime_subscription_identity_before_registering(string identity)
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.invalid-identity"),
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions { Identity = identity },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_derived_runtime_subscription_identity_exceeding_max_length_before_registering()
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var longHandlerId = new string('h', ConsumerMetadata.ConsumerIdentityMaxLength + 1);
+
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.long-derived-identity"),
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions { HandlerId = longHandlerId },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_accept_runtime_subscription_identity_at_max_length_boundary()
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var boundaryIdentity = new string('a', ConsumerMetadata.ConsumerIdentityMaxLength);
+
+        await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.boundary-identity"),
+            handler.HandleAsync,
+            new RuntimeSubscriptionOptions { Identity = boundaryIdentity },
+            AbortToken
+        );
+
+        handle.IsAttached.Should().BeTrue();
+        handle.Identity.Should().Be(boundaryIdentity);
+    }
+
     [Fact]
     public async Task should_keep_runtime_registry_consistent_under_concurrent_subscribe_and_unsubscribe()
     {

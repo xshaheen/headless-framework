@@ -11,7 +11,7 @@ namespace Headless.Messaging.RequestReply;
 /// <param name="maxPending">
 /// The most calls that may wait at once, or <see langword="null"/> for no limit. A call over the limit is refused.
 /// </param>
-internal sealed class PendingRequests(int? maxPending = null)
+internal sealed class PendingRequests(int? maxPending = null) : IDisposable
 {
     private readonly ConcurrentDictionary<string, PendingRequestEntry> _entries = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
@@ -141,6 +141,22 @@ internal sealed class PendingRequests(int? maxPending = null)
         }
 
         _allEnded.TrySetResult();
+    }
+
+    /// <summary>
+    /// Closes the tracker, stops every tombstone retention timer, and releases all tracked entries. Safe to call more
+    /// than once.
+    /// </summary>
+    public void Dispose()
+    {
+        Close();
+
+        foreach (var entry in _entries.Values)
+        {
+            entry.StopRetention();
+        }
+
+        _entries.Clear();
     }
 }
 
@@ -456,8 +472,10 @@ internal sealed class PendingRequest
         _TryEndState();
         _CleanupHandles();
 
-        // The caller is rethrowing the send failure, so nobody awaits this outcome; observe a concurrent abort so it is
-        // not reported as an unobserved task exception.
+        // Nobody awaits a discarded call's outcome. Cancelling first closes the window where a concurrent TryEnd or
+        // FailClaimed won the state CAS and has not yet faulted _outcome; if it already faulted _outcome, reading
+        // Exception marks it observed so GC does not raise UnobservedTaskException.
+        _outcome.TrySetCanceled();
         _ = _outcome.Task.Exception;
     }
 

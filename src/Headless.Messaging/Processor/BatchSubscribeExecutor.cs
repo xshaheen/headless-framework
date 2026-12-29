@@ -177,7 +177,21 @@ internal sealed class BatchSubscribeExecutor(
                 live =
                     members.Count == 0
                         ? retryNow
-                        : [.. await _AttemptAsync(run, members).ConfigureAwait(false), .. retryNow];
+                        :
+                        [
+                            .. await _AttemptWithDeferredRetriesAsync(run, members, retryNow).ConfigureAwait(false),
+                            .. retryNow,
+                        ];
+                if (run.CancellationToken.IsCancellationRequested)
+                {
+                    if (live.Count > 0)
+                    {
+                        await _AbandonAsync(run, live, new OperationCanceledException(run.CancellationToken))
+                            .ConfigureAwait(false);
+                    }
+
+                    break;
+                }
             }
         }
 #pragma warning disable CA1031 // Top of a batch dispatch: an unhandled fault abandons active leases and logs once.
@@ -189,6 +203,36 @@ internal sealed class BatchSubscribeExecutor(
         finally
         {
             _ReleaseProbes(rows);
+        }
+    }
+
+    private async Task<List<MediumMessage>> _AttemptWithDeferredRetriesAsync(
+        BatchRun run,
+        List<BatchMember> members,
+        List<MediumMessage> retryNow
+    )
+    {
+        if (retryNow.Count == 0)
+        {
+            return await _AttemptAsync(run, members).ConfigureAwait(false);
+        }
+
+        // Rows that failed claim-check resolution with an inline retry still hold active leases while the rest of the
+        // batch runs; keeping them in _permitWaits renews those leases until the next pass reserves them (or abandons
+        // them on shutdown) without coupling members' attempt cancellation to a deferred row's lease.
+        var deferred = retryNow.ConvertAll(static row => new WaitingRow(row));
+        foreach (var row in deferred)
+        {
+            _permitWaits.Add(row);
+        }
+
+        try
+        {
+            return await _AttemptAsync(run, members).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _permitWaits.TakeAsync(deferred).ConfigureAwait(false);
         }
     }
 

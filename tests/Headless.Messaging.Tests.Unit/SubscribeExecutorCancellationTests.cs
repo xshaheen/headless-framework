@@ -260,7 +260,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         // given — a consumer awaiting its own request without passing a token, so only the requester stopping ends it
         var storage = Substitute.For<IDataStorage>();
         var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
-        var pending = new PendingRequests();
+        using var pending = new PendingRequests();
         var call = new PendingRequest(
             "outbound-request",
             typeof(string),

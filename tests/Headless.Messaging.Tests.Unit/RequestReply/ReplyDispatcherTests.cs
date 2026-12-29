@@ -34,6 +34,12 @@ public sealed class ReplyDispatcherTests : TestBase
         );
     }
 
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        _pending.Dispose();
+        await base.DisposeAsyncCore();
+    }
+
     [Fact]
     public async Task should_complete_the_call_with_the_response_of_a_matching_ok_reply()
     {

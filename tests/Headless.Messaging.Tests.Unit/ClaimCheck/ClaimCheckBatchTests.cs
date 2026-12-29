@@ -228,10 +228,107 @@ public sealed class ClaimCheckBatchTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_renew_deferred_inline_retry_leases_while_other_batch_members_run()
+    {
+        // given: row 2 fails claim-check resolution transiently with an inline retry while rows 1 and 3 run longer
+        // than DispatchTimeout
+        var dispatchTimeout = TimeSpan.FromSeconds(40);
+        _claimCheck.ReadFault = static read => read == 2 ? new TimeoutException("The blob store timed out.") : null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _probe.Behavior = async (_, callNumber, cancellationToken) =>
+        {
+            if (callNumber == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken);
+            }
+        };
+        await using var host = await _StartAsync(
+            maxSize: 3,
+            configurePolicy: static policy => policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay),
+            dispatchTimeout: dispatchTimeout
+        );
+        var rows = await _AdmitClaimedAsync(host, 3);
+        var descriptor = _Descriptor(host);
+        var executor = host.GetRequiredService<BatchSubscribeExecutor>();
+
+        // when: the batch runs and simulated time passes DispatchTimeout while the handler holds rows 1 and 3
+        var executing = executor
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                AbortToken
+            )
+            .AsTask();
+        await host.WithinBoundAsync(entered.Task, AbortToken);
+        await host.RunForAsync(dispatchTimeout + TimeSpan.FromSeconds(10), AbortToken);
+
+        // then: row 2's lease was renewed and stays active past the original DispatchTimeout
+        var duringHandler = await _RowsAsync(host);
+        var deferred = duringHandler.Single(static row =>
+            string.Equals(row.MessageId, "m-2", StringComparison.Ordinal)
+        );
+        deferred.LockedUntil.Should().NotBeNull();
+        deferred
+            .LockedUntil!.Value.Should()
+            .BeAfter(
+                host.Clock.GetUtcNow(),
+                "a deferred inline-retry row must stay leased while the rest of the batch runs"
+            );
+
+        // and: once the handler returns, row 2 retries inline in the same dispatch and succeeds
+        release.TrySetResult();
+        await host.WithinBoundAsync(executing, AbortToken);
+
+        _probe.Calls.Should().HaveCount(2);
+        _probe.Calls[0].Ids.Should().Equal("m-1", "m-3");
+        _probe.Calls[1].Ids.Should().Equal("m-2");
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+    }
+
+    [Fact]
+    public async Task should_abandon_deferred_inline_retry_leases_when_host_stops_during_batch_attempt()
+    {
+        // given: row 2 fails claim-check resolution transiently with an inline retry while rows 1 and 3 are in-flight
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _claimCheck.ReadFault = static read => read == 2 ? new TimeoutException("The blob store timed out.") : null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _probe.Behavior = async (_, _, cancellationToken) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        };
+        await using var host = await _StartAsync(maxSize: 3, configurePolicy: static policy =>
+            policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay)
+        );
+        var rows = await _AdmitClaimedAsync(host, 3);
+        var descriptor = _Descriptor(host);
+        var executor = host.GetRequiredService<BatchSubscribeExecutor>();
+
+        // when: the host stops while the handler runs rows 1 and 3
+        var executing = executor
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                stopping.Token
+            )
+            .AsTask();
+        await host.WithinBoundAsync(entered.Task, AbortToken);
+        await stopping.CancelAsync();
+        await host.WithinBoundAsync(executing, AbortToken);
+
+        // then: both the running rows and the deferred inline-retry row had their leases released
+        (await _RowsAsync(host)).Should().HaveCount(3).And.OnlyContain(static row => row.LockedUntil == null);
+    }
+
     private Task<SimulationHost> _StartAsync(
         int maxSize,
         Action<FailurePolicyBuilder>? configurePolicy = null,
-        bool registerClaimCheck = true
+        bool registerClaimCheck = true,
+        TimeSpan? dispatchTimeout = null
     )
     {
         return SimulationHost.StartAsync(
@@ -241,6 +338,10 @@ public sealed class ClaimCheckBatchTests : TestBase
                 setup.Options.RetryProcessor.AdaptivePolling = false;
                 setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
                 setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
+                if (dispatchTimeout is { } timeout)
+                {
+                    setup.Options.RetryPolicy.DispatchTimeout = timeout;
+                }
                 setup.Tune(BatchExecutionConsumer.Identity, consumer =>
                     consumer
                         .Batch(maxSize, _MaxWait)

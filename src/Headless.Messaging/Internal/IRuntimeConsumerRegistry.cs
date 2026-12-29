@@ -155,6 +155,22 @@ internal sealed class RuntimeConsumerRegistry(
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
             : options.Identity;
+        Argument.IsNotNullOrWhiteSpace(identity, paramName: nameof(options));
+        Argument.HasMaxLength(
+            identity,
+            ConsumerMetadata.ConsumerIdentityMaxLength,
+            $"Runtime subscription identity must be {ConsumerMetadata.ConsumerIdentityMaxLength} characters or fewer.",
+            nameof(options)
+        );
+        Argument.IsPortableKey(identity, paramName: nameof(options));
+        if (Headers.HasControlCharacter(identity))
+        {
+            throw new ArgumentException(
+                "Runtime subscription identity cannot contain control characters.",
+                nameof(options)
+            );
+        }
+
         var concurrency = Argument.IsPositive(options?.Concurrency ?? 1);
 
         // Checked before the registration exists, so a transport without Bus or every-instance support rejects the
