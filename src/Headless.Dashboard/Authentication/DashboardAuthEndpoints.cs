@@ -267,18 +267,22 @@ internal static class DashboardAuthEndpoints
                 ?? Results.Redirect(returnUrl);
         }
 
+        // If the browser already holds a valid dashboard session (for instance, issued by the host's sign-in page
+        // exchanging a bearer token), finish the sign-in without sending the user through the IdP again.
+        var session = await DashboardHostSession.AuthenticateAsync(context, authenticationName).ConfigureAwait(false);
+
+        if (session.Succeeded)
+        {
+            return Results.Redirect(returnUrl);
+        }
+
         // The challenge and the host's sign-in page return here with the marker. Arriving with it and still no host
-        // user, the host's sign-in either issued the session itself (a sign-in page that exchanged a bearer token) or
-        // produced nothing the dashboard can read, and sending the user there again would loop.
+        // user or dashboard session, sending the user there again would loop.
         var markedReturn = $"{signInUrl}?returnUrl={Uri.EscapeDataString(returnUrl)}&{_AttemptMarker}=1";
 
         if (context.Request.Query.ContainsKey(_AttemptMarker))
         {
-            var session = await DashboardHostSession
-                .AuthenticateAsync(context, authenticationName)
-                .ConfigureAwait(false);
-
-            return session.Succeeded ? Results.Redirect(returnUrl) : Results.Unauthorized();
+            return Results.Unauthorized();
         }
 
         if (challengeScheme is not null)
