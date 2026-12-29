@@ -418,4 +418,144 @@ public sealed class PublishedPortProbesTests : TestBase
         _ = await stream.ReadAsync(new byte[256], AbortToken);
         await stream.WriteAsync(reply, AbortToken);
     }
+
+    [Fact]
+    public async Task should_normalize_sql_client_cancellation_in_sql_server_machine_name_probe()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var invalidOperation = new InvalidOperationException("Operation cancelled by user.");
+        var sqlException = SqlServerQueryStoreTests.CreateSqlException(0, "Operation cancelled by user.");
+
+        var invalidOpThrown = await FluentActions
+            .Awaiting(() =>
+                PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+                    _ => Task.FromException<string?>(invalidOperation),
+                    "sql-host",
+                    cts.Token
+                )
+            )
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        invalidOpThrown.Which.CancellationToken.Should().Be(cts.Token);
+        invalidOpThrown.Which.InnerException.Should().BeSameAs(invalidOperation);
+
+        var sqlExThrown = await FluentActions
+            .Awaiting(() =>
+                PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+                    _ => Task.FromException<string?>(sqlException),
+                    "sql-host",
+                    cts.Token
+                )
+            )
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        sqlExThrown.Which.CancellationToken.Should().Be(cts.Token);
+        sqlExThrown.Which.InnerException.Should().BeSameAs(sqlException);
+
+        // Uncancelled SqlException still yields NotYet; uncancelled InvalidOperationException propagates.
+        var loginRefused = SqlServerQueryStoreTests.CreateSqlException(18456, "Login failed.");
+        var notYet = await PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+            _ => Task.FromException<string?>(loginRefused),
+            "sql-host",
+            AbortToken
+        );
+        notYet.Should().Be(PublishedPortReply.NotYet);
+
+        var nonCancelledInvalidOp = new InvalidOperationException("Unexpected state.");
+        (
+            await FluentActions
+                .Awaiting(() =>
+                    PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+                        _ => Task.FromException<string?>(nonCancelledInvalidOp),
+                        "sql-host",
+                        AbortToken
+                    )
+                )
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+        )
+            .Which.Should()
+            .BeSameAs(nonCancelledInvalidOp);
+    }
+
+    [Fact]
+    public async Task should_return_not_yet_on_probe_timeout_and_cancel_on_caller_cancel_when_sql_server_probe_throws_invalid_operation()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var target = _Container();
+            target.GetMappedPublicPort(_ContainerPort).Returns((ushort)port);
+
+            PublishedPortProbe probe = (_, _, _, ct) =>
+                PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+                    async queryCt =>
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, queryCt)
+                            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                        throw new InvalidOperationException("Operation cancelled by user.");
+                    },
+                    "sql-host",
+                    ct
+                );
+
+            var acceptFirst = listener.AcceptTcpClientAsync(AbortToken);
+            var (connected, reply) = await PublishedPortCheck.ProbeOnceAsync(
+                target,
+                _ContainerPort,
+                probe,
+                connectTimeout: TimeSpan.FromSeconds(1),
+                probeTimeout: TimeSpan.FromMilliseconds(20), // real-wait: exercises ProbeOnceAsync attempt timeout against SqlClient cancellation translation
+                AbortToken
+            );
+            using (await acceptFirst) { }
+
+            connected.Should().BeTrue();
+            reply.Should().Be(PublishedPortReply.NotYet);
+
+            using var callerCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+            var acceptSecond = listener.AcceptTcpClientAsync(AbortToken);
+            var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            PublishedPortProbe cancellingProbe = (_, _, _, ct) =>
+                PublishedPortProbes.ExecuteSqlServerMachineNameQueryAsync(
+                    async queryCt =>
+                    {
+                        probeEntered.TrySetResult();
+                        await Task.Delay(Timeout.InfiniteTimeSpan, queryCt)
+                            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                        throw new InvalidOperationException("Operation cancelled by user.");
+                    },
+                    "sql-host",
+                    ct
+                );
+
+            var secondProbe = PublishedPortCheck.ProbeOnceAsync(
+                target,
+                _ContainerPort,
+                cancellingProbe,
+                connectTimeout: TimeSpan.FromSeconds(1),
+                probeTimeout: TimeSpan.FromSeconds(10),
+                callerCts.Token
+            );
+
+            await probeEntered.Task.Bounded();
+            await callerCts.CancelAsync();
+
+            await FluentActions.Awaiting(() => secondProbe).Should().ThrowAsync<OperationCanceledException>();
+            using (await acceptSecond) { }
+        }
+        finally
+        {
+            listener.Dispose();
+        }
+    }
 }
