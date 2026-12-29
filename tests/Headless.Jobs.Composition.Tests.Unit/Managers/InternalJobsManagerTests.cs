@@ -689,6 +689,22 @@ public sealed class InternalJobsManagerTests : TestBase
     }
 
     [Fact]
+    public async Task release_dead_node_resources_batch_stops_at_a_cancel_and_keeps_the_rows_moved()
+    {
+        var sut = _CreateSut();
+        sut.Provider.ReleaseDeadNodeTimeJobResourcesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<JobReclaimCounts>(new OperationCanceledException()));
+        sut.Provider.ReleaseDeadNodeOccurrenceResourcesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Released = 1 }));
+
+        var act = () => sut.Manager.ReleaseDeadNodeResources(["node-a@1", "node-b@1"], AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<JobReclaimException>();
+        thrown.Which.Reclaimed.Should().Be(new JobReclaimCounts { Released = 1 });
+        await sut.Provider.DidNotReceive().ReleaseDeadNodeTimeJobResourcesAsync("node-b@1", AbortToken);
+    }
+
+    [Fact]
     public async Task reclaim_stalled_resources_stays_a_cancellation_when_nothing_moved_or_failed()
     {
         var sut = _CreateSut();
