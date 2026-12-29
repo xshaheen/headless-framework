@@ -299,7 +299,8 @@ public sealed class SqlServerDialect : ISqlDialect
     public string Render(SqlLockedRead statement)
     {
         // UPDLOCK alone already holds a found row to the end of the transaction; HOLDLOCK adds the absent key's range.
-        var hints = statement.LockAbsentKey ? "UPDLOCK, HOLDLOCK, ROWLOCK" : "UPDLOCK, ROWLOCK";
+        // FORCESEEK keeps a plan compiled on an almost empty table from scanning rows other transactions hold.
+        var hints = statement.LockAbsentKey ? "UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK" : "UPDLOCK, ROWLOCK, FORCESEEK";
 
         return $"""
             SELECT {string.Join(", ", statement.Columns)}

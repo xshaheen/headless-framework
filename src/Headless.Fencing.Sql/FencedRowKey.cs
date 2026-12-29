@@ -78,7 +78,11 @@ public sealed class FencedRowKey<TKey>
 
 /// <summary>One column of a row's key: its unquoted name, its storage type, and how to take its value from a key.</summary>
 /// <param name="Column">The column's name, unquoted.</param>
-/// <param name="Type">The column's storage type, so the bound value compares with the column's collation and index.</param>
+/// <param name="Type">
+/// The column's storage type, so the bound value compares with the column's collation and index (on SQL Server,
+/// text parameters bind as <c>nvarchar</c>, so text key columns must be <c>nvarchar</c> to satisfy
+/// <c>FORCESEEK</c>).
+/// </param>
 /// <param name="Value">Takes this column's value from a key.</param>
 /// <typeparam name="TKey">The row's key type.</typeparam>
 public sealed record FencedRowKeyPart<TKey>(string Column, SqlColumnType Type, Func<TKey, object?> Value)
