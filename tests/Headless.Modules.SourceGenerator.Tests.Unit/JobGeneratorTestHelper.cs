@@ -118,12 +118,8 @@ internal static class JobGeneratorTestHelper
 
     // The shared framework, which every project has.
     private static IEnumerable<MetadataReference> _PlatformReferences() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Where(path =>
-                Path.GetFileName(path).StartsWith("System.", StringComparison.Ordinal)
-                || Path.GetFileName(path) is "mscorlib.dll" or "netstandard.dll" or "Microsoft.CSharp.dll"
-            )
+        GeneratorTestHelper
+            .PlatformAssemblyPaths()
             .Append(typeof(IServiceCollection).Assembly.Location)
             .Select(path => MetadataReference.CreateFromFile(path));
 

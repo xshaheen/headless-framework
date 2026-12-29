@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using FluentValidation;
 using Headless.Api;
 using Headless.Domain;
@@ -11,6 +12,7 @@ using Headless.Mediator;
 using Headless.Messaging;
 using Headless.Modules.SourceGenerator;
 using Headless.Permissions;
+using Headless.Reliability;
 using Headless.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Mvc;
@@ -24,10 +26,13 @@ namespace Tests;
 
 internal static class GeneratorTestHelper
 {
+    // Platform assemblies plus the explicit contracts each section compiles against, never whatever other tests happened
+    // to load into the AppDomain, so every compilation test is independent of test execution order.
     private static readonly Lazy<ImmutableArray<MetadataReference>> _References = new(() =>
-        GeneratorCompilation.LoadedAssemblyReferences(
+        _CreateReferences(
             typeof(IModule).Assembly,
             typeof(IServiceCollection).Assembly,
+            typeof(ServiceCollection).Assembly,
             typeof(IEndpointGroup).Assembly,
             typeof(IRequest).Assembly,
             typeof(IDomainEventDispatcher).Assembly,
@@ -37,14 +42,36 @@ internal static class GeneratorTestHelper
             typeof(RouteData).Assembly,
             typeof(JobAttribute).Assembly,
             typeof(BusConsumerAttribute).Assembly,
+            // Generated Messaging and Jobs modules bind to catalog members whose signatures reference FailurePolicy.
+            typeof(FailurePolicy).Assembly,
             typeof(IValidator<>).Assembly,
             typeof(IPermissionDefinitionProvider).Assembly,
             typeof(ISettingDefinitionProvider).Assembly,
             typeof(IFeatureDefinitionProvider).Assembly,
             typeof(FromServicesAttribute).Assembly,
-            typeof(HttpClient).Assembly
+            typeof(GeneratorTestHelper).Assembly
         )
     );
+
+    /// <summary>The shared framework assemblies every .NET compilation resolves against.</summary>
+    public static IEnumerable<string> PlatformAssemblyPaths() =>
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Where(static path =>
+                Path.GetFileName(path) is { } fileName
+                && (
+                    fileName.StartsWith("System.", StringComparison.Ordinal)
+                    || fileName is "mscorlib.dll" or "netstandard.dll" or "Microsoft.CSharp.dll"
+                )
+            );
+
+    private static ImmutableArray<MetadataReference> _CreateReferences(params Assembly[] assemblies) =>
+        [
+            .. PlatformAssemblyPaths()
+                .Concat(assemblies.Select(static assembly => assembly.Location))
+                .Distinct(StringComparer.Ordinal)
+                .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path)),
+        ];
 
     /// <summary>
     /// Runs the generator over one source file and returns its own result beside every diagnostic of the compilation that
