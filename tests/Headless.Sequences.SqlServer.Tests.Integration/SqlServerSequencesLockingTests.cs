@@ -10,9 +10,9 @@ using Microsoft.Data.SqlClient;
 namespace Tests;
 
 /// <summary>
-/// SQL Server locking behavior the shared suite cannot express: first use of a key is serialized by a key-range
-/// lock on the clustered primary key rather than by catching a duplicate-key error, so it holds under
-/// <c>XACT_ABORT ON</c> and never surfaces an error the caller's transaction cannot survive.
+/// SQL Server locking behavior the shared suite cannot express: first use of a key is serialized by a per-key
+/// transaction-owned <c>sp_getapplock</c> rather than by catching a duplicate-key error or holding a key-range lock,
+/// so it holds under <c>XACT_ABORT ON</c> without blocking unrelated keys in the same gap.
 /// </summary>
 [Collection<SqlServerSequencesFixture>]
 public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fixture) : TestBase
@@ -78,14 +78,45 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
     }
 
     [Fact]
-    public async Task should_hold_first_use_of_a_new_key_in_the_same_gap_until_a_gap_free_unit_commits()
+    public async Task should_not_block_first_use_of_an_unrelated_new_key_while_a_gap_free_unit_is_open()
     {
-        // Both keys belong to a tenant no other row uses, so no existing key sorts between them: the fast call's key
-        // falls in the gap the gap-free unit range-locked when it created its own key.
+        // Both keys belong to a tenant no other row uses, so no existing key sorts between them: without HOLDLOCK
+        // key-range locks, creating a distinct key in the same B-tree gap proceeds without waiting on the open unit.
         var tenant = $"gap-{Guid.NewGuid():N}";
         const string gapFreeName = "a";
         const string fastName = "b";
         await using var host = await _CreateGapFreeHostAsync(gapFreeName);
+
+        using (host.CurrentTenant.Change(tenant))
+        {
+            await fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    (await unit.Sequences.NextAsync(gapFreeName, cancellationToken: AbortToken)).Should().Be(1);
+
+                    var other = await Task.Run(
+                            async () => await host.Generator.NextAsync(fastName, cancellationToken: AbortToken),
+                            AbortToken
+                        )
+                        .WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
+
+                    other.Should().Be(1);
+                },
+                AbortToken
+            );
+        }
+
+        (await fixture.ReadValueAsync(new SequenceKey(tenant, gapFreeName, ""), AbortToken)).Should().Be(1);
+        (await fixture.ReadValueAsync(new SequenceKey(tenant, fastName, ""), AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_hold_first_use_of_the_same_new_key_until_a_gap_free_unit_commits()
+    {
+        var tenant = $"same-{Guid.NewGuid():N}";
+        const string name = "a";
+        await using var host = await _CreateGapFreeHostAsync(name);
 
         using (host.CurrentTenant.Change(tenant))
         {
@@ -94,10 +125,23 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
                 host,
                 async unit =>
                 {
-                    (await unit.Sequences.NextAsync(gapFreeName, cancellationToken: AbortToken)).Should().Be(1);
+                    (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
 
                     pending = Task.Run(
-                        async () => await host.Generator.NextAsync(fastName, cancellationToken: AbortToken),
+                        async () =>
+                        {
+                            long next = 0;
+                            await fixture.RunUnitAsync(
+                                host,
+                                async other =>
+                                {
+                                    next = await other.Sequences.NextAsync(name, cancellationToken: AbortToken);
+                                },
+                                AbortToken
+                            );
+
+                            return next;
+                        },
                         AbortToken
                     );
                     var first = await Task.WhenAny(
@@ -108,16 +152,15 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
 
                     first
                         .Should()
-                        .NotBeSameAs(pending, "first use of a key in a range-locked gap waits for the lock holder");
+                        .NotBeSameAs(pending, "concurrent first use of the same key waits for the lock holder");
                 },
                 AbortToken
             );
 
-            (await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken)).Should().Be(1);
+            (await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken)).Should().Be(2);
         }
 
-        (await fixture.ReadValueAsync(new SequenceKey(tenant, gapFreeName, ""), AbortToken)).Should().Be(1);
-        (await fixture.ReadValueAsync(new SequenceKey(tenant, fastName, ""), AbortToken)).Should().Be(1);
+        (await fixture.ReadValueAsync(new SequenceKey(tenant, name, ""), AbortToken)).Should().Be(2);
     }
 
     [Fact]

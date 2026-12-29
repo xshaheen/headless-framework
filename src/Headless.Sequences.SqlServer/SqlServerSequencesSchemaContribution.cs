@@ -24,9 +24,8 @@ internal static class SqlServerSequencesSchemaContribution
         var name = SequencesColumns.Name(dialect);
         var partition = SequencesColumns.Partition(dialect);
 
-        // The clustered primary key over exactly (TenantId, Name, Partition) is load-bearing, not an index choice:
-        // the upsert's HOLDLOCK takes its key-range lock on this index, which is what serializes concurrent first
-        // calls on a new key. 128 + 128 + 64 nvarchar characters stay under the 900-byte clustered key limit.
+        // The clustered primary key over exactly (TenantId, Name, Partition) serves the seeked upsert and enforces
+        // uniqueness. 128 + 128 + 64 nvarchar characters stay under the 900-byte clustered key limit.
         var sql = $"""
             IF OBJECT_ID(N'{objectName}', N'U') IS NULL
                 CREATE TABLE {table} (

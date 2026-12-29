@@ -83,8 +83,8 @@ public sealed class SqlServerSequencesStorageInitializerTests(SqlServerSequences
         using var host = _CreateHost(schema: schema);
         await host.StartAsync(AbortToken);
 
-        // The increment's HOLDLOCK serializes first use through key-range locks on this exact index, so its shape and
-        // the ordinal collation of the key columns are part of the contract, not an implementation detail.
+        // The seeked upsert targets this exact clustered primary key, so its shape and the ordinal collation of the
+        // key columns are part of the contract, not an implementation detail.
         (
             await fixture.ScalarAsync(
                 """

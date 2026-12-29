@@ -141,6 +141,7 @@ public sealed class RelationalFaultsTests : TestBase
 
     [Theory]
     [InlineData(1205, true)]
+    [InlineData(51003, true)]
     [InlineData(3960, true)]
     [InlineData(3961, true)]
     [InlineData(2601, true)]
@@ -168,6 +169,7 @@ public sealed class RelationalFaultsTests : TestBase
 
     [Theory]
     [InlineData(1222, true)]
+    [InlineData(51001, true)]
     [InlineData(1205, false)]
     public void should_recognize_an_unavailable_lock_in_every_sql_server_error(int number, bool expected)
     {

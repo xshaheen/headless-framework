@@ -23,9 +23,8 @@ internal static class SqlServerFencingSchemaContribution
         const string collation = SqlServerFencingSchema.KeyCollation;
         const string t = SqlServerFencingSchema.TableName;
 
-        // The clustered primary key over exactly (TenantId, Kind, Resource) is load-bearing, not an index choice:
-        // a grant's HOLDLOCK read takes its key-range lock on this index, which is what serializes concurrent first
-        // grants of a new key. The key-part limits total 448 nvarchar characters, under the 900-byte clustered key
+        // The clustered primary key over exactly (TenantId, Kind, Resource) serves the seeked grant and insert-if-absent
+        // checks and enforces uniqueness. The key-part limits total 448 nvarchar characters, under the 900-byte clustered key
         // limit. One store-wide sequence issues every generation, so a lease granted again after its row was purged
         // still gets a generation above every earlier one. The active index serves the sweep's keyset walk in
         // (ExpiresAt, TenantId, Resource) order; the ended index serves purge. Progress and its contract are stored
