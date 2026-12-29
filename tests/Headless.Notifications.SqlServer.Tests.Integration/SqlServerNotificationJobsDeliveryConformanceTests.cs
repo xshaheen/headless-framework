@@ -2,7 +2,6 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
-using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
@@ -10,14 +9,9 @@ namespace Tests;
 public sealed class SqlServerNotificationJobsDeliveryConformanceTests(SqlServerNotificationLedgerFixture fixture)
     : NotificationJobsDeliveryConformanceTests<SqlServerNotificationLedgerFixture>(fixture)
 {
-    protected override void ConfigureContext(DbContextOptionsBuilder options) =>
-        options.UseSqlServer(Fixture.PooledConnectionString);
+    protected override void ConfigureCoordination(HeadlessCoordinationSetupBuilder coordination) =>
+        coordination.UseSqlServer(Fixture.PooledConnectionString);
 
-    protected override void ConfigureJobsStore(
-        JobsOptionsBuilder jobs,
-        Action<CoordinationOptions> configureCoordination
-    ) =>
-        jobs.UseSqlServer<NotificationJobsDbContext>(coordination =>
-            coordination.ConfigureOptions(configureCoordination)
-        );
+    protected override void ConfigureJobsStore(JobsOptionsBuilder jobs) =>
+        jobs.UseSqlServer(Fixture.PooledConnectionString);
 }

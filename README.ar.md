@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-264 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+265 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,7 +53,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 264.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 265.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
 **الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
@@ -206,7 +206,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`، `UseReCaptchaV3`، `UseTurnstile` |
 | Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
-| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>` أو `UseSqlServer<TContext>` أو `UseEntityFramework` مع `UsePortableClaims(dialect)` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql`، `UseSqlServer`، `UseSqlite` |
 
 وقاعدتين بتيجوا مع الشكل دا:
 
@@ -297,7 +297,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 264 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 265 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -560,9 +560,10 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Jobs.Abstractions](src/Headless.Jobs.Abstractions/README.md) | الـ interfaces بتاعة الـ job scheduling |
 | [Headless.Jobs](src/Headless.Jobs/README.md) | الـ job engine: cron، وdelays، وretries، وmonitoring |
 | [Headless.Jobs.Dashboard](src/Headless.Jobs.Dashboard/README.md) | الـ Jobs module بتاع الـ Headless dashboard |
-| [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | تخزين حالة الـ jobs على EF Core؛ بيستخدم `Headless.Caching.ICache` اختيارياً لـ caching الـ cron expressions |
-| [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | Atomic claims في PostgreSQL بـ `FOR UPDATE SKIP LOCKED` |
-| [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | Atomic claims في SQL Server بـ `UPDLOCK` و `READPAST` و `ROWLOCK` |
+| [Headless.Jobs.Sql](src/Headless.Jobs.Sql/README.md) | الـ relational job store المشترك بين providers الـ SQL بتاعة الـ Jobs |
+| [Headless.Jobs.PostgreSql](src/Headless.Jobs.PostgreSql/README.md) | Job store على PostgreSQL، الـ leases فيه بساعة الـ database والـ claims بـ `FOR UPDATE SKIP LOCKED` |
+| [Headless.Jobs.SqlServer](src/Headless.Jobs.SqlServer/README.md) | Job store على SQL Server، الـ leases فيه بساعة الـ database والـ claims بـ `UPDLOCK` و `READPAST` و `ROWLOCK` |
+| [Headless.Jobs.Sqlite](src/Headless.Jobs.Sqlite/README.md) | Job store على SQLite للـ processes اللي على نفس الـ host؛ من غير keyed jobs ولا idempotency keys ولا cluster limits |
 | [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | Test harness للـ workflows في الـ memory مع clock قابل للتحكم وstubs للخطوات وعدّاد للـ invocations |
 
 ### Reliability

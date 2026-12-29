@@ -565,6 +565,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
     {
         return !JobContract.IsWorkflowCompletionFunction(job.Function)
             && query.IncludesTimeJobs
+            && query.Tenant?.Matches(job.TenantId) != false
             && _MatchesCommon(
                 job.Function,
                 job.Status,
@@ -588,6 +589,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
     private bool _MatchesOccurrence(CronJobOccurrenceEntity occurrence, JobRunQuery query)
     {
         return query.IncludesCronJobOccurrences
+            && query.Tenant?.Matches(occurrence.TenantId) != false
             && (query.CronJobId is not { } cronJobId || occurrence.CronJobId == cronJobId)
             && _MatchesCommon(
                 occurrence.Function,

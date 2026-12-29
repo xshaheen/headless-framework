@@ -17,6 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Idempotency.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Fencing.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Jobs.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Fencing.PostgreSql.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Idempotency.PostgreSql.Tests.Integration" />

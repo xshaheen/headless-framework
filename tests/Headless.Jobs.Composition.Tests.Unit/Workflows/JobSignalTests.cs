@@ -1,19 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using System.Data.Common;
 using System.Diagnostics.Metrics;
 using Headless;
+using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
-using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Headless.MultiTenancy;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -715,167 +710,40 @@ public sealed class JobSignalTests : TestBase
     }
 
     [Fact]
-    public async Task should_persist_list_attach_and_sweep_signals_on_sqlite_and_skip_wait_probe_on_wait_free_steps()
+    public async Task sqlite_settles_a_wait_free_step_without_reading_signal_keys()
     {
-        // Use a past instant relative to SQLite's built-in 'now' so AcquireImmediateTimeJobsAsync sees the step due.
-        var clock = new FakeTimeProvider(new DateTimeOffset(2020, 1, 1, 12, 0, 0, TimeSpan.Zero));
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
+        using var database = new SqliteJobsFile();
 
-        var commandCounter = new _SqlCaptureInterceptor();
-        var options = new DbContextOptionsBuilder<JobsDbContext>()
-            .UseSqlite(connection)
-            .UseApplicationServiceProvider(
-                new ServiceCollection()
-                    .AddSingleton(new JobsStorageOptions())
-                    .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
-                    .BuildServiceProvider()
-            )
-            .AddInterceptors(commandCounter)
-            .Options;
-
-        await using (var schema = new JobsDbContext(options))
-        {
-            await schema.Database.EnsureCreatedAsync(AbortToken);
-        }
-
-        var contexts = new _OptionsDbContextFactory(options);
-        var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
-        var ownerIdentity = new _FixedOwnerIdentity("sqlite-signal-node");
-        var schedulerOptions = new SchedulerOptionsBuilder();
-        var store = new JobsEfCorePersistenceProvider<JobsDbContext>(
-            contexts,
-            options,
-            clock,
-            guids,
-            ownerIdentity,
-            schedulerOptions,
-            cache: null,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext>(contexts, clock, guids, ownerIdentity, schedulerOptions),
-            NullLogger.Instance
-        );
-
-        // 1. SQLite portable signal send, keyset-paged list, expiry sweep, and live attachment on enqueue.
-        var payload = "{\"tx\":\"sq-1\"}"u8.ToArray();
-        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(payload));
-        var send1 = await store.SendWorkflowSignalAsync(
-            new JobSignalSendRequest
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<INodeMembership>())
+            .AddHeadlessJobs(jobs =>
             {
-                SignalName = _Payment.Name,
-                Version = _Payment.Version,
-                Occurrence = "sq-occ-1",
-                Payload = payload,
-                PayloadDigest = digest,
-                EarlyReplyLifetime = TimeSpan.FromMinutes(1),
-                MaxUnmatchedReplies = 10,
-            },
-            AbortToken
-        );
-        send1.Outcome.Should().Be(JobSignalOutcome.Stored);
+                jobs.UseSqlite(database.ConnectionString);
+                jobs.AddModule<SignalTestModule>();
+                jobs.DisableBackgroundServices();
+            })
+            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-signal-node"))
+            .BuildServiceProvider();
 
-        clock.Advance(TimeSpan.FromSeconds(5));
-        var send2 = await store.SendWorkflowSignalAsync(
-            new JobSignalSendRequest
-            {
-                SignalName = _Payment.Name,
-                Version = _Payment.Version,
-                Occurrence = "sq-occ-2",
-                Payload = payload,
-                PayloadDigest = digest,
-                EarlyReplyLifetime = TimeSpan.FromHours(1),
-                MaxUnmatchedReplies = 10,
-            },
-            AbortToken
-        );
-        send2.Outcome.Should().Be(JobSignalOutcome.Stored);
+        await SqliteJobsFile.ApplySchemaAsync(services, AbortToken);
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
-        var page1 = await store.GetUnmatchedSignalRepliesAsync(1, after: null, AbortToken);
-        page1.Should().ContainSingle().Which.Occurrence.Should().Be("sq-occ-2");
-        var cursor = new JobUnmatchedSignalCursor
-        {
-            ReceivedAt = page1[0].ReceivedAt,
-            ScopeKey = JobContract.CanonicalScopeKey(page1[0].TenantId),
-            SignalName = page1[0].SignalName,
-            Occurrence = page1[0].Occurrence,
-        };
-        var page2 = await store.GetUnmatchedSignalRepliesAsync(10, cursor, AbortToken);
-        page2.Should().ContainSingle().Which.Occurrence.Should().Be("sq-occ-1");
-
-        // Advance past sq-occ-1's 1-minute lifetime (sq-occ-2 still live) and sweep.
-        clock.Advance(TimeSpan.FromMinutes(2));
-        var swept = await store.SweepExpiredSignalKeysAsync(10, AbortToken);
-        swept.ExpiredUnmatchedReplies.Should().ContainSingle().Which.Occurrence.Should().Be("sq-occ-1");
-
-        // Enqueue attaches still-live sq-occ-2.
-        var wfId = Guid.NewGuid();
-        var waitId = Guid.NewGuid();
-        var now = clock.GetUtcNow();
+        // wall-clock: the step must already be due by the SQLite store's own 'now'.
+        var now = TimeProvider.System.GetUtcNow().AddMinutes(-1);
+        var workflowId = Guid.NewGuid();
         await store.AddWorkflowAsync(
             new JobWorkflowInstanceEntity
             {
-                Id = wfId,
-                Name = "sqlite-attach",
-                RootFunction = SignalTestModule.FunctionName,
-                Status = JobWorkflowStatus.Running,
-            },
-            new TimeJobEntity
-            {
-                Id = wfId,
-                WorkflowId = wfId,
-                Function = SignalTestModule.FunctionName,
-                Status = JobStatus.Idle,
-                ScheduledAt = now,
-                CreatedAt = now,
-                UpdatedAt = now,
-                Children =
-                [
-                    new TimeJobEntity
-                    {
-                        Id = waitId,
-                        WorkflowId = wfId,
-                        ParentId = wfId,
-                        Function = JobContract.WorkflowWaitFunction,
-                        RunCondition = RunCondition.OnSuccess,
-                        Status = JobStatus.Idle,
-                        SignalName = _Payment.Name,
-                        SignalVersion = _Payment.Version,
-                        SignalOccurrence = "sq-occ-2",
-                        WaitTimeoutTicks = TimeSpan.FromMinutes(5).Ticks,
-                        CreatedAt = now,
-                        UpdatedAt = now,
-                    },
-                ],
-            },
-            new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                WorkflowId = wfId,
-                Function = JobContract.WorkflowCompletionFunction,
-                Status = JobStatus.Idle,
-            },
-            [],
-            deadlineDuration: null,
-            seeder: null,
-            AbortToken
-        );
-
-        (await store.GetUnmatchedSignalRepliesAsync(10, after: null, AbortToken)).Should().BeEmpty();
-
-        // 2. Wait-free workflow step carries HasDirectWaitChild == false and settles WITHOUT probing JobSignalKeys
-        //    or querying for unarmed wait children.
-        var wfNoWaitId = Guid.NewGuid();
-        await store.AddWorkflowAsync(
-            new JobWorkflowInstanceEntity
-            {
-                Id = wfNoWaitId,
+                Id = workflowId,
                 Name = "sqlite-no-wait",
                 RootFunction = SignalTestModule.FunctionName,
                 Status = JobWorkflowStatus.Running,
             },
             new TimeJobEntity
             {
-                Id = wfNoWaitId,
-                WorkflowId = wfNoWaitId,
+                Id = workflowId,
+                WorkflowId = workflowId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
                 ScheduledAt = now,
@@ -885,7 +753,7 @@ public sealed class JobSignalTests : TestBase
             new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
-                WorkflowId = wfNoWaitId,
+                WorkflowId = workflowId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
@@ -895,31 +763,25 @@ public sealed class JobSignalTests : TestBase
             AbortToken
         );
 
-        var claimedNoWait = (await store.AcquireImmediateTimeJobsAsync([wfNoWaitId], AbortToken)).Single();
-        claimedNoWait.HasDirectWaitChild.Should().BeFalse();
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([workflowId], AbortToken)).Single();
+        claimed.HasDirectWaitChild.Should().BeFalse();
 
-        commandCounter.Clear();
+        // The signal key table is gone, so a settlement that probed it would fail.
+        await database.DropTableAsync(services, tables => tables.SignalKeys, AbortToken);
+
         var settleState = new JobExecutionState
         {
-            JobId = claimedNoWait.Id,
-            WorkflowId = wfNoWaitId,
-            FunctionName = claimedNoWait.Function,
+            JobId = claimed.Id,
+            WorkflowId = workflowId,
+            FunctionName = claimed.Function,
             Type = JobType.TimeJob,
-            ClaimOwner = claimedNoWait.Lease.Holder,
-            ClaimGeneration = claimedNoWait.Lease.Generation,
-            HasDirectWaitChild = claimedNoWait.HasDirectWaitChild,
+            ClaimOwner = claimed.Lease.Holder,
+            ClaimGeneration = claimed.Lease.Generation,
+            HasDirectWaitChild = claimed.HasDirectWaitChild,
         };
         settleState.SetProperty(static x => x.Status, JobStatus.Succeeded).SetProperty(static x => x.ExecutedAt, now);
 
         (await store.UpdateTimeJobAsync(settleState, AbortToken)).Should().Be(1);
-        commandCounter
-            .ExecutedSql.Should()
-            .NotContain(
-                static sql =>
-                    sql.Contains("JobSignalKeys", StringComparison.OrdinalIgnoreCase)
-                    || sql.Contains(JobContract.WorkflowWaitFunction, StringComparison.Ordinal),
-                "wait-free workflow steps must skip the wait-arming probe"
-            );
     }
 
     [Fact]
@@ -1137,43 +999,6 @@ public sealed class JobSignalTests : TestBase
                 Func<TState, Exception?, string> formatter
             ) => logs.Enqueue((eventId, formatter(state, exception)));
         }
-    }
-
-    private sealed class _SqlCaptureInterceptor : DbCommandInterceptor
-    {
-        private readonly ConcurrentQueue<string> _commands = new();
-
-        public IReadOnlyList<string> ExecutedSql => [.. _commands];
-
-        public void Clear() => _commands.Clear();
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Enqueue(command.CommandText);
-            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
-        }
-
-        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<object> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Enqueue(command.CommandText);
-            return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
-        }
-    }
-
-    private sealed class _OptionsDbContextFactory(DbContextOptions<JobsDbContext> options)
-        : IDbContextFactory<JobsDbContext>
-    {
-        public JobsDbContext CreateDbContext() => new(options);
     }
 
     private sealed class _FixedOwnerIdentity(string owner) : IJobsOwnerIdentity

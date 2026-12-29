@@ -838,7 +838,7 @@ Other types:
 Use one clock per dedicated test database. After the fixture starts and before the host starts:
 
 1. Create a `TimerSignalingFakeTimeProvider` named `fake` at the desired UTC instant. Leave `AutoAdvanceAmount` at zero.
-2. Call `var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, cancellationToken);`. Pass `clock.ConnectionString` to the Jobs context and Messaging storage. Give every host that uses these rows the same connection string and set `InitialTimeProvider = fake`.
+2. Call `var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, cancellationToken);`. Pass `clock.ConnectionString` to the Jobs store and Messaging storage. Give every host that uses these rows the same connection string and set `InitialTimeProvider = fake`.
 3. Wait for the relevant timer or persisted state. Call `await clock.AdvanceAsync(delta, cancellationToken);` to move the database before firing application timers. Calling `fake.Advance`, `App.AdvanceTime` or `App.SetTime` directly moves only the application.
 
 **Verify:** on a connection opened with `clock.ConnectionString`, `SELECT now(), clock_timestamp(), statement_timestamp()` returns the fake instant to microsecond precision, including in an open transaction. The original fixture connection string keeps the server clock.

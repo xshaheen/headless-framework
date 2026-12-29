@@ -3,9 +3,6 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Blobs.FileSystem\Headless.Blobs.FileSystem.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Cluster.Dashboard\Headless.Cluster.Dashboard.csproj" />
@@ -19,7 +16,7 @@
     <ProjectReference Include="..\..\src\Headless.Fencing.InMemory\Headless.Fencing.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Dashboard\Headless.Jobs.Dashboard.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework\Headless.Jobs.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.PostgreSql\Headless.Jobs.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Leases.Dashboard\Headless.Leases.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.ClaimCheck\Headless.Messaging.ClaimCheck.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Dashboard\Headless.Messaging.Dashboard.csproj" />

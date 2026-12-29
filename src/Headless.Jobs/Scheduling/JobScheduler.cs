@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
+using Headless.MultiTenancy;
 using Headless.UnitOfWork;
 
 namespace Headless.Jobs;
@@ -28,6 +29,8 @@ internal sealed partial class JobScheduler : IJobScheduler
     private readonly int _maxCompensationPayloadBytes;
     private readonly int _maxWorkflowCompensationBytes;
     private readonly JobSchedulingPolicies _policies;
+    private readonly IJobPersistenceProvider? _persistenceProvider;
+    private readonly ICurrentTenant? _currentTenant;
 
     public JobScheduler(
         ITimeJobManager timeJobManager,
@@ -38,7 +41,9 @@ internal sealed partial class JobScheduler : IJobScheduler
         JobsRequestSerializationOptions serializationOptions,
         JobSchedulingPolicies policies,
         SchedulerOptionsBuilder? schedulerOptions = null,
-        IWorkflowTimeJobManager? workflowTimeJobManager = null
+        IWorkflowTimeJobManager? workflowTimeJobManager = null,
+        IJobPersistenceProvider? persistenceProvider = null,
+        ICurrentTenant? currentTenant = null
     )
         : this(
             timeJobManager,
@@ -60,7 +65,9 @@ internal sealed partial class JobScheduler : IJobScheduler
             schedulerOptions?.MaxCompensationsPerWorkflow ?? SchedulerOptionsBuilder.DefaultMaxCompensationsPerWorkflow,
             schedulerOptions?.MaxCompensationPayloadBytes ?? SchedulerOptionsBuilder.DefaultMaxCompensationPayloadBytes,
             schedulerOptions?.MaxWorkflowCompensationBytes
-                ?? SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes
+                ?? SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes,
+            persistenceProvider,
+            currentTenant
         ) { }
 
     internal JobScheduler(
@@ -82,9 +89,13 @@ internal sealed partial class JobScheduler : IJobScheduler
         TimeSpan? defaultCompensationAttemptTimeout = null,
         int maxCompensationsPerWorkflow = SchedulerOptionsBuilder.DefaultMaxCompensationsPerWorkflow,
         int maxCompensationPayloadBytes = SchedulerOptionsBuilder.DefaultMaxCompensationPayloadBytes,
-        int maxWorkflowCompensationBytes = SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes
+        int maxWorkflowCompensationBytes = SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes,
+        IJobPersistenceProvider? persistenceProvider = null,
+        ICurrentTenant? currentTenant = null
     )
     {
+        _persistenceProvider = persistenceProvider;
+        _currentTenant = currentTenant;
         _timeJobManager = Argument.IsNotNull(timeJobManager);
         _workflowTimeJobManager = workflowTimeJobManager ?? (timeJobManager as IWorkflowTimeJobManager);
         _cronJobManager = Argument.IsNotNull(cronJobManager);
@@ -105,6 +116,23 @@ internal sealed partial class JobScheduler : IJobScheduler
         _maxCompensationPayloadBytes = Argument.IsPositive(maxCompensationPayloadBytes);
         _maxWorkflowCompensationBytes = Argument.IsPositive(maxWorkflowCompensationBytes);
         _policies = policies ?? JobSchedulingPolicies.Empty;
+    }
+
+    public Task<JobPayloadErasureResult> ErasePayloadsAsync(
+        JobPayloadErasureQuery query,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(query);
+        Argument.IsInclusiveBetween(query.BatchSize, 1, JobPayloadErasureQuery.MaxBatchSize);
+        var scoped = query with { Tenant = JobTenantScope.Resolve(query.Tenant, _currentTenant?.Id) };
+
+        if (_persistenceProvider is not { } persistenceProvider)
+        {
+            throw new InvalidOperationException("Payload erasure requires a job persistence provider.");
+        }
+
+        return persistenceProvider.EraseJobPayloadsAsync(scoped, cancellationToken);
     }
 
     public async Task<bool> CancelAsync(Guid jobId, CancellationToken cancellationToken = default)

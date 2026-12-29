@@ -6,7 +6,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Npgsql" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.MsSql" />
     <PackageReference Include="xunit.v3.mtp-v2" />
@@ -16,11 +16,10 @@
     <ProjectReference Include="..\..\src\Headless.Coordination.Redis\Headless.Coordination.Redis.csproj" />
     <ProjectReference Include="..\..\src\Headless.Coordination.SqlServer\Headless.Coordination.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework\Headless.Jobs.EntityFramework.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\Headless.Jobs.EntityFramework.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\Headless.Jobs.EntityFramework.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.PostgreSql\Headless.Jobs.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.SqlServer\Headless.Jobs.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
     <ProjectReference Include="..\Headless.Chaos.Tests.Harness\Headless.Chaos.Tests.Harness.csproj" />
-    <ProjectReference Include="..\Headless.Jobs.EntityFramework.Tests.Harness\Headless.Jobs.EntityFramework.Tests.Harness.csproj" />
+    <ProjectReference Include="..\Headless.Jobs.Sql.Tests.Harness\Headless.Jobs.Sql.Tests.Harness.csproj" />
   </ItemGroup>
 </Project>

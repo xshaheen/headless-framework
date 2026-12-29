@@ -9,12 +9,14 @@ namespace Tests.Coordination;
 
 public sealed class RequireProviderTests
 {
+    private const string _ConnectionString = "Data Source=jobs.db";
+
     [Fact]
     public void durable_path_without_a_coordination_provider_fails_fast()
     {
         var services = new ServiceCollection();
 
-        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseSqlite(_ConnectionString));
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -25,7 +27,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership>(new StubNodeMembership());
 
-        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseSqlite(_ConnectionString));
 
         act.Should().NotThrow();
     }
@@ -36,7 +38,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership, NullNodeMembership>();
 
-        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseSqlite(_ConnectionString));
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -47,7 +49,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership>(new NullNodeMembership());
 
-        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseSqlite(_ConnectionString));
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -60,7 +62,7 @@ public sealed class RequireProviderTests
         services.AddSingleton<INodeMembership, NullNodeMembership>();
         services.AddSingleton<INodeMembership>(new StubNodeMembership());
 
-        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseSqlite(_ConnectionString));
 
         act.Should().NotThrow();
     }

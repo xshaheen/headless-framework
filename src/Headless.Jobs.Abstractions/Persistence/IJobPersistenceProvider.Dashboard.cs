@@ -65,104 +65,18 @@ public partial interface IJobPersistenceProvider
     /// </exception>
     /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    async Task<JobRunPage> ListJobRunsAsync(
+    Task<JobRunPage> ListJobRunsAsync(
         JobRunQuery query,
         JobRunCursor? after,
         int pageSize,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(query);
-        Argument.IsPositive(pageSize);
-
-        if (after?.Fits(query) == false)
-        {
-            throw new ArgumentException(
-                "The cursor was read with another sort, direction, filter, or search than this query.",
-                nameof(after)
-            );
-        }
-
-        var cursor = after ?? JobRunCursor.Start(query);
-        var timeJobs = query.IncludesTimeJobs
-            ? await ReadJobRunRowsAsync(JobRunKind.TimeJob, query, cursor.TimeJobs, pageSize, cancellationToken)
-                .ConfigureAwait(false)
-            : [];
-        var occurrences = query.IncludesCronJobOccurrences
-            ? await ReadJobRunRowsAsync(
-                    JobRunKind.CronJobOccurrence,
-                    query,
-                    cursor.CronJobOccurrences,
-                    pageSize,
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-            : [];
-
-        // A two-way merge that never reorders a table's rows: a store's text collation can disagree with any .NET
-        // comparer, so the comparer only interleaves the tables, and each table's position moves to the last row
-        // taken from it. Ties go to the time job, in either direction.
-        var page = new List<JobRunSummary>(Math.Min(pageSize, timeJobs.Count + occurrences.Count));
-        var next = cursor;
-        var nextTimeJob = 0;
-        var nextOccurrence = 0;
-
-        while (page.Count < pageSize && (nextTimeJob < timeJobs.Count || nextOccurrence < occurrences.Count))
-        {
-            JobRunSummary run;
-
-            if (nextOccurrence >= occurrences.Count)
-            {
-                run = timeJobs[nextTimeJob++];
-            }
-            else if (nextTimeJob >= timeJobs.Count)
-            {
-                run = occurrences[nextOccurrence++];
-            }
-            else
-            {
-                var order = JobRunPosition
-                    .Of(timeJobs[nextTimeJob])
-                    .CompareKey(query.SortBy, JobRunPosition.Of(occurrences[nextOccurrence]));
-
-                run =
-                    (query.Descending ? order >= 0 : order <= 0)
-                        ? timeJobs[nextTimeJob++]
-                        : occurrences[nextOccurrence++];
-            }
-
-            page.Add(run);
-            next = next.WithPosition(run.Kind, JobRunPosition.Of(run));
-        }
-
-        var more =
-            timeJobs.Count == pageSize
-            || occurrences.Count == pageSize
-            || nextTimeJob < timeJobs.Count
-            || nextOccurrence < occurrences.Count;
-
-        return new JobRunPage { Runs = page, Next = more ? next : null };
+        return JobRunReads.ListAsync(query, after, pageSize, (kind, position) =>
+            ReadJobRunRowsAsync(kind, query, position, pageSize, cancellationToken)
+        );
     }
 
-    /// <summary>
-    /// Returns at most <paramref name="limit"/> runs, time jobs and cron occurrences together, that carry
-    /// <paramref name="correlationId"/>, oldest first.
-    /// </summary>
-    /// <param name="correlationId">The correlation id every run must carry, compared ordinally.</param>
-    /// <param name="limit">The most runs to return; a caller that must know whether more exist asks for one extra.</param>
-    /// <param name="cancellationToken">Token that aborts the query.</param>
-    /// <returns>The runs, ordered by <see cref="JobCorrelatedRun.ScheduledAt"/>, a run without one last.</returns>
-    /// <remarks>
-    /// A store whose text comparison is not ordinal, such as a case-insensitive column collation, still returns only
-    /// runs whose correlation id equals <paramref name="correlationId"/> character for character, and fills the limit from the
-    /// matches rather than from the rows the store considers equal. Default method built on
-    /// <see cref="ListJobRunsAsync"/>.
-    /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="correlationId"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="correlationId"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is not positive.</exception>
-    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     async Task<IReadOnlyList<JobCorrelatedRun>> ReadJobRunsByCorrelationAsync(
         string correlationId,
         int limit,
@@ -229,39 +143,17 @@ public partial interface IJobPersistenceProvider
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="cap"/> is not positive.</exception>
     /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    async Task<JobRunCount> CountJobRunsAsync(
+    Task<JobRunCount> CountJobRunsAsync(
         JobRunQuery query,
         int cap = JobRunCount.DefaultCap,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(query);
-        Argument.IsPositive(cap);
-
-        long matched = 0;
-
-        foreach (var kind in _RunKinds(query))
-        {
-            // One row past the cap proves the count is capped; the second table only needs what the first left.
-            var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
-            matched += await CountJobRunRowsAsync(kind, query, remainingLimit, cancellationToken).ConfigureAwait(false);
-
-            if (matched > cap)
-            {
-                break;
-            }
-        }
-
-        return JobRunCount.Of(matched, cap);
+        return JobRunReads.CountAsync(query, cap, (kind, limit) =>
+            CountJobRunRowsAsync(kind, query, limit, cancellationToken)
+        );
     }
 
-    /// <summary>Returns the run, a time job or a cron occurrence, with the given identifier.</summary>
-    /// <param name="id">The run's identifier.</param>
-    /// <param name="cancellationToken">Token that aborts the query.</param>
-    /// <returns>The run, or <see langword="null"/> when no run has the identifier.</returns>
-    /// <remarks>The default throws.</remarks>
-    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<JobRunSummary?> GetJobRunAsync(Guid id, CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException($"{GetType().Name} does not support Jobs dashboard reads.");
@@ -488,7 +380,7 @@ public partial interface IJobPersistenceProvider
 
         long matched = 0;
 
-        foreach (var kind in _RunKinds(scope.Query))
+        foreach (var kind in JobRunReads.KindsOf(scope.Query))
         {
             var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
             matched += await CountJobOperationTargetsAsync(kind, scope, remainingLimit, cancellationToken)
@@ -533,7 +425,7 @@ public partial interface IJobPersistenceProvider
         Argument.IsNotNull(scope);
         Argument.IsPositive(chunkSize);
 
-        var kinds = _RunKinds(scope.Query);
+        var kinds = JobRunReads.KindsOf(scope.Query);
         var start = after is { } cursor ? Array.IndexOf(kinds, cursor.Kind) : 0;
 
         if (start < 0)
@@ -887,36 +779,6 @@ public partial interface IJobPersistenceProvider
         );
     }
 
-    private static JobRunKind[] _RunKinds(JobRunQuery query)
-    {
-        return (query.IncludesTimeJobs, query.IncludesCronJobOccurrences) switch
-        {
-            (true, true) => [JobRunKind.TimeJob, JobRunKind.CronJobOccurrence],
-            (true, false) => [JobRunKind.TimeJob],
-            (false, true) => [JobRunKind.CronJobOccurrence],
-            _ => [],
-        };
-    }
-
-    /// <summary>
-    /// Counts per status the runs of one table that <paramref name="query"/> matches, in the buckets
-    /// <paramref name="boundaries"/> bound, by scheduled time.
-    /// </summary>
-    /// <param name="kind">The table to count.</param>
-    /// <param name="query">The runs to count; the kind filter is the caller's to apply.</param>
-    /// <param name="boundaries">
-    /// The bucket edges (UTC), strictly ascending: bucket <c>i</c> holds scheduled times from <c>boundaries[i]</c>,
-    /// inclusive, to <c>boundaries[i + 1]</c>, exclusive.
-    /// </param>
-    /// <param name="cancellationToken">Token that aborts the query.</param>
-    /// <returns>One bucket per pair of adjacent edges, in order.</returns>
-    /// <remarks>
-    /// A run without a scheduled time is in no bucket. A bucket the store cannot measure carries
-    /// <see langword="null"/> counts, never empty ones. The member <see cref="CountJobRunsByBucketAsync"/> is built
-    /// on. The default throws.
-    /// </remarks>
-    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,
@@ -973,7 +835,7 @@ public partial interface IJobPersistenceProvider
             merged[index] = [];
         }
 
-        foreach (var kind in _RunKinds(query))
+        foreach (var kind in JobRunReads.KindsOf(query))
         {
             var buckets = await CountJobRunBucketRowsAsync(kind, query, boundaries, cancellationToken)
                 .ConfigureAwait(false);

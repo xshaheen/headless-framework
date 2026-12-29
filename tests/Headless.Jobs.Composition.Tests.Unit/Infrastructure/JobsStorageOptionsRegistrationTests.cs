@@ -95,7 +95,7 @@ public sealed class JobsStorageOptionsRegistrationTests
         services.AddHeadlessJobs(jobs =>
         {
             configure(jobs);
-            jobs.UseEntityFramework();
+            jobs.UseSqlite("Data Source=jobs.db");
         });
 
         return services.BuildServiceProvider();

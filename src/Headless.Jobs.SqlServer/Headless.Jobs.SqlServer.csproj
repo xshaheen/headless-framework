@@ -1,0 +1,18 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>SQL Server store for Headless Jobs without Entity Framework Core: database-clock leases, keyed and idempotent enqueue, workflows, and signals.</Description>
+    <PackageTags>headless;jobs;scheduling;database;sql-server;dotnet</PackageTags>
+    <RootNamespace>Headless.Jobs</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Jobs.Sql\Headless.Jobs.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
+  </ItemGroup>
+</Project>

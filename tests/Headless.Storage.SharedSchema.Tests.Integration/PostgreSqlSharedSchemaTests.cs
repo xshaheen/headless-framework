@@ -7,15 +7,14 @@ using Headless.DistributedLocks;
 using Headless.Features;
 using Headless.Fencing;
 using Headless.Idempotency;
+using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Permissions;
 using Headless.Sequences;
 using Headless.Settings;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -53,6 +52,21 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
             ],
             ["Fencing"] = ["fencing_leases"],
             ["Idempotency"] = ["idempotency_records", "idempotency_record_tags"],
+            ["Jobs"] =
+            [
+                "cron_job_occurrence_attempts",
+                "cron_job_occurrences",
+                "cron_jobs",
+                "job_compensation_descriptors",
+                "job_signal_keys",
+                "job_signal_quota_buckets",
+                "job_values",
+                "job_workflow_events",
+                "time_job_attempts",
+                "time_job_idempotency_reservations",
+                "time_jobs",
+                "workflow_instances",
+            ],
             ["Messaging"] =
             [
                 "messaging_inbox_audit",
@@ -70,22 +84,6 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
             ["Sequences"] = ["sequences"],
             ["Settings"] = ["setting_definitions", "setting_value_scopes", "setting_values"],
         };
-
-    protected override string[] ExpectedJobsTables { get; } =
-    [
-        "cron_job_occurrence_attempts",
-        "cron_job_occurrences",
-        "cron_jobs",
-        "job_compensation_descriptors",
-        "job_signal_keys",
-        "job_signal_quota_buckets",
-        "job_values",
-        "job_workflow_events",
-        "time_job_attempts",
-        "time_job_idempotency_reservations",
-        "time_jobs",
-        "workflow_instances",
-    ];
 
     // An identity column owns an implicit sequence named after the table and column: the audit log's id and the
     // admission number of a received message.
@@ -138,18 +136,16 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
         services.AddHeadlessSettings(setup => setup.UsePostgreSql());
         services.AddHeadlessFencing(setup => setup.UsePostgreSql());
         services.AddHeadlessIdempotency(setup => setup.UsePostgreSql());
+        services.AddHeadlessJobs(setup =>
+        {
+            setup.DisableBackgroundServices();
+            setup.UsePostgreSql();
+        });
     }
 
     protected override void UseMessagingStorage(MessagingSetupBuilder setup)
     {
         setup.UsePostgreSql();
-    }
-
-    protected override ISqlDialect JobsDialect => PostgreSqlDialect.Instance;
-
-    protected override void UseJobsStore(DbContextOptionsBuilder db, string connectionString)
-    {
-        db.UseNpgsql(connectionString);
     }
 
     protected override async Task<IReadOnlyList<CatalogObject>> ReadCatalogAsync(

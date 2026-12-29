@@ -200,7 +200,7 @@ var result = await scheduler.ScheduleKeyedAsync(new JobKey("invoice-42"), new In
 - **Replace.** `ReplaceKeyedAsync(key, observedGeneration, request, dueInstant, options, ct)` reschedules or changes the arguments or policy. It advances to generation N+1 only while the current run is pending and unclaimed. A lost-response replay reports `StaleGeneration`. A replacement takes the call's policy even when the intent is unchanged.
 - **Cancel.** `CancelKeyedAsync(new JobKeyScope(functionName, tenantId), key, observedGeneration, ct)` targets that generation only. A pending run becomes `Cancelled`. A claimed run reports `CancellationRequested`, which is cooperative and does not prove the handler or its side effects stopped. A missing key returns `NotFound`.
 - **Retention.** Current and earlier keyed rows stay indefinitely. Ordinary edits, resets, retries, requeues, and deletes reject them, and a mixed delete rejects before removing anything. [Finished-run retention](operations.md#finished-run-retention) skips them, and there is no forget-key API, so size storage and backups for them.
-- **Providers.** The in-memory store, PostgreSQL, and SQL Server support keyed scheduling. Other stores reject it before any effect. Relational stores need the keyed model finalized ([storage.md](storage.md#keyed-scheduling-storage)).
+- **Providers.** The in-memory store, PostgreSQL, and SQL Server support keyed scheduling. SQLite rejects it before any effect ([storage.md](storage.md#keyed-scheduling-storage)).
 - **Transactions.** Schedule, replace, or cancel a keyed job through `unit.Jobs` to bind it to a business transaction ([atomic-enqueue.md](atomic-enqueue.md)). Results inside a unit carry `IsProvisional = true` until the outer commit.
 
 **Verify:** a second `ScheduleKeyedAsync` with the same key and intent returns `Existing` with the first run's id.
@@ -685,7 +685,6 @@ Operational limits:
 - **Stamps.** New entities keep `Id`, `CreatedAt`, and `UpdatedAt` unset until the manager stamps them on add. Managers assign ids through the registered `IGuidGenerator` and times through the registered `TimeProvider`.
 - **Entity times are `DateTimeOffset`, and the store keeps the instant in UTC.** An entity property also accepts a `DateTime`, because C# converts one without a cast: a `DateTime` with no `Kind`, such as `new DateTime(2027, 1, 10, 9, 0, 0)`, is then read in the zone of the machine that runs the code. Write `new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2))`, or take the offset from the zone you mean. `SchedulerTimeZone` never applies to an entity time.
 - **Entity types.** `TimeJobEntity` (including parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryDelays`, and `OnNodeDeath`.
-- **Cron on a non-PostgreSQL, non-SQL Server EF backend.** `ICronJobManager.AddAsync` and `AddBatchAsync` throw `NotSupportedException` there ([storage.md](storage.md#backend-support)).
 
 A manager-built request uses the host's serialization settings:
 

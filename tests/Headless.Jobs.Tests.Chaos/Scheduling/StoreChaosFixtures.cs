@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Headless.Coordination;
@@ -12,7 +13,6 @@ using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -39,20 +39,12 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 
     public StorageNamingStyle NamingStyle => StorageNamingStyle.SnakeCase;
 
-    public string QualifiedTimeJobsTable => "headless.time_jobs";
-
-    public string QualifiedCronJobsTable => "headless.cron_jobs";
-
-    public string QualifiedCronJobOccurrencesTable => "headless.cron_job_occurrences";
-
-    public string QualifyTable(string schema, string table) => $"{schema}.\"{table}\"";
-
     public string UtcNowSqlExpression => "now()";
 
     public string UtcNowOffsetSqlExpression(int seconds) =>
         string.Create(CultureInfo.InvariantCulture, $"(now() + interval '{seconds} seconds')");
 
-    public string EfTranslatedDatabaseClockSql => "now()";
+    public string TransactionClockSql => "now()";
 
     public string LeaseDatabaseClockSql => "clock_timestamp()";
 
@@ -65,13 +57,29 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) => setup.UsePostgreSql(ConnectionString);
 
-    public void ConfigureStore(DbContextOptionsBuilder db) => db.UseNpgsql(ConnectionString);
+    public void ConfigureJobsStore(JobsOptionsBuilder builder, JobsCommandInterceptor? interceptor = null) =>
+        builder.UsePostgreSql(ConnectionString);
 
     public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UsePostgreSqlClaims();
-
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);
+
+    public DbConnection CreateOtherDatabaseConnection() =>
+        throw new NotSupportedException("The chaos scenarios open no second database.");
+
+    public Task<TResult> RunUnitAsync<TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        IsolationLevel isolationLevel,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
+
+    public Task RunReplayableUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
 
     public void ConfigureUnitOfWork(IServiceCollection services) =>
         throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
@@ -95,54 +103,59 @@ public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStor
 
     public StorageNamingStyle NamingStyle => StorageNamingStyle.PascalCase;
 
-    public string QualifiedTimeJobsTable => "[headless].[TimeJobs]";
-
-    public string QualifiedCronJobsTable => "[headless].[CronJobs]";
-
-    public string QualifiedCronJobOccurrencesTable => "[headless].[CronJobOccurrences]";
-
-    public string QualifyTable(string schema, string table) => $"[{schema}].[{table}]";
-
     public string UtcNowSqlExpression => "SYSUTCDATETIME()";
 
     public string UtcNowOffsetSqlExpression(int seconds) =>
         string.Create(CultureInfo.InvariantCulture, $"DATEADD(second, {seconds}, SYSUTCDATETIME())");
 
-    public string EfTranslatedDatabaseClockSql => "GETUTCDATE()";
+    public string TransactionClockSql => "GETUTCDATE()";
 
     public string LeaseDatabaseClockSql => "SYSUTCDATETIME()";
 
-    // SQL Server has no DROP SCHEMA CASCADE: children before parents, and the schema history with the tables its
-    // steps created so the next scenario's host recreates all of them.
-    public string ResetSql =>
-        "DROP TABLE IF EXISTS [headless].[TimeJobAttempts];"
-        + "DROP TABLE IF EXISTS [headless].[CronJobOccurrenceAttempts];"
-        + "DROP TABLE IF EXISTS [headless].[CronJobOccurrences];"
-        + "DROP TABLE IF EXISTS [headless].[TimeJobIdempotencyReservations];"
-        + "DROP TABLE IF EXISTS [headless].[WorkflowInstances];"
-        + "DROP TABLE IF EXISTS [headless].[JobValues];"
-        + "DROP TABLE IF EXISTS [headless].[JobSignalKeys];"
-        + "DROP TABLE IF EXISTS [headless].[JobSignalQuotaBuckets];"
-        + "DROP TABLE IF EXISTS [headless].[JobCompensationDescriptors];"
-        + "DROP TABLE IF EXISTS [headless].[JobWorkflowEvents];"
-        + "DROP TABLE IF EXISTS [headless].[TimeJobs];"
-        + "DROP TABLE IF EXISTS [headless].[CronJobs];"
-        + "DROP TABLE IF EXISTS [headless].[CoordinationLiveness];"
-        + "DROP TABLE IF EXISTS [headless].[CoordinationDescriptor];"
-        + "DROP TABLE IF EXISTS [headless].[CoordinationNodeGeneration];"
-        + "DROP TABLE IF EXISTS [headless].[headless_schema_history];";
+    // SQL Server has no DROP SCHEMA CASCADE and refuses to drop a table a foreign key still references, so the reset
+    // drops every foreign key of the schema first, then its tables. The schema history goes with them, so the next
+    // scenario's deploy step recreates all of them.
+    public string ResetSql => """
+        DECLARE @drop nvarchar(max) = N'';
+        SELECT @drop += N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) + N' DROP CONSTRAINT ' + QUOTENAME(f.name) + N';'
+        FROM sys.foreign_keys AS f
+        INNER JOIN sys.tables AS t ON t.object_id = f.parent_object_id
+        INNER JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+        WHERE s.name = N'headless';
+        SELECT @drop += N'DROP TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) + N';'
+        FROM sys.tables AS t
+        INNER JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+        WHERE s.name = N'headless';
+        EXEC sys.sp_executesql @drop;
+        """;
 
     public string CreateProbeTableSql => throw new NotSupportedException("The chaos scenarios use no probe table.");
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) => setup.UseSqlServer(ConnectionString);
 
-    public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlServer(ConnectionString);
+    public void ConfigureJobsStore(JobsOptionsBuilder builder, JobsCommandInterceptor? interceptor = null) =>
+        builder.UseSqlServer(ConnectionString);
 
     public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UseSqlServerClaims();
-
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
+
+    public DbConnection CreateOtherDatabaseConnection() =>
+        throw new NotSupportedException("The chaos scenarios open no second database.");
+
+    public Task<TResult> RunUnitAsync<TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        IsolationLevel isolationLevel,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
+
+    public Task RunReplayableUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
 
     public void ConfigureUnitOfWork(IServiceCollection services) =>
         throw new NotSupportedException("The chaos scenarios enlist no unit of work.");

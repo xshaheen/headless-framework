@@ -60,6 +60,19 @@ public static class HeadlessUnitOfWorkJobsExtensions
                 return unitOfWork.GetOrAdd(manager, static (_, manager) => new UnitOfWorkCronJobs(manager));
             }
         }
+
+        /// <summary>
+        /// Gets the job reads bound to this unit: each runs inside this unit's transaction, so it sees the jobs the unit
+        /// has written. The injected <see cref="IJobInspector" /> reads committed state.
+        /// </summary>
+        /// <remarks>
+        /// The unit must still be active and carry a relational resource for the job store when a read runs; otherwise
+        /// the read throws <see cref="InvalidOperationException" />.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException">The unit of work is <see langword="null" />.</exception>
+        /// <exception cref="InvalidOperationException">No Jobs feature is registered in this host, or the unit is no longer active.</exception>
+        /// <exception cref="ObjectDisposedException">This handle was disposed.</exception>
+        public IJobInspector JobInspector => _Feature(unitOfWork).BindInspector(unitOfWork);
     }
 
     private static IUnitOfWorkJobs _Feature(IUnitOfWork unitOfWork)

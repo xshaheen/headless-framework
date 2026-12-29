@@ -2,14 +2,17 @@
 
 using System.Diagnostics;
 using Headless.Benchmarks;
+using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Headless.Workload.Benchmarks;
 
@@ -50,7 +53,12 @@ internal static class WorkloadRun
         await using var _ = database.ConfigureAwait(false);
         await ServerStatements.PrepareAsync(database).ConfigureAwait(false);
 
-        using var host = _BuildHost(database, options.Concurrency);
+        // One pool for EF Core and every store, as an application that shares its data source runs. Null on SQL Server,
+        // which pools by connection string. Declared before the host, so the host stops using it first.
+        using var dataSource =
+            engine == BenchmarkEngine.PostgreSql ? NpgsqlDataSource.Create(database.ConnectionString) : null;
+
+        using var host = _BuildHost(database, dataSource, options.Concurrency);
         var scope = host.Services.CreateAsyncScope();
 
         await using (scope.ConfigureAwait(false))
@@ -199,19 +207,27 @@ internal static class WorkloadRun
         return await completion.WaitAsync(_OperationTimeout, cancellationToken).ConfigureAwait(false);
     }
 
-    private static IHost _BuildHost(BenchmarkDatabase database, int concurrency)
+    private static IHost _BuildHost(BenchmarkDatabase database, NpgsqlDataSource? dataSource, int concurrency)
     {
-        var isPostgreSql = database.Provider == BenchmarkEngine.PostgreSql;
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
         );
         builder.Logging.SetMinimumLevel(LogLevel.Error);
         builder.Services.AddSingleton<CompletionTracker>();
+        if (dataSource is not null)
+        {
+            builder.Services.AddPostgreSqlSql(dataSource);
+        }
+        else
+        {
+            builder.Services.AddSqlServerSql(database.ConnectionString);
+        }
+
         builder.Services.AddDbContext<WorkloadDbContext>(db =>
         {
-            if (isPostgreSql)
+            if (dataSource is not null)
             {
-                db.UseNpgsql(database.ConnectionString);
+                db.UseNpgsql(dataSource);
             }
             else
             {
@@ -228,7 +244,7 @@ internal static class WorkloadRun
                 consumer.Concurrency((byte)Math.Min(concurrency, byte.MaxValue))
             );
 
-            if (isPostgreSql)
+            if (dataSource is not null)
             {
                 setup.UsePostgreSqlEntityFramework<WorkloadDbContext>();
             }
@@ -239,20 +255,28 @@ internal static class WorkloadRun
         });
         builder.Services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Queue));
 
-        builder.Services.AddModule<WorkloadModule>();
-        builder.Services.AddHeadlessJobs(jobs =>
+        builder.Services.AddHeadlessCoordination(coordination =>
         {
-            if (isPostgreSql)
+            coordination.ConfigureOptions(o => o.ClusterName = "workload");
+
+            if (dataSource is not null)
             {
-                jobs.UsePostgreSql<WorkloadDbContext>(cluster =>
-                    cluster.ConfigureOptions(o => o.ClusterName = "workload")
-                );
+                coordination.UsePostgreSql();
             }
             else
             {
-                jobs.UseSqlServer<WorkloadDbContext>(cluster =>
-                    cluster.ConfigureOptions(o => o.ClusterName = "workload")
-                );
+                coordination.UseSqlServer();
+            }
+        });
+        builder.Services.AddHeadlessJobs(jobs =>
+        {
+            if (dataSource is not null)
+            {
+                jobs.UsePostgreSql();
+            }
+            else
+            {
+                jobs.UseSqlServer();
             }
         });
         builder.Services.AddEntityFrameworkUnitOfWork();

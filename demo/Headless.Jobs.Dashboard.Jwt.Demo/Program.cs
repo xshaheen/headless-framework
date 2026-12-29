@@ -46,7 +46,7 @@ builder.Services.AddAuthorizationBuilder().AddPolicy(dashboardPolicy, policy => 
 
 builder.Services.AddHttpClient();
 
-// Jobs setup — no UseEntityFramework() means in-memory persistence by default
+// Jobs setup — no durable provider (UsePostgreSql / UseSqlServer / UseSqlite) means in-memory persistence by default
 // Some demo jobs fail at random, so the host default keeps each failure on the dashboard instead of retrying it.
 builder.Services.AddHeadlessJobs(options => options.DefaultFailurePolicy<NoRetryFailurePolicy>());
 

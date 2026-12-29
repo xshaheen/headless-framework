@@ -16,11 +16,15 @@
     <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\Headless.Jobs.EntityFramework.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\Headless.Jobs.EntityFramework.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.PostgreSql\Headless.Coordination.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.SqlServer\Headless.Coordination.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.PostgreSql\Headless.Jobs.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.SqlServer\Headless.Jobs.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.InMemory\Headless.Messaging.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.PostgreSql.EntityFramework\Headless.Messaging.Storage.PostgreSql.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.SqlServer.EntityFramework\Headless.Messaging.Storage.SqlServer.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
 </Project>

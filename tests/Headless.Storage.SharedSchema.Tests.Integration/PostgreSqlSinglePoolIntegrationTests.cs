@@ -1,14 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Data;
+using System.Text.RegularExpressions;
 using Headless.Caching;
+using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
 using Headless.Features;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Jobs;
 using Headless.Permissions;
 using Headless.Settings;
 using Headless.Sql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -22,10 +28,11 @@ using Npgsql;
 namespace Tests;
 
 [Collection<PostgreSqlSharedSchemaFixture>]
-public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaFixture fixture) : TestBase
+public sealed partial class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaFixture fixture) : TestBase
 {
     private const int _MaxPoolSize = 10;
     private const int _ConcurrentUnits = 20;
+    private const string _ProbeSavepointPrefix = "observer_probe_";
 
     [Fact]
     public async Task should_share_one_datasource_pool_across_pooled_ef_retries_and_raw_sql_enlistment()
@@ -37,6 +44,10 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
 
         try
         {
+            // The server's own statement log is the observer: Npgsql sends a savepoint in front of the next command,
+            // so no client-side activity or command log reports it. Set before the pool opens its first session.
+            await _ExecuteAdminAsync($"""ALTER DATABASE "{database}" SET log_statement = 'all';""");
+
             var csb = new NpgsqlConnectionStringBuilder(baseConnectionString)
             {
                 MaxPoolSize = _MaxPoolSize,
@@ -44,6 +55,10 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                 ApplicationName = appName,
             };
             await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+            // The server container outlives a test run, so its log also holds earlier runs: read from here on.
+            var logStart = await _LogMarkerAsync(dataSource);
+            var probeSavepoint = $"{_ProbeSavepointPrefix}{Guid.NewGuid():N}";
 
             var builder = Host.CreateApplicationBuilder();
             builder.Services.AddSingleton(TimeProvider.System);
@@ -56,6 +71,14 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
             builder.Services.AddPermissionDefinitionProvider<SinglePoolPermissionDefinitionProvider>();
             builder.Services.AddHeadlessFeatures(setup => setup.UsePostgreSql());
             builder.Services.AddFeatureDefinitionProvider<SinglePoolFeatureDefinitionProvider>();
+            builder.Services.AddHeadlessCoordination(setup => setup.UsePostgreSql());
+            builder.Services.AddModule<SinglePoolJobsModule>();
+            builder.Services.AddHeadlessJobs(setup =>
+            {
+                // No scheduler claims a run, so the committed and rolled-back rows stay as the units left them.
+                setup.DisableBackgroundServices();
+                setup.UsePostgreSql();
+            });
             builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
                 options.UseNpgsql(dataSource, static npgsql =>
                     npgsql.EnableRetryOnFailure(
@@ -93,8 +116,20 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
 
                 await host.StartAsync(AbortToken);
 
+                // A savepoint of the test's own, so that an observer that saw none would fail instead of passing.
+                await using (var probe = await dataSource.OpenConnectionAsync(AbortToken))
+                {
+                    await using var probeTransaction = await probe.BeginTransactionAsync(AbortToken);
+                    await probeTransaction.SaveAsync(probeSavepoint, AbortToken);
+                    await using var select = new NpgsqlCommand("SELECT 1;", probe, probeTransaction);
+                    await select.ExecuteScalarAsync(AbortToken);
+                    await probeTransaction.RollbackAsync(AbortToken);
+                }
+
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
                 var attempts = new int[_ConcurrentUnits];
+                var committedJobs = new SinglePoolJobRun[_ConcurrentUnits];
+                var scheduledJobIds = new ConcurrentBag<Guid>();
 
                 await Task.WhenAll(
                     Enumerable
@@ -109,6 +144,10 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
 
                             await using var scope = host.Services.CreateAsyncScope();
                             var db = scope.ServiceProvider.GetRequiredService<SinglePoolDomainDbContext>();
+
+                            // EF Core puts its own savepoint around a save inside a transaction; with it off, any
+                            // savepoint the log holds comes from a framework store.
+                            db.Database.AutoSavepointsEnabled = false;
 
                             await factory.RunAsync(
                                 db,
@@ -154,6 +193,7 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                                             tenantId,
                                             cancellationToken: ct
                                         );
+                                        await scheduleJobsAsync();
 
                                         await using var fault = new NpgsqlCommand(
                                             "DO $$ BEGIN RAISE EXCEPTION 'injected conflict' USING ERRCODE = 'serialization_failure'; END $$",
@@ -186,6 +226,19 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                                         tenantId,
                                         cancellationToken: ct
                                     );
+                                    await scheduleJobsAsync();
+
+                                    // Each call overwrites the last, so the committing attempt's jobs remain.
+                                    async Task scheduleJobsAsync()
+                                    {
+                                        var run = await SinglePoolJobs.ScheduleAsync(unit, index, ct);
+                                        committedJobs[index] = run;
+
+                                        foreach (var id in run.Ids)
+                                        {
+                                            scheduledJobIds.Add(id);
+                                        }
+                                    }
                                 },
                                 AbortToken
                             );
@@ -259,8 +312,27 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                     }
                 }
 
+                await SinglePoolJobs.AssertOnlyCommittedAsync(
+                    host.Services.GetRequiredService<IJobInspector>(),
+                    committedJobs,
+                    scheduledJobIds,
+                    AbortToken
+                );
+
                 await host.StopAsync(AbortToken);
             }
+
+            var statements = await _ReadStatementLogAsync(dataSource, logStart);
+            statements.Should().Contain(s => s.Contains("time_jobs", StringComparison.Ordinal));
+            var savepoints = statements
+                .Where(s => s.Contains("SAVEPOINT", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            savepoints.Should().Contain(s => s.Contains(probeSavepoint), "the log records the savepoints sent");
+
+            // Matched by prefix: the same test running from another checkout shares the server and sets its own probe.
+            savepoints
+                .Should()
+                .OnlyContain(s => s.Contains(_ProbeSavepointPrefix), "only a probe may set a savepoint");
 
             // Disposing the host must not dispose the caller-owned NpgsqlDataSource.
             await using var afterHostDispose = await dataSource.OpenConnectionAsync(AbortToken);
@@ -275,6 +347,60 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
             await drop.ExecuteNonQueryAsync(AbortToken);
         }
     }
+
+    /// <summary>Sends a statement that marks a position in the server's statement log, and returns its mark.</summary>
+    private async Task<string> _LogMarkerAsync(NpgsqlDataSource dataSource)
+    {
+        var marker = $"log-marker-{Guid.NewGuid():N}";
+        await using var command = dataSource.CreateCommand($"SELECT '{marker}';");
+        await command.ExecuteScalarAsync(AbortToken);
+
+        return marker;
+    }
+
+    /// <summary>
+    /// The statements PostgreSQL logged after <paramref name="startMarker" /> and before this call, for the databases
+    /// that log statements.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> _ReadStatementLogAsync(NpgsqlDataSource dataSource, string startMarker)
+    {
+        var endMarker = await _LogMarkerAsync(dataSource);
+
+        var log = await Eventually.UntilAsync(
+            async ct => (await fixture.Container.GetLogsAsync(timestampsEnabled: false, ct: ct)).Stderr,
+            text => text.Contains(endMarker, StringComparison.Ordinal),
+            timeout: TimeSpan.FromSeconds(30),
+            interval: TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
+
+        // A statement's later lines start with a tab.
+        return LogEntrySeparatorRegex
+            .Split(log)
+            .SkipWhile(entry => !entry.Contains(startMarker, StringComparison.Ordinal))
+            .Skip(1)
+            .TakeWhile(entry => !entry.Contains(endMarker, StringComparison.Ordinal))
+            .Where(entry => StatementEntryRegex.IsMatch(entry))
+            .ToList();
+    }
+
+    private async Task _ExecuteAdminAsync(string sql)
+    {
+        await using var admin = new NpgsqlConnection(fixture.AdminConnectionString);
+        await admin.OpenAsync(AbortToken);
+        await using var command = new NpgsqlCommand(sql, admin);
+        await command.ExecuteNonQueryAsync(AbortToken);
+    }
+
+    [GeneratedRegex(@"\n(?!\t)", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex LogEntrySeparatorRegex { get; }
+
+    [GeneratedRegex(
+        @"LOG:  (?:statement|execute [^:]*): ",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex StatementEntryRegex { get; }
 
     private static async Task<int> _BackendPidAsync(
         NpgsqlConnection connection,

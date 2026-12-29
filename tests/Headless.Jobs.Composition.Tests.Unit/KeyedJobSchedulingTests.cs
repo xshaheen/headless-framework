@@ -1,9 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -16,18 +14,15 @@ public sealed class KeyedJobSchedulingTests : TestBase
         await using var provider = _Services().BuildServiceProvider();
         var store = provider.GetRequiredService<IJobPersistenceProvider>();
         await JobsKeyedSchedulingScenarios.RunAsync(store, AbortToken);
-        await using var model = new ParentMappingContext(
-            new DbContextOptionsBuilder<ParentMappingContext>().UseSqlite("Data Source=:memory:").Options
-        );
         await JobsKeyedSchedulingScenarios.RunParentAttachmentRejectionsAsync(
             store,
             provider.GetRequiredService<ITimeJobManager>(),
-            (job, parentId) => model.Entry(job).Property(row => row.ParentId).CurrentValue = parentId,
+            (job, parentId) => job.ParentId = parentId,
             AbortToken
         );
         var futureParent = JobsKeyedSchedulingScenarios.Candidate();
         var orphan = JobsKeyedSchedulingScenarios.Candidate();
-        model.Entry(orphan).Property(row => row.ParentId).CurrentValue = futureParent.Id;
+        orphan.ParentId = futureParent.Id;
         await store.AddTimeJobsAsync([orphan], AbortToken);
         var adoptChildren = async () =>
             await store.ScheduleKeyedTimeJobAsync(
@@ -45,17 +40,6 @@ public sealed class KeyedJobSchedulingTests : TestBase
             AbortToken
         );
         await JobsKeyedSchedulingScenarios.RunLegacyMutationRacesAsync(store, AbortToken);
-    }
-
-    private sealed class ParentMappingContext(DbContextOptions<ParentMappingContext> options) : DbContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder) =>
-            modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
     }
 
     [Theory]

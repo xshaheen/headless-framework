@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Coordination;
+using Headless.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -20,11 +21,19 @@ namespace Headless.Jobs.Coordination;
 /// </remarks>
 internal sealed class JobsCoordinationStartupGate(
     INodeMembership membership,
-    ILogger<JobsCoordinationStartupGate> logger
+    ILogger<JobsCoordinationStartupGate> logger,
+    ResourceProvisioningStartupService? resourceSetup = null
 ) : IHostedLifecycleService
 {
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        if (resourceSetup is not null)
+        {
+            // A host that starts its services concurrently runs this beside deploy-step provisioning; wait until
+            // the coordination tables exist before registering the node.
+            await resourceSetup.WaitForInitializationAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         if (membership.Identity is not null)
         {
             return;

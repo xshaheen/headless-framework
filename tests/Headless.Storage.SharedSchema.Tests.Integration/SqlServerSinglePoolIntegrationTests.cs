@@ -1,11 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless;
 using Headless.Caching;
+using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
 using Headless.Features;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Jobs;
 using Headless.Permissions;
 using Headless.Settings;
 using Headless.Sql;
@@ -48,6 +52,14 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
             builder.Services.AddPermissionDefinitionProvider<SinglePoolPermissionDefinitionProvider>();
             builder.Services.AddHeadlessFeatures(setup => setup.UseSqlServer());
             builder.Services.AddFeatureDefinitionProvider<SinglePoolFeatureDefinitionProvider>();
+            builder.Services.AddHeadlessCoordination(setup => setup.UseSqlServer());
+            builder.Services.AddModule<SinglePoolJobsModule>();
+            builder.Services.AddHeadlessJobs(setup =>
+            {
+                // No scheduler claims a run, so the committed and rolled-back rows stay as the units left them.
+                setup.DisableBackgroundServices();
+                setup.UseSqlServer();
+            });
             builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
                 options.UseSqlServer(connectionString, static sql =>
                     // Headroom for SQL Server 1205 key-range deadlocks during concurrent first-time scope inserts
@@ -88,6 +100,8 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                 var attempts = new int[_ConcurrentUnits];
                 var faultInjected = new int[_ConcurrentUnits];
                 var deadlockRetries = new int[_ConcurrentUnits];
+                var committedJobs = new SinglePoolJobRun[_ConcurrentUnits];
+                var scheduledJobIds = new ConcurrentBag<Guid>();
 
                 await Task.WhenAll(
                     Enumerable
@@ -145,6 +159,7 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                                                 tenantId,
                                                 cancellationToken: ct
                                             );
+                                            await scheduleJobsAsync();
 
                                             await using var fault = new SqlCommand(
                                                 $"THROW {_InjectedTransientErrorNumber}, 'injected transient retry', 1;",
@@ -188,11 +203,24 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                                             tenantId,
                                             cancellationToken: ct
                                         );
+                                        await scheduleJobsAsync();
                                     }
                                     catch (Exception ex) when (_IsDeadlockVictim(ex))
                                     {
                                         Interlocked.Increment(ref deadlockRetries[index]);
                                         throw;
+                                    }
+
+                                    // Each call overwrites the last, so the committing attempt's jobs remain.
+                                    async Task scheduleJobsAsync()
+                                    {
+                                        var run = await SinglePoolJobs.ScheduleAsync(unit, index, ct);
+                                        committedJobs[index] = run;
+
+                                        foreach (var id in run.Ids)
+                                        {
+                                            scheduledJobIds.Add(id);
+                                        }
                                     }
                                 },
                                 AbortToken
@@ -268,6 +296,13 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                             .Be(PermissionGrantStatus.Granted);
                     }
                 }
+
+                await SinglePoolJobs.AssertOnlyCommittedAsync(
+                    host.Services.GetRequiredService<IJobInspector>(),
+                    committedJobs,
+                    scheduledJobIds,
+                    AbortToken
+                );
 
                 await host.StopAsync(AbortToken);
             }

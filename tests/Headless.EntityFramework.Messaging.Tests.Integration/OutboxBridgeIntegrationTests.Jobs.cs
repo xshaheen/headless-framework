@@ -6,10 +6,8 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Reliability;
-using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -29,7 +27,6 @@ public sealed partial class OutboxBridgeIntegrationTests
             services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(publishedAt)),
             includeJobs: true
         );
-        await _CreateJobsSchemaAsync(provider);
         await using var scope = provider.CreateAsyncScope();
         var marker = $"delayed-deadline-{Guid.NewGuid():N}";
         var delay = TimeSpan.FromHours(1);
@@ -79,7 +76,6 @@ public sealed partial class OutboxBridgeIntegrationTests
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>(),
             includeJobs: true
         );
-        await _CreateJobsSchemaAsync(provider);
         var evidence = provider.GetRequiredService<EmissionEvidence>();
         var deadline = provider.GetRequiredService<DeadlineEvidence>();
         var incomingId = Guid.NewGuid().ToString("N");
@@ -186,28 +182,9 @@ public sealed partial class OutboxBridgeIntegrationTests
         {
             options.DisableBackgroundServices();
             options.AddModule<DeadlineModule>();
-            options.UseEntityFramework(ef =>
-                ef.UsePortableClaims(PostgreSqlDialect.Instance)
-                    .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(fixture.ConnectionString))
-            );
+            options.UsePostgreSql(fixture.ConnectionString);
         });
         services.AddSingleton<DeadlineEvidence>();
-    }
-
-    private async Task _CreateJobsSchemaAsync(IServiceProvider provider)
-    {
-        await using var context = await provider
-            .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        try
-        {
-            await context.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
-        }
-        catch (PostgresException exception)
-            when (string.Equals(exception.SqlState, PostgresErrorCodes.DuplicateTable, StringComparison.Ordinal))
-        {
-            // Another theory case already created this collection's Jobs schema.
-        }
     }
 
     private async Task<DateTimeOffset> _ReadDatabaseNowAsync()
@@ -222,17 +199,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         return await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
     }
 
-    private async Task<TimeJobEntity[]> _ReadDeadlineRowsAsync(IServiceProvider provider, string key)
-    {
-        await using var context = await provider
-            .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        return await context
-            .Set<TimeJobEntity>()
-            .AsNoTracking()
-            .Where(row => row.BusinessKey == key)
-            .ToArrayAsync(AbortToken);
-    }
+    private Task<TimeJobEntity[]> _ReadDeadlineRowsAsync(IServiceProvider provider, string key) =>
+        provider
+            .GetRequiredService<IJobPersistenceProvider>()
+            .GetTimeJobsAsync(row => row.BusinessKey == key, AbortToken);
 
     private async Task<int> _CountDeadlineReceiptsAsync(IServiceProvider provider, string id)
     {

@@ -14,7 +14,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
     <InternalsVisibleTo Include="Headless.MultiTenancy.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />

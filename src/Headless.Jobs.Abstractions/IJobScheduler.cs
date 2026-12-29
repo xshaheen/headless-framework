@@ -636,4 +636,34 @@ public interface IJobScheduler
         CancellationToken cancellationToken = default
     )
         where TJob : IJob;
+
+    /// <summary>
+    /// Erases one batch of the payloads stored for finished jobs, and keeps their rows and history. It commits on its
+    /// own, even when called inside a unit of work.
+    /// </summary>
+    /// <param name="query">The tenant, filters, and batch size.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The counts per surface, and whether another call is needed.</returns>
+    /// <remarks>
+    /// <para>
+    /// A standalone time job is eligible when its status is terminal and no node holds its lease: its request payload is
+    /// cleared and its stored values are deleted. A workflow's jobs are eligible only when the workflow reached a final
+    /// outcome, which excludes a running, compensating, or compensation-failed workflow, and no node holds a lease on
+    /// any of its jobs: their requests, stored values, and compensation requests are erased. A signal reply is eligible
+    /// when no workflow wait owns it, or its owner is such a final workflow. A reply no wait owns is removed, so a
+    /// workflow enqueued later never receives it; <see cref="JobPayloadErasureQuery.CompletedBefore"/> keeps recent ones.
+    /// </para>
+    /// <para>
+    /// Pending, claimed, and running jobs are left alone, as are cron definitions, cron occurrences, and their stored
+    /// values. A finished job that is requeued or retried after erasure runs without its request.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="query"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The batch size is outside 1 to <see cref="JobPayloadErasureQuery.MaxBatchSize"/>.</exception>
+    /// <exception cref="InvalidOperationException">The query's tenant is refused by the ambient tenant.</exception>
+    /// <exception cref="NotSupportedException">The persistence provider does not support payload erasure.</exception>
+    Task<JobPayloadErasureResult> ErasePayloadsAsync(
+        JobPayloadErasureQuery query,
+        CancellationToken cancellationToken = default
+    );
 }

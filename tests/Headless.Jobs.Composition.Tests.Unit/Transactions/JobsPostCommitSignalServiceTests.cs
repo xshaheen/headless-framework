@@ -4,7 +4,6 @@ using System.Diagnostics.Metrics;
 using System.Runtime.ExceptionServices;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
-using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
@@ -435,7 +434,7 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         log.Passes.Select(pass => string.Join(',', pass)).Should().Equal("most,fills");
         log.Runs.Select(run => run.Scope).Should().Equal("most", "fills", "oversized", "next");
         // The claim limits one batch to this many rows; a larger pass would be split by the store anyway.
-        max.Should().BeLessThanOrEqualTo(JobsClaimStrategyDefaults.MaxClaimBatchSize);
+        max.Should().BeLessThanOrEqualTo(JobsClaimDefaults.MaxClaimBatchSize);
     }
 
     [Theory]

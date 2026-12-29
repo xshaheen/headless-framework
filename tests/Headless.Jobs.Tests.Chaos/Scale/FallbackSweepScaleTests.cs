@@ -23,8 +23,8 @@ namespace Tests.Scale;
 /// released, so each of those paths provably ran inside the capture.
 /// </para>
 /// <para>
-/// The capture is on the server, not in the client, because the claims, lease transitions, and fenced writes run as raw
-/// SQL on the context's connection and bypass EF Core interceptors. PostgreSQL loads <c>auto_explain</c> into every
+/// The capture is on the server, not in the client, so it records every statement as the engine ran it, plan included,
+/// whichever connection the store sent it on. PostgreSQL loads <c>auto_explain</c> into every
 /// session of the scenario's database and logs each statement's executed plan; SQL Server records each statement's plan
 /// in the scenario database's Query Store. Either way the plans judged are the ones the store actually ran, with the
 /// parameters it was given, not plans re-derived from source text.

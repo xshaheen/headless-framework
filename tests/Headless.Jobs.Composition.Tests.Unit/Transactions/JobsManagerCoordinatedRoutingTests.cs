@@ -1961,7 +1961,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 Substitute.For<IInternalJobManager>(),
                 Scheduler,
                 new JobsRequestSerializationOptions(),
-                JobSchedulingPolicies.Empty
+                JobSchedulingPolicies.Empty,
+                Persistence
             ).Bind(Coordinator!);
 
         public ITimeJobManager Time => new JobsManagerFacade(Manager, Coordinator);

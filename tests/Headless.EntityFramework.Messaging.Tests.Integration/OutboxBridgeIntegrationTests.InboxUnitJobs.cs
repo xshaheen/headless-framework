@@ -97,7 +97,6 @@ public sealed partial class OutboxBridgeIntegrationTests
 
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
-        await _CreateJobsSchemaAsync(provider);
         var storage = provider.GetRequiredService<IDataStorage>();
         var descriptor = _GetDescriptor<InboxJobsConsumer>(provider);
         var key = Guid.NewGuid().ToString("N");

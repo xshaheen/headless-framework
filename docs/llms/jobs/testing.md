@@ -223,34 +223,38 @@ builder.Services.AddHeadlessJobs(options =>
 ```
 
 - **`DisableStartupInitialization()`** skips the startup catalog checks, the cron fingerprint drain, and, on the durable store, node registration before start. It requires `DisableBackgroundServices()`. `AddHeadlessJobs` throws otherwise. A startup validator still builds the job catalog and validates scheduling policies, so a bad `Tune` or a job with no failure policy still fails the host.
-- **Durable store.** A durable-store test host also disables the membership heartbeat, so the node neither registers nor beats. Do not remove hosted services from the collection instead.
+- **Durable store.** A durable-store test host also disables the membership heartbeat on `AddHeadlessCoordination`, so the node neither registers nor beats. Do not remove hosted services from the collection instead.
 
   ```csharp
+  using Headless.Coordination;
   using Headless.Hosting;
-  using Microsoft.EntityFrameworkCore;
+  using Headless.Jobs;
 
-  builder.Services.AddDbContext<AppDbContext>(db => db.UseNpgsql(connectionString));
+  builder.Services.AddHeadlessCoordination(coordination =>
+  {
+      coordination.UsePostgreSql(connectionString);
+      coordination.DisableMembershipHeartbeat();
+  });
   builder.Services.AddModule<MyApp.AppModule>();
   builder.Services.AddHeadlessJobs(options =>
   {
-      options.UsePostgreSql<AppDbContext>(coordination => coordination.DisableMembershipHeartbeat());
+      options.UsePostgreSql(connectionString);
       options.DisableBackgroundServices();
       options.DisableStartupInitialization();
   });
   ```
 
-  On the advanced `UseEntityFramework` path, call `DisableMembershipHeartbeat()` on `AddHeadlessCoordination` ([coordination.md](../coordination.md)).
 - `DisableMembershipHeartbeat()` with background services on fails `AddHeadlessJobs`, because peers would declare a node that claims rows without beating dead and release its running rows.
 - The host still runs dead-owner recovery, so rows left by dead nodes are still released.
 - The post-commit worker still runs, so `unit.Jobs` writes still notify the dashboard.
 
-**Verify:** schedule through `IJobScheduler`, then assert the row exists through `ITimeJobManager` or your `DbContext`, with status `Idle`.
+**Verify:** schedule through `IJobScheduler`, then assert the row exists through `IJobInspector`, with status `Idle`.
 
 ## Integration hosts
 
 - **`HeadlessTestServer`** runs seeders on start by default (`seed: true`), so `[Job(Cron = ...)]` and `SeedRecurringJob` definitions exist before the tests. It returns only once the warm-ups finish, including the Jobs fingerprint drain ([testing.md](../testing.md#headlesstestingaspnetcore)).
-- **Database reset** clears the Jobs tables, including seeded cron definitions. A test that relies on them adds the cron-job table to `TablesToPreserve` ([testing.md](../testing.md#tables-a-reset-preserves)).
-- **Time.** In-memory leases follow the registered `TimeProvider`. EF leases follow the database clock, so a fake application clock does not control lease deadlines in an EF test. Callback timeouts (`OnExhaustedTimeout`) and post-commit signal timeouts wait real time, so a `FakeTimeProvider` that never advances still releases a hung callback.
+- **Database reset** preserves `CronJobs` (the Jobs contribution's host-state table) by default while clearing runtime job rows ([testing.md](../testing.md#tables-a-reset-preserves)).
+- **Time.** In-memory and SQLite leases follow the registered `TimeProvider`. PostgreSQL and SQL Server leases follow the database clock, so a fake application clock does not control lease deadlines in a PostgreSQL or SQL Server test. Callback timeouts (`OnExhaustedTimeout`) and post-commit signal timeouts wait real time, so a `FakeTimeProvider` that never advances still releases a hung callback.
 - **The in-memory store** loses cron rows on every restart. A host on it needs `AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)` to reseed.
 - **Running jobs in a test.** With background services on, a due job runs on the host's scheduler. Register `services.AddJobStateObserver()` (or a custom `IJobStateObserver`) to observe committed status transitions (`JobStateTransition`) after persistence commits, and await them without SQL polling or delays:
 

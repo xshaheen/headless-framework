@@ -510,14 +510,6 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.fencing.entityframework": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Checks": "[1.0.0, )",
-          "Headless.Fencing.Sql": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
-        }
-      },
       "headless.fencing.sql": {
         "type": "Project",
         "dependencies": {
@@ -569,21 +561,27 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.jobs.entityframework": {
+      "headless.jobs.sql": {
         "type": "Project",
         "dependencies": {
           "Headless.Caching.Abstractions": "[1.0.0, )",
-          "Headless.EntityFramework.Primitives": "[1.0.0, )",
-          "Headless.Extensions": "[1.0.0, )",
-          "Headless.Fencing.EntityFramework": "[1.0.0, )",
           "Headless.Fencing.Sql": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
           "Headless.Jobs": "[1.0.0, )",
-          "Headless.Jobs.Abstractions": "[1.0.0, )",
           "Headless.Sql": "[1.0.0, )",
-          "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )",
-          "Polly.Core": "[8.9.1, )"
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )"
+        }
+      },
+      "headless.jobs.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Jobs.Sql": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )",
+          "Microsoft.Data.Sqlite": "[11.0.1, )"
         }
       },
       "headless.logging": {

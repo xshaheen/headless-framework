@@ -5,26 +5,26 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
-    <Compile Include="..\SqliteFileBeingRead.cs" Link="SqliteFileBeingRead.cs" />
+    <Compile Include="..\Headless.Jobs.Sql.Tests.Harness\JobsTestDb.cs" Link="JobsTestDb.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.PostgreSql\Headless.Coordination.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks\Headless.DistributedLocks.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.InMemory\Headless.DistributedLocks.InMemory.csproj" />
-    <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Dashboard\Headless.Jobs.Dashboard.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\Headless.Jobs.EntityFramework.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\Headless.Jobs.EntityFramework.SqlServer.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework\Headless.Jobs.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.PostgreSql\Headless.Jobs.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.Sql\Headless.Jobs.Sql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.Sqlite\Headless.Jobs.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.SqlServer\Headless.Jobs.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Logging\Headless.Logging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Bus.Abstractions\Headless.Messaging.Bus.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
@@ -36,18 +36,23 @@
   </ItemGroup>
   <ItemGroup>
     <None
-      Include="..\..\src\Headless.Jobs.EntityFramework\packages.lock.json"
+      Include="..\..\src\Headless.Jobs.Sql\packages.lock.json"
       Link="JobsDependencies\Base.json"
       CopyToOutputDirectory="PreserveNewest"
     />
     <None
-      Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\packages.lock.json"
+      Include="..\..\src\Headless.Jobs.PostgreSql\packages.lock.json"
       Link="JobsDependencies\PostgreSql.json"
       CopyToOutputDirectory="PreserveNewest"
     />
     <None
-      Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\packages.lock.json"
+      Include="..\..\src\Headless.Jobs.SqlServer\packages.lock.json"
       Link="JobsDependencies\SqlServer.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="..\..\src\Headless.Jobs.Sqlite\packages.lock.json"
+      Link="JobsDependencies\Sqlite.json"
       CopyToOutputDirectory="PreserveNewest"
     />
   </ItemGroup>

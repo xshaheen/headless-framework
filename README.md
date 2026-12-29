@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-264 packages &bull; One setup grammar &bull; Swap any provider in one line
+265 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 264.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 265.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -177,7 +177,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`, `UseSqlServerEntityFramework<TContext>`, `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`, `UseReCaptchaV3`, `UseTurnstile` |
 | Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
-| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>`, `UseSqlServer<TContext>`, or `UseEntityFramework` with `UsePortableClaims(dialect)` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql`, `UseSqlServer`, `UseSqlite` |
 
 Two rules follow from that shape:
 
@@ -258,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 264 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 265 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -521,9 +521,10 @@ Distributed background job scheduling with cron expressions, delayed execution, 
 | [Headless.Jobs.Abstractions](src/Headless.Jobs.Abstractions/README.md) | Job scheduling interfaces |
 | [Headless.Jobs](src/Headless.Jobs/README.md) | Job engine: cron, delays, retries, monitoring |
 | [Headless.Jobs.Dashboard](src/Headless.Jobs.Dashboard/README.md) | Jobs module of the Headless dashboard |
-| [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | EF Core job state persistence; uses optional `Headless.Caching.ICache` for cron-expression caching |
-| [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | PostgreSQL atomic claims with `FOR UPDATE SKIP LOCKED` |
-| [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | SQL Server atomic claims with `UPDLOCK`, `READPAST`, and `ROWLOCK` |
+| [Headless.Jobs.Sql](src/Headless.Jobs.Sql/README.md) | Shared relational job store for the SQL Jobs providers |
+| [Headless.Jobs.PostgreSql](src/Headless.Jobs.PostgreSql/README.md) | PostgreSQL job store with database-clock leases and `FOR UPDATE SKIP LOCKED` claims |
+| [Headless.Jobs.SqlServer](src/Headless.Jobs.SqlServer/README.md) | SQL Server job store with database-clock leases and `UPDLOCK`, `READPAST`, and `ROWLOCK` claims |
+| [Headless.Jobs.Sqlite](src/Headless.Jobs.Sqlite/README.md) | SQLite job store for processes on one host; no keyed jobs, idempotency keys, or cluster limits |
 | [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | In-process workflow test harness with controllable clock, step stubs, and invocation counts |
 
 ### Reliability

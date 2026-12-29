@@ -638,59 +638,6 @@ public sealed class JobDecisionTests : TestBase
         (await provider.GetTimeJobByIdAsync(childId, AbortToken))!.Status.Should().Be(JobStatus.Idle);
     }
 
-    [Fact]
-    public void timed_child_gate_sql_avoids_derived_alias_shadowing_on_mapped_decision_columns()
-    {
-        var mapping = new Headless.Jobs.Infrastructure.TimeJobRelationalMapping(
-            Table: "\"time_jobs\"",
-            Id: "\"id\"",
-            IdIndex: null,
-            ClaimableIndex: null,
-            Status: "\"status\"",
-            Lease: new Headless.Jobs.Infrastructure.JobsLeaseColumns(
-                "\"lease_generation\"",
-                "\"lease_state\"",
-                "\"lease_holder\"",
-                "\"lease_expires_at\"",
-                "\"lease_takeover_count\""
-            ),
-            OnNodeDeath: "\"on_node_death\"",
-            UpdatedAt: "\"updated_at\"",
-            ScheduledAt: "\"scheduled_at\"",
-            ParentId: "\"gate_id\"",
-            ParentIdIndex: null,
-            RunCondition: "\"run_condition\"",
-            DecisionPath: "\"gate_selected_decision_path\"",
-            SelectedDecisionPath: "\"selected_decision_path\"",
-            Function: "\"function\"",
-            ChangedAt: "\"changed_at\"",
-            JoinId: "\"join_id\"",
-            JoinPolicy: "\"join_policy\"",
-            JoinIdIndex: null,
-            WorkflowId: "\"workflow_id\"",
-            WorkflowIdIndex: null,
-            CancelRequested: "\"cancel_requested\"",
-            CancelRequestedAt: "\"cancel_requested_at\"",
-            EligibleAt: "\"eligible_at\"",
-            IncompatibleBackoffUntil: "\"incompatible_backoff_until\"",
-            AttemptStartedAt: "\"attempt_started_at\"",
-            CompensationForStepId: "\"compensation_for_step_id\"",
-            CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\"",
-            RetryCount: "\"retry_count\"",
-            AuthoredScheduledAt: "\"authored_scheduled_at\"",
-            SkippedReason: "\"skipped_reason\"",
-            FailureFingerprint: "\"failure_fingerprint\"",
-            WaitArmedAt: "\"wait_armed_at\""
-        );
-
-        var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping, "");
-
-        sql.Should().Contain("AS gate_id_1");
-        sql.Should().Contain("AS gate_selected_decision_path_1");
-        sql.Should().Contain("gate_parent.gate_id_1 = \"gate_id\"");
-        sql.Should().Contain("gate_parent.gate_selected_decision_path_1 = \"gate_selected_decision_path\"");
-    }
-
     private sealed class DecisionUnitTestModule : IJobsModule
     {
         public static void Register(JobsCatalogBuilder catalog)

@@ -4,9 +4,7 @@ using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Jobs;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -35,18 +33,13 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
     }
 
     [Fact]
-    public async Task should_pass_staging_startup_validation_when_jobs_use_the_entity_framework_store()
+    public async Task should_pass_staging_startup_validation_when_jobs_use_a_durable_store()
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         // The durable store requires a membership provider that is not the null fallback; nothing here starts it.
         services.AddSingleton(Substitute.For<INodeMembership>());
-        services.AddHeadlessJobs(static jobs =>
-            jobs.UseEntityFramework(static ef =>
-                ef.UsePortableClaims(SqliteDialect.Instance)
-                    .UseJobsDbContext<GuardJobsDbContext>(static db => db.UseSqlite("Data Source=:memory:"))
-            )
-        );
+        services.AddHeadlessJobs(static jobs => jobs.UseSqlite("Data Source=jobs.db"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -128,8 +121,6 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
         // then
         failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
-
-    private sealed class GuardJobsDbContext(DbContextOptions<GuardJobsDbContext> options) : JobsDbContext(options);
 
     private static ServiceCollection _CreateServices(string environmentName)
     {

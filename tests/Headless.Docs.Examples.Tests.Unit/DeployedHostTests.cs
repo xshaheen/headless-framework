@@ -2,6 +2,7 @@
 
 using System.Text.RegularExpressions;
 using Headless.Caching;
+using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
 using Headless.Jobs;
@@ -88,9 +89,12 @@ public sealed partial class DeployedHostTests : TestBase
         builder.Services.AddHeadlessPermissions(setup => setup.UsePostgreSql());
         builder.Services.AddHeadlessSettings(setup => setup.UsePostgreSql());
 
-        builder.Services.AddHeadlessJobs(jobs =>
-            jobs.UsePostgreSql<ShopDbContext>(c => c.ConfigureOptions(o => o.ClusterName = "shop"))
-        );
+        builder.Services.AddHeadlessCoordination(coordination =>
+        {
+            coordination.ConfigureOptions(o => o.ClusterName = "shop");
+            coordination.UsePostgreSql();
+        });
+        builder.Services.AddHeadlessJobs(jobs => jobs.UsePostgreSql());
         builder.Services.AddHeadlessMessaging(setup =>
         {
             setup.UseRabbitMq(options => options.HostName = "localhost");

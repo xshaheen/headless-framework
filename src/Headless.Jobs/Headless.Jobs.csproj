@@ -11,14 +11,18 @@
     <InternalsVisibleTo Include="Headless.Jobs.Composition.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Jobs.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Jobs.Dashboard" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.PostgreSql" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.SqlServer" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.SqlServer.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Jobs.Testing" />
     <InternalsVisibleTo Include="Headless.Jobs.Testing.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Modules.Generator.Tests.Unit" />
     <!-- Lets NSubstitute proxy internal types. -->
+    <InternalsVisibleTo Include="Headless.Jobs.Sql" />
+    <InternalsVisibleTo Include="Headless.Jobs.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Jobs.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sql.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Jobs.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Jobs.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sqlite.Tests.Integration" />
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
   <ItemGroup>

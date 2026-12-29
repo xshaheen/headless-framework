@@ -7,16 +7,15 @@ using Headless.DistributedLocks;
 using Headless.Features;
 using Headless.Fencing;
 using Headless.Idempotency;
+using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Permissions;
 using Headless.Sequences;
 using Headless.Settings;
 using Headless.Sql;
-using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -44,6 +43,21 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValueScopes", "FeatureValues"],
             ["Fencing"] = ["FencingLeases"],
             ["Idempotency"] = ["IdempotencyRecords", "IdempotencyRecordTags"],
+            ["Jobs"] =
+            [
+                "CronJobOccurrenceAttempts",
+                "CronJobOccurrences",
+                "CronJobs",
+                "JobCompensationDescriptors",
+                "JobSignalKeys",
+                "JobSignalQuotaBuckets",
+                "JobValues",
+                "JobWorkflowEvents",
+                "TimeJobAttempts",
+                "TimeJobIdempotencyReservations",
+                "TimeJobs",
+                "WorkflowInstances",
+            ],
             ["Messaging"] =
             [
                 "MessagingInboxAudit",
@@ -61,22 +75,6 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["Sequences"] = ["Sequences"],
             ["Settings"] = ["SettingDefinitions", "SettingValueScopes", "SettingValues"],
         };
-
-    protected override string[] ExpectedJobsTables { get; } =
-    [
-        "CronJobOccurrenceAttempts",
-        "CronJobOccurrences",
-        "CronJobs",
-        "JobCompensationDescriptors",
-        "JobSignalKeys",
-        "JobSignalQuotaBuckets",
-        "JobValues",
-        "JobWorkflowEvents",
-        "TimeJobAttempts",
-        "TimeJobIdempotencyReservations",
-        "TimeJobs",
-        "WorkflowInstances",
-    ];
 
     // The lock fence sequence carries the default key prefix, so locks with different prefixes stay independent.
     protected override IReadOnlyDictionary<string, string[]> ExpectedRawSequences { get; } =
@@ -132,18 +130,16 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
         services.AddHeadlessSettings(setup => setup.UseSqlServer());
         services.AddHeadlessFencing(setup => setup.UseSqlServer());
         services.AddHeadlessIdempotency(setup => setup.UseSqlServer());
+        services.AddHeadlessJobs(setup =>
+        {
+            setup.DisableBackgroundServices();
+            setup.UseSqlServer();
+        });
     }
 
     protected override void UseMessagingStorage(MessagingSetupBuilder setup)
     {
         setup.UseSqlServer();
-    }
-
-    protected override ISqlDialect JobsDialect => SqlServerDialect.Instance;
-
-    protected override void UseJobsStore(DbContextOptionsBuilder db, string connectionString)
-    {
-        db.UseSqlServer(connectionString);
     }
 
     protected override async Task<IReadOnlyList<CatalogObject>> ReadCatalogAsync(

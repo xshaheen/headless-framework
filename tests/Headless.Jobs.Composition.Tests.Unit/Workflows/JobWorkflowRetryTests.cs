@@ -4,20 +4,16 @@ using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 
 namespace Tests.Workflows;
 
 /// <summary>
-/// Unit tests for portable SQLite EF query translation of forward workflow retry (<c>RetryWorkflowAsync</c>,
-/// <c>GetWorkflowAsync</c> retry eligibility, <c>AuthoredScheduledAt</c>, <c>ResetLeaseForWorkflowRetry, and
-/// <c>clearFinalStamps</c>) plus <see cref="TimeJobEditGuard"/> protection of <c>AuthoredScheduledAt</c>.
+/// Forward workflow retry on the SQLite store (<c>RetryWorkflowAsync</c>, <c>GetWorkflowAsync</c> retry eligibility,
+/// <c>AuthoredScheduledAt</c>, and the lease reset) plus <see cref="TimeJobEditGuard"/> protection of
+/// <c>AuthoredScheduledAt</c>.
 /// </summary>
 public sealed class JobWorkflowRetryTests : TestBase
 {
@@ -35,26 +31,20 @@ public sealed class JobWorkflowRetryTests : TestBase
     }
 
     [Fact]
-    public async Task sqlite_portable_provider_translates_retry_eligibility_reset_and_recompletion()
+    public async Task sqlite_retry_reports_eligibility_resets_the_failed_frontier_and_recompletes()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
+        using var database = new SqliteJobsFile();
 
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock for portable claim translation.
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
+        // Whole seconds, because the store keeps microseconds and a tick-precision instant would not read back equal.
+        // wall-clock: the SQLite store stamps claims and retries from its own 'now', which these instants are set around.
+        var now = DateTimeOffset.FromUnixTimeSeconds(TimeProvider.System.GetUtcNow().ToUnixTimeSeconds());
 
         await using var services = new ServiceCollection()
             .AddLogging()
-            .AddSingleton<TimeProvider>(clock)
             .AddSingleton(Substitute.For<INodeMembership>())
             .AddHeadlessJobs(jobs =>
             {
-                jobs.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(options =>
-                            options.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-                        )
-                );
+                jobs.UseSqlite(database.ConnectionString);
                 jobs.AddModule<CompensationTestModule>();
                 jobs.DisableBackgroundServices();
                 jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
@@ -62,20 +52,13 @@ public sealed class JobWorkflowRetryTests : TestBase
             .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-retry-node"))
             .BuildServiceProvider();
 
-        await using (
-            var db = await services
-                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
+        await SqliteJobsFile.ApplySchemaAsync(services, AbortToken);
 
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider>();
-        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var dbFactory = new JobsTestDbFactory(services);
         var correlation = Guid.NewGuid().ToString("N");
-        var futureAuthored = clock.GetUtcNow().AddHours(3);
+        var futureAuthored = now.AddHours(3);
 
         var builder = JobWorkflow
             .Named("sqlite-retry-wf")
@@ -140,7 +123,7 @@ public sealed class JobWorkflowRetryTests : TestBase
                     s =>
                         s.SetProperty(x => x.Status, JobStatus.Skipped)
                             .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
-                            .SetProperty(x => x.ExecutedAt, clock.GetUtcNow()),
+                            .SetProperty(x => x.ExecutedAt, now),
                     AbortToken
                 );
         }
@@ -161,9 +144,8 @@ public sealed class JobWorkflowRetryTests : TestBase
         failedRun.PurgeAfter.Should().NotBeNull();
         failedRun.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeTrue();
 
-        // SQLite CURRENT_TIMESTAMP has 1-second resolution; backdate root ChangedAt deterministically so the
-        // assertion proves RetryWorkflowAsync explicitly restamps an unselected root without sleeping for a second tick.
-        var backdatedChangedAt = clock.GetUtcNow().AddMinutes(-5);
+        // Backdate the root's ChangedAt so the assertion proves RetryWorkflowAsync restamps an unselected root without waiting.
+        var backdatedChangedAt = now.AddMinutes(-5);
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
             await db.Set<TimeJobEntity>()
@@ -173,9 +155,6 @@ public sealed class JobWorkflowRetryTests : TestBase
 
         var s2BeforeRetry = (await store.GetTimeJobByIdAsync(s2Id, AbortToken))!;
         var originalDeadline = failedRun.DeadlineAt;
-
-        clock.Advance(TimeSpan.FromMinutes(1));
-        var retryNow = clock.GetUtcNow();
 
         // Execute forward retry on SQLite.
         (
@@ -210,8 +189,8 @@ public sealed class JobWorkflowRetryTests : TestBase
         // Frontier s2 was reset with lease holder cleared and generation preserved.
         var s2AfterRetry = (await store.GetTimeJobByIdAsync(s2Id, AbortToken))!;
         s2AfterRetry.Status.Should().Be(JobStatus.Idle);
-        s2AfterRetry.ScheduledAt.Should().Be(retryNow);
-        s2AfterRetry.EligibleAt.Should().Be(retryNow);
+        s2AfterRetry.ScheduledAt.Should().BeCloseTo(now, TimeSpan.FromMinutes(1));
+        s2AfterRetry.EligibleAt.Should().Be(s2AfterRetry.ScheduledAt);
         s2AfterRetry.ExceptionMessage.Should().BeNull();
         s2AfterRetry.FailureFingerprint.Should().BeNull();
         s2AfterRetry.Lease.State.Should().Be(RowLeaseState.Revoked);
@@ -236,223 +215,6 @@ public sealed class JobWorkflowRetryTests : TestBase
                 && string.Equals(e.Actor, "sqlite-ops", StringComparison.Ordinal)
                 && string.Equals(e.Reason, "retry after fix", StringComparison.Ordinal)
             );
-    }
-
-    [Fact]
-    public async Task sqlite_deadline_expiring_during_lock_wait_refuses_retry_without_mutation()
-    {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
-
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock for portable claim translation.
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-
-        await using var services = new ServiceCollection()
-            .AddLogging()
-            .AddSingleton<TimeProvider>(clock)
-            .AddSingleton(Substitute.For<INodeMembership>())
-            .AddHeadlessJobs(jobs =>
-            {
-                jobs.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(options =>
-                            options.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-                        )
-                );
-                jobs.AddModule<CompensationTestModule>();
-                jobs.DisableBackgroundServices();
-                jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
-            })
-            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-deadline-node"))
-            .BuildServiceProvider();
-
-        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
-
-        var store = services.GetRequiredService<IJobPersistenceProvider>();
-        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<JobsDbContext>)store;
-        var scheduler = services.GetRequiredService<IJobScheduler>();
-
-        var wfId = await JobsWorkflowRetryScenarios.SeedFailedWorkflowForRetryTestAsync(
-            store,
-            async (id, reason, ct) =>
-            {
-                await using var db = await dbFactory.CreateDbContextAsync(ct);
-                await db.Set<JobWorkflowInstanceEntity>()
-                    .Where(x => x.Id == id)
-                    .ExecuteUpdateAsync(
-                        s =>
-                            s.SetProperty(x => x.EndReason, reason)
-                                .SetProperty(x => x.DeadlineAt, clock.GetUtcNow().AddMinutes(2)),
-                        ct
-                    );
-            },
-            includeWaitAndDescriptor: false,
-            waitOccurrence: null,
-            AbortToken
-        );
-
-        var before = (await scheduler.GetWorkflowAsync(wfId, AbortToken))!;
-        var eventsBefore = (await scheduler.GetWorkflowEventsAsync(wfId, null, 20, AbortToken))!;
-
-        // Simulate the deadline passing while waiting on member/detail locks (after Level 1 pre-lock check succeeded).
-        provider.OnRetryWorkflowBeforeMemberLock = _ =>
-        {
-            clock.Advance(TimeSpan.FromMinutes(5));
-            return Task.CompletedTask;
-        };
-
-        try
-        {
-            var accepted = await scheduler.RetryWorkflowAsync(
-                wfId,
-                new JobWorkflowRepair
-                {
-                    ExpectedRevision = before.Revision,
-                    Actor = "ops",
-                    Reason = "deadline elapsed during lock wait",
-                },
-                AbortToken
-            );
-            accepted.Should().BeFalse("a deadline passing during lock waits must refuse retry cleanly");
-        }
-        finally
-        {
-            provider.OnRetryWorkflowBeforeMemberLock = null;
-        }
-
-        var after = (await scheduler.GetWorkflowAsync(wfId, AbortToken))!;
-        after.Status.Should().Be(JobWorkflowStatus.Failed);
-        after.Revision.Should().Be(before.Revision);
-        (await store.GetTimeJobByIdAsync(wfId, AbortToken))!.Status.Should().Be(JobStatus.Failed);
-        (await scheduler.GetWorkflowEventsAsync(wfId, null, 20, AbortToken))!.Should().HaveCount(eventsBefore.Count);
-    }
-
-    [Fact]
-    public async Task sqlite_stale_reconcile_mismatch_sweep_cannot_skip_child_after_workflow_retry()
-    {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
-
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock for portable claim translation.
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-
-        await using var services = new ServiceCollection()
-            .AddLogging()
-            .AddSingleton<TimeProvider>(clock)
-            .AddSingleton(Substitute.For<INodeMembership>())
-            .AddHeadlessJobs(jobs =>
-            {
-                jobs.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(options =>
-                            options.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-                        )
-                );
-                jobs.AddModule<WorkflowRetryTestModule>();
-                jobs.DisableBackgroundServices();
-                jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
-            })
-            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-sweep-node"))
-            .BuildServiceProvider();
-
-        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
-
-        var store = services.GetRequiredService<IJobPersistenceProvider>();
-        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<JobsDbContext>)store;
-        var now = clock.GetUtcNow();
-        var wfId = Guid.NewGuid();
-        var childId = Guid.NewGuid();
-        var compId = Guid.NewGuid();
-
-        // Seed parent Failed and timed OnSuccess child still Idle (the exact state when a sweep's SELECT runs).
-        await store.AddWorkflowAsync(
-            new JobWorkflowInstanceEntity
-            {
-                Id = wfId,
-                Name = "sqlite-stale-sweep",
-                RootFunction = WorkflowRetryTestModule.StepFunction,
-                Status = JobWorkflowStatus.Running,
-                Revision = 1,
-                CreatedAt = now,
-                ChangedAt = now,
-            },
-            new TimeJobEntity
-            {
-                Id = wfId,
-                WorkflowId = wfId,
-                Function = WorkflowRetryTestModule.StepFunction,
-                Status = JobStatus.Failed,
-                ScheduledAt = now,
-                AuthoredScheduledAt = now,
-                CreatedAt = now,
-                UpdatedAt = now,
-                ExecutedAt = now,
-                Children =
-                [
-                    new TimeJobEntity
-                    {
-                        Id = childId,
-                        ParentId = wfId,
-                        WorkflowId = wfId,
-                        Function = WorkflowRetryTestModule.StepFunction,
-                        RunCondition = RunCondition.OnSuccess,
-                        ScheduledAt = now.AddHours(1),
-                        AuthoredScheduledAt = now.AddHours(1),
-                        Status = JobStatus.Idle,
-                        CreatedAt = now,
-                        UpdatedAt = now,
-                    },
-                ],
-            },
-            new TimeJobEntity
-            {
-                Id = compId,
-                WorkflowId = wfId,
-                Function = JobContract.WorkflowCompletionFunction,
-                Status = JobStatus.Succeeded,
-                ScheduledAt = now,
-                OnNodeDeath = NodeDeathPolicy.Retry,
-                CreatedAt = now,
-                UpdatedAt = now,
-                ExecutedAt = now,
-            },
-            [],
-            null,
-            null,
-            AbortToken
-        );
-
-        // Single-connection in-memory SQLite cannot nest BeginTransaction inside SkipStrandedTimedChildrenAsync's
-        // transaction, so move the parent back to Idle right before the guarded UPDATE runs (PostgreSQL and SQL Server
-        // conformance tests run the full concurrent RetryWorkflowAsync transaction on a second connection).
-        provider.OnBeforeReconcileMismatchSkipAsync = async () =>
-        {
-            await using var db = await dbFactory.CreateDbContextAsync(AbortToken);
-            await db.Set<TimeJobEntity>()
-                .Where(x => x.Id == wfId)
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, JobStatus.Idle), AbortToken);
-        };
-
-        try
-        {
-            var skipped = await store.SkipStrandedTimedChildrenAsync(AbortToken);
-            skipped.Should().Be(0, "a stalled mismatch sweep must not skip a child whose parent was retried to Idle");
-        }
-        finally
-        {
-            provider.OnBeforeReconcileMismatchSkipAsync = null;
-        }
-
-        (await store.GetTimeJobByIdAsync(wfId, AbortToken))!.Status.Should().Be(JobStatus.Idle);
-        (await store.GetTimeJobByIdAsync(childId, AbortToken))!.Status.Should().Be(JobStatus.Idle);
     }
 
     private sealed class _FixedOwnerIdentity(string owner) : IJobsOwnerIdentity

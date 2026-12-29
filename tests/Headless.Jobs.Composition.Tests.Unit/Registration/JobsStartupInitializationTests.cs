@@ -7,7 +7,6 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
 using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -109,7 +108,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddSingleton(Substitute.For<INodeMembership>());
 
         // when
-        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseEntityFramework());
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UsePostgreSql(_ConnectionString));
 
         // then
         var hosted = _HostedServiceTypes(services);
@@ -126,7 +125,7 @@ public sealed class JobsStartupInitializationTests : TestBase
 
         // when
         services.AddHeadlessJobs(jobs =>
-            jobs.DisableBackgroundServices().DisableStartupInitialization().UseEntityFramework()
+            jobs.DisableBackgroundServices().DisableStartupInitialization().UsePostgreSql(_ConnectionString)
         );
 
         // then
@@ -200,7 +199,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddHeadlessCoordination(setup => setup.DisableMembershipHeartbeat().UsePostgreSql(_ConnectionString));
 
         // when
-        var act = () => services.AddHeadlessJobs(jobs => jobs.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(jobs => jobs.UsePostgreSql(_ConnectionString));
 
         // then
         act.Should()
@@ -216,53 +215,14 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddHeadlessCoordination(setup => setup.DisableMembershipHeartbeat().UsePostgreSql(_ConnectionString));
 
         // when
-        var act = () => services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseEntityFramework());
+        var act = () =>
+            services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UsePostgreSql(_ConnectionString));
 
         // then
         act.Should().NotThrow();
     }
 
-    [Fact]
-    public void should_reach_the_coordination_setup_builder_through_the_application_context_overload()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddDbContext<ApplicationContext>(db => db.UseNpgsql(_ConnectionString));
-
-        // when
-        services.AddHeadlessJobs(jobs =>
-            jobs.DisableBackgroundServices()
-                .UsePostgreSql<ApplicationContext>(coordination =>
-                    coordination.ConfigureOptions(options => options.ClusterName = "tests").DisableMembershipHeartbeat()
-                )
-        );
-
-        // then
-        // Coordination's types are internal to it, so they are matched by name.
-        services.Should().NotContain(x => x.ServiceType.Name == "MembershipHeartbeatBackgroundService");
-        services.Should().Contain(x => x.ServiceType.Name == "MembershipService");
-    }
-
-    [Fact]
-    public void should_reject_a_disabled_membership_heartbeat_through_the_application_context_overload_when_claiming()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddDbContext<ApplicationContext>(db => db.UseNpgsql(_ConnectionString));
-
-        // when
-        var act = () =>
-            services.AddHeadlessJobs(jobs =>
-                jobs.UsePostgreSql<ApplicationContext>(coordination => coordination.DisableMembershipHeartbeat())
-            );
-
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*DisableMembershipHeartbeat()*");
-    }
-
     private const string _ConnectionString = "Host=localhost;Database=jobs;Username=jobs;Password=jobs";
-
-    private sealed class ApplicationContext(DbContextOptions<ApplicationContext> options) : DbContext(options);
 
     // The bridge type is internal to Headless.Coordination, so it is matched by name.
     private static bool _IsRecoveryBridge(Type? type)
