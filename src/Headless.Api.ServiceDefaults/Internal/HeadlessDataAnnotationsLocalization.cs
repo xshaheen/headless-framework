@@ -72,7 +72,9 @@ internal static class HeadlessDataAnnotationsLocalization
     public static void Configure(ValidationOptions options)
     {
         var provider = options.LocalizerProvider;
-        options.LocalizerProvider = (type, factory) => new FallbackStringLocalizer(provider(type, factory), type);
+        // A null localizer is passed through so that ASP.NET Core reports the misconfigured provider itself.
+        options.LocalizerProvider = (type, factory) =>
+            provider(type, factory) is { } inner ? new FallbackStringLocalizer(inner, type) : null!;
     }
 
     // An application or library attribute can share a built-in attribute's name without deriving from it. The keys
@@ -132,6 +134,7 @@ internal static class HeadlessDataAnnotationsLocalization
     {
         private bool _isFirstLookup = true;
         private bool _hasExplicitErrorMessage;
+        private string? _firstConventionKey;
 
         public LocalizedString this[string name]
         {
@@ -146,8 +149,12 @@ internal static class HeadlessDataAnnotationsLocalization
                     return result;
                 }
 
+                if (_IsConventionKey(name))
+                {
+                    _firstConventionKey ??= name;
+                }
                 // An ErrorMessage the application wrote and did not translate is the message it wants.
-                if (isFirstLookup && !_IsConventionKey(name) && !_DefaultErrorMessages.Contains(name))
+                else if (isFirstLookup && !_DefaultErrorMessages.Contains(name))
                 {
                     _hasExplicitErrorMessage = true;
                 }
@@ -158,7 +165,7 @@ internal static class HeadlessDataAnnotationsLocalization
                     _hasExplicitErrorMessage
                     || !string.Equals(language, "ar", StringComparison.Ordinal)
                     || !_Messages.TryGetValue(name, out var message)
-                    || _IsShadowed(name)
+                    || (!_IsOnBuiltInMember(name, message.Attribute) && _IsShadowed(name))
                 )
                 {
                     return result;
@@ -175,15 +182,42 @@ internal static class HeadlessDataAnnotationsLocalization
             return inner.GetAllStrings(includeParentCultures);
         }
 
-        // The key segment ASP.NET Core builds: a nullable's underlying type, without the generic arity.
         private bool _IsConventionKey(string key)
+        {
+            return key.EndsWith(_KeySuffix, StringComparison.Ordinal)
+                && key.StartsWith(_KeyPrefix(), StringComparison.Ordinal);
+        }
+
+        // The key segment ASP.NET Core builds: a nullable's underlying type, without the generic arity.
+        private string _KeyPrefix()
         {
             var typeName = (Nullable.GetUnderlyingType(declaringType) ?? declaringType).Name;
             var arityIndex = typeName.IndexOf('`', StringComparison.Ordinal);
-            var segment = arityIndex < 0 ? typeName : typeName[..arityIndex];
 
-            return key.EndsWith(_KeySuffix, StringComparison.Ordinal)
-                && key.StartsWith(segment + "_", StringComparison.Ordinal);
+            return (arityIndex < 0 ? typeName : typeName[..arityIndex]) + "_";
+        }
+
+        // True when the failing member is a property whose only attribute of that name is the built-in one, which
+        // makes another assembly's attribute of the same name irrelevant. A handler parameter has no such property.
+        private bool _IsOnBuiltInMember(string key, Type builtIn)
+        {
+            // The member key is {Type}_{Member}_{Attribute}_Error, and the key asked for here is its last part.
+            var prefixLength = _KeyPrefix().Length;
+
+            if (_firstConventionKey is null || _firstConventionKey.Length <= prefixLength + key.Length + 1)
+            {
+                return false;
+            }
+
+            var member = _firstConventionKey[prefixLength..^(key.Length + 1)];
+            var attributes = (Nullable.GetUnderlyingType(declaringType) ?? declaringType)
+                .GetProperties()
+                .Where(property => string.Equals(property.Name, member, StringComparison.Ordinal))
+                .SelectMany(property => Attribute.GetCustomAttributes(property, typeof(ValidationAttribute)))
+                .Where(attribute => string.Equals(attribute.GetType().Name + _KeySuffix, key, StringComparison.Ordinal))
+                .ToArray();
+
+            return attributes.Length > 0 && Array.TrueForAll(attributes, builtIn.IsInstanceOfType);
         }
     }
 }

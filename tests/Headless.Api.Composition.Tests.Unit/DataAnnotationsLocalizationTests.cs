@@ -158,6 +158,19 @@ public sealed class DataAnnotationsLocalizationTests : TestBase
         });
     }
 
+    [Fact]
+    public void should_pass_through_a_provider_that_returns_no_localizer()
+    {
+        // given - ASP.NET Core throws its own descriptive error when the provider returns null
+        var options = new ValidationOptions { LocalizerProvider = (_, _) => null! };
+
+        // when
+        HeadlessDataAnnotationsLocalization.Configure(options);
+
+        // then
+        options.LocalizerProvider(typeof(Model), Substitute.For<IStringLocalizerFactory>()).Should().BeNull();
+    }
+
     private static IStringLocalizer _CreateLocalizer(Type type, params (string Key, string Value)[] resources)
     {
         var inner = Substitute.For<IStringLocalizer>();

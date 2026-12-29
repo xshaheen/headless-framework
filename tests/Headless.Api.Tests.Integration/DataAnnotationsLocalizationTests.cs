@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Validation;
 using Tests.Helpers;
 using ValidationResult = System.ComponentModel.DataAnnotations.ValidationResult;
 
@@ -28,6 +29,7 @@ namespace Tests
             title = "123456",
             nickname = "1",
             email = "nope",
+            tag = "1",
         };
 
         [Theory]
@@ -38,7 +40,8 @@ namespace Tests
             "يجب أن تقع قيمة الحقل Quantity ضمن النطاق من 1 إلى 10.",
             "يجب أن يتراوح عدد أحرف الحقل Title بين 0 و5.",
             "يجب أن يتراوح عدد أحرف الحقل Nickname بين 2 و5.",
-            "عنوان البريد الإلكتروني في الحقل Email غير صالح."
+            "عنوان البريد الإلكتروني في الحقل Email غير صالح.",
+            "يجب أن يتراوح طول الحقل Tag بين 2 و5."
         )]
         [InlineData(
             "ar-EG",
@@ -47,7 +50,8 @@ namespace Tests
             "لازم قيمة الحقل Quantity تكون في النطاق من 1 لحد 10.",
             "لازم عدد حروف الحقل Title يكون من 0 لحد 5.",
             "لازم عدد حروف الحقل Nickname يكون من 2 لحد 5.",
-            "البريد الإلكتروني في الحقل Email مش صحيح."
+            "البريد الإلكتروني في الحقل Email مش صحيح.",
+            "لازم طول الحقل Tag يكون من 2 لحد 5."
         )]
         [InlineData(
             "en",
@@ -56,7 +60,8 @@ namespace Tests
             "The field Quantity must be between 1 exclusive and 10.",
             "The field Title must be a string with a maximum length of 5.",
             "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
-            "The Email field is not a valid e-mail address."
+            "The Email field is not a valid e-mail address.",
+            "The field Tag must be a string or collection type with a minimum length of '2' and maximum length of '5'."
         )]
         [InlineData(
             null,
@@ -65,7 +70,8 @@ namespace Tests
             "The field Quantity must be between 1 exclusive and 10.",
             "The field Title must be a string with a maximum length of 5.",
             "The field Nickname must be a string with a minimum length of 2 and a maximum length of 5.",
-            "The Email field is not a valid e-mail address."
+            "The Email field is not a valid e-mail address.",
+            "The field Tag must be a string or collection type with a minimum length of '2' and maximum length of '5'."
         )]
         public async Task should_word_member_messages_in_the_request_language(
             string? language,
@@ -74,7 +80,8 @@ namespace Tests
             string quantity,
             string title,
             string nickname,
-            string email
+            string email,
+            string tag
         )
         {
             // given
@@ -93,6 +100,7 @@ namespace Tests
             errors["title"].Should().Equal(title);
             errors["nickname"].Should().Equal(nickname);
             errors["email"].Should().Equal(email);
+            errors["tag"].Should().Equal(tag);
             body.TryGetProperty("error", out _).Should().BeFalse("native validation problems carry no error code");
         }
 
@@ -177,6 +185,29 @@ namespace Tests
         }
 
         [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task should_read_the_application_localizer_provider(bool beforeHeadless)
+        {
+            // given
+            var factory = new SingleEntryLocalizerFactory("RequiredAttribute_Error", "رسالة من المورد المشترك {0}");
+            Action<IServiceCollection> configure = services =>
+                services.Configure<ValidationOptions>(options => options.LocalizerProvider = (_, _) => factory);
+            await using var app = await _StartAsync(
+                beforeHeadless ? configure : null,
+                beforeHeadless ? null : configure
+            );
+            using var client = _CreateClient(app, "ar");
+
+            // when
+            using var response = await client.PostAsJsonAsync("/page", new { cursor = "" }, AbortToken);
+            var (errors, _) = await _ReadProblemAsync(response);
+
+            // then
+            errors["cursor"].Should().Equal("رسالة من المورد المشترك Cursor");
+        }
+
+        [Theory]
         [InlineData("ar")]
         [InlineData("en")]
         public async Task should_leave_mvc_model_validation_in_english(string language)
@@ -192,7 +223,10 @@ namespace Tests
             errors["name"].Should().Equal("The Name field is required.");
         }
 
-        private async Task<WebApplication> _StartAsync(Action<IServiceCollection>? configureServices = null)
+        private async Task<WebApplication> _StartAsync(
+            Action<IServiceCollection>? configureServices = null,
+            Action<IServiceCollection>? configureAfterHeadless = null
+        )
         {
             var builder = WebApplication.CreateBuilder(
                 new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -201,6 +235,7 @@ namespace Tests
             configureServices?.Invoke(builder.Services);
             builder.AddHeadless(options => options.OpenTelemetry.Enabled = false);
             builder.Services.AddTestValidation();
+            configureAfterHeadless?.Invoke(builder.Services);
             builder.Services.AddControllers().AddApplicationPart(typeof(LocalizedMvcController).Assembly);
 
             var app = builder.Build();
@@ -299,6 +334,9 @@ namespace Tests
 
         [EmailAddress]
         public string? Email { get; init; }
+
+        [System.ComponentModel.DataAnnotations.Length(2, 5)]
+        public string? Tag { get; init; }
     }
 
     public sealed class LocalizedPage<T>
