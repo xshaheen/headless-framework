@@ -212,13 +212,7 @@ internal static class SqlServerAuthenticationSchemaContribution
             """;
 
         return new SchemaContribution(
-            feature: SchemaContribution.FeatureId(
-                "Authentication",
-                (options.ChallengesTableName, SqlServerAuthenticationOptions.DefaultChallengesTableName),
-                (options.SessionsTableName, SqlServerAuthenticationOptions.DefaultSessionsTableName),
-                (options.AuthenticatorsTableName, SqlServerAuthenticationOptions.DefaultAuthenticatorsTableName),
-                (options.RecoveryCodesTableName, SqlServerAuthenticationOptions.DefaultRecoveryCodesTableName)
-            ),
+            feature: options.SchemaHistoryFeatureId(),
             dialect: SqlServerSchemaDialect.Instance,
             createConnection: () => dialect.CreateConnection(options.ConnectionString),
             schema: options.Schema,

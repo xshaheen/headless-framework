@@ -17,6 +17,11 @@ public abstract class RelationalAuthenticationOptions(
     string defaultRecoveryCodesTableName
 )
 {
+    private readonly string _defaultChallengesTableName = defaultChallengesTableName;
+    private readonly string _defaultSessionsTableName = defaultSessionsTableName;
+    private readonly string _defaultAuthenticatorsTableName = defaultAuthenticatorsTableName;
+    private readonly string _defaultRecoveryCodesTableName = defaultRecoveryCodesTableName;
+
     /// <summary>Connection string of the database that holds the authentication tables. Required.</summary>
     public string ConnectionString { get; set; } = string.Empty;
 
@@ -38,15 +43,16 @@ public abstract class RelationalAuthenticationOptions(
     /// <summary>MFA recovery codes table name (<c>authentication_recovery_codes</c> on PostgreSQL, <c>AuthenticationRecoveryCodes</c> on SQL Server).</summary>
     public string RecoveryCodesTableName { get; set; } = defaultRecoveryCodesTableName;
 
-    internal string DefaultChallengesTableName { get; } = defaultChallengesTableName;
-
-    internal string DefaultSessionsTableName { get; } = defaultSessionsTableName;
-
-    internal string DefaultAuthenticatorsTableName { get; } = defaultAuthenticatorsTableName;
-
-    internal string DefaultRecoveryCodesTableName { get; } = defaultRecoveryCodesTableName;
-
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
+
+    internal string SchemaHistoryFeatureId() =>
+        SchemaContribution.FeatureId(
+            "Authentication",
+            (ChallengesTableName, _defaultChallengesTableName),
+            (SessionsTableName, _defaultSessionsTableName),
+            (AuthenticatorsTableName, _defaultAuthenticatorsTableName),
+            (RecoveryCodesTableName, _defaultRecoveryCodesTableName)
+        );
 }
 
 internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -118,17 +124,7 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
         // headless_schema_history stores SchemaContribution.FeatureId in a 200-character column on both PostgreSQL
         // (varchar(200)) and SQL Server (nvarchar(200)); reject combinations that would overflow it during provisioning.
         RuleFor(x => x)
-            .Must(static options =>
-                SchemaContribution
-                    .FeatureId(
-                        "Authentication",
-                        (options.ChallengesTableName, options.DefaultChallengesTableName),
-                        (options.SessionsTableName, options.DefaultSessionsTableName),
-                        (options.AuthenticatorsTableName, options.DefaultAuthenticatorsTableName),
-                        (options.RecoveryCodesTableName, options.DefaultRecoveryCodesTableName)
-                    )
-                    .Length <= _SchemaHistoryFeatureMaxLength
-            )
+            .Must(static options => options.SchemaHistoryFeatureId().Length <= _SchemaHistoryFeatureMaxLength)
             .WithMessage(
                 $"The combined length of customized authentication table names exceeds the {_SchemaHistoryFeatureMaxLength}-character schema history feature identifier limit."
             );
