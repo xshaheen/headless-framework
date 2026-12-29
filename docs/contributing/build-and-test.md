@@ -153,7 +153,7 @@ The analyzer stage fails on info-level suggestions as well as warnings and error
 
 The local stage is stricter than CI: CI's `Lint · .NET analyzers` job runs only `make rebuild`, so it fails on warnings and errors but not on info-level suggestions.
 
-**Your builds already treat warnings as errors.** The SDK does this whenever it detects an agent CLI: `SupportDetectLlmContext.props` reads `CLAUDECODE`, `CODEX_CLI`, and similar variables. To see the human posture, pass `HeadlessIsLlmContext=false`.
+**`Release` and CI builds treat warnings as errors by default.** `Headless.NET.Sdk` `0.16.0+` gates compiler and analyzer warnings with `HeadlessTreatWarningsAsErrors`, which defaults to `true` on CI and in `Release` builds (the default `CONFIGURATION` for `make` targets) and `false` in local `Debug` builds. Pass `-p:HeadlessTreatWarningsAsErrors=false` to keep warnings as warnings in `Release` or CI builds, or `-p:HeadlessTreatWarningsAsErrors=true` to fail local `Debug` builds on warnings.
 
 **`make quality-fix` refuses to run without a filter.** Pass one rule at a time in `QUALITY_DIAGNOSTICS`, and run `make rebuild` between rules, because four fixers emit code that does not compile.
 
@@ -244,7 +244,7 @@ Give every new `.csproj` a Headless MSBuild SDK, not the stock `Microsoft.NET.Sd
 | Blazor WebAssembly | `Headless.NET.Sdk.BlazorWebAssembly` |
 | WPF / Windows Forms | `Headless.NET.Sdk.WindowsDesktop` |
 
-Then add the project to [headless-framework.slnx](../../headless-framework.slnx). These SDKs apply a strict baseline: nullable references, current analyzers, a ban on `Newtonsoft.Json`, deterministic builds, and CI-aware warning handling. To disable a default, document why. The [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) routes to the configuration switches and `Disable*` properties.
+Then add the project to [headless-framework.slnx](../../headless-framework.slnx). These SDKs apply a strict baseline: nullable references, current analyzers, a ban on `Newtonsoft.Json`, deterministic builds, and `Release`/CI warning handling (`HeadlessTreatWarningsAsErrors`). To disable a default, document why. The [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) routes to the configuration switches and `Disable*` properties.
 
 ## Pinned tools
 
