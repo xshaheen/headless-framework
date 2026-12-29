@@ -94,6 +94,12 @@ public sealed class PermissionManagementOptions
     /// or whitespace when set.
     /// </summary>
     public string? PolicyNamePrefix { get; set; }
+
+    /// <summary>
+    /// Optional named cache instance or store role-key used for permission-grant caching.
+    /// When <see langword="null"/> or empty, the default registered <c>ICache</c> is used.
+    /// </summary>
+    public string? PermissionGrantCacheName { get; set; }
 }
 
 internal sealed class PermissionManagementOptionsValidator : AbstractValidator<PermissionManagementOptions>

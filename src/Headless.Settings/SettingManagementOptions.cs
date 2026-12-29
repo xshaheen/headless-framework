@@ -68,6 +68,12 @@ public sealed class SettingManagementOptions
     /// refused at startup. Default: 30 seconds.
     /// </summary>
     public TimeSpan DynamicDefinitionsMemoryCacheExpiration { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Optional named cache instance or store role-key used for setting-value caching.
+    /// When <see langword="null"/> or empty, the default registered <c>ICache</c> is used.
+    /// </summary>
+    public string? SettingValueCacheName { get; set; }
 }
 
 /// <summary>Validator for <see cref="SettingManagementOptions"/>.</summary>

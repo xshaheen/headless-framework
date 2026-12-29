@@ -22,15 +22,16 @@ namespace Headless.Settings;
 /// </summary>
 /// <typeparam name="TContext">The <see cref="DbContext"/> type registered with the DI container.</typeparam>
 /// <param name="dbFactory">Factory used to create <typeparamref name="TContext"/> instances per operation.</param>
-/// <param name="cache">
-/// The setting-value cache shared with <c>SettingValueStore</c>. A write here syncs the current value into the affected
-/// cache entry (an empty item for a delete), so a direct repository write (bypassing <c>ISettingManager</c>) is
-/// reflected on the next read and a concurrent reader's older load cannot overwrite it.
+/// <param name="valueCache">
+/// The setting-value cache shared with <c>SettingValueStore</c>, the named one when
+/// <see cref="SettingManagementOptions.SettingValueCacheName"/> is set. A write here syncs the current value into the
+/// affected cache entry (an empty item for a delete), so a direct repository write (bypassing <c>ISettingManager</c>)
+/// is reflected on the next read and a concurrent reader's older load cannot overwrite it.
 /// </param>
 /// <param name="options">Supplies the cache entry lifetime the value store uses.</param>
 internal sealed class EfSettingValueRecordRepository<TContext>(
     IDbContextFactory<TContext> dbFactory,
-    ICache<SettingValueCacheItem> cache,
+    SettingValueCache valueCache,
     IOptions<SettingManagementOptions> options,
     ILogger<EfSettingValueRecordRepository<TContext>> logger,
     TimeProvider? timeProvider = null
@@ -52,8 +53,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 
     ISettingValueRecordRepository ISettingValueRepositoryForStore.ForStore(ICache<SettingValueCacheItem> storeCache)
     {
-        return ReferenceEquals(storeCache, cache)
-            ? new EfSettingValueRecordRepository<TContext>(dbFactory, cache, _options, logger, _timeProvider)
+        return ReferenceEquals(storeCache, valueCache.Cache)
+            ? new EfSettingValueRecordRepository<TContext>(dbFactory, valueCache, _options, logger, _timeProvider)
             {
                 WritesCache = false,
             }
@@ -639,7 +640,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         {
             SettingValueCacheInvalidation.SyncAfterCommit(
                 unitOfWork,
-                cache,
+                valueCache.Cache,
                 this,
                 scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray(),
                 scope.Key.ProviderName,
@@ -669,7 +670,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         {
             await SettingValueCacheInvalidation
                 .SyncOrRemoveAsync(
-                    cache,
+                    valueCache.Cache,
                     this,
                     scope.Select(record => record.Name).Distinct(StringComparer.Ordinal).ToArray(),
                     scope.Key.ProviderName,

@@ -65,6 +65,13 @@
               "description": "Gets or sets whether the SettingDefinitions seeder persists static setting definitions to the database. Default: true.",
               "default": true
             },
+            "SettingValueCacheName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional named cache instance or store role-key used for setting-value caching. When null or empty, the default registered ICache is used."
+            },
             "SettingsHashCacheExpiration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",

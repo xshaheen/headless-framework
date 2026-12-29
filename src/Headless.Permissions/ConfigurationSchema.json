@@ -66,6 +66,13 @@
               "description": "When false (the default), all IDynamicPermissionDefinitionStore read operations return empty/null without hitting the database. Set to true to enable DB-backed dynamic permissions.",
               "default": false
             },
+            "PermissionGrantCacheName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional named cache instance or store role-key used for permission-grant caching. When null or empty, the default registered ICache is used."
+            },
             "PermissionsHashCacheExpiration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
