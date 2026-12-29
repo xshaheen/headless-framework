@@ -16,12 +16,12 @@
       },
       "MessagePack": {
         "type": "Direct",
-        "requested": "[3.1.13, )",
-        "resolved": "3.1.13",
-        "contentHash": "OSq0bhPjJ7By7NUpEGAPfkS8/i+I9QaE5n6y8PidFla3qySaV1jqZ+JQclJbzUmTw7e8Qq4bj9wxIupsabBZeA==",
+        "requested": "[3.2.0, )",
+        "resolved": "3.2.0",
+        "contentHash": "yPn/VXUTxXPyno4GrCsTtucZW9eQoVGEBsIOpYxGiabwhOxKcNtYX45l2DNTzAWILAFgQprwMatRO4Mk+hFXqQ==",
         "dependencies": {
-          "MessagePack.Annotations": "3.1.13",
-          "MessagePackAnalyzer": "3.1.13",
+          "MessagePack.Annotations": "3.2.0",
+          "MessagePackAnalyzer": "3.2.0",
           "Microsoft.NET.StringTools": "17.11.4"
         }
       },
@@ -74,13 +74,13 @@
       },
       "MessagePack.Annotations": {
         "type": "Transitive",
-        "resolved": "3.1.13",
-        "contentHash": "T8rY402Xp/krEJjCbwxaAPXXzXLRZPUyrg2ga66ZEx1loIUVLWVFO4kVYRc++dBQkmJAR3YSIgpHaKGFugbefg=="
+        "resolved": "3.2.0",
+        "contentHash": "oF0MDwW8w0a9hjgzgyjWksK+Wwq61Ibwodd9iom8FDbQarZwy9TdMH9AQTZCEKuhuYeqCSg1KnaEofjsJr4BlQ=="
       },
       "MessagePackAnalyzer": {
         "type": "Transitive",
-        "resolved": "3.1.13",
-        "contentHash": "DRMlCsV0dxJDCsI+JYzu3cJn5093wuiDF9NT+C1ZBNHRx0zLiBNSQZDRTLoisQpZ1EPlI2lePAUXNGyVUsDF2Q=="
+        "resolved": "3.2.0",
+        "contentHash": "fyIqLUKuhYYk28wLdwlSMZh97e8FP96ePKXZbkwzWDcXlDPY5Te4Fk5AWmm49gwVPEi2pmUoLIpsPdgA2d4yjA=="
       },
       "Microsoft.Build.Tasks.Git": {
         "type": "Transitive",

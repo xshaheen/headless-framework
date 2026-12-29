@@ -8,7 +8,7 @@ EXPOSE 80
 
 # Supplies Node and npm only: the demo references the messaging dashboard, whose build runs npm ci and a Vite build
 # of its SPA, and the .NET SDK image ships no Node.
-FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 
 # This stage is used to build the service project
 FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831 AS build

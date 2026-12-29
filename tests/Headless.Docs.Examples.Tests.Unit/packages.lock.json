@@ -227,8 +227,8 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.100.2",
-        "contentHash": "RFr59X/zFZuhAVDdUOY3O/WKTobh0DYDGwm4XTQojYEMbXKkkdAfIWBXYC60TIRsFJp7GS1cLKErPpRwB/86SQ==",
+        "resolved": "4.1.100.4",
+        "contentHash": "JeI/90vYLjf0lAZoV6ye6PBvrWCdSNwwngXisiP7CkxRxhuTluKvTaf0AHJFPZBm6vdWOVNpx8rgo/8O0ZqTqg==",
         "dependencies": {
           "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
@@ -953,7 +953,7 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.Emails.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
-          "MimeKit.Core": "[5.2.0, )"
+          "MimeKit.Core": "[5.2.1, )"
         }
       },
       "headless.emails.abstractions": {
@@ -1342,7 +1342,7 @@
       "headless.messaging.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.SQS": "[4.1.100.1, )",
+          "AWSSDK.SQS": "[4.1.100.2, )",
           "AWSSDK.SimpleNotificationService": "[4.1.100.1, )",
           "Headless.Messaging": "[1.0.0, )",
           "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
@@ -1765,7 +1765,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.16, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
         }
@@ -1806,11 +1806,11 @@
       },
       "AWSSDK.SQS": {
         "type": "CentralTransitive",
-        "requested": "[4.1.100.1, )",
-        "resolved": "4.1.100.1",
-        "contentHash": "ZIg3BLI7vxP+AUeJqlDcgogaaRiTQ2jCKzgbilVoAY0M+eneXH9KV+vVBVTmS/SPElaoGXyc9LZvldvppN6Dhw==",
+        "requested": "[4.1.100.2, )",
+        "resolved": "4.1.100.2",
+        "contentHash": "AQnG/EB28MIV9s06IoC/O/VLG5p0LcBkD+RA9T85la9go+yAxRMj5UAatDXPPqFxIUfWYkN2TBCBhsdnauotIQ==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.100.2, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100.4, 5.0.0)"
         }
       },
       "Azure.Messaging.ServiceBus": {
@@ -1860,9 +1860,9 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.14, )",
-        "resolved": "3.0.14",
-        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
+        "requested": "[3.0.16, )",
+        "resolved": "3.0.16",
+        "contentHash": "MHCwqBPyPG1ik17xJHvn/4KHO9gKLv8ST/2scuz1AryLKBmNMiH62aZ+5KIXGRWF4mcoA7kb5LtOyHBCOIJkEw==",
         "dependencies": {
           "xunit.v3.extensibility.core": "4.0.4"
         }
@@ -2060,9 +2060,9 @@
       },
       "MimeKit.Core": {
         "type": "CentralTransitive",
-        "requested": "[5.2.0, )",
-        "resolved": "5.2.0",
-        "contentHash": "70fuALKkNl9z/fpuRfIv7EkCsE27c649E0crdYlRiTBQiI5r/m55gDgoXMzi8XRO88s5D+6LOVsXoPkeODWvaQ=="
+        "requested": "[5.2.1, )",
+        "resolved": "5.2.1",
+        "contentHash": "iMtY/O8Y68iLcd7zLmdMDyB/KVzzBpqbkWR9n65j5SykDRZG5zGt+iHDREuIw4wjLgGDauA1N3n9WDN23rlVVQ=="
       },
       "NATS.Client.Core": {
         "type": "CentralTransitive",

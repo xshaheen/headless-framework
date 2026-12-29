@@ -181,9 +181,9 @@
       },
       "WireMock.Net.Minimal": {
         "type": "Direct",
-        "requested": "[2.38.0, )",
-        "resolved": "2.38.0",
-        "contentHash": "cLprjvyxEO269V0pauO+VzwLWrvkQs6ktO2rIj4gxMFKtVsWZf6s+77jqZ3OsSo/Cu0FfXXBOCVaqEwLZ+KVAA==",
+        "requested": "[2.39.0, )",
+        "resolved": "2.39.0",
+        "contentHash": "FbULP5vFzlqtKEPi6uG3BQo8druvUf6J7yjz9CI1VLlR3gJgksLHdIwnSVDrt+X9yaH4oJqcf0F87oawbrPfFg==",
         "dependencies": {
           "JmesPath.Net": "1.1.0",
           "Microsoft.Bcl.Cryptography": "10.0.16",
@@ -193,9 +193,9 @@
           "Scriban.Signed": "7.6.1",
           "SimMetrics.Net": "1.0.5",
           "TinyMapper.Signed": "4.0.0",
-          "WireMock.Net.OpenApiParser": "2.38.0",
-          "WireMock.Net.Shared": "2.38.0",
-          "WireMock.Org.Abstractions": "2.38.0"
+          "WireMock.Net.OpenApiParser": "2.39.0",
+          "WireMock.Net.Shared": "2.39.0",
+          "WireMock.Org.Abstractions": "2.39.0"
         }
       },
       "xunit.v3.mtp-v2": {
@@ -1027,26 +1027,26 @@
       },
       "WireMock.Net.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.38.0",
-        "contentHash": "jMYiSjfGlCZnzMeGCHREI8tDLjck631UjJqdnEMeb+LjYX3w4Og40hwTm3DPshhPPSnxIaz2FKsMRTGzd2Uxcg=="
+        "resolved": "2.39.0",
+        "contentHash": "XhzUxlFWQZpFOUM0mJjygbhHY+R03HJz3A3xLGuf1GXWjYAw2Jw6+BlM+eyBLZLiDiM63dR6OY1vgm+lB9ET1g=="
       },
       "WireMock.Net.OpenApiParser": {
         "type": "Transitive",
-        "resolved": "2.38.0",
-        "contentHash": "mlV/VnKqoxhw8pqts1vQ1sTBIzlIEsuUnM31CMJGhTZgp4WGf4CsWT5eAO9f/HQT3n/KjryGLoMPXvUqe4ZNGQ==",
+        "resolved": "2.39.0",
+        "contentHash": "OUbXQGv2A7gT/mdFd5HovtAPvjN4u/riPR53tTfJSYSlALd8809eIeuH1Cp5svQwi7kTxPdntjsL6L4fu7HZ4Q==",
         "dependencies": {
           "Newtonsoft.Json": "13.0.4",
           "RamlToOpenApiConverter.SourceOnly": "0.50.0",
           "RandomDataGenerator.Net": "1.0.19.1",
           "SharpYaml": "2.1.5",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.38.0"
+          "WireMock.Net.Abstractions": "2.39.0"
         }
       },
       "WireMock.Net.Shared": {
         "type": "Transitive",
-        "resolved": "2.38.0",
-        "contentHash": "IX5JDQmtUBAT8SRE/pNNXemk6fDCpdpWV2TEQ6vJ5BuV27AR6smp1G0vBipbKr4PosGyuMC4aH4E9seqOgcz3g==",
+        "resolved": "2.39.0",
+        "contentHash": "4X4XixgU5HiXnxK/snAf3hUMmJo5jFtJcd0uRJ5XGWbEWs2BapepeKi3FA2f9XNk8WFBOmi5AXyqaWIUFfk3nw==",
         "dependencies": {
           "AnyOf": "0.5.0.1",
           "Handlebars.Net.Helpers": "2.5.5",
@@ -1059,13 +1059,13 @@
           "JsonConverter.Newtonsoft.Json": "0.14.0",
           "JsonConverter.System.Text.Json": "0.14.0",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.38.0"
+          "WireMock.Net.Abstractions": "2.39.0"
         }
       },
       "WireMock.Org.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.38.0",
-        "contentHash": "Z6XOdJ+FgwU6TcaABkO9Bc+yQWoM2GHxjOVkxE2svxBJ0PKh0LnCaB82DRGhJpAyxpqw3q8Kv99lAEzOI4v0aA=="
+        "resolved": "2.39.0",
+        "contentHash": "ps0wcohLbn2YxLredY+gulBCEa76ZCWp8MBHV3AuGtquxYfnqTf1lljfkCz6CzFlGenxGkrSjdLxHBwXO/C/iA=="
       },
       "XPath2": {
         "type": "Transitive",
@@ -1235,7 +1235,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.16, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -1323,9 +1323,9 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.14, )",
-        "resolved": "3.0.14",
-        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
+        "requested": "[3.0.16, )",
+        "resolved": "3.0.16",
+        "contentHash": "MHCwqBPyPG1ik17xJHvn/4KHO9gKLv8ST/2scuz1AryLKBmNMiH62aZ+5KIXGRWF4mcoA7kb5LtOyHBCOIJkEw==",
         "dependencies": {
           "xunit.v3.extensibility.core": "4.0.4"
         }
