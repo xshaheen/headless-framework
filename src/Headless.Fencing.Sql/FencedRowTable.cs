@@ -221,7 +221,11 @@ public sealed class FencedRowTable<TKey>
     /// takes <see langword="null" />.
     /// </param>
     /// <param name="table">The table's name, unquoted.</param>
-    /// <param name="key">How the key maps to columns.</param>
+    /// <param name="key">
+    /// How the key maps to columns. On SQL Server, the key columns must lead a primary key or an unfiltered index (with
+    /// text keys stored as <c>nvarchar</c>, because text parameters bind as <c>nvarchar</c>); otherwise every locked
+    /// read fails with SQL Server error 8622 (<c>FORCESEEK</c>).
+    /// </param>
     /// <param name="columns">The lease columns' names, or <see langword="null" /> for the defaults.</param>
     /// <param name="generationSequence">
     /// The name, unquoted and in <paramref name="schema" /> (unqualified when it is <see langword="null" />), of a sequence that issues generations across the whole

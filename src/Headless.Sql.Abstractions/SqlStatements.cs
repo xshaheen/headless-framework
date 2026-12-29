@@ -18,17 +18,21 @@ public readonly record struct SqlKeyColumn(string Column, string Parameter);
 /// <remarks>
 /// Its result set holds the row's <see cref="Columns" />, or no row. The lock is update-intent rather than shared: a
 /// reader that later writes in the same transaction would otherwise deadlock against a writer queued behind it.
+/// SQL Server always pins the read with <c>FORCESEEK</c> so a plan compiled on a nearly empty table never scans
+/// unrelated rows, and raises error 8622 when no index can seek <see cref="Key" /> (and <see cref="KeyPredicate" />,
+/// when the index is filtered).
 /// Do not mix <see cref="LockAbsentKey" /> (<c>HOLDLOCK</c> range locks) with <see cref="SqlUpsert" /> or
 /// <see cref="SqlInsertIfAbsent" /> on the same table: range locks and per-key application locks acquire in opposite
 /// orders and can deadlock.
 /// </remarks>
 /// <param name="Table">The quoted, qualified table.</param>
-/// <param name="Key">The row's key.</param>
+/// <param name="Key">The row's key; SQL Server requires an index whose leading columns can seek it.</param>
 /// <param name="Columns">The columns read.</param>
 /// <param name="KeyPredicate">
 /// The filter of a partial unique index the key belongs to, over unqualified columns and literals, or
 /// <see langword="null" /> when the key is the primary key or a full unique index. It is matched as written, so the
-/// engine can use that index.
+/// engine can seek that index (including <c>IS NOT NULL</c> filters on SQL Server, where <c>col = @param</c> alone
+/// does not imply <c>col IS NOT NULL</c>).
 /// </param>
 /// <param name="LockAbsentKey">
 /// Whether an absent row's key range is locked on SQL Server (<c>HOLDLOCK</c>). Defaults to <see langword="false" />:

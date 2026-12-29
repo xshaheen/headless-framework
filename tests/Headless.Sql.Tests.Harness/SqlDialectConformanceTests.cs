@@ -1226,6 +1226,112 @@ public abstract class SqlDialectConformanceTests : TestBase
         keys.Should().Equal("first");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_lock_read_an_absent_filtered_key_without_waiting_on_an_uncommitted_non_key_update(
+        bool lockAbsentKey
+    )
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        var table = await _CreateTableAsync();
+        var key = _Column("Key");
+        var value = _Column("Value");
+        var owner = _Column("Owner");
+        var ownerNotNull = $"{owner} IS NOT NULL";
+        var index = Dialect.Quote(Dialect.Name($"UxOwnerNotNull{Guid.NewGuid():N}"));
+        await _ExecuteAsync($"CREATE UNIQUE INDEX {index} ON {table} ({owner}) WHERE {ownerNotNull};", _ => { });
+        await _ExecuteAsync($"INSERT INTO {table} ({key}, {value}, {owner}) VALUES ('held', 1, 'stored');", _ => { });
+
+        await using var holder = await _OpenAsync();
+        await using var holderTx = await holder.BeginTransactionAsync(AbortToken);
+        await using (var update = holder.CreateCommand())
+        {
+            update.Transaction = holderTx;
+            update.CommandText = $"UPDATE {table} SET {value} = 2 WHERE {key} = 'held'";
+            (await update.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        }
+
+        var sql = Dialect.Render(
+            new SqlLockedRead(
+                table,
+                [new SqlKeyColumn(owner, "o")],
+                [key, value],
+                KeyPredicate: ownerNotNull,
+                LockAbsentKey: lockAbsentKey
+            )
+        );
+
+        foreach (var candidate in (string[])["absent", "z-absent"])
+        {
+            await using var readerConn = await _OpenAsync();
+            await using var readerTx = await readerConn.BeginTransactionAsync(AbortToken);
+            await using var read = readerConn.CreateCommand();
+            read.Transaction = readerTx;
+            read.CommandTimeout = 5;
+            read.CommandText = sql;
+            Dialect.AddParameter(read, "o", SqlColumnType.Text(64), candidate);
+
+            await using var reader = await read.ExecuteReaderAsync(AbortToken);
+            (await reader.ReadAsync(AbortToken)).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public virtual async Task should_lock_read_an_absent_filtered_key_without_waiting_on_an_uncommitted_insert_of_another_key()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        var table = await _CreateTableAsync();
+        var key = _Column("Key");
+        var value = _Column("Value");
+        var owner = _Column("Owner");
+        var ownerNotNull = $"{owner} IS NOT NULL";
+        var index = Dialect.Quote(Dialect.Name($"UxOwnerInsert{Guid.NewGuid():N}"));
+        await _ExecuteAsync($"CREATE UNIQUE INDEX {index} ON {table} ({owner}) WHERE {ownerNotNull};", _ => { });
+        await _ExecuteAsync($"INSERT INTO {table} ({key}, {value}, {owner}) VALUES ('stored', 1, 'm');", _ => { });
+
+        await using var inserter = await _OpenAsync();
+        await using var insertTx = await inserter.BeginTransactionAsync(AbortToken);
+        await using (var insert = inserter.CreateCommand())
+        {
+            insert.Transaction = insertTx;
+            insert.CommandText = $"INSERT INTO {table} ({key}, {value}, {owner}) VALUES ('first', 2, 'a')";
+            (await insert.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        }
+
+        var sql = Dialect.Render(
+            new SqlLockedRead(
+                table,
+                [new SqlKeyColumn(owner, "o")],
+                [key, value],
+                KeyPredicate: ownerNotNull,
+                LockAbsentKey: false
+            )
+        );
+
+        foreach (var candidate in (string[])["b", "z"])
+        {
+            await using var readerConn = await _OpenAsync();
+            await using var readerTx = await readerConn.BeginTransactionAsync(AbortToken);
+            await using var read = readerConn.CreateCommand();
+            read.Transaction = readerTx;
+            read.CommandTimeout = 5;
+            read.CommandText = sql;
+            Dialect.AddParameter(read, "o", SqlColumnType.Text(64), candidate);
+
+            await using var reader = await read.ExecuteReaderAsync(AbortToken);
+            (await reader.ReadAsync(AbortToken)).Should().BeFalse();
+        }
+    }
+
     [Fact]
     public virtual async Task should_insert_each_absent_key_of_a_list_once_and_keep_the_transaction_usable()
     {
