@@ -203,12 +203,7 @@ internal sealed class TusEndpointTestHost : IAsyncDisposable
         }
         catch
         {
-            if (app is not null)
-            {
-                await app.DisposeAsync();
-            }
-
-            directory.Delete(recursive: true);
+            await _ShutDownAsync(app, directory, startupFailed: true);
 
             throw;
         }
@@ -389,7 +384,65 @@ internal sealed class TusEndpointTestHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
-        await _app.DisposeAsync();
-        _directory.Delete(recursive: true);
+        await _ShutDownAsync(_app, _directory, startupFailed: false);
+    }
+
+    /// <summary>
+    /// Removes the upload directory. A failure names what is left in it, because the platform's message only says
+    /// that the directory could not be removed.
+    /// </summary>
+    internal static void DeleteDirectory(DirectoryInfo directory, Action<DirectoryInfo>? delete = null)
+    {
+        try
+        {
+            if (delete is null)
+            {
+                directory.Delete(recursive: true);
+            }
+            else
+            {
+                delete(directory);
+            }
+        }
+        catch (IOException e)
+        {
+            throw new IOException($"{e.Message} Remaining entries: {_DescribeEntries(directory)}", e);
+        }
+    }
+
+    private static async ValueTask _ShutDownAsync(WebApplication? app, DirectoryInfo directory, bool startupFailed)
+    {
+        if (app is not null)
+        {
+            // Disposing does not stop the host. Stopping it waits for the background warm-up, whose write probe
+            // would otherwise create a file in the directory while it is being removed.
+            try
+            {
+                await app.StopAsync();
+            }
+#pragma warning disable ERP022 // The startup failure the caller rethrows is the one to report.
+            catch (Exception) when (startupFailed) { }
+#pragma warning restore ERP022
+
+            await app.DisposeAsync();
+        }
+
+        DeleteDirectory(directory);
+    }
+
+    private static string _DescribeEntries(DirectoryInfo directory)
+    {
+        try
+        {
+            var entries = directory
+                .EnumerateFileSystemInfos("*", SearchOption.AllDirectories)
+                .Select(entry => Path.GetRelativePath(directory.FullName, entry.FullName));
+
+            return string.Join(", ", entries);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"not listed ({e.Message})";
+        }
     }
 }
