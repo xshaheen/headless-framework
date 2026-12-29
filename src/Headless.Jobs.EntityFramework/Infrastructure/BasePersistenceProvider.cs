@@ -3466,15 +3466,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
             futureReleasable.AddRange(rows.Select(static x => (x.Id, x.ScheduledAt!.Value)));
         }
 
-        foreach (var futureRow in futureReleasable)
+        foreach (var (childId, scheduledAt) in futureReleasable)
         {
-            var eligibleAt = futureRow.ScheduledAt;
+            var eligibleAt = scheduledAt;
             if (eligibleAt < releaseNow)
             {
                 eligibleAt = releaseNow;
             }
 
-            await jobs.Where(x => x.Id == futureRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+            await jobs.Where(x => x.Id == childId && x.Status == JobStatus.Idle && x.EligibleAt == null)
                 .WhereClaimableUnderParentTerminalGate(jobs)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
                 .ConfigureAwait(false);
@@ -3508,15 +3508,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                 strandedBranches.AddRange(rows.Select(static x => (x.Id, x.ScheduledAt!.Value)));
             }
 
-            foreach (var branchRow in strandedBranches)
+            foreach (var (childId, scheduledAt) in strandedBranches)
             {
-                var eligibleAt = branchRow.ScheduledAt;
+                var eligibleAt = scheduledAt;
                 if (eligibleAt < releaseNow)
                 {
                     eligibleAt = releaseNow;
                 }
 
-                await jobs.Where(x => x.Id == branchRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                await jobs.Where(x => x.Id == childId && x.Status == JobStatus.Idle && x.EligibleAt == null)
                     .WhereClaimableUnderParentTerminalGate(jobs)
                     .ExecuteUpdateAsync(
                         setters => setters.SetChangedAt().SetProperty(x => x.EligibleAt, eligibleAt),
@@ -3627,7 +3627,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         {
             var currentFrontier = frontier;
             var children = await jobsByParent
-                .Where(x => x.ParentId != null && ((IEnumerable<Guid>)currentFrontier).Contains(x.ParentId.Value))
+                // No null check beside it: SQL Server can answer "is not null" with a forced seek over every child row.
+                .Where(x => ((IEnumerable<Guid>)currentFrontier).Contains(x.ParentId!.Value))
                 .Select(x => new
                 {
                     x.Id,

@@ -22,7 +22,7 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
     private static readonly XNamespace _ShowPlanNs = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
 
     [Fact]
-    public async Task reconcile_reads_scan_no_time_jobs_index()
+    public async Task reconcile_reads_seek_time_jobs_one_key_at_a_time()
     {
         var ct = AbortToken;
         var capture = new _ChildReadCapture();
@@ -34,9 +34,10 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
             interceptor: capture,
             cancellationToken: ct
         );
-        var parents = await _SeedFinishedParentsAsync(host, count: 2, ct);
+        // The settled wait step sends the reconcile on to look for the children that wait released.
+        var parents = await _SeedFinishedParentsAsync(host, count: 2, ct, withSettledWait: true);
 
-        foreach (var (parentId, expectedReads) in new (Guid?, int)[] { (parents[0], 5), (null, 5) })
+        foreach (var (parentId, expectedReads) in new (Guid?, int)[] { (parents[0], 6), (null, 5) })
         {
             capture.Commands.Clear();
 
@@ -54,6 +55,9 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                 _ScannedTimeJobsIndexes(plan!)
                     .Should()
                     .BeEmpty("parent {0} must not scan TimeJobs; statement:\n{1}\nplan:\n{2}", parentId, read, plan);
+                _UnboundedTimeJobsSeeks(plan!)
+                    .Should()
+                    .BeEmpty("parent {0} must seek TimeJobs by key; statement:\n{1}\nplan:\n{2}", parentId, read, plan);
             }
 
             // A search the capture stopped seeing would otherwise go unchecked.
@@ -97,7 +101,9 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                 Task completion = Task.WhenAll(
                     parents.Select(id => host.Persistence.ApplyParentTerminalRunConditionsAsync(id, ct))
                 );
-                await Task.WhenAny(completion);
+                _ = await Task.WhenAny(completion);
+                // Read here, so that a failed report assertion leaves no unobserved failure behind.
+                _ = completion.Exception;
                 completions.Add(completion);
             }
 
@@ -121,8 +127,14 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
 
     // A finished parent with a due child, which the reconcile re-stamps and so locks in the due-time index, and a
     // later one that stays put.
-    private async Task<Guid[]> _SeedFinishedParentsAsync(StartedJobsHost host, int count, CancellationToken ct)
+    private async Task<Guid[]> _SeedFinishedParentsAsync(
+        StartedJobsHost host,
+        int count,
+        CancellationToken ct,
+        bool withSettledWait = false
+    )
     {
+        var waitIds = new List<Guid>();
         var parents = Enumerable
             .Range(0, count)
             .Select(_ =>
@@ -137,6 +149,17 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                         return child;
                     }),
                 ];
+
+                if (withSettledWait)
+                {
+                    var wait = _NewJob(scheduledAt: null);
+                    var released = _NewJob(new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero));
+                    released.RunCondition = RunCondition.OnSuccess;
+                    wait.Children = [released];
+                    parent.Children.Add(wait);
+                    waitIds.Add(wait.Id);
+                }
+
                 return parent;
             })
             .ToArray();
@@ -149,6 +172,16 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Succeeded' WHERE \"Id\" = @id;",
                 ct,
                 ("@id", parent.Id)
+            );
+        }
+
+        foreach (var waitId in waitIds)
+        {
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Succeeded', \"Function\" = @function WHERE \"Id\" = @id;",
+                ct,
+                ("@function", JobContract.WorkflowWaitFunction),
+                ("@id", waitId)
             );
         }
 
@@ -243,7 +276,13 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                 .Where(deadlock =>
                     deadlock
                         .Descendants("process")
-                        .Any(x => (string?)x.Attribute("currentdbname") == fixture.DatabaseName)
+                        .Any(x =>
+                            string.Equals(
+                                (string?)x.Attribute("currentdbname"),
+                                fixture.DatabaseName,
+                                StringComparison.Ordinal
+                            )
+                        )
                 ),
         ];
     }
@@ -298,8 +337,30 @@ public sealed class SqlServerParentReconcileTests(SqlServerJobsCoordinationFixtu
                     (string?)x.Attribute("PhysicalOp") is "Index Scan" or "Clustered Index Scan" or "Table Scan"
                 )
                 .Select(x => x.Elements().Elements(_ShowPlanNs + "Object").FirstOrDefault())
-                .Where(x => (string?)x?.Attribute("Table") == "[TimeJobs]")
+                .Where(x => string.Equals((string?)x?.Attribute("Table"), "[TimeJobs]", StringComparison.Ordinal))
                 .Select(x => (string?)x!.Attribute("Index") ?? "heap"),
+        ];
+
+    // A seek on "is not null" is reported as a seek but reads the children of every job.
+    private static string[] _UnboundedTimeJobsSeeks(string plan) =>
+        [
+            .. XDocument
+                .Parse(plan)
+                .Descendants(_ShowPlanNs + "IndexScan")
+                .Where(x =>
+                    string.Equals(
+                        (string?)x.Element(_ShowPlanNs + "Object")?.Attribute("Table"),
+                        "[TimeJobs]",
+                        StringComparison.Ordinal
+                    )
+                )
+                .Descendants(_ShowPlanNs + "SeekKeys")
+                .Where(x =>
+                    !x.Elements(_ShowPlanNs + "Prefix")
+                        .Any(p => string.Equals((string?)p.Attribute("ScanType"), "EQ", StringComparison.Ordinal))
+                    && (x.Element(_ShowPlanNs + "StartRange") is null || x.Element(_ShowPlanNs + "EndRange") is null)
+                )
+                .Select(x => x.ToString()),
         ];
 
     private async Task _ExecuteAsync(string sql, CancellationToken ct)
