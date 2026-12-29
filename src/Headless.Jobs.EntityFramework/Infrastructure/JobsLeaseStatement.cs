@@ -70,7 +70,9 @@ internal static class JobsLeaseStatement
     {
         try
         {
-            return await database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            return await SqlCancellation
+                .ObserveAsync(database.BeginTransactionAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch
         {
@@ -94,7 +96,9 @@ internal static class JobsLeaseStatement
 
         if (openedHere)
         {
-            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(context.Database.OpenConnectionAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         try
@@ -110,7 +114,9 @@ internal static class JobsLeaseStatement
                 .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
 
-            return await read(reader, cancellationToken).ConfigureAwait(false);
+            return await SqlCancellation
+                .ObserveAsync(read(reader, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
         finally
         {

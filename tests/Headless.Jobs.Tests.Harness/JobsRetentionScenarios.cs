@@ -181,6 +181,52 @@ public static class JobsRetentionScenarios
     }
 
     /// <summary>
+    /// A long prefix of chains that must stay bounds how many expired roots one pass scans instead of scanning the
+    /// entire expired history in a single fallback tick.
+    /// </summary>
+    public static async Task BoundsBlockedChainScanningPerPassAsync(
+        IJobsRetentionBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        // MaxBatchSize = 2, MaxBatches = 1 -> MaxPerPass = 2 -> scan ceiling is 4x (8 roots).
+        // Place 9 blocked chains ahead of 2 expired standalone jobs so a bounded pass stops at 8 scanned roots.
+        var blocked = Enumerable
+            .Range(0, 9)
+            .Select(i =>
+                _Chain(
+                    _Job(backend, JobStatus.Succeeded, _PastFailed + TimeSpan.FromMinutes(20 - i)),
+                    _Job(backend, JobStatus.Idle, finishedAge: null)
+                )
+            )
+            .ToArray();
+        var expired = Enumerable
+            .Range(0, 2)
+            .Select(i => _Job(backend, JobStatus.Succeeded, _PastSucceeded + TimeSpan.FromMinutes(5 - i)))
+            .ToArray();
+        await backend.Store.AddTimeJobsAsync([.. blocked.Select(chain => chain[0]), .. expired], cancellationToken);
+
+        var result = await backend.Store.PurgeFinishedJobsAsync(
+            _Request with
+            {
+                MaxBatchSize = 2,
+                MaxBatches = 1,
+            },
+            cancellationToken
+        );
+
+        result
+            .PurgedTimeJobs.Should()
+            .Be(0, "the pass must stop at its scan ceiling instead of walking every blocked page");
+        await _AssertOnlyRemainAsync(
+            backend,
+            [],
+            [.. blocked.SelectMany(chain => chain), .. expired],
+            cancellationToken
+        );
+    }
+
+    /// <summary>
     /// An expired occurrence goes unless the scheduler could still create its instant again, or it is its definition's
     /// last run.
     /// </summary>

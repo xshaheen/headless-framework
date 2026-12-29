@@ -347,6 +347,127 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
     }
 
     [Fact]
+    public virtual Task coordinated_keyed_and_idempotent_writes_leave_caller_entity_unmutated_on_savepoint_rollback()
+    {
+        var keyedArmed = false;
+        var idemArmed = false;
+        var keyedFault = new SaveChangesFailureInterceptor<TimeJobEntity>(
+            static _ => new InjectedFailureException(),
+            row => keyedArmed && row.Entity.BusinessKey != null
+        );
+        var idemFault = new SaveChangesFailureInterceptor<TimeJobEntity>(
+            static _ => new InjectedFailureException(),
+            row => idemArmed && row.Entity.BusinessKey == null
+        );
+
+        return _WithHostAsync(
+            async host =>
+            {
+                var writer = (Headless.Jobs.ICoordinatedJobWriter)host.Persistence;
+                var keyedEntity = new TimeJobEntity
+                {
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    ScheduledAt = _Due,
+                    Request = [1, 2, 3],
+                };
+                var childEntity = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    RunCondition = RunCondition.OnSuccess,
+                };
+                var idempotentEntity = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    ScheduledAt = null,
+                    Request = [4, 5, 6],
+                    Children = [childEntity],
+                };
+                TimeJobDueTimeSeeder seeder = (row, storeNow) =>
+                    row.Id == idempotentEntity.Id ? storeNow.AddMinutes(5) : null;
+
+                await fixture.RunCoordinatedTransactionAsync(
+                    host.Services,
+                    async (_, unitOfWork, _, _, ct) =>
+                    {
+                        var resource = (IRelationalUnitOfWorkResource)unitOfWork.Resource!;
+
+                        // 1. Keyed write fails inside savepoint and rolls back: caller's entity must stay clean.
+                        keyedArmed = true;
+                        var keyedFail = () =>
+                            writer.WriteKeyedTimeJobAsync(
+                                new JobKey("uow-savepoint-rollback"),
+                                keyedEntity,
+                                expectedGeneration: null,
+                                resource,
+                                ct
+                            );
+                        await keyedFail.Should().ThrowAsync<InjectedFailureException>();
+                        keyedArmed = false;
+
+                        keyedEntity.Id.Should().Be(Guid.Empty);
+                        keyedEntity.BusinessKey.Should().BeNull();
+                        keyedEntity.IntentFingerprint.Should().BeNull();
+                        keyedEntity.FingerprintAlgorithm.Should().BeNull();
+                        keyedEntity.Generation.Should().BeNull();
+                        keyedEntity.IsCurrentGeneration.Should().BeNull();
+
+                        // Retrying with the exact same entity inside the same recoverable UoW must succeed.
+                        var keyedRetry = await writer.WriteKeyedTimeJobAsync(
+                            new JobKey("uow-savepoint-rollback"),
+                            keyedEntity,
+                            expectedGeneration: null,
+                            resource,
+                            ct
+                        );
+                        keyedRetry.Result.Disposition.Should().Be(JobScheduleDisposition.Created);
+                        keyedEntity.BusinessKey.Should().Be("uow-savepoint-rollback");
+                        keyedEntity.Generation.Should().Be(1);
+                        keyedEntity.IsCurrentGeneration.Should().BeTrue();
+
+                        // 2. Idempotent write fails inside savepoint and rolls back: caller's entity and child must stay clean.
+                        idemArmed = true;
+                        var idemFail = () =>
+                            writer.WriteIdempotentTimeJobAsync(
+                                idempotentEntity,
+                                "uow-idem-rollback",
+                                TimeSpan.FromMinutes(10),
+                                seeder,
+                                resource,
+                                ct
+                            );
+                        await idemFail.Should().ThrowAsync<InjectedFailureException>();
+                        idemArmed = false;
+
+                        idempotentEntity.ScheduledAt.Should().BeNull();
+                        childEntity.Parent.Should().BeNull();
+                        childEntity.ParentId.Should().BeNull();
+                        childEntity.ScheduledAt.Should().BeNull();
+
+                        // Retrying with the exact same entity inside the same recoverable UoW must succeed and copy stamps back.
+                        var idemRetry = await writer.WriteIdempotentTimeJobAsync(
+                            idempotentEntity,
+                            "uow-idem-rollback",
+                            TimeSpan.FromMinutes(10),
+                            seeder,
+                            resource,
+                            ct
+                        );
+                        idemRetry.Created.Should().BeTrue();
+                        idempotentEntity.ScheduledAt.Should().NotBeNull();
+                        childEntity.ParentId.Should().Be(idempotentEntity.Id);
+                    },
+                    AbortToken
+                );
+
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 3);
+            },
+            interceptors: [keyedFault, idemFault]
+        );
+    }
+
+    [Fact]
     public virtual Task failed_savepoint_restoration_requires_outer_rollback()
     {
         // Armed inside the transaction so the first generation's own save commits normally.

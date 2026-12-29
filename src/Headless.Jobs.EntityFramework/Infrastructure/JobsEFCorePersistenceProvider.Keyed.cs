@@ -34,22 +34,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         // Preserve the successful input-entity updates without exposing a failed or rejected attempt to the caller.
         if (writeResult.Result.Disposition is JobScheduleDisposition.Created or JobScheduleDisposition.Replaced)
         {
-            job.ScheduledAt = persisted.ScheduledAt;
-            job.Request = persisted.Request;
-            job.RetryDelays = persisted.RetryDelays;
-            job.Id = persisted.Id;
-            job.BusinessKey = persisted.BusinessKey;
-            job.IntentFingerprint = persisted.IntentFingerprint;
-            job.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
-            job.Generation = persisted.Generation;
-            job.IsCurrentGeneration = persisted.IsCurrentGeneration;
-            job.Status = persisted.Status;
-            job.Lease = persisted.Lease;
-            job.CreatedAt = persisted.CreatedAt;
-            job.UpdatedAt = persisted.UpdatedAt;
+            _CopyPersistedKeyedState(job, persisted);
         }
 
         return writeResult.Result;
+    }
+
+    private static void _CopyPersistedKeyedState(TimeJobEntity target, TimeJobEntity persisted)
+    {
+        target.ScheduledAt = persisted.ScheduledAt;
+        target.Request = persisted.Request;
+        target.RetryDelays = persisted.RetryDelays;
+        target.Id = persisted.Id;
+        target.BusinessKey = persisted.BusinessKey;
+        target.IntentFingerprint = persisted.IntentFingerprint;
+        target.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
+        target.Generation = persisted.Generation;
+        target.IsCurrentGeneration = persisted.IsCurrentGeneration;
+        target.Status = persisted.Status;
+        target.Lease = persisted.Lease;
+        target.CreatedAt = persisted.CreatedAt;
+        target.UpdatedAt = persisted.UpdatedAt;
     }
 
     // The supplied-context kernel also serves a caller-owned transaction; it never commits or starts a transaction.

@@ -62,13 +62,23 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         // Preserve the successful input-entity updates (mirrors the keyed kernel) so the manager's caller sees
         // the durable state. A hit replaces the pre-stamped id with the reservation's stored job id; a creation also
         // carries back the due time the store resolved.
-        job.Id = result.JobId;
-        if (result.Created)
-        {
-            job.ScheduledAt = persisted.ScheduledAt;
-        }
+        _CopyPersistedIdempotentState(job, persisted, result);
 
         return result;
+    }
+
+    private static void _CopyPersistedIdempotentState(
+        TimeJobEntity target,
+        TimeJobEntity persisted,
+        JobIdempotencyEnqueueResult result
+    )
+    {
+        target.Id = result.JobId;
+        if (result.Created)
+        {
+            target.ScheduledAt = persisted.ScheduledAt;
+            target.CopyPersistedChildrenFrom(persisted);
+        }
     }
 
     public Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
@@ -169,6 +179,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     )
     {
         JobsIdempotencyModelConfiguration.ValidateOrdinalScope(context);
+        JobIntentFingerprint.RejectOrdinaryMutation(job);
         _RejectCallerWorkflowMetadata(job);
         var scopeKey = JobContract.CanonicalScopeKey(job.TenantId);
         await JobsKeyLock
@@ -248,6 +259,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         }
 
         await context.Set<TimeJobEntity>().AddAsync(job, cancellationToken).ConfigureAwait(false);
+        var hasParentReferences = job.ParentId is not null || job.Parent is not null || job.Children is { Count: > 0 };
+        if (hasParentReferences)
+        {
+            await _GuardTimeJobParentReferencesAsync(
+                    context,
+                    context.ChangeTracker.Entries<TimeJobEntity>().Select(entry => entry.Entity.Id),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
         await context.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
         return new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : now };
     }

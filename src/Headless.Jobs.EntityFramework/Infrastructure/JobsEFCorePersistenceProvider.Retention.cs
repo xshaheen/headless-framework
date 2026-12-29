@@ -41,29 +41,60 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
 
         var timeJobs = 0;
         var chains = 0;
+        var scannedRoots = 0;
         var occurrences = 0;
+        var passStarted = TimeProvider.GetTimestamp();
 
         foreach (var (status, cutoff) in rules.TimeJobCutoffs)
         {
-            var (purgedRows, purgedChains) = await _PurgeFinishedChainsAsync(
+            if (
+                chains >= rules.MaxPerPass
+                || scannedRoots >= rules.MaxScannedRoots
+                || (
+                    scannedRoots > 0
+                    && TimeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultFinishedJobPurgePassTimeBudget
+                )
+            )
+            {
+                break;
+            }
+
+            var (purgedRows, purgedChains, scanned) = await _PurgeFinishedChainsAsync(
                     status,
                     cutoff,
                     rules,
                     rules.MaxPerPass - chains,
+                    rules.MaxScannedRoots - scannedRoots,
+                    passStarted,
+                    hasScannedAny: scannedRoots > 0,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
             timeJobs += purgedRows;
             chains += purgedChains;
+            scannedRoots += scanned;
         }
 
         foreach (var (status, cutoff) in rules.OccurrenceCutoffs)
         {
+            if (
+                occurrences >= rules.MaxPerPass
+                || (
+                    (scannedRoots > 0 || occurrences > 0)
+                    && TimeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultFinishedJobPurgePassTimeBudget
+                )
+            )
+            {
+                break;
+            }
+
             occurrences += await _PurgeFinishedOccurrencesAsync(
                     status,
                     cutoff,
                     rules.MaxBatchSize,
                     rules.MaxPerPass - occurrences,
+                    passStarted,
+                    hasWorkDone: scannedRoots > 0 || occurrences > 0,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -73,28 +104,43 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     }
 
     // Pages past chains it cannot delete yet, so a long run of them at the old end never hides the expired ones behind.
-    // The whole pass keeps one position, so it reads that run once however many batches it deletes.
-    private async Task<(int Rows, int Chains)> _PurgeFinishedChainsAsync(
+    // The whole pass keeps one position, so it reads that run once however many batches it deletes, and caps both
+    // scanned roots and pass duration so blocked history cannot hold back the timed-out work behind it.
+    private async Task<(int Rows, int Chains, int Scanned)> _PurgeFinishedChainsAsync(
         JobStatus status,
         DateTimeOffset cutoff,
         FinishedJobRetentionRules rules,
         int maxChains,
+        int maxScannedRoots,
+        long passStarted,
+        bool hasScannedAny,
         CancellationToken cancellationToken
     )
     {
         var rows = 0;
         var chains = 0;
+        var scanned = 0;
         FinishedRow? after = null;
 
-        while (chains < maxChains)
+        while (
+            chains < maxChains
+            && scanned < maxScannedRoots
+            && (
+                !(hasScannedAny || scanned > 0)
+                || TimeProvider.GetElapsedTime(passStarted) < JobValueLimits.DefaultFinishedJobPurgePassTimeBudget
+            )
+        )
         {
-            var roots = await _ReadExpiredRootsAsync(status, cutoff, after, rules.MaxBatchSize, cancellationToken)
+            var pageSize = Math.Min(rules.MaxBatchSize, maxScannedRoots - scanned);
+            var roots = await _ReadExpiredRootsAsync(status, cutoff, after, pageSize, cancellationToken)
                 .ConfigureAwait(false);
 
             if (roots.Length == 0)
             {
                 break;
             }
+
+            scanned += roots.Length;
 
             var (purgedRows, purgedChains) = await _DeleteFinishedChainsAsync(
                     [.. roots.Select(static root => root.Id)],
@@ -106,7 +152,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
             rows += purgedRows;
             chains += purgedChains;
 
-            if (roots.Length < rules.MaxBatchSize)
+            if (roots.Length < pageSize)
             {
                 break;
             }
@@ -114,7 +160,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
             after = roots[^1];
         }
 
-        return (rows, chains);
+        return (rows, chains, scanned);
     }
 
     // Leaves the children to the chain walk: SQL Server cannot estimate a check for them here, and falls back to
@@ -381,12 +427,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         DateTimeOffset cutoff,
         int maxBatchSize,
         int maxOccurrences,
+        long passStarted,
+        bool hasWorkDone,
         CancellationToken cancellationToken
     )
     {
         var purged = 0;
 
-        while (purged < maxOccurrences)
+        while (
+            purged < maxOccurrences
+            && (
+                !(hasWorkDone || purged > 0)
+                || TimeProvider.GetElapsedTime(passStarted) < JobValueLimits.DefaultFinishedJobPurgePassTimeBudget
+            )
+        )
         {
             var batchSize = Math.Min(maxBatchSize, maxOccurrences - purged);
             var deleted = await _PurgeFinishedOccurrenceBatchAsync(status, cutoff, batchSize, cancellationToken)

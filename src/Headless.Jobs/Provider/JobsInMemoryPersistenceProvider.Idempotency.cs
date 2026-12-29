@@ -72,6 +72,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             _idempotencyReservations[identity] = (candidate.Id, utcNow + idempotencyTtl);
             job.Id = candidate.Id;
             job.ScheduledAt = candidate.ScheduledAt;
+            job.CopyPersistedChildrenFrom(candidate);
 
             return Task.FromResult(
                 new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : utcNow }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Checks;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 
@@ -108,16 +109,28 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNull(job);
         await using var context = _CreateCoordinatedContext(relationalResource);
         _RequireKeyedSavepoints(context);
+        // Clone before the savepoint-wrapped kernel runs so a rolled-back attempt or conflict race never leaves
+        // durable stamps on the caller's entity.
+        var candidate = job.Clone();
         var writeResult = await _WithSavepointAsync(
                 context,
                 "keyed Jobs operation",
-                () => _ScheduleKeyedAsync(context, key, job, expectedGeneration, cancellationToken),
+                () => _ScheduleKeyedAsync(context, key, candidate, expectedGeneration, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return writeResult with { Result = writeResult.Result with { IsProvisional = true } };
+        if (writeResult.Result.Disposition is JobScheduleDisposition.Created or JobScheduleDisposition.Replaced)
+        {
+            _CopyPersistedKeyedState(job, candidate);
+        }
+
+        return writeResult with
+        {
+            Result = writeResult.Result with { IsProvisional = true },
+        };
     }
 
     async Task<JobScheduleResult> ICoordinatedJobWriter.CancelKeyedTimeJobAsync(
@@ -149,15 +162,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNull(job);
         await using var context = _CreateCoordinatedContext(relationalResource);
         _RequireKeyedSavepoints(context);
+        // Deep-clone before the savepoint-wrapped kernel runs so a rolled-back attempt never leaves resolved due
+        // times or EF-attached child parent references on the caller's entity.
+        var candidate = job.Clone();
         var result = await _WithSavepointAsync(
                 context,
                 "idempotent Jobs enqueue",
-                () => _AddIdempotentAsync(context, job, idempotencyKey, idempotencyTtl, seeder, cancellationToken),
+                () =>
+                    _AddIdempotentAsync(context, candidate, idempotencyKey, idempotencyTtl, seeder, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
+        _CopyPersistedIdempotentState(job, candidate, result);
         return result with { IsProvisional = true };
     }
 

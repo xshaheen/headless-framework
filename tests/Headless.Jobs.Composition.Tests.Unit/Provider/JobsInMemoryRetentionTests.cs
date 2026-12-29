@@ -36,6 +36,43 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         JobsRetentionScenarios.ReachesExpiredJobsBehindChainsItMustKeepAsync(new Backend(), AbortToken);
 
     [Fact]
+    public Task a_purge_caps_blocked_chain_scanning_per_pass() =>
+        JobsRetentionScenarios.BoundsBlockedChainScanningPerPassAsync(new Backend(), AbortToken);
+
+    [Fact]
+    public async Task a_finished_chain_purge_stops_when_the_pass_time_budget_elapses()
+    {
+        var clock = new SteppingTimeProvider(_Now, TimeSpan.FromSeconds(6));
+        var backend = new Backend(clock);
+        var jobs = Enumerable
+            .Range(0, 4)
+            .Select(i => new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "billing.charge",
+                Status = JobStatus.Succeeded,
+                ScheduledAt = _Now.AddDays(-2).AddMinutes(i),
+                ExecutedAt = _Now.AddDays(-2).AddMinutes(i),
+            })
+            .ToArray();
+        await backend.Store.AddTimeJobsAsync(jobs, AbortToken);
+
+        var result = await backend.Store.PurgeFinishedJobsAsync(
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = TimeSpan.FromHours(24),
+                MaxBatchSize = 1,
+                MaxBatches = 4,
+            },
+            AbortToken
+        );
+
+        result
+            .PurgedTimeJobs.Should()
+            .Be(1, "once the pass time budget elapses after the first batch, remaining batches wait for the next pass");
+    }
+
+    [Fact]
     public Task an_occurrence_is_kept_while_it_is_the_last_run_or_unreconciled() =>
         JobsRetentionScenarios.DeletesOccurrencesButKeepsTheLastRunAndTheUnreconciledOnesAsync(
             new Backend(),
@@ -158,14 +195,25 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         result.Should().Be(default(FinishedJobPurgeResult));
     }
 
+    private sealed class SteppingTimeProvider(DateTimeOffset utcNow, TimeSpan stepPerRead) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => utcNow;
+
+        public override long GetTimestamp() => Interlocked.Add(ref _ticks, stepPerRead.Ticks);
+    }
+
     private sealed class Backend : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
         private readonly JobsInMemoryPersistenceProvider _provider;
 
-        public Backend()
+        public Backend(TimeProvider? timeProvider = null)
         {
             var services = new ServiceCollection();
-            services.AddSingleton<TimeProvider>(Clock);
+            services.AddSingleton<TimeProvider>(timeProvider ?? Clock);
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
             _provider = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());

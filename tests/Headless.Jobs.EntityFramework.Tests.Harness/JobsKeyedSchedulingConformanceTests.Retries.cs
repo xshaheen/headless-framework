@@ -223,6 +223,50 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task idempotent_chain_insert_replays_fault_without_corrupting_children(bool preAssignedRootId)
+    {
+        var saves = new ArmedSaves();
+        var fault = _FailFirstArmedSave(saves);
+        await using var host = await _CreateRetryHostAsync(fault);
+        var root = _RetryCandidate();
+        if (!preAssignedRootId)
+        {
+            root.Id = Guid.Empty;
+        }
+
+        root.ScheduledAt = null;
+        var child = _RetryCandidate();
+        child.RunCondition = RunCondition.OnSuccess;
+        child.ScheduledAt = null;
+        root.Children.Add(child);
+        saves.Armed = true;
+
+        var result = await _RetryStore(host)
+            .AddIdempotentTimeJobAsync(
+                root,
+                $"idem-chain-retry-{preAssignedRootId}",
+                TimeSpan.FromMinutes(10),
+                static (_, storeNow) => storeNow.AddHours(1),
+                AbortToken
+            );
+
+        result.Created.Should().BeTrue();
+        result.JobId.Should().Be(root.Id);
+        root.Id.Should().NotBeEmpty();
+        root.ScheduledAt.Should().NotBeNull();
+        child.ScheduledAt.Should().NotBeNull();
+        child.Parent.Should().BeNull("caller children must not retain a reference to an internal attempt clone");
+        saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
+
+        await using var context = await _CreateRetryContextAsync(host);
+        var stored = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
+        stored.Should().HaveCount(2, "retry must not insert a phantom duplicate root");
+        stored.Single(row => row.Id == child.Id).ParentId.Should().Be(root.Id);
+    }
+
+    [Theory]
     [InlineData("roots")]
     [InlineData("chain")]
     [InlineData("seeded-roots")]

@@ -47,7 +47,12 @@ internal static class JobsHeldConnection
         return AmbientTransaction.RunSuppressedAsync((context, statements, cancellationToken), static async state =>
         {
             // EF counts opens, so a statement that opens the same context's connection again reuses this one.
-            await state.context.Database.OpenConnectionAsync(state.cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(
+                    state.context.Database.OpenConnectionAsync(state.cancellationToken),
+                    state.cancellationToken
+                )
+                .ConfigureAwait(false);
 
             try
             {

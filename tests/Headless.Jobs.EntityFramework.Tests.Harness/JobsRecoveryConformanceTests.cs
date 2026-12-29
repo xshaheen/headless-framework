@@ -322,6 +322,22 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         second.HasMore.Should().BeFalse();
     }
 
+    [Fact]
+    public virtual async Task fingerprint_sweep_returns_store_clock_when_no_definitions_are_stale()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "fingerprint-empty-clock",
+            start: false,
+            cancellationToken: ct
+        );
+
+        var page = await _SweepStaleAsync(host.Persistence, limit: 10, cancellationToken: ct);
+
+        page.Candidates.Should().BeEmpty();
+        page.StoreNow.Should().BeAfter(DateTimeOffset.UnixEpoch);
+    }
+
     /// <summary>An occurrence another node is executing is left alone and its instant is not duplicated.</summary>
     [Fact]
     public virtual Task recovery_leaves_an_executing_occurrence_untouched() =>

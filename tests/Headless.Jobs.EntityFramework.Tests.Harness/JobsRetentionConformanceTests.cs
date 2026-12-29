@@ -38,6 +38,10 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         _RunAsync(JobsRetentionScenarios.ReachesExpiredJobsBehindChainsItMustKeepAsync);
 
     [Fact]
+    public virtual Task a_purge_caps_blocked_chain_scanning_per_pass() =>
+        _RunAsync(JobsRetentionScenarios.BoundsBlockedChainScanningPerPassAsync);
+
+    [Fact]
     public virtual Task an_occurrence_is_kept_while_it_is_the_last_run_or_unreconciled() =>
         _RunAsync(JobsRetentionScenarios.DeletesOccurrencesButKeepsTheLastRunAndTheUnreconciledOnesAsync);
 

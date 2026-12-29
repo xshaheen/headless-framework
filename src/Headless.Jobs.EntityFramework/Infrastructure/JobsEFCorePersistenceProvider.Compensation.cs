@@ -1934,7 +1934,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
             var inIds = set.InIds(nameof(JobWorkflowInstanceEntity.Id), chunk);
             var sql = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
                 ? $"SELECT {mapping.Id} FROM {mapping.Table} WHERE {inIds} ORDER BY {mapping.Id} FOR UPDATE;"
-                : $"SELECT {mapping.Id} FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK) WHERE {inIds} ORDER BY {mapping.Id};";
+                : $"SELECT {mapping.Id} FROM {mapping.Table} WITH (UPDLOCK, ROWLOCK) WHERE {inIds} ORDER BY {mapping.Id};";
 
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;

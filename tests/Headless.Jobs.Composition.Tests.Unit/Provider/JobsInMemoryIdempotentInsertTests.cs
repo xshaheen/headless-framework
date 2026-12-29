@@ -138,6 +138,58 @@ public sealed class JobsInMemoryIdempotentInsertTests : TestBase
         stored!.ScheduledAt.Should().Be(_Now.AddHours(1));
     }
 
+    [Fact]
+    public async Task should_leave_callers_children_unchanged_when_the_insert_is_refused()
+    {
+        // given
+        var store = _CreateStore();
+        var validChild = _CreateJob(function: "orders.child");
+        validChild.RunCondition = RunCondition.OnSuccess;
+        var invalidChild = _CreateJob(function: " orders.invalid");
+        invalidChild.RunCondition = RunCondition.OnSuccess;
+        var refused = _CreateJob();
+        refused.Id = Guid.Empty;
+        refused.Children = [validChild, invalidChild];
+
+        // when
+        var act = async () => await store.AddIdempotentTimeJobAsync(refused, _Key, _Window, _InOneHour, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>();
+        refused.Id.Should().BeEmpty();
+        refused.ScheduledAt.Should().BeNull();
+        validChild.ScheduledAt.Should().BeNull();
+        validChild.ParentId.Should().BeNull();
+        validChild.Parent.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_propagate_seeded_due_time_to_children_without_pointing_parent_to_clone()
+    {
+        // given
+        var store = _CreateStore();
+        var child = _CreateJob(function: "orders.child");
+        child.RunCondition = RunCondition.OnSuccess;
+        var job = _CreateJob();
+        job.Id = Guid.Empty;
+        job.Children = [child];
+
+        // when
+        var result = await store.AddIdempotentTimeJobAsync(job, _Key, _Window, _InOneHour, AbortToken);
+
+        // then
+        result.Created.Should().BeTrue();
+        job.Id.Should().Be(result.JobId);
+        job.ScheduledAt.Should().Be(_Now.AddHours(1));
+        child.ScheduledAt.Should().Be(_Now.AddHours(1));
+        child.ParentId.Should().Be(job.Id);
+        child.Parent.Should().BeNull();
+        var storedChild = await store.GetTimeJobByIdAsync(child.Id, AbortToken);
+        storedChild.Should().NotBeNull();
+        storedChild!.ScheduledAt.Should().Be(_Now.AddHours(1));
+        storedChild.ParentId.Should().Be(job.Id);
+    }
+
     private static DateTimeOffset? _InOneHour(BaseJobEntity job, DateTimeOffset storeNow) => storeNow.AddHours(1);
 
     private static TimeJobEntity _CreateJob(string function = "orders.export") =>

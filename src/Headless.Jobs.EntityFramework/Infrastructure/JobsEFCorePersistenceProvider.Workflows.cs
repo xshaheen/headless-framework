@@ -1710,7 +1710,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
                 """,
             "Microsoft.EntityFrameworkCore.SqlServer" => $"""
                 SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}, {mapping.PurgeAfter}, {mapping.DeadlineAt}
-                FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+                FROM {mapping.Table} WITH (UPDLOCK, ROWLOCK)
                 WHERE {mapping.Id} = @id
                 """,
             _ => $"""
