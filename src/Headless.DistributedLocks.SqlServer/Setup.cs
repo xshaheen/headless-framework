@@ -19,7 +19,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="HeadlessDistributedLocksSetupBuilder"/> and standalone transaction-scoped unit-of-work locks on
 /// <see cref="IServiceCollection"/>.
 /// </summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

@@ -108,7 +108,9 @@ internal static class JobValueLimits
     /// </summary>
     internal static int ResolveMaxGroupReadBytes(int maxFanOutWidth, int maxJobValueBytes)
     {
-        var computed = (long)Math.Max(1, maxFanOutWidth) * Math.Max(1, maxJobValueBytes);
-        return (int)Math.Min(computed, DefaultMaxGroupReadBytes);
+        var effectiveItemMax = Math.Max(1, maxJobValueBytes);
+        var cap = Math.Max(DefaultMaxGroupReadBytes, effectiveItemMax);
+        var computed = (long)Math.Max(1, maxFanOutWidth) * effectiveItemMax;
+        return (int)Math.Min(computed, cap);
     }
 }

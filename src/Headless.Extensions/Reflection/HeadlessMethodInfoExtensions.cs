@@ -8,7 +8,6 @@ namespace System.Reflection;
 /// <summary>
 /// Extension methods over <see cref="MethodInfo"/>.
 /// </summary>
-[PublicAPI]
 public static class HeadlessMethodInfoExtensions
 {
     /// <summary>Checks if given method is an async method.</summary>
@@ -19,7 +18,6 @@ public static class HeadlessMethodInfoExtensions
     /// <see cref="System.Runtime.CompilerServices.AsyncStateMachineAttribute"/>; otherwise <see langword="false"/>.
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="method"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static bool IsAsync(this MethodInfo method)
     {
         Argument.IsNotNull(method);

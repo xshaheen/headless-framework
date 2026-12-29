@@ -9,7 +9,6 @@ namespace Headless.Idempotency;
 /// The schema that holds the record table is shared by every idempotency provider and configured through
 /// <see cref="IdempotencyStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 public abstract class RelationalIdempotencyOptions
 {
     /// <summary>

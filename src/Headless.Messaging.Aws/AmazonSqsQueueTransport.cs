@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Amazon.SQS;
 using Amazon.SQS.Model;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -14,7 +15,10 @@ internal sealed class AmazonSqsQueueTransport(
 ) : IQueueTransport
 {
     private readonly ConcurrentDictionary<string, string> _queueUrlMaps = new(StringComparer.Ordinal);
+    private readonly Lock _clientLock = new();
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _semaphore while an in-flight init holds it throws ObjectDisposedException from finally; SemaphoreSlim allocates no WaitHandle unless AvailableWaitHandle is read.
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+#pragma warning restore CA2213
     private IAmazonSQS? _sqsClient;
 
     // Set once DisposeAsync runs: a later send fails instead of reaching the broker.
@@ -33,16 +37,32 @@ internal sealed class AmazonSqsQueueTransport(
             return OperateResult.Failed(new ObjectDisposedException(nameof(AmazonSqsQueueTransport)));
         }
 
+        string? affinityKey;
+        Dictionary<string, MessageAttributeValue> attributes;
         try
         {
             // Only a FIFO destination has a message group to map the key to; a standard one carries the key in the
             // header bag, where the group's length and character limits do not apply.
-            var affinityKey = message.Name.IsAwsFifoName() ? AwsRoutingAffinity.Mapping.ResolveKey(message) : null;
+            affinityKey = message.Name.IsAwsFifoName() ? AwsRoutingAffinity.Mapping.ResolveKey(message) : null;
+            attributes = SqsHeaderCodec.Encode(message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            var errors = new OperateError
+            {
+                Code = ex.HResult.ToString(CultureInfo.InvariantCulture),
+                Description = ex.Message,
+            };
+
+            return OperateResult.Permanent(new MessageSendFailedException(ex.Message, ex), errors);
+        }
+
+        try
+        {
             var queueName = AwsPhysicalAddress.QueueDestination(sqsOptionsAccessor.Value.HostPrefix, message.Name);
             var body = message.Body.Length > 0 ? Encoding.UTF8.GetString(message.Body.Span) : string.Empty;
-            var attributes = SqsHeaderCodec.Encode(message);
 
-            var queueUrl = await _GetQueueUrlAsync(queueName, cancellationToken).ConfigureAwait(false);
+            var (queueUrl, sqsClient) = await _GetQueueUrlAsync(queueName, cancellationToken).ConfigureAwait(false);
             var request = new SendMessageRequest
             {
                 QueueUrl = queueUrl,
@@ -59,11 +79,11 @@ internal sealed class AmazonSqsQueueTransport(
                     && !string.IsNullOrWhiteSpace(messageId)
                 )
                 {
-                    request.MessageDeduplicationId = messageId;
+                    request.MessageDeduplicationId = AwsRoutingAffinity.ResolveFifoDeduplicationId(messageId);
                 }
             }
 
-            await _sqsClient!.SendMessageAsync(request, cancellationToken).ConfigureAwait(false);
+            await sqsClient.SendMessageAsync(request, cancellationToken).ConfigureAwait(false);
 
             if (logger.IsEnabled(LogLevel.Debug))
             {
@@ -75,6 +95,10 @@ internal sealed class AmazonSqsQueueTransport(
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (ObjectDisposedException ex)
+        {
+            return OperateResult.Failed(ex);
         }
         catch (Exception ex)
         {
@@ -106,39 +130,62 @@ internal sealed class AmazonSqsQueueTransport(
             return ValueTask.CompletedTask;
         }
 
-        _semaphore.Dispose();
-        _sqsClient?.Dispose();
+        IAmazonSQS? sqsClient;
+        lock (_clientLock)
+        {
+            sqsClient = _sqsClient;
+            _sqsClient = null;
+        }
+
+        sqsClient?.Dispose();
         return ValueTask.CompletedTask;
     }
 
-    private async Task<string> _GetQueueUrlAsync(string queueName, CancellationToken cancellationToken)
+    private IAmazonSQS _GetOrCreateClient()
+    {
+        var client = Volatile.Read(ref _sqsClient);
+        if (client is not null)
+        {
+            return client;
+        }
+
+        lock (_clientLock)
+        {
+            Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+            return _sqsClient ??= AwsClientFactory.CreateSqsClient(sqsOptionsAccessor.Value);
+        }
+    }
+
+    private async Task<(string QueueUrl, IAmazonSQS Client)> _GetQueueUrlAsync(
+        string queueName,
+        CancellationToken cancellationToken
+    )
     {
         if (_queueUrlMaps.TryGetValue(queueName, out var queueUrl))
         {
-            return queueUrl;
+            return (queueUrl, _GetOrCreateClient());
         }
 
         await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
+            var sqsClient = _GetOrCreateClient();
+
             if (_queueUrlMaps.TryGetValue(queueName, out queueUrl))
             {
-                return queueUrl;
+                return (queueUrl, sqsClient);
             }
-
-            var options = sqsOptionsAccessor.Value;
-            _sqsClient ??= AwsClientFactory.CreateSqsClient(options);
 
             // The queue is the deployment's (resources provision); a missing one fails the send naming that step, and
             // the failure is not cached, so the next retry finds a queue provisioned since.
             queueUrl = await AwsTopology
-                .RequireQueueUrlAsync(_sqsClient, queueName, cancellationToken)
+                .RequireQueueUrlAsync(sqsClient, queueName, cancellationToken)
                 .ConfigureAwait(false);
 
             _queueUrlMaps[queueName] = queueUrl;
 
-            return queueUrl;
+            return (queueUrl, sqsClient);
         }
         finally
         {

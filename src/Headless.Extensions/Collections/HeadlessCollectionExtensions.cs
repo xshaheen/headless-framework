@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace System.Collections.Generic;
 
 /// <summary>Extension methods for adding to and removing from generic collections.</summary>
-[PublicAPI]
 public static class HeadlessCollectionExtensions
 {
     // Above this list size, a per-item List<T>.Contains scan (O(n)) is worth replacing with a one-time
@@ -163,41 +162,100 @@ public static class HeadlessCollectionExtensions
 
     /// <summary>
     /// Removes all items from the collection that satisfy the given <paramref name="predicate"/>.
+    /// Each item is evaluated once in order before the collection is modified, so a throwing predicate leaves the
+    /// collection unchanged.
     /// </summary>
-    /// <typeparam name="T">Type of the items in the collection</typeparam>
-    /// <param name="source">The collection</param>
-    /// <param name="predicate">The condition to remove the items</param>
-    /// <returns>List of removed items</returns>
+    /// <typeparam name="T">Type of the items in the collection.</typeparam>
+    /// <param name="source">The collection.</param>
+    /// <param name="predicate">The condition to remove the items.</param>
+    /// <returns>List of removed items.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="source"/> or <paramref name="predicate"/> is <see langword="null"/>.
+    /// </exception>
     public static IList<T> RemoveAll<T>(this ICollection<T> source, Func<T, bool> predicate)
     {
-        var items = source.Where(predicate).ToList();
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(predicate);
 
-        // List<T>.RemoveAll is a single O(n) compaction pass; the generic fallback is O(n*k) because each
-        // ICollection<T>.Remove rescans from the start.
         if (source is List<T> list)
         {
-            list.RemoveAll(new Predicate<T>(predicate));
-        }
-        else
-        {
-            foreach (var item in items)
+            // List<T>.RemoveAll moves items while it evaluates, so a throwing predicate would leave it half moved.
+            List<T> kept = [with(list.Count)];
+            List<T> removed = [];
+
+            foreach (var item in list)
             {
-                source.Remove(item);
+                if (predicate(item))
+                {
+                    removed.Add(item);
+                }
+                else
+                {
+                    kept.Add(item);
+                }
             }
+
+            if (removed.Count > 0)
+            {
+                list.Clear();
+                list.AddRange(kept);
+            }
+
+            return removed;
+        }
+
+        if (source is IList<T> indexedList)
+        {
+            List<T> removed = [];
+            List<int> indicesToRemove = [];
+
+            for (var i = 0; i < indexedList.Count; i++)
+            {
+                var item = indexedList[i];
+
+                if (predicate(item))
+                {
+                    removed.Add(item);
+                    indicesToRemove.Add(i);
+                }
+            }
+
+            // By index, because Remove takes the first equal element, which need not be the one that matched.
+            for (var i = indicesToRemove.Count - 1; i >= 0; i--)
+            {
+                indexedList.RemoveAt(indicesToRemove[i]);
+            }
+
+            return removed;
+        }
+
+        List<T> items = [.. source.Where(predicate)];
+
+        foreach (var item in items)
+        {
+            source.Remove(item);
         }
 
         return items;
     }
 
     /// <summary>
-    /// Removes all items from the collection.
+    /// Removes all specified <paramref name="items"/> from the collection.
     /// </summary>
-    /// <typeparam name="T">Type of the items in the collection</typeparam>
-    /// <param name="source">The collection</param>
-    /// <param name="items">Items to be removed from the list</param>
+    /// <typeparam name="T">Type of the items in the collection.</typeparam>
+    /// <param name="source">The collection.</param>
+    /// <param name="items">Items to be removed from the collection.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="source"/> or <paramref name="items"/> is <see langword="null"/>.
+    /// </exception>
     public static void RemoveAll<T>(this ICollection<T> source, IEnumerable<T> items)
     {
-        foreach (var item in items)
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(items);
+
+        List<T> snapshot = [.. items];
+
+        foreach (var item in snapshot)
         {
             source.Remove(item);
         }

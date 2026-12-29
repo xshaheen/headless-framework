@@ -18,5 +18,4 @@ namespace Headless.Hosting;
 /// registered twice) asking for the same contract with the same wording collapse into a single entry
 /// instead of repeating a line in the startup failure.
 /// </remarks>
-[PublicAPI]
 public sealed record RequiredServiceRegistration(Type ServiceType, string RequiredBy, string Remedy);

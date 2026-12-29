@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Workload.Benchmarks;
@@ -20,7 +21,10 @@ public sealed class WorkloadDbContext(DbContextOptions<WorkloadDbContext> option
     public DbSet<WorkloadOrder> Orders => Set<WorkloadOrder>();
 }
 
-public sealed record OrderPlaced(Guid OrderId);
+public sealed record OrderPlaced(Guid OrderId)
+{
+    public static readonly CommittedTopic<OrderPlaced> Topic = new("workload.order-placed");
+}
 
 public sealed record ProcessOrder(Guid OrderId);
 
@@ -57,7 +61,7 @@ public sealed class OrderPlacedConsumer(CompletionTracker tracker) : IConsume<Or
     }
 }
 
-[Job("workload.process-order")]
+[Job("workload.process-order", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class ProcessOrderJob(CompletionTracker tracker) : IJob<ProcessOrder>
 {
     public ValueTask ExecuteAsync(JobContext<ProcessOrder> context, CancellationToken cancellationToken)

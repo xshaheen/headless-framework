@@ -4,7 +4,8 @@ ASP.NET Core demo for Kafka transport with PostgreSQL messaging storage.
 
 ## Shows
 
-- Queue consumer registration with an explicit durable identity and contract version.
+- A `CommittedTopic<T>` sent through `unit.Outbox`, and a `SignalTopic<T>` sent through `IQueue`.
+- Queue consumer registration with an explicit durable identity.
 - Raw PostgreSQL storage through `UsePostgreSql(connectionString)`.
 - Kafka transport through `UseKafka(...)`.
 - Dashboard registration with `WithNoAuth()`.
@@ -17,7 +18,9 @@ ASP.NET Core demo for Kafka transport with PostgreSQL messaging storage.
 dotnet run --project demo/Headless.Messaging.Kafka.PostgreSql.Demo
 ```
 
-Run local PostgreSQL and Kafka first. The connection string and Kafka broker address are hard-coded in the demo source.
+Run local PostgreSQL and Kafka first. `Program.cs` holds the container command of each. The connection string and Kafka broker address are hard-coded in the demo source.
+
+Then request `/coordinated/ef`. The console prints `Subscriber output message`. `/coordinated/rollback` prints nothing, because the message rolled back with the row.
 
 ## Production Note
 

@@ -62,7 +62,11 @@ public sealed class HostCommandSyntaxTests : TestBase
     [InlineData(new[] { "retire", "--version", "3" }, "The keys option '--version' needs 1 or 2, not '3'.")]
     [InlineData(
         new[] { "list", "--timeout", "0" },
-        "The keys option '--timeout' needs a whole number of seconds above zero, not '0'."
+        "The keys option '--timeout' needs a whole number of seconds between 1 and 4294967, not '0'."
+    )]
+    [InlineData(
+        new[] { "list", "--timeout", "4294968" },
+        "The keys option '--timeout' needs a whole number of seconds between 1 and 4294967, not '4294968'."
     )]
     public void should_refuse_invalid_arguments(string[] args, string expected)
     {
@@ -113,6 +117,45 @@ public sealed class HostCommandSyntaxTests : TestBase
 
         // then
         create.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_accept_the_maximum_timeout_supported_by_cancellation_token_source()
+    {
+        // when
+        var parsed = _Syntax.TryParse(["list", "--timeout", "4294967"], out var arguments, out var error);
+
+        // then
+        parsed.Should().BeTrue(error);
+        arguments!.Timeout.Should().Be(TimeSpan.FromSeconds(4_294_967));
+
+        using var cts = new CancellationTokenSource();
+        var cancelAfter = () => cts.CancelAfter(arguments.Timeout!.Value);
+        cancelAfter.Should().NotThrow();
+    }
+
+    [Fact]
+    public void should_match_option_for_active_subcommand_when_two_subcommands_share_a_flag()
+    {
+        // given
+        var syntax = new HostCommandSyntax("data", "Usage: data")
+        {
+            Subcommands = ["list", "export"],
+            RequiresSubcommand = true,
+            Options =
+            [
+                new("list-format", "--format") { Subcommands = ["list"] },
+                new("export-format", "--format") { Subcommands = ["export"] },
+            ],
+        };
+
+        // when
+        var parsed = syntax.TryParse(["export", "--format", "json"], out var arguments, out var error);
+
+        // then
+        parsed.Should().BeTrue(error);
+        arguments!.ValueOf("export-format").Should().Be("json");
+        arguments.Has("list-format").Should().BeFalse();
     }
 
     [Fact]

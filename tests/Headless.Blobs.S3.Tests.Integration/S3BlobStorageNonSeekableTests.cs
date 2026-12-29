@@ -133,4 +133,61 @@ public sealed class S3BlobStorageNonSeekableTests(S3BlobStorageFixture fixture) 
             actual.Should().Equal(content);
         }
     }
+
+    [Fact]
+    public async Task upload_round_trips_a_large_seekable_stream_over_multipart()
+    {
+        // 11 MiB seekable stream starting from a non-zero position: two 5 MiB parts plus a 1 MiB final part.
+        var content = new byte[11 * 1024 * 1024];
+
+        for (var i = 0; i < content.Length; i++)
+        {
+            content[i] = (byte)(i % 251);
+        }
+
+        var container = $"seekable-{Guid.NewGuid():N}";
+        var location = new BlobLocation(container, "archive.bin");
+
+        using var managerClient = _CreateClient();
+        var manager = new S3BlobContainerManager(managerClient, new S3BlobNamingNormalizer());
+        using (manager)
+        {
+            await manager.EnsureContainerAsync(container, AbortToken);
+
+            using var client = _CreateClient();
+            await using var storage = new S3BlobStorage(
+                client,
+                new MimeTypeProvider(),
+                TimeProvider.System,
+                new OptionsWrapper<S3BlobStorageOptions>(new S3BlobStorageOptions()),
+                new S3BlobNamingNormalizer()
+            );
+
+            await using (var source = new MemoryStream(content, writable: false))
+            {
+                source.Position = 4096;
+                await storage.UploadAsync(location, source, cancellationToken: AbortToken);
+            }
+
+            var head = await client.GetObjectMetadataAsync(container, "archive.bin", AbortToken);
+            head.ETag.Should().EndWith("-3\"");
+            head.ContentLength.Should().Be(content.Length);
+
+            await using var downloaded = await storage.OpenReadStreamAsync(location, AbortToken);
+            downloaded.Should().NotBeNull();
+
+            var actual = new byte[content.Length];
+            var total = 0;
+
+            while (total < actual.Length)
+            {
+                var read = await downloaded!.Stream.ReadAsync(actual.AsMemory(total), AbortToken);
+
+                read.Should().BePositive("the downloaded object must cover the whole uploaded content");
+                total += read;
+            }
+
+            actual.Should().Equal(content);
+        }
+    }
 }

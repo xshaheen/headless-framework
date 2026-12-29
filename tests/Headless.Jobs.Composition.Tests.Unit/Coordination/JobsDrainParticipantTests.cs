@@ -2,13 +2,10 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
-using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
-using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests.Coordination;
 
@@ -25,7 +22,7 @@ public sealed class JobsDrainParticipantTests : TestBase
     {
         // given
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var scheduler = _Scheduler(taskScheduler);
+        using var scheduler = TestSchedulerService.Create(taskScheduler);
         var sut = new JobsDrainParticipant(scheduler);
 
         // when
@@ -41,7 +38,7 @@ public sealed class JobsDrainParticipantTests : TestBase
     {
         // given: a started scheduler with one job still running
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var scheduler = _Scheduler(taskScheduler);
+        using var scheduler = TestSchedulerService.Create(taskScheduler);
         var sut = new JobsDrainParticipant(scheduler);
         await scheduler.StartAsync(AbortToken);
 
@@ -76,7 +73,7 @@ public sealed class JobsDrainParticipantTests : TestBase
     {
         // given
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var scheduler = _Scheduler(taskScheduler);
+        using var scheduler = TestSchedulerService.Create(taskScheduler);
         var sut = new JobsDrainParticipant(scheduler);
         await scheduler.StartAsync(AbortToken);
         using var stopToken = new CancellationTokenSource();
@@ -115,47 +112,5 @@ public sealed class JobsDrainParticipantTests : TestBase
             .Which.ImplementationType.Should()
             .Be<JobsDrainParticipant>();
         notClaiming.Should().NotContain(static d => d.ServiceType == typeof(INodeDrainParticipant));
-    }
-
-    private static JobsSchedulerBackgroundService _Scheduler(JobsTaskScheduler taskScheduler)
-    {
-        // The loop idles: these tests drive the drain through work queued straight into the pool.
-        var manager = Substitute.For<IInternalJobManager>();
-        manager
-            .GetNextJobs(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult((JobsWakeSchedule.Idle, Array.Empty<JobExecutionState>())));
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        var serviceProvider = services.BuildServiceProvider();
-        var registry = JobFunctionRegistryBuilder.Build([], [], []);
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            registry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(registry)
-        );
-
-        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
-
-        return new JobsSchedulerBackgroundService(
-            new JobsExecutionContext(),
-            registry,
-            handler,
-            taskScheduler,
-            manager,
-            new JobFunctionConcurrencyGate(),
-            TimeProvider.System,
-            ownerIdentity,
-            new SchedulerOptionsBuilder(),
-            TestActivationBarrier.Opened(),
-            NullLogger<JobsSchedulerBackgroundService>.Instance
-        );
     }
 }

@@ -141,7 +141,76 @@ public sealed class AzureServiceBusQueueTransportTests : TestBase
         var result = await transport.SendAsync(new TransportMessage(headers, default), AbortToken);
 
         result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
         pool.DidNotReceive().GetSender(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task should_permanently_reject_conflicting_session_and_partition_key_without_affinity()
+    {
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        var options = Options.Create(new AzureServiceBusMessagingOptions { EnableSessions = true });
+        await using var transport = new AzureServiceBusQueueTransport(
+            NullLogger<AzureServiceBusQueueTransport>.Instance,
+            options,
+            pool
+        );
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = "message-1",
+            [Headers.MessageName] = "orders",
+            [AzureServiceBusMessagingHeaders.SessionId] = "session-1",
+            [AzureServiceBusMessagingHeaders.PartitionKey] = "partition-2",
+        };
+
+        var result = await transport.SendAsync(new TransportMessage(headers, default), AbortToken);
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
+        pool.DidNotReceive().GetSender(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task should_hash_long_message_id_and_fallback_session_id_to_service_bus_limit()
+    {
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        var sender = Substitute.For<ServiceBusSender>();
+        var sent = new List<ServiceBusMessage>();
+        sender
+            .SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                sent.Add(call.Arg<ServiceBusMessage>());
+                return Task.CompletedTask;
+            });
+        pool.GetSender("orders").Returns(sender);
+        var options = Options.Create(new AzureServiceBusMessagingOptions { EnableSessions = true });
+        await using var transport = new AzureServiceBusQueueTransport(
+            NullLogger<AzureServiceBusQueueTransport>.Instance,
+            options,
+            pool
+        );
+        var longMessageId = new string('m', 150);
+        var message = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = longMessageId,
+                [Headers.MessageName] = "orders",
+            },
+            "payload"u8.ToArray()
+        );
+
+        var first = await transport.SendAsync(message, AbortToken);
+        var second = await transport.SendAsync(message, AbortToken);
+
+        first.Succeeded.Should().BeTrue("the send failed with {0}", first.Exception);
+        second.Succeeded.Should().BeTrue("the send failed with {0}", second.Exception);
+        sent.Should().HaveCount(2);
+        sent[0].MessageId.Should().StartWith("sha256:");
+        sent[0].MessageId.Length.Should().BeLessThanOrEqualTo(128);
+        sent[0].SessionId.Should().Be(sent[0].MessageId);
+        sent[1].MessageId.Should().Be(sent[0].MessageId);
+        sent[0].ApplicationProperties[Headers.MessageId].Should().Be(longMessageId);
     }
 
     [Fact]

@@ -10,7 +10,6 @@ namespace Headless.MultiTenancy;
 /// Fluent builder passed to the <c>HeadlessTenancyBuilder.Catalog(...)</c> configuration delegate; used
 /// to configure <see cref="TenantCatalogOptions"/> and register exactly one storage provider extension.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessTenancyCatalogSetupBuilder
 {
     internal HeadlessTenancyCatalogSetupBuilder(IServiceCollection services)

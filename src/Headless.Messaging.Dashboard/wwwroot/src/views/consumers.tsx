@@ -35,6 +35,9 @@ import {
 } from '../messages.ts'
 import {
   CellText,
+  circuitOf,
+  consumerRowId,
+  findOpenConsumer,
   MessagingStats,
   NodeLink,
   NodeSwitch,
@@ -42,6 +45,7 @@ import {
   useCircuits,
   useConsumers,
   useNode,
+  useNodeReset,
   type MessagingCircuit,
   type MessagingConsumer,
 } from '../parts.tsx'
@@ -53,14 +57,6 @@ import { useSequentialState, type IntakeHolder, type SequentialState } from '../
  */
 function implementations(consumer: MessagingConsumer) {
   return [...new Set(consumer.messages.flatMap((message) => (message.consumerType ? [message.consumerType] : [])))]
-}
-
-/** Whether a circuit is this consumer's: the same identity on the same lane, when the circuit names one. */
-function circuitOf(circuit: MessagingCircuit, consumer: Pick<MessagingConsumer, 'identity' | 'lane'>) {
-  return (
-    circuit.consumer === consumer.identity &&
-    (!circuit.lane || circuit.lane.toLowerCase() === consumer.lane.toLowerCase())
-  )
 }
 
 function shortType(type: string) {
@@ -76,6 +72,7 @@ export default function ConsumersView() {
   const { node, local } = useNode()
   const consumers = useConsumers()
   const circuits = useCircuits()
+  useNodeReset()
   // A host can register hundreds of consumers, so the message they consume narrows the list as the operator types.
   const [message, setMessage] = useState('')
   const messageOptions = [...new Set((consumers.data ?? []).flatMap((item) => item.messages.map((each) => each.name)))]
@@ -83,13 +80,12 @@ export default function ConsumersView() {
     .map((name) => ({ value: name, label: name }))
   const rows = (consumers.data ?? [])
     .filter((consumer) => !message || consumer.messages.some((each) => each.name === message))
-    .map((consumer) => ({ ...consumer, id: consumer.identity }))
+    .map((consumer) => ({ ...consumer, id: consumerRowId(consumer) }))
   const frame = usePageFrame({ viewId: 'messaging.consumers', rows })
   const nodeName = node || local?.name || ''
   // A circuit's link opens its consumer, as the circuit is one consumer's breaker on one node.
   const circuitRows = circuits.data?.items ?? []
-  const openCircuit = circuitRows.find((circuit) => circuit.id === frame.openId)
-  const open = rows.find((row) => row.id === (openCircuit?.consumer ?? frame.openId))
+  const open = findOpenConsumer(rows, circuitRows, frame.openId)
 
   return (
     <PageFrame
@@ -124,7 +120,14 @@ export default function ConsumersView() {
         ) : undefined
       }
     >
-      <StaleNotice what="these consumers" onRefresh={() => void consumers.refetch()} failed={consumers.isError} />
+      <StaleNotice
+        what="these consumers"
+        onRefresh={() => {
+          void consumers.refetch()
+          void circuits.refetch()
+        }}
+        failed={consumers.isError || circuits.isError}
+      />
       <QueryState query={consumers} label="Loading consumers" rows={4} shape="table">
         {() => (
           <DataTable
@@ -323,7 +326,7 @@ function CircuitsTable({ circuits, nodeName }: { circuits: readonly MessagingCir
           header: 'Consumer',
           cell: (row) => (
             <CellText title={row.consumer}>
-              <NodeLink to={`consumers?open=${encodeURIComponent(row.consumer)}`}>
+              <NodeLink to={`consumers?open=${encodeURIComponent(row.id)}`}>
                 <Mono>{row.consumer}</Mono>
               </NodeLink>
             </CellText>

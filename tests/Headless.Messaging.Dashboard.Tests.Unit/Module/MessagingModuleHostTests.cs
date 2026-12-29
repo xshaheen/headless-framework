@@ -6,6 +6,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -248,6 +249,48 @@ public sealed class MessagingModuleHostTests : TestBase
         // then
         scheduled.GetProperty("supported").GetBoolean().Should().BeTrue();
         scheduled.GetProperty("store").GetString().Should().Be("primary");
+    }
+
+    [Fact]
+    public async Task should_clamp_int_min_value_page_to_the_first_page_when_listing_scheduled_deliveries()
+    {
+        // given: a store whose scheduled-delivery query records the requested 0-based page
+        ScheduledDeliveryQuery? captured = null;
+        var scheduledOps = Substitute.For<IScheduledDeliveryOperationsApi>();
+        scheduledOps
+            .QueryAsync(
+                Arg.Any<ScheduledDeliveryQuery>(),
+                Arg.Any<OperatorAuthorizationContext>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                captured = call.Arg<ScheduledDeliveryQuery>();
+
+                return new ValueTask<IndexPage<ScheduledDeliveryView>>(
+                    new IndexPage<ScheduledDeliveryView>([], 0, 20, 0)
+                );
+            });
+        var storage = Substitute.For<IDataStorage>();
+        storage.GetScheduledDeliveryOperationsApi().Returns(scheduledOps);
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(
+                new MessagingStores("node-a", [new("primary", storage, HoldsReceived: true)], TimeSpan.FromSeconds(5))
+            )
+        );
+        using var client = app.GetTestClient();
+
+        // when
+        var response = await MessagingModuleTestHost.GetJsonAsync(
+            client,
+            $"{MessagingModuleTestHost.Api}/scheduled?page={int.MinValue}",
+            AbortToken
+        );
+
+        // then
+        response.GetProperty("supported").GetBoolean().Should().BeTrue();
+        captured.Should().NotBeNull();
+        captured!.CurrentPage.Should().Be(0);
     }
 
     [Fact]

@@ -10,7 +10,6 @@ namespace Headless.Messaging.Transport;
 /// do not change within a major version, so custom transport implementations keep compiling
 /// across minor releases and may override new defaults when they can do better.
 /// </remarks>
-[PublicAPI]
 public interface IConsumerClient : IAsyncDisposable
 {
     /// <summary>

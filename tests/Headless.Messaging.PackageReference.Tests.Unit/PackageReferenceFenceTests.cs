@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using System.Reflection;
 using System.Xml.Linq;
 using Headless.Testing.Tests;
 
@@ -8,6 +9,11 @@ namespace Tests;
 
 public sealed class PackageReferenceFenceTests : TestBase
 {
+    // A probe builds without its dependencies, so it needs the configuration this project built them in.
+    private static readonly string _Configuration = typeof(PackageReferenceFenceTests)
+        .Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!
+        .Configuration;
+
     [Fact]
     public void should_cover_complete_current_messaging_family()
     {
@@ -59,10 +65,13 @@ public sealed class PackageReferenceFenceTests : TestBase
                 "build",
                 projectPath,
                 "-c",
-                "Release",
+                _Configuration,
                 "-v:q",
                 "-nologo",
                 "/clp:ErrorsOnly",
+                // The properties below would recompile the referenced projects into the output folders that every other
+                // suite reads at the same time, and delete their documentation files.
+                "--no-dependencies",
                 "-p:NuGetAudit=false",
                 "-p:RunAnalyzers=false",
                 "-p:MinVerSkip=true",

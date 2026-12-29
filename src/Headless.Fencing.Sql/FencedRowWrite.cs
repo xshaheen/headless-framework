@@ -26,7 +26,6 @@ namespace Headless.Fencing;
 /// <param name="Condition">A predicate the row must also meet; a row that fails it is refused and nothing is written.</param>
 /// <param name="Returning">Columns to read back from an accepted write, unquoted.</param>
 /// <param name="Bind">Adds the parameters the fragments name.</param>
-[PublicAPI]
 public sealed record FencedRowWrite(
     string? Set = null,
     string? Condition = null,
@@ -52,7 +51,6 @@ public sealed record FencedRowWrite(
 /// <param name="Holder">The holder to record on each claimed row.</param>
 /// <param name="Takeover">Whether an expired attempt can be claimed before a sweep abandons it.</param>
 /// <param name="Bind">Adds the parameters <see cref="Filter" /> names; names starting with <c>Lease</c>, and <c>now</c> and <c>applied</c>, are reserved.</param>
-[PublicAPI]
 public sealed record FencedRowClaim(
     string Filter,
     IReadOnlyList<string> OrderBy,
@@ -64,7 +62,6 @@ public sealed record FencedRowClaim(
 );
 
 /// <summary>The lease a fenced row write found under its row lock, and how that lease judged the write's generation.</summary>
-[PublicAPI]
 public sealed class LockedRowLease
 {
     internal LockedRowLease(RowLeaseSnapshot lease)

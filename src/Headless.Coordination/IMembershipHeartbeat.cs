@@ -10,7 +10,6 @@ namespace Headless.Coordination;
 /// membership event diff. Use this service in tests and diagnostics to wait for a heartbeat cycle to finish or to
 /// run one deterministically without sleeping on wall-clock time.
 /// </remarks>
-[PublicAPI]
 public interface IMembershipHeartbeat
 {
     /// <summary>

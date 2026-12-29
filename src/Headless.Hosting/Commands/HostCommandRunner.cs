@@ -17,6 +17,7 @@ internal static class HostCommandRunner
         HostCommandRegistration.Of<ResourcesCommand>(),
         HostCommandRegistration.Of<SeedCommand>(),
         HostCommandRegistration.Of<DeployCommand>(),
+        HostCommandRegistration.Of<RetentionCommand>(),
     ];
 
     public static HostCommandRegistration? FindBuiltIn(string verb) =>

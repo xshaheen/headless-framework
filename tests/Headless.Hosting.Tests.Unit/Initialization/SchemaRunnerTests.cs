@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
 
@@ -20,7 +21,144 @@ public sealed class SchemaRunnerTests : TestBase
         SchemaContribution
             .FeatureId("Features", ("my_values", "feature_values"), (null, "feature_definitions"), ("groups", "g"))
             .Should()
-            .Be("Features:my_values:groups");
+            .Be("Features:my_values::groups");
+    }
+
+    [Fact]
+    public void should_distinguish_the_same_custom_name_in_different_feature_id_slots()
+    {
+        var firstSlot = SchemaContribution.FeatureId("Encryption", ("custom", "keys"), (null, "scopes"));
+        var secondSlot = SchemaContribution.FeatureId("Encryption", (null, "keys"), ("custom", "scopes"));
+
+        firstSlot.Should().NotBe(secondSlot);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_non_positive_command_timeout_in_constructor(int seconds)
+    {
+        var act = () => new SchemaRunner([], commandTimeout: TimeSpan.FromSeconds(seconds));
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("commandTimeout");
+    }
+
+    [Fact]
+    public void should_reject_overflowing_command_timeout_and_negative_lock_timeout_in_constructor()
+    {
+        var overflowCommand = () => new SchemaRunner([], commandTimeout: TimeSpan.MaxValue);
+        var negativeLock = () => new SchemaRunner([], lockTimeout: TimeSpan.FromSeconds(-1));
+        var validSmallCommand = () =>
+            new SchemaRunner([], lockTimeout: TimeSpan.Zero, commandTimeout: TimeSpan.FromMilliseconds(500));
+
+        overflowCommand.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("commandTimeout");
+        negativeLock.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("lockTimeout");
+        validSmallCommand.Should().NotThrow();
+    }
+
+    [Fact]
+    public async Task should_refuse_conflicting_contributions_sharing_a_feature_id_in_the_same_schema()
+    {
+        using var db = new SqliteSchemaDatabase();
+        var first = db.Contribution(
+            "Widgets",
+            "s",
+            new SchemaStep("1", "a", "CREATE TABLE IF NOT EXISTS s_a (id INT)")
+        );
+        var second = db.Contribution(
+            "Widgets",
+            "s",
+            new SchemaStep("1", "b", "CREATE TABLE IF NOT EXISTS s_b (id INT)")
+        );
+        var runner = new SchemaRunner([first, second], timeProvider: db.Clock);
+
+        var export = () => runner.ExportScript(db.Dialect);
+        var apply = () => runner.ApplyAsync(AbortToken);
+        var verify = () => runner.VerifyAsync(AbortToken);
+
+        export.Should().Throw<InvalidOperationException>().WithMessage("*Widgets*");
+        await apply.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Widgets*");
+        await verify.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Widgets*");
+    }
+
+    [Fact]
+    public async Task should_not_apply_missing_steps_when_an_earlier_step_has_a_checksum_mismatch()
+    {
+        using var db = new SqliteSchemaDatabase();
+        var step1 = new SchemaStep("1", "first", "CREATE TABLE IF NOT EXISTS s_first (id INTEGER)");
+        await new SchemaRunner([db.Contribution("Widgets", "s", step1)], timeProvider: db.Clock).ApplyAsync(AbortToken);
+
+        var editedStep1 = new SchemaStep("1", "first", "CREATE TABLE IF NOT EXISTS s_first (id INTEGER, name TEXT)");
+        var step2 = new SchemaStep("2", "second", "CREATE TABLE IF NOT EXISTS s_second (id INTEGER)");
+        var runner = new SchemaRunner([db.Contribution("Widgets", "s", editedStep1, step2)], timeProvider: db.Clock);
+
+        var act = () => runner.RunAsync(SchemaRunnerMode.Apply, AbortToken);
+
+        await act.Should().ThrowAsync<SchemaRunnerException>().WithMessage("*Checksum*");
+        FluentActions.Invoking(() => db.Execute("SELECT * FROM s_second")).Should().Throw<Exception>();
+    }
+
+    [Theory]
+    [InlineData(FakeDbFaultStage.Open)]
+    [InlineData(FakeDbFaultStage.AcquireLock)]
+    [InlineData(FakeDbFaultStage.ExecuteStep)]
+    [InlineData(FakeDbFaultStage.ReadHistory)]
+    [InlineData(FakeDbFaultStage.RecordHistory)]
+    public async Task should_throw_operation_canceled_when_driver_reports_cancellation_as_db_exception(
+        FakeDbFaultStage faultStage
+    )
+    {
+        using var cts = new CancellationTokenSource();
+        var contribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(faultStage, cts),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")]
+        );
+        var runner = new SchemaRunner([contribution]);
+
+        Func<Task> act = () =>
+            faultStage == FakeDbFaultStage.ReadHistory ? runner.VerifyAsync(cts.Token) : runner.ApplyAsync(cts.Token);
+
+        var thrown = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        thrown.CancellationToken.Should().Be(cts.Token);
+        thrown.InnerException.Should().BeOfType<FakeDbException>();
+    }
+
+    [Fact]
+    public async Task should_wrap_non_canceled_lock_acquire_db_exception_as_schema_runner_exception()
+    {
+        var contribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(FakeDbFaultStage.AcquireLock, cancelOnFault: null),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")]
+        );
+        var runner = new SchemaRunner([contribution]);
+
+        var act = () => runner.ApplyAsync(AbortToken);
+
+        (await act.Should().ThrowAsync<SchemaRunnerException>()).WithInnerException<FakeDbException>();
+    }
+
+    [Fact]
+    public async Task should_keep_commit_stage_db_exception_as_schema_runner_exception_even_when_canceled()
+    {
+        using var cts = new CancellationTokenSource();
+        var contribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(FakeDbFaultStage.CommitStep, cts),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")]
+        );
+        var runner = new SchemaRunner([contribution]);
+
+        var act = () => runner.ApplyAsync(cts.Token);
+
+        (await act.Should().ThrowAsync<SchemaRunnerException>()).WithInnerException<FakeDbException>();
     }
 
     [Fact]
@@ -217,5 +355,317 @@ public sealed class SchemaRunnerTests : TestBase
         public string DropObjectSql(string schema, SchemaObject schemaObject) => throw new NotSupportedException();
 
         public string DeleteFeatureHistorySql(string schema) => throw new NotSupportedException();
+    }
+
+    public enum FakeDbFaultStage
+    {
+        Open,
+        ReadHistory,
+        AcquireLock,
+        ExecuteStep,
+        CommitStep,
+        RecordHistory,
+    }
+
+    private sealed class FakeDbException(string message) : DbException(message);
+
+    private sealed class FakeDbFaultDialect : ISchemaDialect
+    {
+        public static readonly FakeDbFaultDialect Instance = new();
+
+        public string Name => "FakeSql";
+        public string? ScriptBatchSeparator => null;
+        public string TryAcquireLockSql => "LOCK_TRY";
+        public string ReleaseLockSql => "LOCK_RELEASE";
+
+        public string DatabaseIdentity(DbConnection connection) => "fake-db";
+
+        public DbParameter CreateStringParameter(string name, string value) => new FakeDbParameter(name, value);
+
+        public string HistoryTableSql(string schema) => "CREATE_HISTORY";
+
+        public string HistoryTableName(string schema) => "history";
+
+        public string ReadHistorySql(string schema) => "READ_HISTORY";
+
+        public string HistoryTableExistsSql(string schema) => "HISTORY_EXISTS";
+
+        public string InsertHistorySql(string schema) => "INSERT_HISTORY";
+
+        public bool IsAlreadyCreatedRace(Exception exception) => false;
+
+        public bool IsObjectNotFound(Exception exception) => false;
+
+        public string DeleteRowsSql(string schema, string table) => "DELETE_ROWS";
+
+        public string DropObjectSql(string schema, SchemaObject schemaObject) => "DROP_OBJECT";
+
+        public string DeleteFeatureHistorySql(string schema) => "DELETE_HISTORY";
+    }
+
+    private sealed class FakeFaultingDbConnection(FakeDbFaultStage stage, CancellationTokenSource? cancelOnFault)
+        : DbConnection
+    {
+        private System.Data.ConnectionState _state = System.Data.ConnectionState.Closed;
+
+        [AllowNull]
+        public override string ConnectionString { get; set; } = "fake";
+        public override string Database => "fake";
+        public override string DataSource => "fake";
+        public override string ServerVersion => "1.0";
+        public override System.Data.ConnectionState State => _state;
+
+        public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
+
+        public override void Close() => _state = System.Data.ConnectionState.Closed;
+
+        public override void Open() => _state = System.Data.ConnectionState.Open;
+
+        public override async Task OpenAsync(CancellationToken cancellationToken)
+        {
+            if (stage == FakeDbFaultStage.Open)
+            {
+                await _FailAsync().ConfigureAwait(false);
+            }
+
+            _state = System.Data.ConnectionState.Open;
+        }
+
+        protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) =>
+            new FakeFaultingTransaction(this);
+
+        protected override DbCommand CreateDbCommand() => new FakeFaultingCommand(this);
+
+        internal async Task FailAsync(FakeDbFaultStage current)
+        {
+            if (stage == current)
+            {
+                await _FailAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task _FailAsync()
+        {
+            if (cancelOnFault is not null)
+            {
+                await cancelOnFault.CancelAsync().ConfigureAwait(false);
+            }
+
+            throw new FakeDbException($"Simulated {stage} failure");
+        }
+    }
+
+    private sealed class FakeFaultingTransaction(FakeFaultingDbConnection connection) : DbTransaction
+    {
+        public override System.Data.IsolationLevel IsolationLevel => System.Data.IsolationLevel.ReadCommitted;
+        protected override DbConnection DbConnection => connection;
+
+        public override void Commit() { }
+
+        public override void Rollback() { }
+
+        public override Task CommitAsync(CancellationToken cancellationToken = default) =>
+            connection.FailAsync(FakeDbFaultStage.CommitStep);
+    }
+
+    private sealed class FakeFaultingCommand(FakeFaultingDbConnection connection) : DbCommand
+    {
+        private readonly FakeDbParameterCollection _parameters = [];
+
+        [AllowNull]
+        public override string CommandText { get; set; } = "";
+        public override int CommandTimeout { get; set; }
+        public override System.Data.CommandType CommandType { get; set; }
+        public override bool DesignTimeVisible { get; set; }
+        public override System.Data.UpdateRowSource UpdatedRowSource { get; set; }
+        protected override DbConnection? DbConnection { get; set; } = connection;
+        protected override DbParameterCollection DbParameterCollection => _parameters;
+        protected override DbTransaction? DbTransaction { get; set; }
+
+        public override void Cancel() { }
+
+        public override int ExecuteNonQuery() => 0;
+
+        public override object? ExecuteScalar() => true;
+
+        public override void Prepare() { }
+
+        protected override DbParameter CreateDbParameter() => new FakeDbParameter("", "");
+
+        protected override DbDataReader ExecuteDbDataReader(System.Data.CommandBehavior behavior) =>
+            new EmptyDbDataReader();
+
+        protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(
+            System.Data.CommandBehavior behavior,
+            CancellationToken cancellationToken
+        )
+        {
+            if (string.Equals(CommandText, "READ_HISTORY", StringComparison.Ordinal))
+            {
+                await connection.FailAsync(FakeDbFaultStage.ReadHistory).ConfigureAwait(false);
+            }
+
+            return new EmptyDbDataReader();
+        }
+
+        public override async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
+        {
+            if (string.Equals(CommandText, "LOCK_TRY", StringComparison.Ordinal))
+            {
+                await connection.FailAsync(FakeDbFaultStage.AcquireLock).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+
+        public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
+        {
+            if (string.Equals(CommandText, "INSERT_HISTORY", StringComparison.Ordinal))
+            {
+                await connection.FailAsync(FakeDbFaultStage.RecordHistory).ConfigureAwait(false);
+            }
+            else if (
+                !string.Equals(CommandText, "CREATE_HISTORY", StringComparison.Ordinal)
+                && !string.Equals(CommandText, "LOCK_RELEASE", StringComparison.Ordinal)
+            )
+            {
+                await connection.FailAsync(FakeDbFaultStage.ExecuteStep).ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+    }
+
+    private sealed class FakeDbParameter(string name, object? value) : DbParameter
+    {
+        public override System.Data.DbType DbType { get; set; }
+        public override System.Data.ParameterDirection Direction { get; set; }
+        public override bool IsNullable { get; set; }
+
+        [AllowNull]
+        public override string ParameterName { get; set; } = name;
+        public override int Size { get; set; }
+
+        [AllowNull]
+        public override string SourceColumn { get; set; } = "";
+        public override bool SourceColumnNullMapping { get; set; }
+        public override object? Value { get; set; } = value;
+
+        public override void ResetDbType() { }
+    }
+
+    private sealed class FakeDbParameterCollection : DbParameterCollection
+    {
+        private readonly List<object> _items = [];
+        public override int Count => _items.Count;
+        public override object SyncRoot => _items;
+
+        public override int Add(object value)
+        {
+            _items.Add(value);
+            return _items.Count - 1;
+        }
+
+        public override void AddRange(Array values)
+        {
+            foreach (var v in values)
+            {
+                _items.Add(v);
+            }
+        }
+
+        public override void Clear() => _items.Clear();
+
+        public override bool Contains(object value) => _items.Contains(value);
+
+        public override bool Contains(string value) => false;
+
+        public override void CopyTo(Array array, int index) => throw new NotSupportedException();
+
+        public override System.Collections.IEnumerator GetEnumerator() => _items.GetEnumerator();
+
+        public override int IndexOf(object value) => _items.IndexOf(value);
+
+        public override int IndexOf(string parameterName) => -1;
+
+        public override void Insert(int index, object value) => _items.Insert(index, value);
+
+        public override void Remove(object value) => _items.Remove(value);
+
+        public override void RemoveAt(int index) => _items.RemoveAt(index);
+
+        public override void RemoveAt(string parameterName) => throw new NotSupportedException();
+
+        protected override DbParameter GetParameter(int index) => (DbParameter)_items[index];
+
+        protected override DbParameter GetParameter(string parameterName) => throw new NotSupportedException();
+
+        protected override void SetParameter(int index, DbParameter value) => _items[index] = value;
+
+        protected override void SetParameter(string parameterName, DbParameter value) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class EmptyDbDataReader : DbDataReader
+    {
+        public override int FieldCount => 3;
+        public override bool HasRows => false;
+        public override bool IsClosed => false;
+        public override int RecordsAffected => 0;
+        public override int Depth => 0;
+        public override object this[int ordinal] => throw new NotSupportedException();
+        public override object this[string name] => throw new NotSupportedException();
+
+        public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+
+        public override byte GetByte(int ordinal) => throw new NotSupportedException();
+
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) =>
+            throw new NotSupportedException();
+
+        public override char GetChar(int ordinal) => throw new NotSupportedException();
+
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) =>
+            throw new NotSupportedException();
+
+        public override string GetDataTypeName(int ordinal) => throw new NotSupportedException();
+
+        public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+
+        public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+
+        public override double GetDouble(int ordinal) => throw new NotSupportedException();
+
+        public override Type GetFieldType(int ordinal) => typeof(string);
+
+        public override float GetFloat(int ordinal) => throw new NotSupportedException();
+
+        public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+
+        public override short GetInt16(int ordinal) => throw new NotSupportedException();
+
+        public override int GetInt32(int ordinal) => throw new NotSupportedException();
+
+        public override long GetInt64(int ordinal) => throw new NotSupportedException();
+
+        public override string GetName(int ordinal) => "";
+
+        public override int GetOrdinal(string name) => -1;
+
+        public override string GetString(int ordinal) => "";
+
+        public override object GetValue(int ordinal) => "";
+
+        public override int GetValues(object[] values) => 0;
+
+        public override bool IsDBNull(int ordinal) => false;
+
+        public override bool NextResult() => false;
+
+        public override bool Read() => false;
+
+        public override Task<bool> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public override System.Collections.IEnumerator GetEnumerator() => Array.Empty<object>().GetEnumerator();
     }
 }

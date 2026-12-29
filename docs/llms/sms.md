@@ -42,7 +42,7 @@ builder.Services.AddHeadlessSms(setup =>
 - Use `UseDevelopment` for an inbox and `UseNoop` to discard SMS. To test refusals and retries, inject [RecordingSmsSender](#headlesssmstesting) directly.
 - Read development captures through `ISmsCaptureStore`. Use `WaitForSmsAsync` for one matching message and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Address one recipient with `SendSingleSmsRequest.Destination` and the body with `Text`. The request has no `To` or `Message` property. `SmsRequestDestination` takes the country calling code (`Code`) and the local number (`Number`) as separate values.
-- Check `response.Success` after every send. A provider or transport failure returns a failed `SendSingleSmsResponse`. Only cancellation and argument validation (a null request, a null destination, empty text) throw. The response has `Success` and `FailureError`, not `IsSuccess` or `ErrorMessage`.
+- Check `response.Success` after every send. A response nothing reads fails the build ([`HF3001`](diagnostics.md#hf3001)). A provider or transport failure returns a failed `SendSingleSmsResponse`. Only cancellation and argument validation (a null request, a null destination, empty text) throw. The response has `Success` and `FailureError`, not `IsSuccess` or `ErrorMessage`.
 - Never retry an `Unknown` failure automatically: a timeout or reset after sending is `Unknown`, because the provider may have delivered the message, and a retry can send it twice. A `Transient` failure means the request never left the process, so a retry is safe.
 - Handle `SmsFailureKind.Unknown` and a `default` branch whenever you `switch` on `SmsFailureKind`. The enum can gain members in a minor version.
 - Never retry a `Configuration` failure. The provider refused the sender or account setup (a sender the account does not own, an empty Messaging Service, a redaction option the account lacks), so every retry fails the same way. Alert an operator, and treat it as permanent like `InvalidRecipient` and `AuthFailure`.
@@ -450,7 +450,7 @@ To follow new messages live, wait on the version instead of polling the list: ca
 // Program.cs
 builder.Services.AddHeadlessSms(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // ISmsSender and IBulkSmsSender, capture only
     }
@@ -467,7 +467,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_otp()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<ISmsCaptureStore>();
         var before = store.Version;
 
@@ -491,7 +491,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures each message, appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. A file that cannot be written returns `Failed` with the I/O error, and the capture records it in `FailureError`.
 - Both senders implement `ISmsSender` and `IBulkSmsSender`, and both validate the request: a null destination or empty text throws, and nothing is captured.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Sms.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `Sms.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development.
 - `UseNoop()` discards every message, captures nothing, and returns `Succeeded()`.
 
 ---

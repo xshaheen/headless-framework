@@ -13,7 +13,6 @@ namespace Headless.Context;
 /// identity here: Coordination allocates one (<c>NodeIdentity</c>, <c>host@incarnation</c>) from its store on
 /// top of this same host name, and a second, locally minted one would only disagree with it.
 /// </remarks>
-[PublicAPI]
 public interface IHostIdentityAccessor
 {
     /// <summary>
@@ -30,7 +29,6 @@ public interface IHostIdentityAccessor
 }
 
 /// <summary>Overrides for <see cref="IHostIdentityAccessor"/>. Unset members are discovered.</summary>
-[PublicAPI]
 public sealed class HostIdentityOptions
 {
     /// <summary>Application name to report instead of the entry assembly title.</summary>

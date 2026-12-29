@@ -7,6 +7,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Tests.InMemory;
 
 namespace Tests.ConnectionScopedLocks;
 
@@ -399,13 +400,179 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
     }
 
+    [Fact]
+    public async Task should_track_acquire_timeout_monotonically_across_wall_clock_jumps_and_near_max_value()
+    {
+        // given — forward NTP jump must not end a contended wait before monotonic elapsed time reaches AcquireTimeout
+        var innerClock = new FakeTimeProvider();
+        var steppingClock = new WallClockSteppingTimeProvider(innerClock);
+        var storage = new FakeConnectionScopedLockStorage();
+        storage.AcquireResults.Enqueue(false);
+        storage.AcquireResults.Enqueue(false);
+        storage.AcquireResults.Enqueue(true);
+
+        var signal = new FakeReleaseSignal { OnWait = () => steppingClock.WallClockOffset = TimeSpan.FromHours(1) };
+
+        var provider = _CreateProvider(storage: storage, releaseSignal: signal, timeProvider: steppingClock);
+
+        // when
+        await using var handle = await provider.TryAcquireAsync(
+            _NewResource(),
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(10) },
+            AbortToken
+        );
+
+        // then
+        handle.Should().NotBeNull();
+        storage.AcquireCount.Should().Be(3);
+
+        // and — a clock near DateTimeOffset.MaxValue must not overflow DateTimeOffset.Add
+        var maxClock = new FakeTimeProvider(DateTimeOffset.MaxValue - TimeSpan.FromSeconds(5));
+        var maxProvider = _CreateProvider(timeProvider: maxClock);
+        await using var maxHandle = await maxProvider.AcquireAsync(
+            _NewResource(),
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(10) },
+            AbortToken
+        );
+        maxHandle.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_validate_arguments_across_inspection_release_and_acquire_ttl()
+    {
+        // given
+        var provider = _CreateProvider();
+        var rwProvider = new ConnectionScopedReadWriteLock(provider);
+
+        // when / then — blank and non-portable resource names are rejected everywhere
+        await FluentActions
+            .Awaiting(() => provider.GetLeaseIdAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.ReleaseAsync(" ", "lease", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.ReleaseAsync("resource", " ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("leaseId");
+        await FluentActions
+            .Awaiting(() => provider.IsLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetExpirationAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetLockInfoAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => rwProvider.IsReadLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => rwProvider.IsWriteLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => rwProvider.GetReaderCountAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.TryAcquireAsync("orders:1 ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+
+        // and — invalid finite TimeUntilExpires values are rejected
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireAsync(
+                    _NewResource(),
+                    new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.Zero },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireAsync(
+                    _NewResource(),
+                    new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromSeconds(-5) },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task should_never_round_sub_millisecond_poll_waits_down_to_zero()
+    {
+        // given — a 1-tick remaining budget multiplied by jitter < 1.0 truncates to 0 ticks without a 1-tick floor
+        const int contendedAttempts = 30;
+        for (var i = 0; i < contendedAttempts; i++)
+        {
+            _storage.AcquireResults.Enqueue(false);
+        }
+
+        _storage.AcquireResults.Enqueue(true);
+        var provider = _CreateProvider(pollingFallback: TimeSpan.FromMilliseconds(100));
+
+        // when
+        await using var handle = await provider.TryAcquireAsync(
+            _NewResource(),
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromTicks(1) },
+            AbortToken
+        );
+
+        // then
+        handle.Should().NotBeNull();
+        _releaseSignal.WaitDurations.Should().HaveCount(contendedAttempts);
+        _releaseSignal.WaitDurations.Should().AllSatisfy(wait => wait.Should().Be(TimeSpan.FromTicks(1)));
+    }
+
+    [Fact]
+    public async Task should_swallow_release_exceptions_on_dispose_while_rethrowing_on_explicit_release()
+    {
+        // given
+        _storage.ReleaseException = new InvalidOperationException("unlock failed");
+        var provider = _CreateProvider();
+        var explicitHandle = await provider.AcquireAsync(_NewResource(), cancellationToken: AbortToken);
+        var disposeHandle = await provider.AcquireAsync(_NewResource(), cancellationToken: AbortToken);
+
+        // when / then — explicit ReleaseAsync still throws
+        await FluentActions
+            .Awaiting(() => explicitHandle.ReleaseAsync())
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("unlock failed");
+
+        // and — DisposeAsync swallows the already-logged failure so await using never masks caller exceptions
+        await FluentActions.Awaiting(() => disposeHandle.DisposeAsync().AsTask()).Should().NotThrowAsync();
+    }
+
     private string _NewResource() => Faker.Random.AlphaNumeric(12);
 
     private ConnectionScopedDistributedLock _CreateProvider(
         TimeSpan? pollingFallback = null,
         DistributedLockOptions? options = null,
         IConnectionScopedLockStorage? storage = null,
-        IReleaseSignal? releaseSignal = null
+        IReleaseSignal? releaseSignal = null,
+        TimeProvider? timeProvider = null
     )
     {
         _guidGenerator.Create().Returns(_ => Guid.NewGuid());
@@ -415,7 +582,7 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
             releaseSignal ?? _releaseSignal,
             options ?? new DistributedLockOptions(),
             _guidGenerator,
-            _timeProvider,
+            timeProvider ?? _timeProvider,
             LoggerFactory.CreateLogger<ConnectionScopedDistributedLock>(),
             pollingFallback
         );
@@ -431,6 +598,7 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         public HashSet<string> RemoteLockedResources { get; } = [with(StringComparer.Ordinal)];
         public CancellationToken ConnectionLostToken { get; set; } = CancellationToken.None;
         public LockFencingToken? GrantFencingToken { get; set; }
+        public Exception? ReleaseException { get; set; }
         public int AcquireCount => Volatile.Read(ref _acquireCount);
 
         public bool AlwaysContended
@@ -473,6 +641,11 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         public ValueTask ReleaseAsync(ConnectionScopedLockHandle handle, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (ReleaseException is not null)
+            {
+                return ValueTask.FromException(ReleaseException);
+            }
+
             _localLeaseIds.TryRemove(handle.Resource, out _);
             return ValueTask.CompletedTask;
         }
@@ -557,6 +730,7 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
     {
         public List<TimeSpan> WaitDurations { get; } = [];
         public int PublishCount { get; private set; }
+        public Action? OnWait { get; set; }
 
         public ValueTask WaitAsync(
             string resource,
@@ -566,6 +740,7 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         {
             cancellationToken.ThrowIfCancellationRequested();
             WaitDurations.Add(pollingFallback);
+            OnWait?.Invoke();
             return ValueTask.CompletedTask;
         }
 

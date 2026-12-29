@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Api.Identity;
 
 /// <summary>Extension methods for registering Headless token providers with ASP.NET Core Identity.</summary>
-[PublicAPI]
 public static class IdentityBuilderExtensions
 {
     /// <summary>
@@ -71,13 +70,13 @@ public static class IdentityBuilderExtensions
         where TUser : class
     {
         var options = new PasswordResetCodeProviderOptions();
+        configureOptions?.Invoke(options);
 
-        if (configureOptions is not null)
-        {
-            configureOptions(options);
-            builder.Services.Configure(configureOptions);
-        }
+        builder.Services.Configure<PasswordResetCodeProviderOptions, PasswordResetCodeProviderOptionsValidator>(
+            configureOptions
+        );
 
+        builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<TotpRfc6238Generator>();
 
         builder.Services.Configure<IdentityOptions>(identityOptions =>
@@ -139,13 +138,13 @@ public static class IdentityBuilderExtensions
         where TUser : class
     {
         var options = new EmailConfirmationCodeProviderOptions();
+        configureOptions?.Invoke(options);
 
-        if (configureOptions is not null)
-        {
-            configureOptions(options);
-            builder.Services.Configure(configureOptions);
-        }
+        builder.Services.Configure<EmailConfirmationCodeProviderOptions, EmailConfirmationCodeProviderOptionsValidator>(
+            configureOptions
+        );
 
+        builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<TotpRfc6238Generator>();
 
         builder.Services.Configure<IdentityOptions>(identityOptions =>

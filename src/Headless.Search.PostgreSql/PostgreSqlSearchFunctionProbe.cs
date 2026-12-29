@@ -8,7 +8,6 @@ namespace Headless.Search.PostgreSql;
 /// Describes a PostgreSQL text-normalization function to verify during a search readiness check: calling
 /// <see cref="FunctionName" /> with <see cref="SampleInput" /> must return <see cref="ExpectedOutput" />.
 /// </summary>
-[PublicAPI]
 public sealed record PostgreSqlSearchFunctionProbe
 {
     /// <summary>

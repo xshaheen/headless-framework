@@ -184,24 +184,38 @@ internal sealed class DefaultValueExtractor : IDisposable
                 return _Empty;
             }
 
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             var defaults = new Dictionary<string, object?>(StringComparer.Ordinal);
-            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-            {
-                if (!property.CanRead || property.GetIndexParameters().Length > 0)
-                {
-                    continue;
-                }
 
-                try
+            for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
+            {
+                foreach (
+                    var property in current.GetProperties(
+                        BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+                    )
+                )
                 {
-                    defaults[property.Name] = property.GetValue(instance);
-                }
+                    if (property.GetIndexParameters().Length > 0 || !seenNames.Add(property.Name))
+                    {
+                        continue;
+                    }
+
+                    if (!property.CanRead)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        defaults[property.Name] = property.GetValue(instance);
+                    }
 #pragma warning disable ERP022 // Best-effort default extraction skips properties whose getters throw on an unconfigured instance.
-                catch (Exception)
-                {
-                    // Skip properties whose getters throw on a newly constructed options instance.
-                }
+                    catch (Exception)
+                    {
+                        // Skip properties whose getters throw on a newly constructed options instance.
+                    }
 #pragma warning restore ERP022
+                }
             }
 
             return defaults;

@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// and each delayed retry is one later pickup scheduled with the policy's exponential backoff.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class RetryPolicyOptions
 {
     /// <summary>

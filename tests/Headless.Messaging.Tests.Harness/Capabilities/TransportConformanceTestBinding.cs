@@ -10,7 +10,6 @@ using RequestReplyBase = Tests.RequestReply.TransportRequestReplyConformanceTest
 namespace Tests.Capabilities;
 
 /// <summary>Strongly typed link from one manifest cell to an executable provider test.</summary>
-[PublicAPI]
 public sealed record TransportConformanceTestBinding(
     TransportConformanceScenario Scenario,
     Type TestClass,
@@ -18,7 +17,6 @@ public sealed record TransportConformanceTestBinding(
 );
 
 /// <summary>Validates that every supported manifest cell is backed by a discoverable test.</summary>
-[PublicAPI]
 public static class TransportConformanceTestBindings
 {
     /// <summary>Creates scenario bindings targeting test methods declared on <typeparamref name="TTest"/>.</summary>

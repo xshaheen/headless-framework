@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
-"""Check that agents receive every contributor rule and that every documentation link resolves.
+"""Check that agents receive every contributor rule, and that every documentation link and copied snippet is current.
 
 Codex joins the AGENTS.md files from the repository root down to the working directory, loads the first 32 KiB, and
 drops the rest without a warning, so an oversized file loses its last rules and nobody notices. A broken link or a
@@ -11,6 +11,12 @@ Rules:
            AGENTS.md on the path to a nested one stays within CHAIN_LIMIT.
   link     A relative link, or a GitHub link to this repository's main branch, names a file or folder Git knows (so an
            ignored file or a wrong letter case fails here as it would on GitHub), and its #anchor names a heading.
+  packed   A relative link from docs/llms/ stays inside it, because that folder ships alone in Headless.Docs.
+  snippet  A code block under <!-- snippet: <file>#<region> --> equals that #region of the file, or the whole file when no
+           region is named. A block under <!-- packages: <project file> --> holds the packages the project references,
+           one name on each line. In the feature card every block but a shell command carries one of the two marks, so
+           none goes stale.
+  card     The feature card stays within CARD_LIMIT.
   section  A quoted section name in a table of the root AGENTS.md is a heading of docs/contributing/build-and-test.md.
 
 It reads every Markdown file that is tracked, or untracked and not ignored. Code blocks and inline code are skipped.
@@ -25,6 +31,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import textwrap
 from functools import cache
 from pathlib import Path
 from urllib.parse import unquote
@@ -32,6 +39,11 @@ from urllib.parse import unquote
 ROOT_LIMIT = 25_600
 CHAIN_LIMIT = 32_768
 SECTIONS_FILE = "docs/contributing/build-and-test.md"
+PACKED_DOCS = "docs/llms/"
+CARD = "docs/llms/card.md"
+# 15,000 tokens. Tokenizers differ, and code and English take more than three bytes a token in each of them, so the size
+# divided by three is an upper bound that needs no tokenizer here.
+CARD_LIMIT = 45_000
 
 FENCE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(`{3,}|~{3,})(.*)$")
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -40,6 +52,8 @@ REFERENCE_LINK = re.compile(r"^ {0,3}\[[^\]^][^\]]*\]:\s*(?:<([^>]*)>|(\S+))")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
 HTML_ANCHOR = re.compile(r"<\w+[^>]*\s(?:id|name)=[\"']([^\"']+)[\"']")
 OWN_URL = re.compile(r"^https://github\.com/xshaheen/headless-framework/(?:blob|tree)/main/(.*)$")
+MARK = re.compile(r"^<!-- (snippet|packages): ([^\s#]+)(?:#(\S+))? -->$")
+UNMARKED_LANGUAGE = "bash"
 SCHEME = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
 
 
@@ -71,6 +85,41 @@ def prose_lines(text: str) -> list[tuple[int, str]]:
         else:
             lines.append((number, line))
     return lines
+
+
+def code_blocks(text: str) -> list[tuple[int, str, str, str]]:
+    """Return the line number, language, content, and preceding line of each fenced code block."""
+    lines = text.splitlines()
+    outside = {number for number, _ in prose_lines(text)}
+    blocks: list[tuple[int, str, str, str]] = []
+    number = 1
+    while number <= len(lines):
+        if number in outside:
+            number += 1
+            continue
+        fence = FENCE.match(lines[number - 1])
+        end = number + 1
+        while end <= len(lines) and not (
+            (close := FENCE.match(lines[end - 1])) and close[1].startswith(fence[1]) and not close[2].strip()
+        ):
+            end += 1
+        content = "\n".join(lines[number : end - 1])
+        blocks.append((number, fence[2].strip().split(" ")[0], content, lines[number - 2] if number > 1 else ""))
+        number = end + 1
+    return blocks
+
+
+def region_of(text: str, name: str) -> str | None:
+    """Return the lines between `#region <name>` and the next `#endregion`, or None when there is no such region."""
+    match = re.search(rf"^[ \t]*#region {re.escape(name)}[ \t]*\n(.*?)^[ \t]*#endregion", text, re.MULTILINE | re.DOTALL)
+    return textwrap.dedent(match[1]).strip("\n") if match else None
+
+
+def packages_of(project: str) -> set[str]:
+    """Return the packages an application installs for the references of a project file in this repository."""
+    names = re.findall(r'<PackageReference\s+Include="([^"]+)"', project)
+    paths = re.findall(r'<ProjectReference\s+Include="([^"]+)"', project)
+    return {*names, *(posixpath.basename(p)[: -len(".csproj")] for x in paths if "/src/" in (p := x.replace("\\", "/")))}
 
 
 def slug(heading: str) -> str:
@@ -140,7 +189,12 @@ def check_links(root: Path, files: set[str]) -> list[str]:
                     resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
                 else:
                     resolved = path
-                if resolved not in known:
+                if not own and path.startswith(PACKED_DOCS) and not resolved.startswith(PACKED_DOCS):
+                    findings.append(
+                        f"{path}:{number}: link to {link} leaves {PACKED_DOCS}, which ships alone in Headless.Docs; "
+                        "link the public GitHub URL instead"
+                    )
+                elif resolved not in known:
                     findings.append(f"{path}:{number}: link to {link}, but {resolved} is not in the repository")
                 elif anchor and resolved.endswith(".md") and unquote(anchor) not in anchors(resolved):
                     findings.append(f"{path}:{number}: link to {link}, but {resolved} has no heading #{anchor}")
@@ -155,10 +209,53 @@ def check_links(root: Path, files: set[str]) -> list[str]:
     return findings
 
 
+def check_snippets(root: Path, files: set[str]) -> list[str]:
+    findings: list[str] = []
+    for path in sorted(p for p in files if p.endswith(".md")):
+        text = (root / path).read_text(encoding="utf-8")
+        if path != CARD and "<!-- snippet:" not in text and "<!-- packages:" not in text:
+            continue
+        marks = {number for number, line in prose_lines(text) if MARK.match(line)}
+        for number, language, content, before in code_blocks(text):
+            mark = MARK.match(before)
+            if not mark:
+                if path == CARD and language != UNMARKED_LANGUAGE:
+                    findings.append(
+                        f"{path}:{number}: this {language or 'plain'} block names no source, so nothing keeps it current; copy it "
+                        "from the demo and put <!-- snippet: <file>#<region> --> on the line above"
+                    )
+                continue
+            marks.discard(number - 1)
+            kind, source, region = mark.groups()
+            if source not in files:
+                findings.append(f"{path}:{number}: copies {source}, which is not in the repository")
+                continue
+            code = (root / source).read_text(encoding="utf-8")
+            if kind == "packages":
+                wanted, listed = packages_of(code), set(content.split())
+                changes = [f"add {x}" for x in sorted(wanted - listed)] + [f"remove {x}" for x in sorted(listed - wanted)]
+                if changes:
+                    findings.append(f"{path}:{number}: does not list what {source} references: {', '.join(changes)}")
+                continue
+            expected = region_of(code, region) if region else code.strip("\n")
+            if expected is None:
+                findings.append(f"{path}:{number}: copies {source}#{region}, but that file has no #region {region}")
+            elif expected != content:
+                findings.append(
+                    f"{path}:{number}: differs from {source}{f'#{region}' if region else ''}; copy the code again"
+                )
+        findings.extend(f"{path}:{number}: this mark is not on the line above a code block" for number in sorted(marks))
+    if CARD in files and (size := (root / CARD).stat().st_size) > CARD_LIMIT:
+        findings.append(
+            f"{CARD}: {size:,} bytes, over the {CARD_LIMIT:,} limit; move what only some features need to its guide and link it"
+        )
+    return findings
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     files = git_files(root)
-    findings = check_size(root, files) + check_links(root, files)
+    findings = check_size(root, files) + check_links(root, files) + check_snippets(root, files)
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:

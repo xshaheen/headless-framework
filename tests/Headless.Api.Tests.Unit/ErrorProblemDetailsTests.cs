@@ -18,13 +18,14 @@ public sealed class ErrorProblemDetailsTests : TestBase
         var creator = _CreateCreator(localizer: null);
         Error[] errors =
         [
-            new NotFoundError { Entity = "Order", Key = "1" },
+            new NotFoundError("order:not_found", "The order does not exist."),
             ValidationError.FromFields(("name", "Name is required")),
-            new ForbiddenError(new ErrorDescriptor("app:no_access", "No access.")),
-            UnauthorizedError.Instance,
-            PreconditionFailedError.Instance,
-            new TooManyRequestsError(TimeSpan.FromSeconds(10)),
-            ServiceUnavailableError.Instance,
+            new ForbiddenError("app:no_access", "No access."),
+            Error.Unauthenticated(),
+            Error.PreconditionFailed(),
+            Error.RateLimited(TimeSpan.FromSeconds(10)),
+            Error.Unavailable(),
+            Error.InvalidRequest(),
             new ConflictError("app:taken", "Taken."),
         ];
 
@@ -57,10 +58,10 @@ public sealed class ErrorProblemDetailsTests : TestBase
         var errors = problem
             .Extensions["errors"]
             .Should()
-            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>()
+            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ProblemDetailsError>>>()
             .Subject;
         errors.Keys.Should().BeEquivalentTo("name", "lines[0].quantity");
-        errors["name"].Select(x => x.Description).Should().Equal("Name is required.", "Name is too short.");
+        errors["name"].Select(x => x.Message).Should().Equal("Name is required.", "Name is too short.");
     }
 
     [Fact]
@@ -84,7 +85,7 @@ public sealed class ErrorProblemDetailsTests : TestBase
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        var error = new ForbiddenError(new ErrorDescriptor("app:no_access", "Only owners can archive."));
+        var error = new ForbiddenError("app:no_access", "Only owners can archive.");
 
         // when
         var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
@@ -99,22 +100,22 @@ public sealed class ErrorProblemDetailsTests : TestBase
     {
         // given
         var creator = _CreateCreator(new NoAccessLocalizer());
-        var error = new ForbiddenError(new ErrorDescriptor("app:no_access", "Only owners can archive."));
+        var error = new ForbiddenError("app:no_access", "Only owners can archive.");
 
         // when
         var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
         // then
         problem.Detail.Should().Be("المالك فقط يمكنه الأرشفة");
-        problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:no_access");
+        problem.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Code.Should().Be("app:no_access");
     }
 
     [Fact]
-    public void should_use_a_carried_unauthorized_description_as_the_detail()
+    public void should_use_a_carried_unauthenticated_description_as_the_detail()
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        var error = new UnauthorizedError(new ErrorDescriptor("auth:expired", "Session expired."));
+        var error = new UnauthenticatedError("auth:expired", "Session expired.");
 
         // when
         var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
@@ -125,35 +126,43 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public void should_keep_the_default_detail_for_an_unauthorized_error_without_a_descriptor()
+    public void should_keep_the_default_detail_for_the_standard_unauthenticated_error()
     {
         // given
         var creator = _CreateCreator(localizer: null);
 
         // when
-        var problem = ErrorProblemDetails.Create(UnauthorizedError.Instance, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(Error.Unauthenticated(), creator, mappings: null);
 
         // then
         problem.Detail.Should().Be(creator.Unauthorized().Detail);
-        problem.Extensions.Should().NotContainKey("error");
+        problem
+            .Extensions["error"]
+            .Should()
+            .BeEquivalentTo(
+                new ProblemDetailsError { Code = CommonErrorCodes.Unauthenticated, Message = problem.Detail! }
+            );
     }
 
     [Fact]
-    public void should_compute_headers_for_too_many_requests_and_service_unavailable_errors()
+    public void should_compute_headers_for_rate_limited_and_unavailable_errors()
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        var rateLimit = new TooManyRequestsError(
-            TimeSpan.FromMilliseconds(1500),
-            new ErrorDescriptor("app:otp_limit", "Wait before requesting another code."),
-            limit: 5,
-            windowSeconds: 60
-        );
-        var unavailableWithoutRetry = ServiceUnavailableError.Instance;
-        var unavailableWithRetry = new ServiceUnavailableError(
-            new ErrorDescriptor("app:cache_down", "Cache is down."),
-            TimeSpan.FromMilliseconds(2100)
-        );
+        var rateLimit = new RateLimitedError(
+            "app:otp_limit",
+            "Wait before requesting another code.",
+            TimeSpan.FromMilliseconds(1500)
+        )
+        {
+            Limit = 5,
+            WindowSeconds = 60,
+        };
+        var unavailableWithoutRetry = Error.Unavailable();
+        var unavailableWithRetry = new UnavailableError("app:cache_down", "Cache is down.")
+        {
+            RetryAfter = TimeSpan.FromMilliseconds(2100),
+        };
 
         // when
         var rateProblem = ErrorProblemDetails.Create(
@@ -216,16 +225,11 @@ public sealed class ErrorProblemDetailsTests : TestBase
         return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
     }
 
-    private sealed record BranchClosedError : CustomError
-    {
-        public override string Code => "app:branch_closed";
-
-        public override string Message => "The branch is closed.";
-    }
+    private sealed record BranchClosedError() : CustomError("app:branch_closed", "The branch is closed.");
 
     private sealed class NoAccessLocalizer : IErrorDescriptionLocalizer
     {
-        public string? Localize(ErrorDescriptor error) =>
+        public string? Localize(Error error) =>
             string.Equals(error.Code, "app:no_access", StringComparison.Ordinal) ? "المالك فقط يمكنه الأرشفة" : null;
     }
 }

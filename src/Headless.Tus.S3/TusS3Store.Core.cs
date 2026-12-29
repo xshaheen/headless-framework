@@ -80,6 +80,7 @@ public sealed partial class TusS3Store
         return upload?.State switch
         {
             null => null,
+            var state when _IsGone(state) => null,
             {
                 Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing or TusS3UploadStatus.Committed,
                 CompletingFromDeclaredLength: true,
@@ -113,6 +114,7 @@ public sealed partial class TusS3Store
         return upload?.State switch
         {
             null => 0,
+            var state when _IsGone(state) => 0,
             {
                 Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing or TusS3UploadStatus.Committed,
                 PreFinalOffset: { } preFinalOffset,
@@ -134,7 +136,12 @@ public sealed partial class TusS3Store
 
         var upload = await _stateStore.LoadAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
 
-        return upload?.Completed?.Metadata ?? upload?.State?.Metadata;
+        if (upload?.Completed is { } completed)
+        {
+            return completed.Metadata;
+        }
+
+        return upload?.State is { } state && !_IsGone(state) ? state.Metadata : null;
     }
 
     /// <summary>
@@ -152,7 +159,7 @@ public sealed partial class TusS3Store
         var keys = _Keys();
 
         var upload = await _stateStore.LoadAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
-        var concat = upload?.Completed?.Concat ?? upload?.State?.Concat;
+        var concat = upload?.Completed?.Concat ?? (upload?.State is { } state && !_IsGone(state) ? state.Concat : null);
 
         return concat?.Kind switch
         {
@@ -191,6 +198,7 @@ public sealed partial class TusS3Store
                         or TusS3UploadStatus.Committed
                     ),
                 } state
+            && !_IsGone(state)
             ? state.ExpiresAt
             : null;
     }
@@ -223,7 +231,7 @@ public sealed partial class TusS3Store
             {
                 var upload = await _stateStore.LoadAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false);
 
-                if (upload?.State is not { Status: TusS3UploadStatus.Active } state)
+                if (upload?.State is not { Status: TusS3UploadStatus.Active } state || _IsGone(state))
                 {
                     _logger.LogS3ExpirationSkipped(fileId);
 
@@ -318,6 +326,11 @@ public sealed partial class TusS3Store
         return true;
     }
 
+    private bool _IsGone(TusS3UploadState state)
+    {
+        return state.Status == TusS3UploadStatus.Gone || _MultipartUploadLifetimePassed(state);
+    }
+
     // Once the provider's abort window has passed, the parts are gone whether or not the store noticed, so the upload
     // can only be reported as missing. A committing upload already completed its multipart upload into the finished
     // object, so no abort can reach it: it must stay reachable for the re-sent final PATCH that records it.
@@ -330,6 +343,6 @@ public sealed partial class TusS3Store
                     MultipartUploadCreatedAt: { } createdAt,
                 }
             && _options.EffectiveMultipartUploadLifetime is { } lifetime
-            && _timeProvider.GetUtcNow() >= createdAt + lifetime;
+            && _timeProvider.GetUtcNow() - createdAt >= lifetime;
     }
 }

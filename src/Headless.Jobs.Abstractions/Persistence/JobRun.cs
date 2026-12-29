@@ -11,7 +11,6 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>The kind of a run: a time job or one occurrence of a cron job.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every run is one of the two kinds, so a zero member would name none.
 public enum JobRunKind
 {
@@ -24,7 +23,6 @@ public enum JobRunKind
 #pragma warning restore CA1008
 
 /// <summary>The value a run list sorts on; runs with one value list in identifier order.</summary>
-[PublicAPI]
 public enum JobRunSortKey
 {
     /// <summary>When the run is due, a run without a scheduled time sorting at <see cref="JobRunPosition.Unscheduled"/>.</summary>
@@ -42,7 +40,6 @@ public enum JobRunSortKey
 /// left <see langword="null"/> or empty matches every run.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobRunQuery
 {
     /// <summary>Gets the one kind to read, or <see langword="null"/> for both.</summary>
@@ -107,7 +104,6 @@ public sealed record JobRunQuery
 
 /// <summary>One run, a time job or a cron occurrence, as the run reads return it.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobRunSummary
 {
     /// <summary>Gets the run's kind.</summary>
@@ -258,7 +254,6 @@ public sealed record JobRunSummary
 
 /// <summary>One run that carries a correlation id, as the correlation read returns it.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobCorrelatedRun
 {
     /// <summary>Gets the run's kind.</summary>
@@ -298,7 +293,6 @@ public sealed record JobCorrelatedRun
 /// <param name="Function">The run's job function.</param>
 /// <param name="Status">The run's status.</param>
 /// <param name="Id">The run's identifier.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobRunPosition(DateTimeOffset ScheduledAt, string Function, JobStatus Status, Guid Id)
 {
@@ -343,7 +337,6 @@ public readonly record struct JobRunPosition(DateTimeOffset ScheduledAt, string 
 /// query's filters, so a cursor read under one sort, filter, or search is refused by another (see
 /// <see cref="Fits"/>) instead of resuming at a position that means nothing there.
 /// </remarks>
-[PublicAPI]
 public sealed record JobRunCursor
 {
     private const string _FormatVersion = "r2";
@@ -600,7 +593,6 @@ public sealed record JobRunCursor
 
 /// <summary>One page of a run list and the cursor of the next page.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobRunPage
 {
     /// <summary>Gets the runs, in the query's order.</summary>
@@ -613,7 +605,6 @@ public sealed record JobRunPage
 /// <summary>A count that stops at a cap: a count above it reports the cap with <see cref="Capped"/> set.</summary>
 /// <param name="Count">The count, at most the cap.</param>
 /// <param name="Capped">Whether more rows matched than the cap.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobRunCount(int Count, bool Capped)
 {
@@ -633,7 +624,6 @@ public readonly record struct JobRunCount(int Count, bool Capped)
 /// <param name="Succeeded">Runs whose last execution succeeded in the window.</param>
 /// <param name="Failed">Runs whose last execution failed in the window.</param>
 /// <param name="Late">Runs whose first attempt started in the window later than the late threshold after they were due.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobRunWindowFigures(int Succeeded, int Failed, int Late)
 {

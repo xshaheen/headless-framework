@@ -85,4 +85,27 @@ public sealed class TypeListTests
         // when & then
         _shapeTypeList[1].Should().Be<Circle>();
     }
+
+    [Fact]
+    public void should_throw_argument_null_when_type_is_null()
+    {
+        // given
+        _shapeTypeList.Add<Rectangle>();
+
+        // when & then
+        FluentActions.Invoking(() => _shapeTypeList.Add(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => _shapeTypeList.Insert(0, null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => _shapeTypeList[0] = null!).Should().Throw<ArgumentNullException>();
+        _shapeTypeList.Should().ContainSingle().Which.Should().Be<Rectangle>();
+    }
+
+    [Fact]
+    public void should_name_the_array_when_copy_to_receives_null()
+    {
+        // when
+        var act = () => _shapeTypeList.CopyTo(null!, 0);
+
+        // then
+        act.Should().Throw<ArgumentNullException>().WithParameterName("array");
+    }
 }

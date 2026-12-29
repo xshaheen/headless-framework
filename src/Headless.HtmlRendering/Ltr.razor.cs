@@ -8,7 +8,6 @@ namespace Headless.HtmlRendering;
 /// Isolates left-to-right tokens (such as phone numbers, invoice codes, negative amounts, dates, or URLs) inside
 /// right-to-left prose so bidirectional reordering does not reverse punctuation or signs.
 /// </summary>
-[PublicAPI]
 public sealed partial class Ltr : ComponentBase
 {
     /// <summary>Gets or sets plain text to isolate when <see cref="ChildContent"/> is not supplied.</summary>

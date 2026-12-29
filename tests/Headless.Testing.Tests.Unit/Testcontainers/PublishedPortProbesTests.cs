@@ -80,6 +80,59 @@ public sealed class PublishedPortProbesTests : TestBase
     }
 
     [Fact]
+    public void should_never_start_a_kraft_cluster_id_with_a_hyphen()
+    {
+        // given / when
+        var ids = Enumerable.Range(0, 2000).Select(_ => PublishedPortProbes.NewKafkaClusterId()).ToList();
+
+        // then
+        ids.Should().OnlyContain(id => !id.StartsWith('-', StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_name_another_listener_when_a_non_closing_non_http_server_answers_an_http_probe()
+    {
+        // given - a NATS-like listener writes its greeting and keeps the TCP connection open
+        var reply = await _ProbeNonClosingAsync(
+            PublishedPortProbes.LocalStackSessionId,
+            "INFO {\"server_id\":\"other\"}\r\n"u8.ToArray()
+        );
+
+        // then
+        reply.Should().Be(PublishedPortReply.AnotherListener);
+    }
+
+    [Fact]
+    public async Task should_name_another_listener_when_a_non_closing_http_server_answers_with_content_length()
+    {
+        // given - an HTTP/1.1 server ignores Connection: close and holds the socket open after Content-Length bytes
+        var reply = await _ProbeNonClosingAsync(
+            PublishedPortProbes.AzuriteAccount("probeaccount", tablePort: 10002),
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"u8.ToArray()
+        );
+
+        // then
+        reply.Should().Be(PublishedPortReply.AnotherListener);
+    }
+
+    [Fact]
+    public async Task should_name_the_container_when_a_non_closing_http_server_answers_with_chunked_encoding()
+    {
+        // given - an HTTP/1.1 server sends a chunked response and keeps the connection alive
+        const string body = "{\"session_id\":\"abc-123\"}";
+        var chunked = $"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body.Length:x}\r\n{body}\r\n0\r\n\r\n";
+
+        var reply = await _ProbeNonClosingAsync(
+            PublishedPortProbes.LocalStackSessionId,
+            Encoding.ASCII.GetBytes(chunked),
+            _Container(stdout: body)
+        );
+
+        // then
+        reply.Should().Be(PublishedPortReply.Container);
+    }
+
+    [Fact]
     public async Task should_name_the_container_when_azurite_knows_the_account()
     {
         // when
@@ -286,6 +339,60 @@ public sealed class PublishedPortProbesTests : TestBase
             await server;
 
             return answer;
+        }
+        finally
+        {
+            listener.Dispose();
+        }
+    }
+
+    private static async Task<PublishedPortReply> _ProbeNonClosingAsync(
+        PublishedPortProbe probe,
+        byte[] reply,
+        IContainer? container = null
+    )
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var target = container ?? _Container();
+            target.GetMappedPublicPort(_ContainerPort).Returns((ushort)port);
+
+            var server = Task.Run(
+                async () =>
+                {
+                    using var client = await listener.AcceptTcpClientAsync(AbortToken);
+                    var stream = client.GetStream();
+                    _ = await stream.ReadAsync(new byte[256], AbortToken);
+                    await stream.WriteAsync(reply, AbortToken);
+                    await stream.FlushAsync(AbortToken);
+                    await release.Task.WaitAsync(AbortToken);
+                },
+                AbortToken
+            );
+
+            try
+            {
+                var (_, answer) = await PublishedPortCheck.ProbeOnceAsync(
+                    target,
+                    _ContainerPort,
+                    probe,
+                    connectTimeout: TimeSpan.FromSeconds(1),
+                    probeTimeout: TimeSpan.FromMilliseconds(400),
+                    AbortToken
+                );
+
+                return answer;
+            }
+            finally
+            {
+                release.TrySetResult();
+                await server;
+            }
         }
         finally
         {

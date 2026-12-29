@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.MultiTenancy;
 
 /// <summary>Configures the opt-in tenant catalog through the root Headless tenancy builder.</summary>
-[PublicAPI]
 public static class SetupHeadlessTenancyCatalog
 {
     /// <summary>

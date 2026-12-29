@@ -32,9 +32,9 @@ namespace Headless.EntityFramework.Testing;
 /// </param>
 /// <exception cref="ArgumentNullException"><paramref name="exceptionFactory"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
-/// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
+/// <paramref name="kinds"/> is <see cref="DbCommandKinds.None"/> or contains unknown flags,
+/// <paramref name="maxFailures"/> is less than 1, or <paramref name="skipMatches"/> is negative.
 /// </exception>
-[PublicAPI]
 public sealed class DbCommandFailureInterceptor(
     Func<DbCommand, Exception> exceptionFactory,
     Func<DbCommand, bool>? match = null,
@@ -47,7 +47,7 @@ public sealed class DbCommandFailureInterceptor(
 {
     private readonly Func<DbCommand, Exception> _exceptionFactory = Argument.IsNotNull(exceptionFactory);
     private readonly Func<DbCommand, bool>? _match = match;
-    private readonly DbCommandKinds _kinds = kinds;
+    private readonly DbCommandKinds _kinds = DbCommandKindsGuard.EnsureAny(kinds);
     private readonly int _maxFailures = Argument.IsPositive(maxFailures);
     private readonly int _skipMatches = Argument.IsPositiveOrZero(skipMatches);
     private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);

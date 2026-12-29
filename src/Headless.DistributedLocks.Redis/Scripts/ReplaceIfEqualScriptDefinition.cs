@@ -19,6 +19,11 @@ internal sealed class ReplaceIfEqualScriptDefinition : RedisScriptDefinition
             if expected == '' then expected = false end
             if currentVal == expected then
               if (@expires ~= nil and @expires ~= '') then
+                local currentTtl = redis.call('pttl', @key)
+                local newTtl = tonumber(@expires)
+                if currentTtl > 0 and currentTtl >= newTtl then
+                  return redis.call('set', @key, @value, 'KEEPTTL') and 1 or 0
+                end
                 return redis.call('set', @key, @value, 'PX', @expires) and 1 or 0
               else
                 return redis.call('set', @key, @value, 'KEEPTTL') and 1 or 0

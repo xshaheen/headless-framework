@@ -13,7 +13,6 @@ namespace Headless.Sequences;
 /// A sequence range is evenly spaced and represented by <see cref="First"/>, <see cref="Step"/>, and <see cref="Count"/>.
 /// Enumerating the range uses a struct enumerator that allocates no memory.
 /// </remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SequenceRange : IEnumerable<long>
 {

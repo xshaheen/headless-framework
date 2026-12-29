@@ -7,7 +7,6 @@ namespace Headless.Emails.Aws.Tracking;
 /// retries. A <see cref="BounceType"/> of <see cref="BounceTypes.Permanent"/> means you should remove the
 /// recipient from your mailing list; <see cref="BounceTypes.Transient"/> may succeed on a later send.
 /// </summary>
-[PublicAPI]
 public sealed record SesBounceEvent
 {
     /// <summary>The type of bounce, as determined by SES. One of the <see cref="BounceTypes"/> values.</summary>
@@ -44,7 +43,6 @@ public sealed record SesBounceEvent
 }
 
 /// <summary>A recipient whose email address produced a bounce, as reported in <see cref="SesBounceEvent.BouncedRecipients"/>.</summary>
-[PublicAPI]
 public sealed record BouncedRecipient
 {
     /// <summary>
@@ -77,7 +75,6 @@ public sealed record BouncedRecipient
 }
 
 /// <summary>The possible values of <see cref="SesBounceEvent.BounceType"/>.</summary>
-[PublicAPI]
 public static class BounceTypes
 {
     /// <summary>SES was unable to determine a specific bounce reason.</summary>
@@ -91,7 +88,6 @@ public static class BounceTypes
 }
 
 /// <summary>The possible values of <see cref="SesBounceEvent.BounceSubType"/>.</summary>
-[PublicAPI]
 public static class BounceSubTypes
 {
     /// <summary>SES was unable to determine a specific bounce reason.</summary>

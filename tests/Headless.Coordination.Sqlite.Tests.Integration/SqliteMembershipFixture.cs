@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteMembershipFixture
     : ICollectionFixture<SqliteMembershipFixture>,

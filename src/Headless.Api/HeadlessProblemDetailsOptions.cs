@@ -13,8 +13,8 @@ namespace Headless.Api;
 /// <remarks>
 /// <para>
 /// A mapped failure answers with the registered status and the shared Headless problem shape. A described exception
-/// and a mapped error carry their <see cref="ErrorDescriptor"/> in the <c>error</c> extension and its localized
-/// description as the <c>detail</c>; an exception's own message never reaches the response.
+/// and a mapped error carry their <see cref="Error"/> in the <c>error</c> extension and its localized
+/// message as the <c>detail</c>; an exception's own message never reaches the response.
 /// </para>
 /// <para>
 /// A mapping applies to the registered type and every type derived from it; the most derived registration wins, and
@@ -23,7 +23,6 @@ namespace Headless.Api;
 /// derive from <see cref="CustomError"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessProblemDetailsOptions
 {
     private readonly Dictionary<Type, ProblemMapping> _exceptions = [];
@@ -36,15 +35,15 @@ public sealed class HeadlessProblemDetailsOptions
     /// <typeparam name="TException">The exception type to map.</typeparam>
     /// <param name="statusCode">The response status, from 400 to 599.</param>
     /// <param name="describe">
-    /// Returns the descriptor the body carries, or <see langword="null"/> for a body with only the standard fields.
-    /// Omit it to write no descriptor.
+    /// Returns the error the body carries, or <see langword="null"/> for a body with only the standard fields,
+    /// which include the default <c>error</c> of a status that has one. Omit it to describe no exception.
     /// </param>
     /// <returns>These options, for chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is outside 400 to 599.</exception>
     /// <exception cref="InvalidOperationException">The framework already maps <typeparamref name="TException"/>.</exception>
     public HeadlessProblemDetailsOptions MapException<TException>(
         int statusCode,
-        Func<TException, ErrorDescriptor?>? describe = null
+        Func<TException, Error?>? describe = null
     )
         where TException : Exception
     {
@@ -68,7 +67,7 @@ public sealed class HeadlessProblemDetailsOptions
 
     /// <summary>
     /// Answers <typeparamref name="TError"/>, and every error derived from it, with <paramref name="statusCode"/>
-    /// instead of the default 409. The body carries the error's <see cref="Error.ToErrorDescriptor"/>.
+    /// instead of the default 409. The body carries the error's code, message, and params.
     /// </summary>
     /// <typeparam name="TError">The error type to map.</typeparam>
     /// <param name="statusCode">The response status, from 400 to 599.</param>
@@ -121,5 +120,5 @@ public sealed class HeadlessProblemDetailsOptions
         Argument.IsInclusiveBetween(statusCode, 400, 599);
     }
 
-    internal sealed record ProblemMapping(int StatusCode, Func<Exception, ErrorDescriptor?>? Describe);
+    internal sealed record ProblemMapping(int StatusCode, Func<Exception, Error?>? Describe);
 }

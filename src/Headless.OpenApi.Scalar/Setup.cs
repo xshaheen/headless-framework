@@ -8,7 +8,6 @@ namespace Headless.OpenApi.Scalar;
 /// <summary>
 /// Registration helper for mounting the Scalar API reference UI.
 /// </summary>
-[PublicAPI]
 public static class SetupScalar
 {
     /// <summary>

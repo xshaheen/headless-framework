@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Coordination;
@@ -27,9 +28,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    // Start-tick of the last stranded-child sweep. long.MinValue means "never run", so the first poll after
+    // Monotonic timestamp of the last stranded-child sweep. long.MinValue means "never run", so the first poll after
     // startup always sweeps and a host that starts with an already-stranded child does not wait out an interval.
-    private long _lastStrandedSweepTicks = long.MinValue;
+    private long _lastStrandedSweepTimestamp = long.MinValue;
 
     // Matches the one-second reach of the stores' time-job peek: a child released by one wake is claimable by the
     // scheduler for that long.
@@ -165,17 +166,17 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     // sweep that throws also waits out an interval instead of retrying against a struggling database every tick.
     private bool _TryEnterStrandedSweep()
     {
-        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
-        var last = Volatile.Read(ref _lastStrandedSweepTicks);
+        var nowTimestamp = timeProvider.GetTimestamp();
+        var last = Volatile.Read(ref _lastStrandedSweepTimestamp);
 
-        // The long.MinValue arm must be tested first: nowTicks - long.MinValue overflows.
-        if (last != long.MinValue && nowTicks - last < _strandedSweepInterval.Ticks)
+        // The long.MinValue arm must be tested first so GetElapsedTime never sees the sentinel.
+        if (last != long.MinValue && timeProvider.GetElapsedTime(last, nowTimestamp) < _strandedSweepInterval)
         {
             return false;
         }
 
         // Only one caller wins the slot; a concurrent poller skips rather than double-scanning.
-        return Interlocked.CompareExchange(ref _lastStrandedSweepTicks, nowTicks, last) == last;
+        return Interlocked.CompareExchange(ref _lastStrandedSweepTimestamp, nowTimestamp, last) == last;
     }
 
     public async Task<(JobsWakeSchedule Wake, JobExecutionState[] Functions)> GetNextJobs(
@@ -2430,18 +2431,6 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             .ConfigureAwait(false);
     }
 
-    public async Task DeleteJob(Guid jobId, JobType type, CancellationToken cancellationToken = default)
-    {
-        if (type == JobType.CronJobOccurrence)
-        {
-            await persistenceProvider.RemoveCronJobsAsync([jobId], cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await persistenceProvider.RemoveTimeJobsAsync([jobId], cancellationToken).ConfigureAwait(false);
-        }
-    }
-
     public async Task<JobReclaimCounts> ReleaseDeadNodeResources(
         string instanceIdentifier,
         CancellationToken cancellationToken = default
@@ -2674,7 +2663,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (result.WakeScheduler)
         {
-            _WakeSchedulerFor(timeProvider.GetUtcNow());
+            // Wake unconditionally rather than passing this node's clock to RestartIfNeeded, which compares in the
+            // store's clock domain and would drop the wake on a node ahead of the store.
+            serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
         }
 
         return result;
@@ -3166,25 +3157,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     }
 
     public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
-        TimeSpan? succeededRetention,
-        TimeSpan? failedRetention,
-        TimeSpan? cronOccurrenceSucceededRetention,
-        TimeSpan? cronOccurrenceFailedRetention,
+        FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     )
     {
-        return persistenceProvider.PurgeFinishedJobsAsync(
-            new FinishedJobPurgeRequest
-            {
-                SucceededRetention = succeededRetention,
-                FailedRetention = failedRetention,
-                CronOccurrenceSucceededRetention = cronOccurrenceSucceededRetention,
-                CronOccurrenceFailedRetention = cronOccurrenceFailedRetention,
-                MaxBatchSize = JobValueLimits.DefaultFinishedJobPurgeBatchSize,
-                MaxBatches = JobValueLimits.DefaultFinishedJobPurgeMaxBatches,
-            },
-            cancellationToken
-        );
+        Argument.IsNotNull(request);
+
+        return persistenceProvider.PurgeFinishedJobsAsync(request, cancellationToken);
     }
 
     public Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken = default)
@@ -3210,19 +3189,55 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             return 0;
         }
 
+        // The sweep has already committed failing these members and will not return their ids again, so isolate each
+        // post-commit follow-up with CancellationToken.None so one fault or caller cancellation does not strand the
+        // remaining members, joins, or workflows.
+        List<Exception>? failures = null;
+
         foreach (var memberId in result.FailedMemberIds)
         {
-            await _ApplyTerminalRunConditionsAndWakeAsync(memberId, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _ApplyTerminalRunConditionsAndWakeAsync(memberId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
         }
 
         foreach (var fanOutId in result.AffectedJoinFanOutIds)
         {
-            await ReleaseCompletedJoinAsync(fanOutId, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
         }
 
         foreach (var workflowId in result.AffectedWorkflowIds)
         {
-            await ReleaseWorkflowCompletionAsync(workflowId, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
+        }
+
+        if (failures is { Count: 1 })
+        {
+            ExceptionDispatchInfo.Throw(failures[0]);
+        }
+
+        if (failures is { Count: > 1 })
+        {
+            throw new AggregateException(failures);
         }
 
         return result.FailedCount;

@@ -186,4 +186,146 @@ public sealed class HybridCacheTierControlTests : HybridCacheTestBase
         (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(expectedL1After);
         (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(expectedL2After);
     }
+
+    [Fact]
+    public async Task should_not_promote_l2_hit_to_l1_when_get_or_add_sets_skip_memory_cache_write()
+    {
+        // given — entry exists in L2 only
+        var (cache, l1, _, _) = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertEntryAsync(key, 22, _Options(skipMemory: true), AbortToken);
+        var factoryCalls = 0;
+
+        // when — GetOrAddAsync hits L2 with SkipMemoryCacheWrite = true
+        var result = await cache.GetOrAddAsync(
+            key,
+            _ =>
+            {
+                factoryCalls++;
+                return new ValueTask<int?>(99);
+            },
+            _Options(skipMemory: true),
+            AbortToken
+        );
+
+        // then — L2 hit is returned without running the factory, and L1 stays empty
+        result.HasValue.Should().BeTrue();
+        result.Value.Should().Be(22);
+        factoryCalls.Should().Be(0);
+        (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_serve_get_or_add_from_plain_remote_cache_that_does_not_implement_factory_store()
+    {
+        // given — a plain IRemoteCache L2 (no IFactoryCacheStore) holding "from-l2"
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<string>("k", Arg.Any<CancellationToken>())
+            .Returns(
+                new CacheValueWithExpiration<string>(
+                    new CacheValue<string>("from-l2", hasValue: true),
+                    TimeSpan.FromMinutes(5)
+                )
+            );
+        var cache = CreateHybridCache(l1, l2);
+        var factoryCalls = 0;
+
+        // when — cold L1 GetOrAddAsync runs
+        var result = await cache.GetOrAddAsync(
+            "k",
+            _ =>
+            {
+                factoryCalls++;
+                return new ValueTask<string?>("from-factory");
+            },
+            _Options(),
+            AbortToken
+        );
+
+        // then — served from plain L2 without running factory and promoted to L1
+        result.HasValue.Should().BeTrue();
+        result.Value.Should().Be("from-l2");
+        factoryCalls.Should().Be(0);
+        (await l1.GetAsync<string>("k", AbortToken)).Value.Should().Be("from-l2");
+    }
+
+    [Fact]
+    public async Task should_clamp_expired_and_max_value_expirations_on_plain_non_factory_tiers()
+    {
+        // given — plain IInMemoryCache L1 and plain IRemoteCache L2 (neither implements IFactoryCacheStore)
+        var l1 = Substitute.For<IInMemoryCache>();
+        var l2 = Substitute.For<IRemoteCache>();
+        TimeSpan? capturedL1Expiration = null;
+        TimeSpan? capturedL2Expiration = null;
+        l2.UpsertAsync("expired", Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                capturedL2Expiration = call.ArgAt<TimeSpan?>(2);
+                // Advance clock between L2 write and L1 write so PhysicalExpiresAt - now becomes negative.
+                FakeTime.Advance(TimeSpan.FromMilliseconds(10));
+                return new ValueTask<bool>(false);
+            });
+        l1.UpsertAsync("expired", Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var exp = call.ArgAt<TimeSpan?>(2);
+                if (exp < TimeSpan.Zero)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(call), "expiration must be non-negative");
+                }
+
+                capturedL1Expiration = exp;
+                return new ValueTask<bool>(false);
+            });
+        l2.UpsertAsync("forever", Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                capturedL2Expiration = call.ArgAt<TimeSpan?>(2);
+                return new ValueTask<bool>(true);
+            });
+        l1.UpsertAsync("forever", Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                capturedL1Expiration = call.ArgAt<TimeSpan?>(2);
+                return new ValueTask<bool>(true);
+            });
+
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { DefaultLocalExpiration = null });
+
+        // when — expire-immediately entry written when clock ticks before L1 write
+        await cache.UpsertEntryAsync("expired", 1, new CacheEntryOptions { Duration = TimeSpan.Zero }, AbortToken);
+
+        // then — L1 receives TimeSpan.Zero instead of throwing on negative expiration
+        capturedL1Expiration.Should().Be(TimeSpan.Zero);
+        capturedL2Expiration.Should().Be(TimeSpan.Zero);
+
+        // when — TimeSpan.MaxValue (never expire) entry written
+        await cache.UpsertEntryAsync("forever", 2, new CacheEntryOptions { Duration = TimeSpan.MaxValue }, AbortToken);
+
+        // then — both plain tiers receive null expiration instead of ~8000 years
+        capturedL2Expiration.Should().BeNull();
+        capturedL1Expiration.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_saturate_default_local_expiration_when_adding_to_now_would_overflow()
+    {
+        // given — valid TimeSpan.MaxValue DefaultLocalExpiration
+        var (cache, l1, _, _) = CreateCache(new HybridCacheOptions { DefaultLocalExpiration = TimeSpan.MaxValue });
+        var key = Faker.Random.AlphaNumeric(10);
+
+        // when
+        var act = async () =>
+            await cache.UpsertEntryAsync(
+                key,
+                42,
+                new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+                AbortToken
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+        (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(42);
+    }
 }

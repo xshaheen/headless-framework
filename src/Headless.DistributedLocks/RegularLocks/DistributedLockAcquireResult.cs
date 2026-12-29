@@ -16,7 +16,6 @@ namespace Headless.DistributedLocks;
 /// <see langword="true"/>, used to detect stale writes from prior holders. <see langword="null"/> when
 /// the backend does not support fencing tokens or acquisition failed.
 /// </param>
-[PublicAPI]
 public readonly record struct DistributedLockAcquireResult(bool Acquired, LockFencingToken? FencingToken)
 {
     /// <summary>Canonical not-acquired sentinel. Safe to compare by value; both fields are value types.</summary>

@@ -11,7 +11,6 @@ namespace Headless.Sql;
 /// Reads the connection registered by <c>AddPostgreSqlSql</c>, so a feature's PostgreSQL provider can reuse it
 /// instead of repeating the connection string.
 /// </summary>
-[PublicAPI]
 public static class HeadlessPostgreSqlSharedConnectionExtensions
 {
     extension(IServiceProvider services)

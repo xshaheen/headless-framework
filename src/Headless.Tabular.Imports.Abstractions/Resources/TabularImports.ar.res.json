@@ -1,6 +1,6 @@
 {
   "errors": {
-    "tabular_import_not_found": "عملية الاستيراد الجدولي '{@importId}' غير موجودة.",
+    "tabular_import_not_found": "عملية الاستيراد الجدولي غير موجودة.",
     "tabular_import_expired": "انتهت صلاحية معاينة الاستيراد الجدولي '{@importId}'. يرجى رفع الملف ومعاينته مرة أخرى.",
     "tabular_import_hash_mismatch": "لا تتطابق بصمة الملف المرحّل مع قيمة SHA-256 المتوقعة.",
     "tabular_import_invalid_state": "لا يمكن تنفيذ هذا الإجراء لعملية الاستيراد '{@importId}' في الحالة '{@status}'.",

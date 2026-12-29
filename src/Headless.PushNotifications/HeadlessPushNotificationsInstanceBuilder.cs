@@ -12,7 +12,6 @@ namespace Headless.PushNotifications;
 /// (called by each instance-scoped <c>Use*</c> extension, for example <c>UseApns</c>, <c>UseFirebase</c>,
 /// <c>UseWebPush</c>, or <c>UseNoop</c>).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessPushNotificationsInstanceBuilder
 {
     internal HeadlessPushNotificationsInstanceBuilder(string name)

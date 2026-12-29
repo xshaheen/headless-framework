@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>Distinguishes immutable step results, per-job checkpoints, and consumed wait signals in <c>JobValues</c>.</summary>
-[PublicAPI]
 public enum JobValueKind
 {
     /// <summary>An immutable workflow step output persisted only on a fresh fenced <c>Succeeded</c>/<c>DueDone</c> transition.</summary>

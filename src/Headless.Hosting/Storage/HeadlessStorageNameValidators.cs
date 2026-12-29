@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace FluentValidation;
 
 /// <summary>FluentValidation rules for table names whose key and index names are derived from them.</summary>
-[PublicAPI]
 public static class HeadlessStorageNameValidators
 {
     /// <summary>

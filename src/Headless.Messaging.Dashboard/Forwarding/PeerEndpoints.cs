@@ -329,27 +329,23 @@ internal static class PeerEndpoints
             return _Invalid([OperationEndpoints.FilterRequired()]);
         }
 
+        var scopeRequest = new DashboardOperationScopeRequest
+        {
+            CommandId = command.Id,
+            Filter = filter,
+            CountLimit = CommandRules.MaxRows,
+            SampleSize = CommandRules.SampleSize,
+            User = context.User,
+            CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
+        };
         DashboardOperationScope scope;
 
         try
         {
             // This node's own limits, not the calling node's: a peer call is held to what a local confirm is.
-            scope = await module
-                .LocalCommands.PrepareAsync(
-                    new DashboardOperationScopeRequest
-                    {
-                        CommandId = command.Id,
-                        Filter = filter,
-                        CountLimit = CommandRules.MaxRows,
-                        SampleSize = CommandRules.SampleSize,
-                        User = context.User,
-                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
-                    },
-                    context.RequestAborted
-                )
-                .ConfigureAwait(false);
+            scope = await module.LocalCommands.PrepareAsync(scopeRequest, context.RequestAborted).ConfigureAwait(false);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (OperationEndpoints.IsRefusal(exception))
         {
             return _Invalid([OperationEndpoints.FilterRefused(exception)]);
         }
@@ -444,29 +440,28 @@ internal static class PeerEndpoints
             Cursor = body.Cursor,
         };
 
+        var chunkRequest = new DashboardOperationChunkRequest
+        {
+            CommandId = command.Id,
+            Filter = OperationEndpoints.ParseFilter(token.Filter),
+            HighWaterMark = token.HighWaterMark,
+            Cursor = body.Cursor,
+            ChunkSize = CommandRules.ChunkSize,
+            Arguments = arguments,
+            Reason = reason,
+            User = context.User,
+            CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
+        };
+
         DashboardOperationChunk chunk;
 
         try
         {
             chunk = await module
-                .LocalCommands.RunChunkAsync(
-                    new DashboardOperationChunkRequest
-                    {
-                        CommandId = command.Id,
-                        Filter = OperationEndpoints.ParseFilter(token.Filter),
-                        HighWaterMark = token.HighWaterMark,
-                        Cursor = body.Cursor,
-                        ChunkSize = CommandRules.ChunkSize,
-                        Arguments = arguments,
-                        Reason = reason,
-                        User = context.User,
-                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
-                    },
-                    context.RequestAborted
-                )
+                .LocalCommands.RunChunkAsync(chunkRequest, context.RequestAborted)
                 .ConfigureAwait(false);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (OperationEndpoints.IsRefusal(exception))
         {
             // Checked before any row changes, so, like every refused call, it writes no log entry.
             return _Invalid([OperationEndpoints.ChunkRefused(exception, body.Cursor)]);
@@ -476,7 +471,7 @@ internal static class PeerEndpoints
             // Some rows of the chunk may have changed before it failed; the attempt is recorded before the error
             // reaches the host's error handling.
             await CommandEndpoints
-                .WriteLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
+                .WriteFailureLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
                 .ConfigureAwait(false);
             throw;
         }

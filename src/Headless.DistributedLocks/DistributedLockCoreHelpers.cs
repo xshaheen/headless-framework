@@ -31,7 +31,6 @@ internal static class DistributedLockCoreHelpers
     /// the same input always produces the same output so cleanup-or-release round trips agree
     /// with the original acquire-time marker.
     /// </summary>
-    [Pure]
     public static string GetWriterWaitingId(string leaseId)
     {
         return leaseId + WriterWaitingSuffix;
@@ -48,7 +47,6 @@ internal static class DistributedLockCoreHelpers
     /// (Redis PX, Lua ARGV). A larger value would silently overflow on cast and plant a corrupted
     /// TTL. Rejecting at validation time surfaces the misuse as <see cref="ArgumentException"/>.
     /// </remarks>
-    [Pure]
     public static TimeSpan? NormalizeTimeUntilExpires(TimeSpan? timeUntilExpires, TimeSpan defaultTimeUntilExpires)
     {
         if (timeUntilExpires is null)
@@ -71,7 +69,6 @@ internal static class DistributedLockCoreHelpers
     /// When lease monitoring is enabled, the lease duration must be finite; rejects
     /// <see cref="Timeout.InfiniteTimeSpan"/> via <see cref="ArgumentException"/>.
     /// </summary>
-    [Pure]
     public static TimeSpan RequireFiniteLeaseDuration(TimeSpan? timeUntilExpires, bool monitorLease)
     {
         if (timeUntilExpires is { } leaseDuration)
@@ -129,7 +126,7 @@ internal static class DistributedLockCoreHelpers
     /// avoid a thundering herd of waiters retrying in lockstep.
     /// </summary>
     /// <remarks>
-    /// Not <see cref="PureAttribute"/>: this method advances <see cref="Random.Shared"/>'s PRNG
+    /// Not pure: this method advances <see cref="Random.Shared"/>'s PRNG
     /// state when sampling the jitter, so two consecutive calls with the same <paramref name="attempt"/>
     /// return different values. Treating the result as "ignorable" would mask a real bug.
     /// </remarks>
@@ -181,6 +178,30 @@ internal static class DistributedLockCoreHelpers
         {
             logger.LogReleaseSignalAnnounceFailed(exception, resource, leaseId);
         }
+    }
+
+    /// <summary>
+    /// Attaches a fault-observing continuation to a background release pipeline task that outlived
+    /// <see cref="DistributedLockOptions.DisposeTimeout"/>, preventing <see cref="TaskScheduler.UnobservedTaskException"/>
+    /// if retries eventually exhaust or fail with a non-transient error.
+    /// </summary>
+    public static void ObserveAbandonedReleaseTask(Task releaseTask, ILogger logger, string resource, string leaseId)
+    {
+        _ = releaseTask.ContinueWith(
+            static (task, state) =>
+            {
+                var (log, res, id) = ((ILogger, string, string))state!;
+
+                if (task.Exception is { } exception)
+                {
+                    log.LogBestEffortLockCleanupFailed(exception, res, id);
+                }
+            },
+            (logger, resource, leaseId),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 
     /// <summary>

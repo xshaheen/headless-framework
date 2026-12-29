@@ -242,35 +242,28 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
-    public async Task time_job_requeue_inside_a_callers_transaction_surfaces_real_sql_server_deadlock()
+    public async Task time_job_requeue_inside_a_callers_transaction_scope_retries_real_sql_server_deadlock()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("sql-deadlock-ambient-requeue", ct);
         var id = await _SeedFailedTimeJobAsync(ct);
 
-        var act = () =>
-            _LoseDeadlockOverTimeJobAsync(
-                id,
-                JobStatus.Failed,
-                async () =>
-                {
-                    // The competitor connects outside this scope, which only the requeue joins.
-                    using var allowed = StrategyOwnedTransactions.AllowCallerTransaction();
-                    using var scope = new TransactionScope(
-                        TransactionScopeOption.Required,
-                        new TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted },
-                        TransactionScopeAsyncFlowOption.Enabled
-                    );
-                    return await host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct);
-                },
-                ct
-            );
+        var outcome = await _LoseDeadlockOverTimeJobAsync(
+            id,
+            JobStatus.Failed,
+            async () =>
+            {
+                // The scope rolls back, and the requeue stays: it never joins the scope, so its deadlock ended nothing
+                // of the caller's.
+                using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
 
-        // EF wraps the fault; a second attempt on the ended transaction would report another error.
-        var thrown = (await act.Should().ThrowAsync<Exception>()).Which;
-        var fault = (thrown as SqlException ?? thrown.InnerException).Should().BeOfType<SqlException>().Which;
-        fault.Number.Should().Be(1205);
-        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Failed);
+                return await host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct);
+            },
+            ct
+        );
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Idle);
     }
 
     [Fact]
@@ -321,6 +314,57 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         outcome.Should().Be(JobRequeueOutcome.Requeued);
         (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Status.Should().Be((int)JobStatus.Idle);
+    }
+
+    [Fact]
+    public async Task finished_occurrence_purge_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-cron-purge", ct);
+        var (cronId, expiredId) = await _SeedCronOccurrenceAsync(JobStatus.Succeeded, ct);
+
+        // The purge keeps the last run of a definition, so the expired one needs a later run.
+        await fixture.SeedCronOccurrenceAsync(
+            Guid.NewGuid(),
+            cronId,
+            (int)JobStatus.Succeeded,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            FixedInstants.LongPast.AddHours(1),
+            ct
+        );
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET [ExecutedAt] = [ScheduledAt] WHERE [Id] = @id;",
+            ct,
+            ("@id", expiredId)
+        );
+
+        // The purge finds its rows without this index and removes their keys from it, so it blocks here only once it
+        // holds the row itself.
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_CronJobOccurrences_RetryCount] ON {fixture.QualifiedCronJobOccurrencesTable} ([RetryCount]);",
+            ct
+        );
+
+        var purged = await _LoseDeadlockAsync(
+            () =>
+                host.Persistence.PurgeFinishedJobsAsync(
+                    new FinishedJobPurgeRequest
+                    {
+                        SucceededRetention = TimeSpan.FromDays(1),
+                        MaxBatchSize = 10,
+                        MaxBatches = 1,
+                    },
+                    ct
+                ),
+            $"SELECT [RetryCount] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_CronJobOccurrences_RetryCount])) WHERE [RetryCount] = 0;",
+            $"SELECT [Status] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            expiredId,
+            ct
+        );
+
+        purged.PurgedCronJobOccurrences.Should().Be(1);
     }
 
     [Fact]

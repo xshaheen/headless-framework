@@ -22,7 +22,7 @@ internal sealed class FencingTestContext
         Resolver = new LeaseRequestResolver(Tenant, monitor);
         Alerts = new LeaseTakeoverAlerts(monitor, Logs.CreateLogger<LeaseTakeoverAlerts>());
         Feature = new UnitOfWorkLeasesFeature(Resolver, Store, Alerts);
-        Leases = new FencedLeases(Resolver, Store, Alerts);
+        Leases = new FencedLeases(Resolver, Store, Alerts, monitor, TimeProvider.System);
     }
 
     public FencingOptions Options { get; } = new();

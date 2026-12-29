@@ -16,7 +16,6 @@ namespace Headless.Testing;
 /// filter and write guard key on that id alone. An application that also resolves tenants over HTTP by identifier
 /// seeds the same ids into its catalog store, for example through <c>UseInMemory(...)</c> options.
 /// </remarks>
-[PublicAPI]
 public sealed class TenantWorld
 {
     /// <summary>The tenant id <see cref="Create"/> uses for tenant A when none is given.</summary>
@@ -62,23 +61,19 @@ public sealed class TenantWorld
 
     /// <summary>Makes tenant A current until the returned scope is disposed.</summary>
     /// <returns>A scope that restores the previous tenant when disposed.</returns>
-    [MustDisposeResource]
     public IDisposable AsTenantA() => CurrentTenant.Change(TenantA);
 
     /// <summary>Makes tenant B current until the returned scope is disposed.</summary>
     /// <returns>A scope that restores the previous tenant when disposed.</returns>
-    [MustDisposeResource]
     public IDisposable AsTenantB() => CurrentTenant.Change(TenantB);
 
     /// <summary>Makes <paramref name="tenantId"/> current until the returned scope is disposed.</summary>
     /// <param name="tenantId">Any tenant id, including one outside this world.</param>
     /// <returns>A scope that restores the previous tenant when disposed.</returns>
-    [MustDisposeResource]
     public IDisposable AsTenant(string tenantId) => CurrentTenant.Change(Argument.IsNotNullOrWhiteSpace(tenantId));
 
     /// <summary>Clears the current tenant (host context) until the returned scope is disposed.</summary>
     /// <returns>A scope that restores the previous tenant when disposed.</returns>
-    [MustDisposeResource]
     public IDisposable AsHost() => CurrentTenant.Change(id: null);
 
     /// <summary>

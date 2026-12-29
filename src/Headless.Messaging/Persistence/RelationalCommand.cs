@@ -262,7 +262,7 @@ internal static class RelationalCommand
 
         if (connection.State == ConnectionState.Closed)
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         }
 
         var step = Math.Max(1, groupSize);
@@ -342,7 +342,7 @@ internal static class RelationalCommand
     {
         if (connection.State == ConnectionState.Closed)
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         }
 
         var command = connection.CreateCommand();

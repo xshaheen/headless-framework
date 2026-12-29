@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
@@ -90,6 +91,27 @@ public sealed class SqlServerAuditLogAppendOnlyTests(SqlServerAuditLogFixture fi
         // then
         deleted.Should().Be(1);
         (await SqlServerTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_keep_a_purge_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        using var host = await _StartHostAsync(appendOnly: true);
+        await SqlServerTestDatabase.SaveAsync(host, _Expired, "expired", AbortToken);
+        await SqlServerTestDatabase.SaveAsync(host, _Now, "recent", AbortToken);
+        var retention = host.Services.GetRequiredService<IAuditLogRetention<object>>();
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken)).Should().Be(1);
+        }
+
+        // then
+        (await SqlServerTestDatabase.ActionsAsync(fixture.ConnectionString, _Schema, AbortToken))
+            .Should()
+            .Equal("recent");
     }
 
     private Task<IHost> _StartHostAsync(bool appendOnly)

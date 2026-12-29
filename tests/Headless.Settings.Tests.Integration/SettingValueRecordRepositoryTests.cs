@@ -94,7 +94,7 @@ public sealed class SettingValueRecordRepositoryTests(SettingsTestFixture fixtur
             CancellationToken cancellationToken = default
         )
         {
-            _FailIfChosen();
+            _FailIfChosen(eventData.CommandSource);
             return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
 
@@ -105,7 +105,7 @@ public sealed class SettingValueRecordRepositoryTests(SettingsTestFixture fixtur
             CancellationToken cancellationToken = default
         )
         {
-            _CountSuccess();
+            _CountSuccess(eventData.CommandSource);
             return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
         }
 
@@ -116,7 +116,7 @@ public sealed class SettingValueRecordRepositoryTests(SettingsTestFixture fixtur
             CancellationToken cancellationToken = default
         )
         {
-            _FailIfChosen();
+            _FailIfChosen(eventData.CommandSource);
             return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
         }
 
@@ -127,21 +127,21 @@ public sealed class SettingValueRecordRepositoryTests(SettingsTestFixture fixtur
             CancellationToken cancellationToken = default
         )
         {
-            _CountSuccess();
+            _CountSuccess(eventData.CommandSource);
             return base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
         }
 
-        private void _FailIfChosen()
+        private void _FailIfChosen(CommandSource source)
         {
-            if (_armed && Interlocked.Increment(ref _started) == failOnCommand)
+            if (_armed && source == CommandSource.SaveChanges && Interlocked.Increment(ref _started) == failOnCommand)
             {
                 throw new InvalidOperationException($"Simulated failure of write command {failOnCommand}.");
             }
         }
 
-        private void _CountSuccess()
+        private void _CountSuccess(CommandSource source)
         {
-            if (_armed)
+            if (_armed && source == CommandSource.SaveChanges)
             {
                 Interlocked.Increment(ref _succeeded);
             }

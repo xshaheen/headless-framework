@@ -107,7 +107,9 @@ export default function DistributedLocksView() {
                 rows={locks.rows}
                 hasMore={locks.hasMore}
                 isLoadingMore={locks.isLoadingMore}
+                loadMoreError={locks.loadMoreError}
                 onLoadMore={locks.loadMore}
+                onRetryLoadMore={locks.retryLoadMore}
                 emptyIcon={ListIcon}
                 emptyTitle="No locks are held"
                 emptyState="A lock appears here while code holds it through IDistributedLock. Refresh to read again."

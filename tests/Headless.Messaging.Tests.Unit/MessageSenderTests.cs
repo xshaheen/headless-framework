@@ -658,6 +658,164 @@ public sealed class MessageSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_mark_keyed_row_for_unregistered_named_transport_as_no_transport_instead_of_validating_against_default_gate()
+    {
+        var terminalCalls = new ConcurrentQueue<TerminalMessageInfo>();
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .LeasePublishAndReserveAttemptAsync(default!, default, default, CancellationToken.None)
+            .ReturnsForAnyArgs(ValueTask.FromResult(true));
+        storage
+            .ChangePublishRetryStateAsync(
+                default!,
+                default,
+                default,
+                default,
+                default,
+                default,
+                default,
+                CancellationToken.None
+            )
+            .ReturnsForAnyArgs(ValueTask.FromResult(true));
+
+        var options = new MessagingOptions();
+        options.RetryPolicy.OnTerminal = (info, _) =>
+        {
+            terminalCalls.Enqueue(info);
+            return Task.CompletedTask;
+        };
+
+        var strictDefaultMapping = new MessagingRoutingAffinityMapping(
+            "x-default-group",
+            maximumKeyLength: 5,
+            printableAsciiOnly: true
+        );
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(storage);
+        services.AddSingleton<IMessageSerializer>(new JsonUtf8Serializer(Options.Create(options)));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(Options.Create(options));
+        services.AddSingleton(new TransportConnectivity());
+        services.AddSingleton(MessagingTransports.Create);
+        services.AddSingleton<IMessageCapabilityGate>(
+            MessagingCapabilityModel.Compose([
+                MessagingProviderCapabilities.Transport(
+                    "DefaultStrict",
+                    [MessageLane.Queue],
+                    false,
+                    routingAffinityRoutes:
+                    [
+                        new MessagingRoutingAffinityRoute(MessageLane.Queue, "test.messageName", strictDefaultMapping),
+                    ]
+                ),
+            ])
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        var stored = _CreateMediumMessage(MessageLane.Queue);
+        stored.TransportName = "partner";
+        stored.Origin.Headers[Headers.RoutingAffinityKey] = "order-longer-than-five";
+
+        var sender = new MessageSender(provider.GetRequiredService<ILogger<MessageSender>>(), provider);
+        var result = await sender.SendAsync(stored);
+
+        result.Succeeded.Should().BeFalse();
+        terminalCalls.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.NoTransport);
+        await storage
+            .Received(1)
+            .ChangePublishRetryStateAsync(
+                stored,
+                StatusName.Failed,
+                MessageContentWrite.Preserve,
+                Arg.Is<RetryDelay?>(d => !d.HasValue),
+                false,
+                stored.Retries,
+                stored.InlineAttempts,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_strip_internal_exception_header_from_wire_message_on_retried_publish(
+        bool reusePreparedTransport
+    )
+    {
+        var attempts = 0;
+        var sentHeaders = new List<Dictionary<string, string?>>();
+        var transport = Substitute.For<ITransport>();
+        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
+        transport
+            .SendAsync(Arg.Any<TransportMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var wire = call.Arg<TransportMessage>();
+                sentHeaders.Add(new Dictionary<string, string?>(wire.Headers, StringComparer.Ordinal));
+                return ++attempts == 1
+                    ? Task.FromResult(OperateResult.Failed(new TimeoutException("broker blip")))
+                    : Task.FromResult(OperateResult.Success);
+            });
+
+        var options = new MessagingOptions();
+        options.RetryPolicy.RetryStrategy = TestRetryStrategies.ZeroDelay(1);
+        options.RetryPolicy.MaxPersistedRetries = 0;
+
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .LeasePublishAndReserveAttemptAsync(default!, default, default, CancellationToken.None)
+            .ReturnsForAnyArgs(ValueTask.FromResult(true));
+        storage
+            .ReservePublishAttemptAsync(default!, default, CancellationToken.None)
+            .ReturnsForAnyArgs(ValueTask.FromResult(true));
+        storage
+            .ChangePublishRetryStateAsync(
+                default!,
+                default,
+                default,
+                default,
+                default,
+                default,
+                default,
+                CancellationToken.None
+            )
+            .ReturnsForAnyArgs(ValueTask.FromResult(true));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(storage);
+        services.AddSingleton<IMessageSerializer>(new JsonUtf8Serializer(Options.Create(options)));
+        services.AddSingleton(transport);
+        services.AddSingleton<TestLaneTransportAdapter>();
+        services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<TestLaneTransportAdapter>());
+        services.AddSingleton<IQueueTransport>(sp => sp.GetRequiredService<TestLaneTransportAdapter>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(Options.Create(options));
+        services.AddSingleton(new TransportConnectivity());
+        await using var provider = services.BuildServiceProvider();
+
+        var message = _CreateMediumMessage();
+        message.Origin.Headers["custom-header"] = "kept";
+        if (reusePreparedTransport)
+        {
+            message.PreparedTransport = (
+                message.Origin,
+                new TransportMessage(message.Origin.Headers, "{}"u8.ToArray())
+            );
+        }
+
+        var sender = new MessageSender(provider.GetRequiredService<ILogger<MessageSender>>(), provider);
+        var result = await sender.SendAsync(message);
+
+        result.Succeeded.Should().BeTrue();
+        sentHeaders.Should().HaveCount(2);
+        sentHeaders[1].Should().NotContainKey(Headers.Exception);
+        sentHeaders[1]["custom-header"].Should().Be("kept");
+        message.Origin.Headers[Headers.Exception].Should().Be(nameof(TimeoutException));
+    }
+
+    [Fact]
     public async Task should_send_the_transport_prepared_at_publish_without_serializing_again()
     {
         await using var transport = new CapturingTransport();
@@ -998,6 +1156,35 @@ public sealed class MessageSenderTests : TestBase
         result.Succeeded.Should().BeFalse();
         result.Exception.Should().BeOfType<TimeoutException>();
         await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: true, expectedRetries: 0);
+    }
+
+    [Fact]
+    public async Task should_record_failure_and_schedule_retry_when_transport_cancels_publish_on_its_own()
+    {
+        var transportCancellation = new TaskCanceledException("SDK internal request timeout");
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
+            maxPersistedRetries: 1,
+            publishTimeout: TimeSpan.FromMinutes(1),
+            backoffClock: new FakeTimeProvider(),
+            stoppingToken: AbortToken
+        );
+        h.OnSend(_ => Task.FromException<OperateResult>(transportCancellation));
+        var written = h.CaptureRetryStateWrites();
+
+        var result = await h.SendAsync(_CreateMediumMessage());
+
+        result.Succeeded.Should().BeFalse();
+        result
+            .Exception.Should()
+            .BeOfType<MessageSendFailedException>()
+            .Which.Message.Should()
+            .Be("The transport cancelled the publish on its own.");
+        result.Exception!.InnerException.Should().BeSameAs(transportCancellation);
+        await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: true, expectedRetries: 0);
+        written.Should().ContainSingle();
+        written[0].ExceptionInfo.Should().Contain("The transport cancelled the publish on its own.");
+        written[0].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
     }
 
     [Fact]

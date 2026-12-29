@@ -12,7 +12,7 @@ public sealed partial class JobsLoggerMessageEventIdTests
     private static readonly Assembly[] _JobsAssemblies =
     [
         typeof(JobAttribute).Assembly,
-        typeof(JobsCatalogBuilder).Assembly,
+        typeof(JobFunctionRegistry).Assembly,
         typeof(SetupJobsDashboard).Assembly,
         typeof(SetupJobsEntityFramework).Assembly,
         typeof(SetupPostgreSqlJobsEntityFramework).Assembly,

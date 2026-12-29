@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Microsoft.EntityFrameworkCore.ChangeTracking;
 
 /// <summary>Extension methods for <see cref="PropertyEntry{TEntity,TProperty}" />.</summary>
-[PublicAPI]
 public static class HeadlessPropertyEntryExtensions
 {
     /// <summary>

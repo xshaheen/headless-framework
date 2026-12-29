@@ -25,7 +25,6 @@ namespace Headless.Jobs;
 /// member whose workflow declares a deadline (expired or not); otherwise <see langword="false"/>. Lets the executor
 /// skip extra retry-time deadline renewals for workflows that have no deadline.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobLeaseRenewalResult(
     bool Renewed,

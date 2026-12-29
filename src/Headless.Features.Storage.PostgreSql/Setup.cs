@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Features;
 
 /// <summary>Extension methods that register the PostgreSQL features storage provider.</summary>
-[PublicAPI]
 public static class SetupFeaturesPostgreSql
 {
     extension(HeadlessFeaturesSetupBuilder setup)

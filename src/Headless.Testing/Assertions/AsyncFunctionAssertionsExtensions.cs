@@ -5,15 +5,14 @@ using Headless.Primitives;
 namespace AwesomeAssertions.Specialized;
 
 /// <summary>AwesomeAssertions extension methods for asserting the <see cref="Error"/> an async delegate throws.</summary>
-[PublicAPI]
 public static class AsyncFunctionAssertionsExtensions
 {
     /// <summary>
     /// Asserts that the async action throws exactly <paramref name="error"/>, for example
-    /// <c>await act.Should().ThrowErrorAsync(Error.NotFound("Order", id))</c>.
+    /// <c>await act.Should().ThrowErrorAsync(OrderErrors.NotFound())</c>.
     /// </summary>
     /// <remarks>
-    /// Errors compare by value: the kind, the codes, and the messages, but not a descriptor's params. Any exception that
+    /// Errors compare by value: the kind, the code, and the message, but not the params. Any exception that
     /// carries an error counts, so the assertion holds for <c>throw Error.X(...)</c>, for a type derived from
     /// <see cref="ErrorException"/>, and for another <see cref="IHasError"/> exception.
     /// </remarks>

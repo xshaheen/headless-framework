@@ -202,6 +202,76 @@ public sealed class ConsumerRateLimitersTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_every_row_of_a_batch_as_waiting_only_while_permits_are_missing()
+    {
+        // given: a window of 2 permits; the first batch of 2 gets permits immediately, the second batch of 3 rows
+        // needing 2 permits must wait until the window renews
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(2, out var limiter));
+        Guid[] immediate = [Guid.NewGuid(), Guid.NewGuid()];
+        Guid[] delayed = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+
+        // when
+        await sut.WaitAsync(consumer, immediate, immediate.Length, AbortToken);
+        var waiting = sut.WaitAsync(consumer, delayed, count: 2, AbortToken).AsTask();
+
+        // then
+        immediate.Should().OnlyContain(id => !sut.IsWaiting(id));
+        delayed.Should().OnlyContain(id => sut.IsWaiting(id));
+
+        limiter.Renew();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        delayed.Should().OnlyContain(id => !sut.IsWaiting(id));
+    }
+
+    [Fact]
+    public async Task should_stop_reporting_batch_rows_as_waiting_when_the_wait_is_cancelled()
+    {
+        // given
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Hour));
+        await sut.WaitAsync(consumer, AbortToken);
+        Guid[] rows = [Guid.NewGuid(), Guid.NewGuid()];
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var waiting = sut.WaitAsync(consumer, rows, rows.Length, shutdown.Token).AsTask();
+        rows.Should().OnlyContain(id => sut.IsWaiting(id));
+
+        // when
+        await shutdown.CancelAsync();
+        var act = () => waiting.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        rows.Should().OnlyContain(id => !sut.IsWaiting(id));
+    }
+
+    [Fact]
+    public async Task should_keep_reporting_a_row_as_waiting_until_every_overlapping_wait_for_it_ends()
+    {
+        // given: two concurrent waits both track the same row id
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(1, out var limiter));
+        var shared = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        await sut.WaitAsync(consumer, AbortToken);
+
+        var first = sut.WaitAsync(consumer, [shared, other], count: 1, AbortToken).AsTask();
+        var second = sut.WaitAsync(consumer, [shared], count: 1, AbortToken).AsTask();
+
+        // when: the first wait finishes while the second still waits
+        limiter.Renew();
+        await first.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then: the shared row stays waiting while the unshared row is cleared
+        sut.IsWaiting(other).Should().BeFalse();
+        sut.IsWaiting(shared).Should().BeTrue();
+
+        limiter.Renew();
+        await second.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        sut.IsWaiting(shared).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_take_a_permit_without_waiting_and_refuse_once_the_rate_is_spent()
     {
         // given
@@ -245,7 +315,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
-        var batch = sut.WaitAsync(consumer, 100, stop.Token).AsTask();
+        var batch = sut.WaitAsync(consumer, [Guid.NewGuid()], 100, stop.Token).AsTask();
 
         // then: the batch waits for the permits the window lacks; one acquisition of 100 permits would throw instead
         batch.IsCompleted.Should().BeFalse();

@@ -132,19 +132,19 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         {
             if (useInlineSingleLanes)
             {
-                messaging.Message<QueueOnlyWork>("workers.run", MessageLanes.Queue);
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+                messaging.Message(QueueOnlyWork.Topic, MessageLanes.Queue);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Bus);
             }
             else
             {
-                messaging.Message<QueueOnlyWork>("workers.run", MessageLanes.Both);
+                messaging.Message(QueueOnlyWork.Topic, MessageLanes.Both);
                 messaging.RestrictTo<QueueOnlyWork>(MessageLane.Queue);
 
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Both);
                 messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
             }
 
-            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both);
+            messaging.Message(UnrestrictedEvent.Topic, MessageLanes.Both);
             messaging.AddModule<BillingModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -201,11 +201,11 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         {
             if (useInlineSingleLane)
             {
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Bus);
             }
             else
             {
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Both);
                 messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
             }
         });
@@ -241,15 +241,15 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         {
             if (useInlineSingleLane)
             {
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Bus);
             }
             else
             {
-                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.Message(BusOnlyAnnouncement.Topic, MessageLanes.Both);
                 messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
             }
 
-            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both);
+            messaging.Message(UnrestrictedEvent.Topic, MessageLanes.Both);
         });
         services.AddHeadlessMessaging(setup =>
         {
@@ -266,14 +266,19 @@ public sealed class TransportTopologyProvisionerTests : TestBase
 
         // and an actual keyed Bus send through "kafka" still fails at "kafka"'s capability gate
         var kafkaBus = provider.GetRequiredKeyedService<IBus>("kafka");
-        var sendOnKafka = () => kafkaBus.PublishAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+        var sendOnKafka = () =>
+            kafkaBus.PublishAsync(BusOnlyAnnouncement.Topic, new BusOnlyAnnouncement("a1"), AbortToken);
         await sendOnKafka.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*Kafka*");
 
         // while publishing on the default Bus and enqueueing the unrestricted contract still work
         var defaultBus = provider.GetRequiredService<IBus>();
         var defaultQueue = provider.GetRequiredService<IQueue>();
-        (await defaultBus.PublishAsync(new BusOnlyAnnouncement("a2"), AbortToken)).MessageId.Should().NotBeNull();
-        (await defaultQueue.EnqueueAsync(new UnrestrictedEvent("o1"), AbortToken)).MessageId.Should().NotBeNull();
+        (await defaultBus.PublishAsync(BusOnlyAnnouncement.Topic, new BusOnlyAnnouncement("a2"), AbortToken))
+            .MessageId.Should()
+            .NotBeNull();
+        (await defaultQueue.EnqueueAsync(UnrestrictedEvent.Topic, new UnrestrictedEvent("o1"), AbortToken))
+            .MessageId.Should()
+            .NotBeNull();
     }
 
     [Fact]
@@ -308,9 +313,7 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         // given — Queue-only default transport with an explicit Both contract (no RestrictTo)
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(UnrestrictedEvent.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -374,11 +377,20 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         );
     }
 
-    private sealed record QueueOnlyWork(string Id);
+    private sealed record QueueOnlyWork(string Id)
+    {
+        public static readonly SignalTopic<QueueOnlyWork> Topic = new("workers.run");
+    }
 
-    private sealed record BusOnlyAnnouncement(string Id);
+    private sealed record BusOnlyAnnouncement(string Id)
+    {
+        public static readonly SignalTopic<BusOnlyAnnouncement> Topic = new("events.announced");
+    }
 
-    private sealed record UnrestrictedEvent(string Id);
+    private sealed record UnrestrictedEvent(string Id)
+    {
+        public static readonly SignalTopic<UnrestrictedEvent> Topic = new("orders.placed");
+    }
 
     // Stands in for a transport that declares a single active consumer, which the in-memory transport does not.
     private static void _ReplaceTransportCapability(IServiceCollection services, bool supportsSingleActiveConsumer)

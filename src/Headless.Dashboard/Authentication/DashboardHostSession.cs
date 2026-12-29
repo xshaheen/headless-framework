@@ -1,13 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Dashboard;
 
@@ -27,6 +30,8 @@ internal static class DashboardHostSession
     private const string _AbsoluteExpiresKey = ".headless.dashboard.absolute_expires";
     private const string _ValidatedAtKey = ".headless.dashboard.validated_at";
     private const string _HostSchemesKey = ".headless.dashboard.host_schemes";
+    private const string _IdentitySchemesKey = ".headless.dashboard.identity_schemes";
+    private const string _SessionIdKey = ".headless.dashboard.session_id";
 
     /// <summary>The name of the session cookie scheme of the dashboard <paramref name="authenticationName"/>.</summary>
     internal static string SchemeName(string authenticationName) => authenticationName + ".Session";
@@ -39,14 +44,37 @@ internal static class DashboardHostSession
 
     /// <summary>
     /// The default session cookie name: <c>__Host-</c> and the authentication name in lower case, with every character
-    /// outside letters, digits, and <c>-</c> replaced by <c>-</c>.
+    /// outside ASCII letters, digits, and <c>-</c> replaced by <c>-</c>. Whenever replacement occurs, a short
+    /// deterministic hash suffix is appended so distinct names never collide on one host.
     /// </summary>
     internal static string DefaultCookieName(string authenticationName)
     {
-        var name = new StringBuilder("__Host-", 7 + authenticationName.Length);
+        var name = new StringBuilder("__Host-", 16 + authenticationName.Length);
+        var lossy = false;
+
         foreach (var character in authenticationName)
         {
-            name.Append(char.IsAsciiLetterOrDigit(character) ? char.ToLowerInvariant(character) : '-');
+            if (char.IsAsciiLetterOrDigit(character))
+            {
+                name.Append(char.ToLowerInvariant(character));
+            }
+            else if (character == '-')
+            {
+                name.Append('-');
+            }
+            else
+            {
+                name.Append('-');
+                lossy = true;
+            }
+        }
+
+        if (lossy)
+        {
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(Encoding.UTF8.GetBytes(authenticationName), hash);
+            name.Append('-');
+            name.Append(Convert.ToHexStringLower(hash[..4]));
         }
 
         return name.ToString();
@@ -91,6 +119,16 @@ internal static class DashboardHostSession
             .Configure<IOptionsMonitor<DashboardAuthenticationOptions>>(
                 (cookie, configs) => _ConfigureCookie(cookie, authenticationName, configs.Get(authenticationName).Host)
             );
+
+        // Propagate live DashboardAuthenticationOptions reloads (such as SessionIdleTimeout or SessionCookieName)
+        // to the named CookieAuthenticationOptions monitor cache.
+        services.AddSingleton<IOptionsChangeTokenSource<CookieAuthenticationOptions>>(
+            provider => new DashboardSessionCookieChangeTokenSource(
+                scheme,
+                authenticationName,
+                provider.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            )
+        );
     }
 
     /// <summary>
@@ -102,7 +140,8 @@ internal static class DashboardHostSession
         string authenticationName,
         DashboardHostAuthenticationOptions host,
         ClaimsPrincipal hostUser,
-        IReadOnlyCollection<string> hostSchemes
+        IReadOnlyCollection<string> hostSchemes,
+        IReadOnlyList<string>? identitySchemes = null
     )
     {
         var scheme = SchemeName(authenticationName);
@@ -115,21 +154,31 @@ internal static class DashboardHostSession
 
         // The ClaimsIdentity constructor clones each claim onto the new identity. The source's actor and bootstrap
         // context stay behind: a bootstrap context can hold the host's bearer token, which the cookie must not carry.
-        var principal = new ClaimsPrincipal(
-            hostUser
-                .Identities.Where(identity => identity.IsAuthenticated)
-                .Select(identity => new ClaimsIdentity(
-                    identity.Claims,
-                    identity.AuthenticationType,
-                    identity.NameClaimType,
-                    identity.RoleClaimType
-                ))
-        );
+        var copiedIdentities = hostUser
+            .Identities.Where(identity => identity.IsAuthenticated)
+            .Select(identity => new ClaimsIdentity(
+                identity.Claims,
+                identity.AuthenticationType,
+                identity.NameClaimType,
+                identity.RoleClaimType
+            ))
+            .ToArray();
+        var principal = new ClaimsPrincipal(copiedIdentities);
+
+        var absoluteExpires =
+            host.SessionLifetime >= DateTimeOffset.MaxValue - now
+                ? DateTimeOffset.MaxValue
+                : now + host.SessionLifetime;
 
         var properties = new AuthenticationProperties { IsPersistent = false, AllowRefresh = true };
-        properties.Items[_AbsoluteExpiresKey] = _Format(now + host.SessionLifetime);
+        properties.Items[_AbsoluteExpiresKey] = _Format(absoluteExpires);
         properties.Items[_ValidatedAtKey] = _Format(now);
-        properties.Items[_HostSchemesKey] = string.Join(',', hostSchemes);
+        properties.Items[_HostSchemesKey] = JsonSerializer.Serialize(hostSchemes);
+        if (identitySchemes is { Count: > 0 } && identitySchemes.Count == copiedIdentities.Length)
+        {
+            properties.Items[_IdentitySchemesKey] = JsonSerializer.Serialize(identitySchemes);
+        }
+        properties.Items[_SessionIdKey] = Guid.NewGuid().ToString("N");
 
         await context.SignInAsync(scheme, principal, properties).ConfigureAwait(false);
     }
@@ -152,9 +201,51 @@ internal static class DashboardHostSession
     /// <summary>The host schemes that authenticated the user a session was issued for.</summary>
     internal static IReadOnlyCollection<string> GetHostSchemes(AuthenticationProperties? properties)
     {
-        return properties?.Items.TryGetValue(_HostSchemesKey, out var schemes) == true && !string.IsNullOrEmpty(schemes)
-            ? schemes.Split(',')
-            : [];
+        if (properties?.Items.TryGetValue(_HostSchemesKey, out var schemes) != true || string.IsNullOrEmpty(schemes))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(schemes) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// The host scheme that produced each authenticated identity in the session principal, or <see langword="null"/>
+    /// when the ticket holds no per-identity mapping.
+    /// </summary>
+    internal static IReadOnlyList<string>? GetIdentitySchemes(AuthenticationProperties? properties)
+    {
+        if (
+            properties?.Items.TryGetValue(_IdentitySchemesKey, out var schemes) != true
+            || string.IsNullOrEmpty(schemes)
+        )
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(schemes);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The per-session identifier stamped at sign-in, or <see langword="null"/> when the ticket holds none.</summary>
+    internal static string? GetSessionId(AuthenticationProperties? properties)
+    {
+        return properties?.Items.TryGetValue(_SessionIdKey, out var id) == true && !string.IsNullOrEmpty(id)
+            ? id
+            : null;
     }
 
     /// <summary>The last time the session was revalidated, or <see langword="null"/> when the ticket holds none.</summary>
@@ -214,15 +305,11 @@ internal static class DashboardHostSession
 
                 return Task.CompletedTask;
             },
-            OnValidatePrincipal = context => _ValidatePrincipalAsync(context, authenticationName, host),
+            OnValidatePrincipal = context => _ValidatePrincipalAsync(context, authenticationName),
         };
     }
 
-    private static async Task _ValidatePrincipalAsync(
-        CookieValidatePrincipalContext context,
-        string authenticationName,
-        DashboardHostAuthenticationOptions host
-    )
+    private static async Task _ValidatePrincipalAsync(CookieValidatePrincipalContext context, string authenticationName)
     {
         var scheme = SchemeName(authenticationName);
         var now = _Now(context.Options);
@@ -233,8 +320,8 @@ internal static class DashboardHostSession
             return;
         }
 
-        // The configured credential is read on every validation, not captured with the cookie options, so a session
-        // issued for a password or key the host no longer configures ends at its next request.
+        // The configured options are read on every validation, not captured with the cookie options, so live updates
+        // to credentials, Revalidate, or RevalidationInterval take effect on the next request.
         var services = context.HttpContext.RequestServices;
         var auth = services
             .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
@@ -252,6 +339,7 @@ internal static class DashboardHostSession
             return;
         }
 
+        var host = auth.Host;
         if (host.Revalidate is not { } revalidate || host.RevalidationInterval is not { } interval)
         {
             return;
@@ -329,4 +417,50 @@ internal static class DashboardHostSession
 
     /// <summary>Records in the service collection that one dashboard's session scheme is registered.</summary>
     private sealed class SessionSchemeMarker;
+
+    /// <summary>
+    /// Invalidates the named <see cref="CookieAuthenticationOptions"/> entry whenever its
+    /// <see cref="DashboardAuthenticationOptions"/> reloads.
+    /// </summary>
+    private sealed class DashboardSessionCookieChangeTokenSource
+        : IOptionsChangeTokenSource<CookieAuthenticationOptions>,
+            IDisposable
+    {
+        private readonly IDisposable? _subscription;
+        private ConfigurationReloadToken _reloadToken = new();
+        private int _disposed;
+
+        public DashboardSessionCookieChangeTokenSource(
+            string cookieScheme,
+            string authenticationName,
+            IOptionsMonitor<DashboardAuthenticationOptions> monitor
+        )
+        {
+            Name = cookieScheme;
+            _subscription = monitor.OnChange(
+                (_, changedName) =>
+                {
+                    if (
+                        Volatile.Read(ref _disposed) == 0
+                        && string.Equals(changedName, authenticationName, StringComparison.Ordinal)
+                    )
+                    {
+                        Interlocked.Exchange(ref _reloadToken, new ConfigurationReloadToken()).OnReload();
+                    }
+                }
+            );
+        }
+
+        public string Name { get; }
+
+        public IChangeToken GetChangeToken() => Volatile.Read(ref _reloadToken);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _subscription?.Dispose();
+            }
+        }
+    }
 }

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -225,5 +225,120 @@ describe('commands', () => {
 
     expect((await screen.findByRole('alert')).textContent).toBe('Requeue failed. Try again.')
     expect(requests).toHaveLength(1)
+  })
+
+  it('clears a command error when the selection changes to a different row', async () => {
+    const user = userEvent.setup()
+    const hold = command({ id: 'hold', label: 'Hold', confirmation: 'none' })
+    const cancel = command({ id: 'cancel', label: 'Cancel', confirmation: 'confirm' })
+    const { rerender } = render(
+      <DashboardProvider
+        client={createDashboardClient()}
+        environment={{
+          basePath: '/headless',
+          apiBase: '/headless/api',
+          session: { authenticated: true },
+          permissions: { diag: { canView: true, canOperate: true, canReadPayload: true } },
+          stream: createFakeStream(),
+          api: {
+            request: async () => {
+              throw new DashboardApiError(500, 'Row A failed')
+            },
+          },
+        }}
+      >
+        <CommandAction module="diag" command={hold} ids={['r1']} noun="run" />
+        <CommandAction module="diag" command={cancel} ids={['r1']} noun="run" />
+      </DashboardProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Hold' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Row A failed')
+
+    rerender(
+      <DashboardProvider
+        client={createDashboardClient()}
+        environment={{
+          basePath: '/headless',
+          apiBase: '/headless/api',
+          session: { authenticated: true },
+          permissions: { diag: { canView: true, canOperate: true, canReadPayload: true } },
+          stream: createFakeStream(),
+          api: {
+            request: async () => {
+              throw new DashboardApiError(500, 'Row A failed')
+            },
+          },
+        }}
+      >
+        <CommandAction module="diag" command={hold} ids={['r2']} noun="run" />
+        <CommandAction module="diag" command={cancel} ids={['r2']} noun="run" />
+      </DashboardProvider>,
+    )
+
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('warns that a command or Undo may have applied when its reply is lost or times out with 504', async () => {
+    const user = userEvent.setup()
+    const duplicate = command({ id: 'duplicate', label: 'Duplicate', confirmation: 'none' })
+    renderWithDashboard(<CommandAction module="diag" command={duplicate} ids={['r1']} noun="run" />, () => {
+      throw new DashboardApiError(504, 'The dashboard answered 504. Try again.')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Duplicate' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toMatch(/may have applied/i)
+    expect(alert.textContent).toMatch(/refresh/i)
+  })
+
+  it('ignores a stale Operation confirm response after another Operation starts and resets dialog form state', async () => {
+    const user = userEvent.setup()
+    let resolveFirst!: (value: unknown) => void
+    let confirmCalls = 0
+    let startOperation!: ReturnType<typeof useOperations>['start']
+    const first = command({ id: 'requeue', label: 'Requeue' })
+    const second = command({ id: 'cancel', label: 'Cancel' })
+
+    function Starters() {
+      const { start } = useOperations()
+      startOperation = start
+
+      return <Button onPress={() => start({ module: 'diag', command: first, filter: { a: 1 }, noun: 'failed runs' })}>Start first</Button>
+    }
+
+    renderWithDashboard(<Starters />, (request) => {
+      if (request.path.endsWith('/confirm')) {
+        confirmCalls++
+
+        if (confirmCalls === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+      }
+
+      return { operationId: 'op2', count: 5, confirmation: 'confirm', sample: [], token: 't2', expiresAt: '', chunkSize: 500 }
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Start first' }))
+    await user.type(screen.getByRole('textbox', { name: /Reason/ }), 'first reason')
+    await user.click(screen.getByRole('button', { name: 'Count rows' }))
+
+    // Trigger a second Operation (e.g. from the command palette) while the first confirm is in flight.
+    act(() => startOperation({ module: 'diag', command: second, filter: { b: 2 }, noun: 'queued runs' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('Cancel queued runs')
+    expect((within(dialog).getByRole('textbox', { name: /Reason/ }) as HTMLTextAreaElement).value).toBe('')
+
+    await act(async () => {
+      resolveFirst({ operationId: 'op1', count: 99, confirmation: 'confirm', sample: [], token: 't1', expiresAt: '', chunkSize: 500 })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByRole('alertdialog').textContent).toContain('Cancel queued runs')
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('Requeue 99 failed runs')
   })
 })

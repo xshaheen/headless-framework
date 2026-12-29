@@ -15,6 +15,7 @@
     <ProjectReference Include="..\..\src\Headless.AuditLog\Headless.AuditLog.csproj" />
     <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.PostgreSql\Headless.AuditLog.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.SqlServer\Headless.AuditLog.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None

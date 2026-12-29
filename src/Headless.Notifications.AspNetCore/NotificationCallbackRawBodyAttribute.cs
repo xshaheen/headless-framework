@@ -14,7 +14,6 @@ namespace Microsoft.AspNetCore.Mvc;
 /// <see cref="MaxBodyBytes"/> enforcement even when the provider sends <c>application/x-www-form-urlencoded</c> or
 /// <c>multipart/form-data</c>.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class NotificationCallbackRawBodyAttribute : Attribute, IResourceFilter
 {

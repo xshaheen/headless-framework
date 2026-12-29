@@ -17,7 +17,6 @@ public static class HeadlessObjectExtensions
     /// The invariant-culture string representation of <paramref name="obj"/>, or <see langword="null"/> if
     /// <paramref name="obj"/> is <see langword="null"/>.
     /// </returns>
-    [JetBrainsPure]
     [SystemPure]
     [return: NotNullIfNotNull(nameof(obj))]
     public static string? ToInvariantString(this object? obj)
@@ -39,7 +38,6 @@ public static class HeadlessObjectExtensions
     /// <param name="collection">List of items</param>
     /// <typeparam name="T">Type of the items</typeparam>
     /// <returns><see langword="true"/> if <paramref name="item"/> is found in <paramref name="collection"/>; otherwise, <see langword="false"/>.</returns>
-    [JetBrainsPure]
     [SystemPure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #nullable disable // Preserve nullability-oblivious params behavior for nullable and non-nullable T callers.
@@ -54,7 +52,6 @@ public static class HeadlessObjectExtensions
     /// <param name="collection">List of items</param>
     /// <typeparam name="T">Type of the items</typeparam>
     /// <returns><see langword="true"/> if <paramref name="item"/> is found in <paramref name="collection"/>; otherwise, <see langword="false"/>.</returns>
-    [JetBrainsPure]
     [SystemPure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool In<T>(this T item, params ReadOnlySpan<T> collection)
@@ -69,7 +66,6 @@ public static class HeadlessObjectExtensions
     /// <typeparam name="T">Type of the items</typeparam>
     /// <returns><see langword="true"/> if <paramref name="item"/> is found in <paramref name="collection"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="collection"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [OverloadResolutionPriority(0)]
@@ -84,7 +80,6 @@ public static class HeadlessObjectExtensions
     /// <typeparam name="T">Type of the items</typeparam>
     /// <returns><see langword="true"/> if <paramref name="item"/> is found in <paramref name="collection"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="collection"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [OverloadResolutionPriority(5)]

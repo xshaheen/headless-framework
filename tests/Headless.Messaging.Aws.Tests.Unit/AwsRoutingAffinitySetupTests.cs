@@ -22,7 +22,7 @@ public sealed class AwsRoutingAffinitySetupTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<AffinityContract>(destination, MessageLanes.Queue)
+                .Message(SignalTopic.FromRuntimeName<AffinityContract>(destination), MessageLanes.Queue)
                 .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IQueueTransport>(_ =>

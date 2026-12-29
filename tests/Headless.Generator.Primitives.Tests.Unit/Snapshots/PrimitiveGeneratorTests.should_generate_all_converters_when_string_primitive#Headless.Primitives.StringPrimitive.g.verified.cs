@@ -35,7 +35,7 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
         , global::System.Xml.Serialization.IXmlSerializable
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(string);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(string);
 
     /// <inheritdoc/>
     public string GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -113,36 +113,36 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
     /// <summary>Gets the character at the specified index.</summary>
     public char this[int i]
     {
-        get => _value[i];
+        get => _valueOrThrow[i];
     }
 
     /// <summary>Gets the character at the specified index.</summary>
     public char this[global::System.Index index]
     {
-        get => _value[index];
+        get => _valueOrThrow[index];
     }
 
     /// <summary>Gets the substring by specified range.</summary>
     public string this[global::System.Range range]
     {
-        get => _value[range];
+        get => _valueOrThrow[range];
     }
 
     /// <summary>Gets the number of characters.</summary>
     /// <return>The number of characters in underlying string value.</return>
-    public int Length => _value.Length;
+    public int Length => _valueOrThrow.Length;
 
     /// <summary>Returns a substring of this string.</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public string Substring(int startIndex, int length) => _value.Substring(startIndex, length);
+    public string Substring(int startIndex, int length) => _valueOrThrow.Substring(startIndex, length);
 
     /// <summary>Returns a substring of this string.</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public string Substring(int startIndex) => _value.Substring(startIndex);
+    public string Substring(int startIndex) => _valueOrThrow.Substring(startIndex);
 
     /// <summary>Returns the entire string as an array of characters.</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public char[] ToCharArray() => _value.ToCharArray();
+    public char[] ToCharArray() => _valueOrThrow.ToCharArray();
 
     #region IEquatable Implementation
 
@@ -192,7 +192,7 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
         {
             null => 1,
             StringPrimitive c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a StringPrimitive", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a StringPrimitive", nameof(obj)),
         };
     }
 
@@ -214,7 +214,7 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
             return 1;
         }
 
-        return _value.CompareTo(other._value);
+        return string.Compare(_value, other._value, global::System.StringComparison.Ordinal);
     }
 
     #endregion
@@ -227,25 +227,18 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static StringPrimitive Parse(string s, global::System.IFormatProvider? provider) => new(s ?? string.Empty);
+    public static StringPrimitive Parse(string s, global::System.IFormatProvider? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : new(s);
 
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out StringPrimitive result)
     {
-        var value = s.ToString();
-        if (s.IsEmpty)
-        {
-            result = default;
-            return false;
-        }
-
-        return StringPrimitive.TryCreate(value, out result);
+        return StringPrimitive.TryCreate(s.ToString(), out result);
     }
 
     /// <inheritdoc/>
     public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out StringPrimitive result)
     {
-        if (string.IsNullOrEmpty(s))
+        if (s is null)
         {
             result = default;
             return false;
@@ -299,7 +292,7 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(String)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(String)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(String)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(String)_valueOrThrow).ToUInt16(provider);
@@ -315,19 +308,24 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAsString();
         ValidateOrThrow(value);
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteString(_valueOrThrow);
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteString(_valueOrThrow);
 
     #endregion
 

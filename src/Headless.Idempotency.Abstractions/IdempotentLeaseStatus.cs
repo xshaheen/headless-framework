@@ -6,7 +6,6 @@ namespace Headless.Idempotency;
 /// What the store found for an admitted attempt, named by its generation, when it renewed, released, fenced, or
 /// completed it.
 /// </summary>
-[PublicAPI]
 public enum IdempotentLeaseStatus
 {
     /// <summary>

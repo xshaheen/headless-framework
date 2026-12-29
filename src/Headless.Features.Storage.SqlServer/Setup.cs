@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Features;
 
 /// <summary>Extension methods that register the SQL Server features storage provider.</summary>
-[PublicAPI]
 public static class SetupFeaturesSqlServer
 {
     extension(HeadlessFeaturesSetupBuilder setup)

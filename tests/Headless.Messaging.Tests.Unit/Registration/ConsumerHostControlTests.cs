@@ -25,7 +25,7 @@ public sealed class ConsumerHostControlTests : TestBase
     {
         // given
         using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
         );
 
         // when
@@ -54,17 +54,25 @@ public sealed class ConsumerHostControlTests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.AddModule<Fixture.MessagingModule>();
-                messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted", MessageLanes.Bus);
-                messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed", MessageLanes.Bus);
+                messaging.AddModule<Fixture.AppModule>();
+                messaging.Message(Fixture.FixtureTopics.LedgerEntryPosted, MessageLanes.Bus);
+                messaging.Message(Fixture.FixtureTopics.LedgerEntryReversed, MessageLanes.Bus);
             });
         });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var bus = provider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new Fixture.LedgerEntryPosted("L-1"), cancellationToken: AbortToken);
-        await bus.PublishAsync(new Fixture.LedgerEntryReversed("L-1"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            Fixture.FixtureTopics.LedgerEntryPosted,
+            new Fixture.LedgerEntryPosted("L-1"),
+            cancellationToken: AbortToken
+        );
+        await bus.PublishAsync(
+            Fixture.FixtureTopics.LedgerEntryReversed,
+            new Fixture.LedgerEntryReversed("L-1"),
+            cancellationToken: AbortToken
+        );
         var probe = provider.GetRequiredService<Fixture.FixtureProbe>();
 
         // The every-instance invoice projection's subscription-established hook runs on its own instance at startup,
@@ -202,7 +210,7 @@ public sealed class ConsumerHostControlTests : TestBase
         using var provider = _BuildProvider(services =>
             services.AddHeadlessMessaging(setup =>
                 setup
-                    .AddModule<Fixture.MessagingModule>()
+                    .AddModule<Fixture.AppModule>()
                     .Tune(Fixture.LedgerProjection.Identity, consumer => consumer.Concurrency(8))
             )
         );
@@ -350,8 +358,8 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
-                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
+                    messaging.Message(InvoiceIssued.Topic, MessageLanes.Bus);
+                    messaging.Message(OrderShipped.Topic, MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );
@@ -361,9 +369,9 @@ public sealed class ConsumerHostControlTests : TestBase
 
         // when
         var publishInvoice = async () =>
-            await bus.PublishAsync(new InvoiceIssued("INV-9"), cancellationToken: AbortToken);
+            await bus.PublishAsync(InvoiceIssued.Topic, new InvoiceIssued("INV-9"), cancellationToken: AbortToken);
         await publishInvoice.Should().NotThrowAsync();
-        await bus.PublishAsync(new OrderShipped("ORD-9"), cancellationToken: AbortToken);
+        await bus.PublishAsync(OrderShipped.Topic, new OrderShipped("ORD-9"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(
             () => probe.Calls.Contains("orders ORD-9", StringComparer.Ordinal),
             TimeSpan.FromSeconds(10),
@@ -394,9 +402,9 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>().AddModule<BillingPriceCacheModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
-                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
-                    messaging.Message<PriceChanged>("billing.price-changed", MessageLanes.Bus);
+                    messaging.Message(InvoiceIssued.Topic, MessageLanes.Bus);
+                    messaging.Message(OrderShipped.Topic, MessageLanes.Bus);
+                    messaging.Message(PriceChanged.Topic, MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );
@@ -405,7 +413,7 @@ public sealed class ConsumerHostControlTests : TestBase
         var probe = provider.GetRequiredService<HostControlProbe>();
 
         // when
-        await bus.PublishAsync(new PriceChanged("SKU-1"), cancellationToken: AbortToken);
+        await bus.PublishAsync(PriceChanged.Topic, new PriceChanged("SKU-1"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(
             () => probe.Calls.Contains("price SKU-1", StringComparer.Ordinal),
             TimeSpan.FromSeconds(10),
@@ -451,6 +459,48 @@ public sealed class ConsumerHostControlTests : TestBase
             .WithMessage(
                 $"Messaging ConsumeOnly entries match only every-instance consumers: '{TestConsumers.PriceCache}'.*"
             );
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void should_match_competing_consumer_when_every_instance_consumer_shares_its_identity(
+        bool everyInstanceFirst,
+        bool useWildcard
+    )
+    {
+        // given — an every-instance Bus consumer and a competing Queue consumer share one identity
+        var entry = useWildcard ? "billing.*" : _SharedIdentity;
+        using var provider = _BuildProvider(services =>
+            services.AddHeadlessMessaging(setup =>
+            {
+                if (everyInstanceFirst)
+                {
+                    setup
+                        .AddModule<SharedIdentityEveryInstanceModule>()
+                        .AddModule<SharedIdentityCompetingQueueModule>()
+                        .AddModule<BillingModule>();
+                }
+                else
+                {
+                    setup
+                        .AddModule<SharedIdentityCompetingQueueModule>()
+                        .AddModule<SharedIdentityEveryInstanceModule>()
+                        .AddModule<BillingModule>();
+                }
+
+                setup.ConsumeOnly(entry);
+            })
+        );
+
+        // when
+        var filter = provider.GetRequiredService<ConsumerRegistry>().ConsumeFilter;
+
+        // then
+        string[] expected = useWildcard ? [TestConsumers.InvoiceProjection, _SharedIdentity] : [_SharedIdentity];
+        filter.ConsumedIdentities.Should().BeEquivalentTo(expected);
     }
 
     [Fact]
@@ -561,6 +611,35 @@ public sealed class ConsumerHostControlTests : TestBase
                 Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             }
         );
+    }
+
+    private const string _SharedIdentity = "billing.shared-worker";
+
+    private sealed class SharedIdentityEveryInstanceModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(PriceChanged.Topic);
+
+            catalog.AddBusConsumer<BillingPriceCache, PriceChanged>(
+                _SharedIdentity,
+                everyInstance: true,
+                TestConsumers.Dispatch<BillingPriceCache, PriceChanged>()
+            );
+        }
+    }
+
+    private sealed class SharedIdentityCompetingQueueModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(IssueInvoiceCommand.Topic);
+
+            catalog.AddQueueConsumer<BillingIssueInvoice, IssueInvoiceCommand>(
+                _SharedIdentity,
+                TestConsumers.Dispatch<BillingIssueInvoice, IssueInvoiceCommand>()
+            );
+        }
     }
 
     private sealed class RecordingConsumerClientFactory

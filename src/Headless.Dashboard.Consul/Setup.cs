@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Dashboard.Consul;
 
 /// <summary>Registers Consul-based node discovery on the Headless dashboard.</summary>
-[PublicAPI]
 public static class SetupConsulDiscovery
 {
     extension(HeadlessDashboardSetupBuilder dashboard)

@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Manages per-function concurrency limits using semaphores.
 /// </summary>
-[PublicAPI]
 public interface IJobFunctionConcurrencyGate
 {
     /// <summary>

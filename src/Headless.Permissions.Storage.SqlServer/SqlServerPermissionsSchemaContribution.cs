@@ -16,6 +16,7 @@ internal static class SqlServerPermissionsSchemaContribution
     public const string AdvisoryMetadataStepVersion = "4";
     private const string _OrdinalProviderKeyStepVersion = "5";
     private const string _ScopesStepVersion = "6";
+    private const string _OrdinalNamesStepVersion = "7";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -177,6 +178,39 @@ internal static class SqlServerPermissionsSchemaContribution
             """
         );
 
+        // Permission, group, parent, and provider names are compared ordinally in memory, in cache keys, and on
+        // PostgreSQL. Apply the same binary collation on SQL Server and rebuild the affected indexes and scope key.
+        var ordinalNamesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            DROP INDEX IF EXISTS [IX_{groupsName}_Name] ON {groupsTable};
+            ALTER TABLE {groupsTable} ALTER COLUMN [Name] nvarchar({lengths.PermissionGroupDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{groupsName}_Name] ON {groupsTable} ([Name] ASC);
+
+            DROP INDEX IF EXISTS [IX_{definitionsName}_GroupName] ON {definitionsTable};
+            DROP INDEX IF EXISTS [IX_{definitionsName}_Name] ON {definitionsTable};
+            ALTER TABLE {definitionsTable} ALTER COLUMN [GroupName] nvarchar({lengths.PermissionGroupDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {definitionsTable} ALTER COLUMN [Name] nvarchar({lengths.PermissionDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {definitionsTable} ALTER COLUMN [ParentName] nvarchar({lengths.PermissionDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NULL;
+            CREATE NONCLUSTERED INDEX [IX_{definitionsName}_GroupName] ON {definitionsTable} ([GroupName] ASC);
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{definitionsName}_Name] ON {definitionsTable} ([Name] ASC);
+
+            DROP INDEX IF EXISTS [IX_{grantsName}_TenantId_ProviderName_ProviderKey] ON {grantsTable};
+            DROP INDEX IF EXISTS [IX_{grantsName}_TenantId_Name_ProviderName_ProviderKey] ON {grantsTable};
+            DROP INDEX IF EXISTS [IX_{grantsName}_Name_ProviderName_ProviderKey_NoTenant] ON {grantsTable};
+            ALTER TABLE {grantsTable} ALTER COLUMN [Name] nvarchar({lengths.PermissionGrantsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {grantsTable} ALTER COLUMN [ProviderName] nvarchar({lengths.PermissionGrantsProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            {tenantProviderIndex}
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{grantsName}_TenantId_Name_ProviderName_ProviderKey] ON {grantsTable} ([TenantId] ASC, [Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [TenantId] IS NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{grantsName}_Name_ProviderName_ProviderKey_NoTenant] ON {grantsTable} ([Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [TenantId] IS NULL;
+
+            IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = N'PK_{tables.ScopesName}' AND parent_object_id = OBJECT_ID(N'{schema}.{tables.ScopesName}'))
+                ALTER TABLE {tables.Scopes} DROP CONSTRAINT [PK_{tables.ScopesName}];
+            ALTER TABLE {tables.Scopes} ALTER COLUMN [ProviderName] nvarchar({lengths.PermissionGrantsProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {tables.Scopes} ADD CONSTRAINT [PK_{tables.ScopesName}] PRIMARY KEY NONCLUSTERED ([TenantId] ASC, [ProviderName] ASC, [ProviderKey] ASC);
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Permissions",
@@ -221,6 +255,11 @@ internal static class SqlServerPermissionsSchemaContribution
                     ordinalProviderKeySql
                 ),
                 new SchemaStep(_ScopesStepVersion, "Create the permission grant scope lock table.", scopesSql),
+                new SchemaStep(
+                    _OrdinalNamesStepVersion,
+                    "Compare permission, group, parent, and provider names ordinally.",
+                    ordinalNamesSql
+                ),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:

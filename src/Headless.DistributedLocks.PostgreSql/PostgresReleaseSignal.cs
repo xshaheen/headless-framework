@@ -39,6 +39,7 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
     private readonly CancellationTokenSource _disposeTokenSource = new();
     private readonly Task? _listenerTask;
     private readonly int _commandTimeoutSeconds;
+    private int _disposed;
 
     /// <summary>
     /// Initializes the release signal, wrapping a local <see cref="PollingReleaseSignal"/> and, when
@@ -65,7 +66,7 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
         Options = options.Value;
         _logger = logger;
         _local = new PollingReleaseSignal(timeProvider);
-        _commandTimeoutSeconds = (int)Options.CommandTimeout.TotalSeconds;
+        _commandTimeoutSeconds = PostgreSqlDistributedLockOptions.ToWholeSeconds(Options.CommandTimeout);
         // The data source is shared and owned by the DI registration; it is never disposed here.
         _dataSource = dataSource;
 
@@ -127,6 +128,11 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         await _disposeTokenSource.CancelAsync().ConfigureAwait(false);
 
         if (_listenerTask is not null)

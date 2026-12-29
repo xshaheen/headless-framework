@@ -3,7 +3,6 @@
 namespace Headless.Messaging.ClaimCheck;
 
 /// <summary>Configures the built-in pass that deletes claimed bodies older than the retention.</summary>
-[PublicAPI]
 public sealed class ClaimCheckCleanupOptions
 {
     /// <summary>

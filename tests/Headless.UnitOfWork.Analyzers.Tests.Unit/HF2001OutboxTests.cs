@@ -19,6 +19,12 @@ public sealed class HF2001OutboxTests : TestBase
 
         public sealed record OrderPlaced(int Id);
 
+        public static class OrderTopics
+        {
+            public static readonly SignalTopic<OrderPlaced> Placed = new("orders.placed");
+            public static readonly CommittedTopic<OrderPlaced> Committed = new("orders.placed");
+        }
+
         """;
 
     [Fact]
@@ -32,8 +38,8 @@ public sealed class HF2001OutboxTests : TestBase
                     public Task Handle(DbContext db, CancellationToken ct) =>
                         factory.RunAsync(db, async (unit, token) =>
                         {
-                            await bus.PublishAsync(new OrderPlaced(1), token);
-                            await queue.EnqueueAsync(new OrderPlaced(2), token);
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token);
+                            await queue.EnqueueAsync(OrderTopics.Placed, new OrderPlaced(2), token);
                         }, cancellationToken: ct);
                 }
                 """,
@@ -49,7 +55,7 @@ public sealed class HF2001OutboxTests : TestBase
                     .GetMessage(CultureInfo.InvariantCulture)
                     .Should()
                     .Be(
-                        "This call commits on its own while unit of work 'unit' is in scope; call it through 'unit.Outbox' so the message commits with the unit"
+                        "This call commits on its own while unit of work 'unit' is in scope; declare the topic as a CommittedTopic and call it through 'unit.Outbox' so the message commits with the unit, or send the signal after the unit has committed"
                     )
             );
     }
@@ -65,9 +71,9 @@ public sealed class HF2001OutboxTests : TestBase
                     public Task Handle(DbContext db, CancellationToken ct) =>
                         factory.RunAsync(db, async (unit, token) =>
                         {
-                            await bus.PublishAsync(new OrderPlaced(1), new PublishOptions(), token);
-                            await bus.PublishAsync(new OrderPlaced(2), options => { }, token);
-                            await queue.EnqueueAsync(new OrderPlaced(3), new QueueOptions(), token);
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), new PublishOptions(), token);
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), options => { }, token);
+                            await queue.EnqueueAsync(OrderTopics.Placed, new OrderPlaced(3), new QueueOptions(), token);
                         }, cancellationToken: ct);
                 }
                 """,
@@ -76,6 +82,24 @@ public sealed class HF2001OutboxTests : TestBase
 
         diagnostics.Should().HaveCount(3);
         diagnostics.Should().AllSatisfy(diagnostic => diagnostic.Id.Should().Be("HF2001"));
+    }
+
+    [Fact]
+    public async Task should_offer_no_fix_because_the_outbox_takes_another_kind_of_topic()
+    {
+        var fixes = await AnalyzerHarness.GetFixesAsync(
+            _Prelude
+                + """
+                public sealed class Handler(IBus bus, IUnitOfWorkFactory factory)
+                {
+                    public Task Handle(DbContext db, CancellationToken ct) =>
+                        factory.RunAsync(db, async (unit, token) => { await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token); }, cancellationToken: ct);
+                }
+                """,
+            AbortToken
+        );
+
+        fixes.Should().BeEmpty();
     }
 
     [Fact]
@@ -89,8 +113,8 @@ public sealed class HF2001OutboxTests : TestBase
                     public Task Handle(DbContext db, CancellationToken ct) =>
                         factory.RunAsync(db, async (unit, token) =>
                         {
-                            await unit.Outbox.PublishAsync(new OrderPlaced(1), token);
-                            await unit.Outbox.EnqueueAsync(new OrderPlaced(2), token);
+                            await unit.Outbox.PublishAsync(OrderTopics.Committed, new OrderPlaced(1), token);
+                            await unit.Outbox.EnqueueAsync(OrderTopics.Committed, new OrderPlaced(2), token);
                         }, cancellationToken: ct);
                 }
                 """,

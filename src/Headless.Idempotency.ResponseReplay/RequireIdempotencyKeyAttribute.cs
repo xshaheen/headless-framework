@@ -18,6 +18,5 @@ namespace Headless.Idempotency;
 /// for decorated MVC actions whose HTTP method is in <see cref="HttpIdempotencyOptions.Methods" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class RequireIdempotencyKeyAttribute : Attribute;

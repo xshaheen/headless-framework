@@ -47,7 +47,6 @@ using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
 
 namespace Headless.Api.ServiceDefaults;
 
-[PublicAPI]
 public static class SetupApi
 {
     private const string _HeadlessWildcardSourceName = "Headless.*";
@@ -275,8 +274,10 @@ public static class SetupApi
                         {
                             var hostIdentity = serviceProvider.GetRequiredService<IHostIdentityAccessor>();
                             var buildAccessor = serviceProvider.GetRequiredService<IBuildInformationAccessor>();
+                            var productName = _SanitizeHttpToken(hostIdentity.ApplicationName) ?? "Headless";
+                            var productVersion = _SanitizeHttpToken(buildAccessor.GetVersion());
                             client.DefaultRequestHeaders.UserAgent.Add(
-                                new ProductInfoHeaderValue(hostIdentity.ApplicationName, buildAccessor.GetVersion())
+                                new ProductInfoHeaderValue(productName, productVersion)
                             );
                         }
                     );
@@ -610,17 +611,61 @@ public static class SetupApi
         else
         {
             // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
-            // the same way, carrying the diagnostics callback that keeps answered failures out of the error log.
+            // the same way while preserving configured options (including diagnostics callback, 404 allowance, and
+            // status-code selection).
             var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
             app.UseExceptionHandler(
                 new ExceptionHandlerOptions
                 {
                     ExceptionHandlingPath = new PathString(options.ExceptionHandlerPath),
                     CreateScopeForErrors = options.CreateScopeForErrors,
+                    ExceptionHandler = configured.ExceptionHandler,
+                    AllowStatusCode404Response = configured.AllowStatusCode404Response,
+                    StatusCodeSelector = configured.StatusCodeSelector,
                     SuppressDiagnosticsCallback = configured.SuppressDiagnosticsCallback,
                 }
             );
         }
+    }
+
+    // RFC 9110 §5.6.2 token characters for ProductInfoHeaderValue; collapses invalid runs into '-' and trims edges
+    // so human-readable assembly titles or versions never throw FormatException when creating an HttpClient.
+    private static string? _SanitizeHttpToken(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (Headless.Validators.HttpTokenValidator.IsValid(value))
+        {
+            return value;
+        }
+
+        const string tokenPunctuation = "!#$%&'*+-.^_`|~";
+        var builder = new StringBuilder(value.Length);
+        var lastWasDash = false;
+
+        foreach (var ch in value)
+        {
+            if (char.IsAsciiLetterOrDigit(ch) || tokenPunctuation.Contains(ch, StringComparison.Ordinal))
+            {
+                builder.Append(ch);
+                lastWasDash = ch == '-';
+            }
+            else if (builder.Length > 0 && !lastWasDash)
+            {
+                builder.Append('-');
+                lastWasDash = true;
+            }
+        }
+
+        while (builder.Length > 0 && builder[^1] == '-')
+        {
+            builder.Length--;
+        }
+
+        return builder.Length > 0 ? builder.ToString() : null;
     }
 
     /// <summary>

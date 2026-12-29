@@ -20,7 +20,6 @@ namespace Headless.Permissions;
 /// <summary>
 /// Extension methods for registering the Headless Permissions management core and its storage provider.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissions
 {
     extension(IServiceCollection services)
@@ -53,21 +52,6 @@ public static class SetupPermissions
         }
 
         /// <summary>
-        /// Registers <typeparamref name="T"/> as a permission definition provider. The provider is resolved as a
-        /// singleton and its <c>Define</c> method is called during the permissions initialization phase to populate
-        /// the static permission store.
-        /// </summary>
-        public IServiceCollection AddPermissionDefinitionProvider<T>()
-            where T : class, IPermissionDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<PermissionManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
-        /// <summary>
         /// Registers <typeparamref name="T"/> as an additional grant provider. The provider participates in
         /// AWS IAM-style resolution: every provider is asked, an explicit <c>Prohibited</c> from any of them denies,
         /// and otherwise a <c>Granted</c> from any of them grants. Registration order never decides the outcome; it only
@@ -76,15 +60,9 @@ public static class SetupPermissions
         public IServiceCollection AddPermissionGrantProvider<T>()
             where T : class, IPermissionGrantProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<PermissionManagementProvidersOptions>(options =>
-            {
-                if (!options.GrantProviders.Contains<T>())
-                {
-                    options.GrantProviders.Add<T>();
-                }
-            });
+            services.Configure<PermissionManagementProvidersOptions>(options => options.GrantProviders.TryAdd<T>());
 
             return services;
         }
@@ -110,11 +88,11 @@ public static class SetupPermissions
     )
     {
         // Register the management core as part of storage setup so AddHeadlessPermissions is the
-        // single entry point. Guarded on IPermissionGrantStore so a repeated AddHeadlessPermissions
-        // stays safe (no duplicate value providers / authorization handlers from the non-idempotent
-        // registrations in _AddCore).
-        if (!serviceCollection.Any(static s => s.ServiceType == typeof(IPermissionGrantStore)))
+        // single entry point. Guarded on a private marker so a repeated AddHeadlessPermissions stays
+        // safe without skipping core setup when the app pre-registers its own replaceable services.
+        if (!serviceCollection.Any(static s => s.ServiceType == typeof(PermissionsCoreRegistration)))
         {
+            serviceCollection.AddSingleton<PermissionsCoreRegistration>();
             serviceCollection.Configure<PermissionManagementOptions, PermissionManagementOptionsValidator>(_ => { });
             _AddCore(serviceCollection, setup);
         }
@@ -153,21 +131,13 @@ public static class SetupPermissions
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcements' wire names are declared rather than convention-derived, so services sharing a
-        // broker agree on them whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<PermissionGrantChangedMessage>(
-                PermissionGrantChangedMessage.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
-            messaging.OptionalMessage<DynamicPermissionDefinitionsChanged>(
-                DynamicPermissionDefinitionsChanged.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
+            messaging.AddModule<AppModule>();
+            messaging.OptionalMessage(PermissionTopics.GrantChanged, MessageLanes.Bus, "1");
+            messaging.OptionalMessage(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
         });
 
         services.AddTransient<IGrantPermissionsSeedHelper, GrantPermissionsSeedHelper>();
@@ -193,7 +163,8 @@ public static class SetupPermissions
             sp.GetRequiredService<IOptions<PermissionManagementOptions>>(),
             sp.GetRequiredService<IOptions<PermissionManagementProvidersOptions>>(),
             sp.GetRequiredService<TimeProvider>(),
-            OptionalAnnouncementBus.Resolve(sp)
+            OptionalAnnouncementBus.Resolve(sp),
+            sp.GetService<ILogger<DynamicPermissionDefinitionStore>>()
         ));
         services.TryAddSingleton<IPermissionDefinitionManager, PermissionDefinitionManager>();
 
@@ -267,6 +238,8 @@ public static class SetupPermissions
             OptionalAnnouncementBus.Resolve(sp),
             sp.GetService<ILogger<PermissionManager>>()
         );
+
+    private sealed class PermissionsCoreRegistration;
 
     private sealed record PermissionsStorageProviderRegistration(string Provider);
 }

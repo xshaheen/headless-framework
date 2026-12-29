@@ -578,4 +578,184 @@ public sealed class EmailPrimitivesTests : TestBase
         html.Should().Contain("<p dir=\"auto\"");
         html.Should().NotContain("direction:auto").And.NotContain("text-align:left");
     }
+
+    [Theory]
+    [InlineData("#ffffff /*")]
+    [InlineData("#ffffff */")]
+    [InlineData("#ffffff\\")]
+    [InlineData("12mm\f")]
+    [InlineData("#ffffff\0")]
+    [InlineData("Arial'")]
+    [InlineData("Arial\"")]
+    public async Task should_reject_css_comments_backslashes_control_chars_and_unbalanced_quotes_in_css_values(
+        string unsafeValue
+    )
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var act = () =>
+            renderer
+                .RenderAsync<EmailText>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailText.Color)] = unsafeValue,
+                        [nameof(EmailText.Text)] = "Hi",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>().Where(ex => ex.ParamName == nameof(EmailText.Color));
+    }
+
+    [Theory]
+    [InlineData("Inter /* comment")]
+    [InlineData("Inter */")]
+    public async Task should_reject_css_comment_delimiters_in_email_font_family_name(string unsafeFont)
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var act = () =>
+            renderer
+                .RenderAsync<EmailFont>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailFont.FontFamily)] = unsafeFont,
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>().Where(ex => ex.ParamName == nameof(EmailFont.FontFamily));
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(20)]
+    [InlineData(30)]
+    [InlineData(100)]
+    [InlineData(200)]
+    public async Task should_keep_mso_font_width_strictly_below_500_percent_for_multiples_of_ten(
+        int paddingHorizontalPx
+    )
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var html = await renderer.RenderAsync<EmailButton>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailButton.Href)] = "https://example.com",
+                [nameof(EmailButton.Text)] = "Open",
+                [nameof(EmailButton.PaddingHorizontalPx)] = paddingHorizontalPx,
+            },
+            HtmlRenderOptions.ForCulture("en-US"),
+            AbortToken
+        );
+
+        html.Should().Contain("mso-font-width:").And.NotContain("mso-font-width:500%");
+    }
+
+    [Fact]
+    public async Task should_omit_forced_alignment_on_email_key_value_row_when_dir_is_auto()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var html = await renderer.RenderAsync<EmailKeyValueRow>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailKeyValueRow.Dir)] = "auto",
+                [nameof(EmailKeyValueRow.Label)] = "الإجمالي",
+                [nameof(EmailKeyValueRow.Value)] = "100",
+            },
+            HtmlRenderOptions.ForCulture("en-US"),
+            AbortToken
+        );
+
+        html.Should().Contain("<td dir=\"auto\"");
+        html.Should().NotContain("align=\"left\"").And.NotContain("align=\"right\"");
+        html.Should().NotContain("text-align:left").And.NotContain("text-align:right");
+        html.Should().NotContain("direction:auto");
+    }
+
+    [Fact]
+    public async Task should_emit_css_alignment_and_block_margins_for_email_image_and_validate_email_button_align()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var leftImage = await renderer.RenderAsync<EmailImage>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailImage.Src)] = "https://example.com/logo.png",
+                [nameof(EmailImage.Alt)] = "Logo",
+                [nameof(EmailImage.WidthPx)] = 120,
+                [nameof(EmailImage.Align)] = "left",
+            },
+            HtmlRenderOptions.ForCulture("ar-EG"),
+            AbortToken
+        );
+        leftImage.Should().Contain("style=\"padding:0;text-align:left;\"");
+        leftImage.Should().Contain("margin:0 auto 0 0;");
+
+        var centerImage = await renderer.RenderAsync<EmailImage>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailImage.Src)] = "https://example.com/logo.png",
+                [nameof(EmailImage.Alt)] = "Logo",
+                [nameof(EmailImage.WidthPx)] = 120,
+                [nameof(EmailImage.Align)] = "center",
+            },
+            HtmlRenderOptions.ForCulture("ar-EG"),
+            AbortToken
+        );
+        centerImage.Should().Contain("style=\"padding:0;text-align:center;\"");
+        centerImage.Should().Contain("margin:0 auto;");
+
+        var rightImage = await renderer.RenderAsync<EmailImage>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailImage.Src)] = "https://example.com/logo.png",
+                [nameof(EmailImage.Alt)] = "Logo",
+                [nameof(EmailImage.WidthPx)] = 120,
+                [nameof(EmailImage.Align)] = "right",
+            },
+            HtmlRenderOptions.ForCulture("ar-EG"),
+            AbortToken
+        );
+        rightImage.Should().Contain("style=\"padding:0;text-align:right;\"");
+        rightImage.Should().Contain("margin:0 0 0 auto;");
+
+        var rtlButton = await renderer.RenderAsync<EmailButton>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailButton.Href)] = "https://example.com",
+                [nameof(EmailButton.Text)] = "Go",
+                [nameof(EmailButton.Align)] = "left",
+            },
+            HtmlRenderOptions.ForCulture("ar-EG"),
+            AbortToken
+        );
+        rtlButton.Should().Contain("style=\"padding:0;direction:rtl;text-align:left;\"");
+
+        var invalidFullWidthAlign = () =>
+            renderer
+                .RenderAsync<EmailButton>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailButton.Href)] = "https://example.com",
+                        [nameof(EmailButton.Text)] = "Go",
+                        [nameof(EmailButton.FullWidth)] = true,
+                        [nameof(EmailButton.Align)] = "bogus",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+
+        await invalidFullWidthAlign
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailButton.Align));
+    }
 }

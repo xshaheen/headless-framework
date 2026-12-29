@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Headless.AuditLog.PostgreSql.EntityFramework;
@@ -10,8 +11,10 @@ namespace Headless.AuditLog.PostgreSql.EntityFramework;
 internal sealed class PostgreSqlEfAuditLogRetention<TContext>(
     IDbContextFactory<TContext> dbFactory,
     IOptions<AuditLogStorageOptions> storageOptions,
-    TimeProvider timeProvider
-) : EfAuditLogRetention<TContext>(dbFactory, storageOptions, timeProvider)
+    TimeProvider timeProvider,
+    AuditLogMetrics metrics,
+    ILogger<PostgreSqlEfAuditLogRetention<TContext>>? logger = null
+) : EfAuditLogRetention<TContext>(dbFactory, storageOptions, timeProvider, metrics, logger)
     where TContext : DbContext
 {
     protected override Task<int> PurgeAsOwnerAsync(

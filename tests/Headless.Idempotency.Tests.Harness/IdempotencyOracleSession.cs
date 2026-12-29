@@ -244,7 +244,7 @@ public sealed class IdempotencyOracleSession : IAsyncDisposable
     )
     {
         var key = _keys[op.Key];
-        IdempotentAdmission admission;
+        IdempotentAdmission admission = null!;
         var completed = "";
 
         if (_enlistedAdmissionRefused)
@@ -252,44 +252,46 @@ public sealed class IdempotencyOracleSession : IAsyncDisposable
             return (await _RefusedEnlistedAdmitAsync(op, cancellationToken).ConfigureAwait(false), null);
         }
 
-        await using (var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false))
-        {
-            using (_host.CurrentTenant.Change(key.PublicTenantId))
-            {
-                admission = await unit
-                    .Unit.Idempotency.AdmitAsync(
-                        key.Key,
-                        IdempotencyOracleGenerator.Fingerprints[op.Fingerprint],
-                        expectedContract: null,
-                        op.Lease,
-                        op.Retention,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    using (_host.CurrentTenant.Change(key.PublicTenantId))
+                    {
+                        admission = await unit
+                            .Idempotency.AdmitAsync(
+                                key.Key,
+                                IdempotencyOracleGenerator.Fingerprints[op.Fingerprint],
+                                expectedContract: null,
+                                op.Lease,
+                                op.Retention,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
 
-            if (admission.IsAdmitted && op.CompleteInUnit)
-            {
-                await unit
-                    .Unit.Idempotency.CompleteAsync(
-                        admission,
-                        _Payload(op.Key, 0),
-                        IdempotencyOracleGenerator.Contracts[0],
-                        cancellationToken: cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                completed = ",completed";
-            }
+                    if (admission.IsAdmitted && op.CompleteInUnit)
+                    {
+                        await unit
+                            .Idempotency.CompleteAsync(
+                                admission,
+                                _Payload(op.Key, 0),
+                                IdempotencyOracleGenerator.Contracts[0],
+                                cancellationToken: cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        completed = ",completed";
+                    }
 
-            if (op.Commit)
-            {
-                await unit.CommitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await unit.RollbackAsync().ConfigureAwait(false);
-            }
-        }
+                    if (!op.Commit)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         var described =
             $"enlisted-admit:{_DescribeAdmission(op.Key, admission)}{completed},{(op.Commit ? "commit" : "rollback")}";
@@ -314,34 +316,47 @@ public sealed class IdempotencyOracleSession : IAsyncDisposable
     )
     {
         var key = _keys[op.Key];
-        await using var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false);
+        var described = string.Empty;
 
-        try
-        {
-            using (_host.CurrentTenant.Change(key.PublicTenantId))
-            {
-                await unit
-                    .Unit.Idempotency.AdmitAsync(
-                        key.Key,
-                        IdempotencyOracleGenerator.Fingerprints[op.Fingerprint],
-                        expectedContract: null,
-                        op.Lease,
-                        op.Retention,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    try
+                    {
+                        using (_host.CurrentTenant.Change(key.PublicTenantId))
+                        {
+                            await unit
+                                .Idempotency.AdmitAsync(
+                                    key.Key,
+                                    IdempotencyOracleGenerator.Fingerprints[op.Fingerprint],
+                                    expectedContract: null,
+                                    op.Lease,
+                                    op.Retention,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
 
-            return _fixture.SupportsEnlistedAdmission ? "enlisted-admit:refused" : "enlisted-admit:accepted";
-        }
-        catch (NotSupportedException) when (!_fixture.SupportsEnlistedAdmission)
-        {
-            return "enlisted-admit:refused";
-        }
-        finally
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
-        }
+                        described = _fixture.SupportsEnlistedAdmission
+                            ? "enlisted-admit:refused"
+                            : "enlisted-admit:accepted";
+                    }
+                    catch (NotSupportedException) when (!_fixture.SupportsEnlistedAdmission)
+                    {
+                        described = "enlisted-admit:refused";
+                    }
+                    finally
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return described;
     }
 
     private async Task<string> _CompleteAsync(IdempotencyOracleOp.Complete op, CancellationToken cancellationToken)
@@ -437,38 +452,46 @@ public sealed class IdempotencyOracleSession : IAsyncDisposable
     )
     {
         var admission = _Admission(op.Key, op.Slot);
-        await using var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false);
+        var described = string.Empty;
 
-        try
-        {
-            await unit.Unit.Idempotency.FenceAsync(admission, cancellationToken).ConfigureAwait(false);
-        }
-        catch (StaleAdmissionException e)
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    try
+                    {
+                        await unit.Idempotency.FenceAsync(admission, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (StaleAdmissionException e)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                        described = "fence:" + e.Reason;
 
-            return "fence:" + e.Reason;
-        }
+                        return;
+                    }
 
-        await unit
-            .Unit.Idempotency.CompleteAsync(
-                admission,
-                _Payload(op.Key, 1),
-                IdempotencyOracleGenerator.Contracts[1],
-                cancellationToken: cancellationToken
+                    await unit
+                        .Idempotency.CompleteAsync(
+                            admission,
+                            _Payload(op.Key, 1),
+                            IdempotencyOracleGenerator.Contracts[1],
+                            cancellationToken: cancellationToken
+                        )
+                        .ConfigureAwait(false);
+
+                    if (!op.Commit)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
+
+                    described = $"fence:Current,complete,{(op.Commit ? "commit" : "rollback")}";
+                },
+                cancellationToken
             )
             .ConfigureAwait(false);
 
-        if (op.Commit)
-        {
-            await unit.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
-        }
-
-        return $"fence:Current,complete,{(op.Commit ? "commit" : "rollback")}";
+        return described;
     }
 
     private async Task<string> _PeekAsync(IdempotencyOracleOp.Peek op, CancellationToken cancellationToken)

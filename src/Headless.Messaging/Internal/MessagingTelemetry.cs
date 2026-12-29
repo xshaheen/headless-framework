@@ -124,18 +124,16 @@ internal sealed class MessagingTelemetry(
     public void PersistStop(
         Activity? activity,
         string operation,
-        long startTimestampMs,
-        long endTimestampMs,
+        DateTimeOffset endTimestamp,
+        long elapsedMs,
         MessageLane? lane = null,
         DeliveryMetadataValues delivery = default
     )
     {
-        var elapsedMs = endTimestampMs - startTimestampMs;
-
         activity?.AddEvent(
             new ActivityEvent(
                 "message.persist.success",
-                DateTimeOffset.FromUnixTimeMilliseconds(endTimestampMs),
+                endTimestamp,
                 [new(MessagingTags.PersistenceDurationMs, elapsedMs)]
             )
         );
@@ -221,19 +219,13 @@ internal sealed class MessagingTelemetry(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
-        long startTimestampMs,
-        long endTimestampMs,
+        DateTimeOffset endTimestamp,
+        long elapsedMs,
         MessageLane lane = MessageLane.Bus
     )
     {
-        var elapsedMs = endTimestampMs - startTimestampMs;
-
         activity?.AddEvent(
-            new ActivityEvent(
-                "message.publish.success",
-                DateTimeOffset.FromUnixTimeMilliseconds(endTimestampMs),
-                [new(MessagingTags.SendDurationMs, elapsedMs)]
-            )
+            new ActivityEvent("message.publish.success", endTimestamp, [new(MessagingTags.SendDurationMs, elapsedMs)])
         );
 
         var delivery = DeliveryMetadata.Read(message.Headers);
@@ -368,16 +360,14 @@ internal sealed class MessagingTelemetry(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
-        long startTimestampMs,
-        long endTimestampMs
+        DateTimeOffset endTimestamp,
+        long elapsedMs
     )
     {
-        var elapsedMs = endTimestampMs - startTimestampMs;
-
         activity?.AddEvent(
             new ActivityEvent(
                 "message.consume.success",
-                DateTimeOffset.FromUnixTimeMilliseconds(endTimestampMs),
+                endTimestamp,
                 [new(MessagingTags.ReceiveDurationMs, elapsedMs)]
             )
         );
@@ -480,16 +470,14 @@ internal sealed class MessagingTelemetry(
         Message message,
         string method,
         string? messagingSystem,
-        long startTimestampMs,
-        long endTimestampMs
+        DateTimeOffset endTimestamp,
+        long elapsedMs
     )
     {
-        var elapsedMs = endTimestampMs - startTimestampMs;
-
         activity?.AddEvent(
             new ActivityEvent(
                 "subscriber.invoke.success",
-                DateTimeOffset.FromUnixTimeMilliseconds(endTimestampMs),
+                endTimestamp,
                 [new(MessagingTags.InvokeDurationMs, elapsedMs)]
             )
         );

@@ -10,7 +10,6 @@ namespace Headless.Api.Identity;
 /// for consistent username and email normalization across the framework.
 /// Register with <see cref="IdentityBuilderExtensions.AddHeadlessLookupNormalizer"/>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessLookupNormalizer : ILookupNormalizer
 {
     /// <summary>Normalizes a username for lookup (e.g. upper-case, Unicode fold).</summary>

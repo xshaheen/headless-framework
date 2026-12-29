@@ -15,7 +15,6 @@ namespace Headless.EntityFramework;
 /// debug-level security audit trace before calling <c>IgnoreQueryFilters</c>. Use them instead of calling
 /// <c>IgnoreQueryFilters</c> directly so cross-filter bypasses are traceable.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessQueryFilters
 {
     /// <summary>Named tag for the <c>IMultiTenant.TenantId</c> equality filter applied by the Headless runtime.</summary>

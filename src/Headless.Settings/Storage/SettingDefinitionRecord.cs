@@ -10,7 +10,6 @@ namespace Headless.Settings;
 public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProperties
 {
     /// <summary>Parameterless constructor for ORM/serializer use only.</summary>
-    [UsedImplicitly]
     private SettingDefinitionRecord()
     {
         Name = null!;
@@ -29,6 +28,7 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
     /// <param name="isVisibleToClients">Whether clients may read this setting and its value.</param>
     /// <param name="isInherited">Whether the value falls back to the next provider when not set for the requested provider.</param>
     /// <param name="isEncrypted">Whether the value is stored encrypted in the data source.</param>
+    /// <param name="scope">The narrowest level that may hold a value.</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="displayName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="displayName"/> is empty or whitespace.</exception>
     [SetsRequiredMembers]
@@ -41,12 +41,15 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
         string? providers,
         bool isVisibleToClients,
         bool isInherited,
-        bool isEncrypted
+        bool isEncrypted,
+        SettingScope scope
     )
     {
         Argument.IsNotNullOrWhiteSpace(name);
 
         Argument.IsNotNullOrWhiteSpace(displayName);
+
+        Argument.IsInEnum(scope);
 
         Id = id;
         Name = name;
@@ -57,6 +60,7 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
         Providers = providers;
         IsEncrypted = isEncrypted;
         IsInherited = isInherited;
+        Scope = scope;
         ExtraProperties = [];
     }
 
@@ -87,6 +91,9 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
 
     /// <summary>Is this setting stored as encrypted in the data source. Default: False.</summary>
     public bool IsEncrypted { get; set; }
+
+    /// <summary>Gets or sets the narrowest level that may hold a value.</summary>
+    public SettingScope Scope { get; set; }
 
     /// <summary>Comma separated the list of provider names.</summary>
     public string? Providers { get; set; }
@@ -139,6 +146,11 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
             return false;
         }
 
+        if (Scope != other.Scope)
+        {
+            return false;
+        }
+
         if (!this.HasSameExtraProperties(other))
         {
             return false;
@@ -159,6 +171,7 @@ public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
         Providers = other.Providers;
         IsInherited = other.IsInherited;
         IsEncrypted = other.IsEncrypted;
+        Scope = other.Scope;
 
         if (!this.HasSameExtraProperties(other))
         {

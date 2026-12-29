@@ -14,7 +14,6 @@ namespace Headless.Dashboard;
 /// <see cref="ManifestEmbeddedFileProvider"/>, so reading the manifest is an in-process read and never touches disk
 /// or network while the host starts. This record grows by <see langword="init"/> members.
 /// </remarks>
-[PublicAPI]
 public sealed record DashboardModuleAssets
 {
     /// <summary>Gets the provider rooted at the module's build output.</summary>

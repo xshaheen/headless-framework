@@ -36,18 +36,17 @@ internal sealed class HeadlessProbeHealthCheck(
         }
     }
 
-    /// <summary>The failure every contributed check reports: the registration's status and fixed text.</summary>
+    /// <summary>The failure every contributed check reports: the registration's status (or an override) and fixed text.</summary>
     internal static HealthCheckResult Failed(
         HealthCheckContext context,
         Exception? exception,
-        IReadOnlyDictionary<string, object>? data = null
+        HealthStatus? status = null
     )
     {
         return new HealthCheckResult(
-            context.Registration.FailureStatus,
+            status ?? context.Registration.FailureStatus,
             $"The '{context.Registration.Name}' dependency probe failed.",
-            exception,
-            data
+            exception
         );
     }
 }

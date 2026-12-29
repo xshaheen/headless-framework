@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Payments.Paymob.CashIn;
 
 /// <summary>Represents the customer billing data sent with a Paymob CashIn payment request.</summary>
-[PublicAPI]
 public sealed class CashInBillingData
 {
     private const string _NotAvailable = "NA";

@@ -4,7 +4,7 @@ Core domain-driven design building blocks: entities, aggregate roots, value obje
 
 ## Why use this package
 
-Provides building blocks for implementing DDD patterns: entities with identity, aggregate roots with domain events, value objects, auditing interfaces, and event contracts. `AddHeadlessDomainEventDispatcher` registers the `IDomainEventDispatcher` that resolves in-process handlers from the DI container.
+Provides building blocks for implementing DDD patterns: entities with identity, aggregate roots with domain events, value objects, auditing interfaces, and event contracts. The module generated for each project registers its `IDomainEventHandler<TPayload>` classes and the `IDomainEventDispatcher` that runs them in process.
 
 ## Install
 

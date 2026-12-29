@@ -9,7 +9,6 @@ namespace Headless.Emails;
 /// whose transport requires an explicit content type, such as Azure Communication Services, because the
 /// <see cref="EmailRequestAttachment"/> contract carries only the file name and bytes.
 /// </summary>
-[PublicAPI]
 public static class EmailAttachmentContentType
 {
     /// <summary>The fallback content type used when the file name has no recognized extension.</summary>

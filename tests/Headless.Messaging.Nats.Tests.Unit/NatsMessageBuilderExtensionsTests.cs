@@ -11,7 +11,7 @@ public sealed class NatsMessageBuilderExtensionsTests
     [Fact]
     public void should_store_subject_shard_header_contribution()
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.nats.message", MessageLanes.Bus, "v1");
+        var builder = new MessageContractBuilder<TestMessage>(TestMessage.Topic, MessageLanes.Bus, "v1");
 
         builder.OnBus(bus => bus.UseNats(nats => nats.SubjectShard(static message => message.TenantId)));
         var contribution = (
@@ -32,7 +32,7 @@ public sealed class NatsMessageBuilderExtensionsTests
     [InlineData("tenant\t")]
     public void should_reject_invalid_subject_shard_tokens(string shard)
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.nats.message", MessageLanes.Bus, "v1");
+        var builder = new MessageContractBuilder<TestMessage>(TestMessage.Topic, MessageLanes.Bus, "v1");
         builder.OnBus(bus => bus.UseNats(nats => nats.SubjectShard(_ => shard)));
         var contribution = (
             (IProviderHeaderContributions)builder.Build().Bus.ProviderConfigs.Values.Single()
@@ -136,5 +136,8 @@ public sealed class NatsMessageBuilderExtensionsTests
         config.InactiveThreshold.Should().Be(TimeSpan.Zero);
     }
 
-    private sealed record TestMessage(string TenantId);
+    private sealed record TestMessage(string TenantId)
+    {
+        public static readonly SignalTopic<TestMessage> Topic = new("tests.nats.message");
+    }
 }

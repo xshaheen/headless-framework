@@ -505,7 +505,7 @@ internal sealed partial class RelationalDataStorage
         if (transaction is null)
         {
             return SqlAutonomousTransaction
-                .RunAsync(operation, _CreateConnection, body, _timeProvider, cancellationToken)
+                .RunAsync(operation, _CreateConnection, body, TimeProvider.System, cancellationToken)
                 .AsTask();
         }
 

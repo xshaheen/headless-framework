@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// sit in the missed window, materializes the policy's run (or none), and carries the watermark to the recovery
 /// instant — as one step, so no interleaving can leave the backlog half-resolved.
 /// </summary>
-[PublicAPI]
 public sealed record CronRecoveryRequest
 {
     /// <summary>The cron definition entering recovery.</summary>
@@ -84,7 +83,6 @@ public sealed record CronRecoveryRequest
 
 /// <summary>What a recovery actually did, read back from the store.</summary>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-[PublicAPI]
 public sealed record CronRecoveryResult<TCronJob>
     where TCronJob : CronJobEntity, new()
 {

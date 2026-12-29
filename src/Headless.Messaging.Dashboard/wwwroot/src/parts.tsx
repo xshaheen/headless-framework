@@ -62,6 +62,7 @@ import {
   markDone,
   nodeQuery,
   readFilter,
+  revisionOf,
   rowMark,
   topicOf,
   useMessagingCommands,
@@ -145,6 +146,30 @@ export function useNodes() {
 const chosenNodes = new WeakMap<object, string>()
 
 /**
+ * Remembers the chosen node for this session and returns the updated search params, clearing `open` and omitting
+ * `node` when selecting the local node.
+ */
+export function selectNodeParams(
+  client: object,
+  current: URLSearchParams,
+  value: string,
+  localName: string | undefined,
+) {
+  const toLocal = !value || value === localName
+  chosenNodes.set(client, toLocal ? '' : value)
+  const next = new URLSearchParams(current)
+  next.delete('open')
+
+  if (toLocal) {
+    next.delete('node')
+  } else {
+    next.set('node', value)
+  }
+
+  return next
+}
+
+/**
  * The node the views read: the URL's `node`, else the node last chosen in this session, else empty for the local
  * node. The local node's own name reads as empty, so its views share one cache and one topic whichever link opened
  * them.
@@ -225,20 +250,7 @@ export function NodeSwitch() {
 
   // A switch is a new place to go back from, and the open row belongs to the node left behind.
   function choose(value: string) {
-    const toLocal = !value || value === local?.name
-    chosenNodes.set(client, toLocal ? '' : value)
-    setParams((current) => {
-      const next = new URLSearchParams(current)
-      next.delete('open')
-
-      if (toLocal) {
-        next.delete('node')
-      } else {
-        next.set('node', value)
-      }
-
-      return next
-    })
+    setParams((current) => selectNodeParams(client, current, value, local?.name))
   }
 
   return (
@@ -262,6 +274,8 @@ export function useNodeReset() {
         topicOf('circuit', event.node),
       ])
       void client.invalidateQueries({ queryKey: ['messaging', 'counts', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'status-counts', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'scheduled', event.node] })
     }
   })
 }
@@ -662,12 +676,16 @@ export function MessageFields({
   )
 }
 
-/** A row's headers, body, and failure, read when the panel opens and again whenever the row's version moves. */
-export function useMessageDetail(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version'>) {
+/** A row's headers, body, and failure, read when the panel opens and again whenever the row changes. */
+export function useMessageDetail(
+  kind: MessageKind,
+  node: string,
+  row: Pick<MessageRow, 'id' | 'version' | 'changedAt'>,
+) {
   const { api } = useDashboard()
 
   return useQuery({
-    queryKey: ['messaging', 'message', kind, node, row.id, row.version ?? ''],
+    queryKey: ['messaging', 'message', kind, node, row.id, revisionOf(row)],
     queryFn: () => fetchMessage(api, kind, node, row.id),
   })
 }
@@ -712,8 +730,8 @@ function MessageOverview({
   )
 }
 
-function claimCheckStateKey(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version'>) {
-  return ['messaging', 'claim-check', kind, node, row.id, row.version ?? '']
+function claimCheckStateKey(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version' | 'changedAt'>) {
+  return ['messaging', 'claim-check', kind, node, row.id, revisionOf(row)]
 }
 
 const claimCheckStateText: Readonly<Record<ClaimCheckState, string>> = {
@@ -789,7 +807,7 @@ function ClaimedBody({
   // Pressing Show body replaces the button, so focus moves to the region that now holds the loading, body, or error.
   const region = useRef<HTMLElement>(null)
   const body = useQuery({
-    queryKey: ['payload', module.id, kind, row.id, row.version ?? ''],
+    queryKey: ['payload', module.id, kind, row.id, revisionOf(row)],
     queryFn: async () => {
       try {
         return await fetchClaimedBody(api, module.id, kind, row.id)
@@ -906,7 +924,7 @@ function MessageGenerations({ node, row }: { node: string; row: MessageRow }) {
   const format = useFormat()
   const messageId = row.messageId
   const generations = useQuery({
-    queryKey: ['messaging', 'generations', node, messageId, row.version ?? ''],
+    queryKey: ['messaging', 'generations', node, messageId, revisionOf(row)],
     queryFn: () => fetchGenerations(api, node, messageId!),
     enabled: messageId !== undefined,
   })
@@ -998,7 +1016,7 @@ export function offers(row: Pick<MessageRow, 'isHeld'>, name: MessageCommandName
 export function MessageActions({ kind, row, pending }: { kind: MessageKind; row: MessageRow; pending: Pending }) {
   const module = useModule()
   const commands = useMessagingCommands()
-  const refusal = useAllowedActions(kind, [row])
+  const refusal = useAllowedActions(kind, [{ id: row.id, version: revisionOf(row) }])
   // Captured at render, so the version is the one the operator saw when they ran the command.
   const versions = versionsOf([row])
 
@@ -1043,6 +1061,8 @@ export function MessagePanel({
   pending: Pending
 }) {
   const name = row.name ?? '(unnamed)'
+  const { settle: settlePending } = pending
+  useEffect(() => settlePending([row]), [row, settlePending])
   // The row carries no headers, body, or failure: the detail is read once the panel opens, and each tab shows only
   // when the message has that part. A missing message keeps the Overview, which says so.
   const detail = useMessageDetail(kind, node, row)
@@ -1178,6 +1198,58 @@ export interface MessagingCircuit {
   version?: string
 }
 
+/** One consumer row's id: `{lane}:{identity}`, because one identity may consume on both Bus and Queue lanes. */
+export function consumerRowId(consumer: Pick<MessagingConsumer, 'lane' | 'identity'>) {
+  return `${consumer.lane}:${consumer.identity}`
+}
+
+/** Whether a circuit is this consumer's: the same identity on the same lane, when the circuit names one. */
+export function circuitOf(circuit: MessagingCircuit, consumer: Pick<MessagingConsumer, 'identity' | 'lane'>) {
+  return (
+    circuit.consumer === consumer.identity &&
+    (!circuit.lane || circuit.lane.toLowerCase() === consumer.lane.toLowerCase())
+  )
+}
+
+/**
+ * Resolves the consumer named by `?open=`: row id (`{lane}:{identity}`), circuit id (matching both identity and lane),
+ * node-scoped Needs You id (`{node}~{identity}`), or bare identity.
+ */
+export function findOpenConsumer<T extends Pick<MessagingConsumer, 'identity' | 'lane'> & { id: string }>(
+  rows: readonly T[],
+  circuits: readonly MessagingCircuit[],
+  openId: string | null | undefined,
+): T | undefined {
+  if (!openId) {
+    return undefined
+  }
+
+  const byRowId = rows.find((row) => row.id === openId)
+
+  if (byRowId) {
+    return byRowId
+  }
+
+  const openCircuit = circuits.find((circuit) => circuit.id === openId)
+
+  if (openCircuit) {
+    return rows.find((row) => circuitOf(openCircuit, row))
+  }
+
+  // A node name never holds '~', so the first '~' separates the node from an identity that may itself contain '~'.
+  const separator = openId.indexOf('~')
+
+  if (separator > 0 && separator < openId.length - 1) {
+    const scoped = rows.find((row) => row.identity === openId.slice(separator + 1))
+
+    if (scoped) {
+      return scoped
+    }
+  }
+
+  return rows.find((row) => row.identity === openId)
+}
+
 /** The consumers the node registers, as its host manifest describes them; they change only with a deploy. */
 export function useConsumers() {
   const { node } = useNode()
@@ -1289,11 +1361,12 @@ export interface MessagingProviders {
 }
 
 /** The node's providers, as its host manifest names them; they change only with a deploy. */
-export function useProviders() {
+export function useProviders(isEnabled = true) {
   const { api } = useDashboard()
   const { node } = useNode()
 
   return useQuery({
+    enabled: isEnabled,
     queryKey: ['messaging', 'providers', node],
     queryFn: () =>
       api.request<MessagingProviders>({ method: 'GET', path: 'messaging/providers', query: nodeQuery(node) }),

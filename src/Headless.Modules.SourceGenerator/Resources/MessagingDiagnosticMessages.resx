@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="InvalidConsumerIdentityTitle" xml:space="preserve">
+    <value>Invalid consumer identity</value>
+  </data>
+  <data name="InvalidConsumerIdentityMessage" xml:space="preserve">
+    <value>The identity '{0}' on consumer class '{1}' must be a compile-time constant in owner.name form: at most 200 characters, a non-empty owner segment and name separated by '.', no empty segments, no surrounding whitespace, and no control characters</value>
+  </data>
+  <data name="DuplicateConsumerIdentityTitle" xml:space="preserve">
+    <value>Duplicate consumer identity</value>
+  </data>
+  <data name="DuplicateConsumerIdentityMessage" xml:space="preserve">
+    <value>The {0} consumer identity '{1}' is already used by another consumer class in this assembly</value>
+  </data>
+  <data name="MissingConsumeInterfaceTitle" xml:space="preserve">
+    <value>Consumer class implements none of IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, or IRespond&lt;TRequest, TResponse&gt;</value>
+  </data>
+  <data name="MissingConsumeInterfaceMessage" xml:space="preserve">
+    <value>The consumer class '{0}' must implement at least one IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, or IRespond&lt;TRequest, TResponse&gt;; the messages a consumer handles are the IConsume&lt;T&gt;, IConsumeBatch&lt;T&gt;, and IRespond&lt;TRequest, TResponse&gt; interfaces it implements</value>
+  </data>
+  <data name="DuplicateQueueConsumerTitle" xml:space="preserve">
+    <value>Second Queue consumer for one message</value>
+  </data>
+  <data name="DuplicateQueueConsumerMessage" xml:space="preserve">
+    <value>The message '{0}' already has a [QueueConsumer] in this assembly; a Queue message has exactly one consumer</value>
+  </data>
+  <data name="InvalidFailurePolicyTitle" xml:space="preserve">
+    <value>Failure policy type cannot be constructed by generated code</value>
+  </data>
+  <data name="InvalidFailurePolicyMessage" xml:space="preserve">
+    <value>The failure policy '{0}' of consumer class '{1}' must be a non-abstract class with no open type parameters, derived from Headless.Reliability.FailurePolicy, public or internal like every type that contains it, with a public parameterless constructor</value>
+  </data>
+  <data name="SubscriptionHookWithoutEveryInstanceTitle" xml:space="preserve">
+    <value>IOnSubscriptionEstablished on a consumer that is not every-instance</value>
+  </data>
+  <data name="SubscriptionHookWithoutEveryInstanceMessage" xml:space="preserve">
+    <value>The consumer class '{0}' implements IOnSubscriptionEstablished, which only runs for a [BusConsumer] with EveryInstance = true; a competing consumer keeps its backlog and never needs it</value>
+  </data>
+  <data name="InaccessibleConsumerTitle" xml:space="preserve">
+    <value>Consumer class or message type is inaccessible to generated code</value>
+  </data>
+  <data name="InaccessibleConsumerMessage" xml:space="preserve">
+    <value>The type '{0}' used by consumer class '{1}' must be public or internal to this assembly, like every type that contains it, and must not be file-local</value>
+  </data>
+  <data name="AbstractOrGenericConsumerTitle" xml:space="preserve">
+    <value>Abstract or generic consumer class</value>
+  </data>
+  <data name="AbstractOrGenericConsumerMessage" xml:space="preserve">
+    <value>The consumer class '{0}' must not be abstract, generic, or nested in a generic type, so the generated dispatcher can construct it</value>
+  </data>
+  <data name="MultipleLaneAttributesTitle" xml:space="preserve">
+    <value>Consumer class declares both lane attributes</value>
+  </data>
+  <data name="MultipleLaneAttributesMessage" xml:space="preserve">
+    <value>The consumer class '{0}' carries both [BusConsumer] and [QueueConsumer]; a consumer names exactly one lane</value>
+  </data>
+  <data name="FailurePolicyOnEveryInstanceTitle" xml:space="preserve">
+    <value>Failure policy on an every-instance consumer</value>
+  </data>
+  <data name="FailurePolicyOnEveryInstanceMessage" xml:space="preserve">
+    <value>The consumer class '{0}' declares a FailurePolicy on a [BusConsumer] with EveryInstance = true; every-instance deliveries are at most once and never stored, so no policy can run for them</value>
+  </data>
+  <data name="ResponderOnBusLaneTitle" xml:space="preserve">
+    <value>Responder on the Bus lane</value>
+  </data>
+  <data name="ResponderOnBusLaneMessage" xml:space="preserve">
+    <value>The consumer class '{0}' implements IRespond&lt;TRequest, TResponse&gt; but carries [BusConsumer]; a reply goes to exactly one caller and a request has exactly one consumer, so a responder must carry [QueueConsumer]</value>
+  </data>
+  <data name="ConsumerAndResponderForOneMessageTitle" xml:space="preserve">
+    <value>Consumer and responder for one message</value>
+  </data>
+  <data name="ConsumerAndResponderForOneMessageMessage" xml:space="preserve">
+    <value>The consumer class '{0}' implements both IConsume&lt;{1}&gt; (or IConsumeBatch&lt;{1}&gt;) and IRespond&lt;{1}, TResponse&gt;; a message has one handler, so implement only IRespond&lt;{1}, TResponse&gt; to answer it</value>
+  </data>
+  <data name="MultipleResponseTypesTitle" xml:space="preserve">
+    <value>One request answered with several response types</value>
+  </data>
+  <data name="MultipleResponseTypesMessage" xml:space="preserve">
+    <value>The consumer class '{0}' responds to '{1}' with more than one response type ({2}); a responder answers a request with exactly one response type</value>
+  </data>
+  <data name="ResponseTypeMismatchTitle" xml:space="preserve">
+    <value>Request expects a response type its responder does not answer with</value>
+  </data>
+  <data name="ResponseTypeMismatchMessage" xml:space="preserve">
+    <value>This call expects '{2}' for '{0}', but the responders this project can see answer '{0}' with {1}; the call fails with ResponseContractMismatchException unless '{2}' is registered under the same message contract as the response</value>
+  </data>
+  <data name="MixedConsumeAndConsumeBatchTitle" xml:space="preserve">
+    <value>Consumer class mixes single-message handling and IConsumeBatch&lt;T&gt;</value>
+  </data>
+  <data name="MixedConsumeAndConsumeBatchMessage" xml:space="preserve">
+    <value>The consumer class '{0}' mixes single-message handling (IConsume&lt;T&gt; or IRespond&lt;TRequest, TResponse&gt;) with IConsumeBatch&lt;T&gt;; a consumer identity handles either one message or one batch per call, because its concurrency, circuit breaker, and rate limiter apply to the identity as a whole, so move the batch handling to its own class with its own identity</value>
+  </data>
+  <data name="AbstractTopicMessageTitle" xml:space="preserve">
+    <value>Topic of an interface, an abstract class, or object</value>
+  </data>
+  <data name="AbstractTopicMessageMessage" xml:space="preserve">
+    <value>The topic '{0}' carries '{1}', which is an interface, an abstract class, or object; the message does not record which type was sent, so a consumer could not read it back, so declare one topic for each concrete message type</value>
+  </data>
+  <data name="DuplicateTopicTitle" xml:space="preserve">
+    <value>Two topics for one message type</value>
+  </data>
+  <data name="DuplicateTopicMessage" xml:space="preserve">
+    <value>The message type '{0}' has two topics, '{1}' and '{2}'; a consumer subscribes to the one name its message type has, so keep one topic and use it everywhere</value>
+  </data>
+  <data name="UnusableTopicTitle" xml:space="preserve">
+    <value>Topic field that generated code cannot use</value>
+  </data>
+  <data name="UnusableTopicMessage" xml:space="preserve">
+    <value>The generated module cannot register the topic '{0}', so no consumer of its message would find the name: {1}</value>
+  </data>
+</root>

@@ -21,7 +21,6 @@ namespace Tests.Simulation;
 /// something. Use one per broker, and do not advance the broker's clock elsewhere while it runs.
 /// </para>
 /// </remarks>
-[PublicAPI]
 // create-timer: counts pending waits to decide when the simulator moves its clock
 public sealed class SimulationWaitClock : TimeProvider, IAsyncDisposable
 {

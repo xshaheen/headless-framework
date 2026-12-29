@@ -25,7 +25,7 @@ public sealed record CashOutBanks(string Name, string Code)
         new("Egyptian Gulf Bank", "EGB"),
         new("The United Bank", "UB"),
         new("Qatar National Bank Alahli", "QNB"),
-        new("Central Bank Of Egypt", "BBE"),
+        new("Attijariwafa Bank Egypt", "BBE"),
         new("Arab Bank PLC", "ARAB"),
         new("Emirates National Bank of Dubai", "ENBD"),
         new("Al Ahli Bank of Kuwait – Egypt", "ABK"),

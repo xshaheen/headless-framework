@@ -130,14 +130,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsNotNull(query);
 
+        if (limit <= 0)
+        {
+            return 0;
+        }
+
         if (query.CorrelationId is not null)
         {
             // The store's count would include rows its collation treats as equal, so confirmed rows are counted.
-            return limit <= 0
-                ? 0
-                : (
-                    await ReadJobRunRowsAsync(kind, query, after: null, limit, cancellationToken).ConfigureAwait(false)
-                ).Count;
+            return (
+                await ReadJobRunRowsAsync(kind, query, after: null, limit, cancellationToken).ConfigureAwait(false)
+            ).Count;
         }
 
         // Take before Count, so the store stops counting at the limit instead of counting every row.
@@ -434,22 +437,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsNotNull(scope);
 
+        if (limit <= 0)
+        {
+            return 0;
+        }
+
         if (scope.Query.CorrelationId is { } correlationId)
         {
             // The store's count would include rows its collation treats as equal, so confirmed targets are counted.
-            return limit <= 0
-                ? 0
-                : (
-                    await _ReadConfirmedTargetsAsync(
-                            kind,
-                            scope,
-                            correlationId,
-                            afterId: null,
-                            limit,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false)
-                ).Count;
+            return (
+                await _ReadConfirmedTargetsAsync(kind, scope, correlationId, afterId: null, limit, cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count;
         }
 
         return await ExecuteReadWithDeadlockRetryAsync(
@@ -470,7 +469,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        var lateSeconds = lateAfter.TotalSeconds;
+        // Normalize to UTC so subtracting lateAfter near DateTimeOffset.MinValue cannot underflow a negative-offset
+        // local DateTime. A run with StartedAt < to can only exceed ScheduledAt + lateAfter when ScheduledAt < to - lateAfter.
+        var toUtc = to.ToUniversalTime();
+        var canHaveLate = lateAfter >= TimeSpan.Zero && lateAfter < toUtc - DateTimeOffset.MinValue;
+        var latestDue = canHaveLate ? toUtc - lateAfter : DateTimeOffset.MinValue;
 
         return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
@@ -485,17 +488,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var failed = await finished.CountAsync(x => x.Status == JobStatus.Failed, ct).ConfigureAwait(false);
                     var late = 0;
 
-                    if (JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
+                    if (canHaveLate && JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
                     {
                         var attempts = dbContext.Set<TimeJobAttemptEntity>();
-                        var started = jobs.Where(x => x.ScheduledAt != null)
+                        var started = jobs.Where(x => x.ScheduledAt != null && x.ScheduledAt < latestDue)
                             .Select(x => new StartedRun
                             {
                                 ScheduledAt = x.ScheduledAt!.Value,
                                 StartedAt = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                             })
                             .Where(x => x.StartedAt >= from && x.StartedAt < to);
-                        late = await _WhereLate(dbContext, started, lateSeconds).CountAsync(ct).ConfigureAwait(false);
+                        late = await _WhereLate(dbContext, started, lateAfter, latestDue)
+                            .CountAsync(ct)
+                            .ConfigureAwait(false);
                     }
 
                     return new JobRunWindowFigures(succeeded, failed, late);
@@ -511,17 +516,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ConfigureAwait(false);
                 var occurrencesLate = 0;
 
-                if (JobsAttemptLedger.IsMapped<CronJobOccurrenceAttemptEntity>(dbContext))
+                if (canHaveLate && JobsAttemptLedger.IsMapped<CronJobOccurrenceAttemptEntity>(dbContext))
                 {
                     var attempts = dbContext.Set<CronJobOccurrenceAttemptEntity>();
                     var started = occurrences
+                        .Where(x => x.ScheduledAt < latestDue)
                         .Select(x => new StartedRun
                         {
                             ScheduledAt = x.ScheduledAt,
                             StartedAt = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                         })
                         .Where(x => x.StartedAt >= from && x.StartedAt < to);
-                    occurrencesLate = await _WhereLate(dbContext, started, lateSeconds)
+                    occurrencesLate = await _WhereLate(dbContext, started, lateAfter, latestDue)
                         .CountAsync(ct)
                         .ConfigureAwait(false);
                 }
@@ -533,21 +539,97 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     /// <summary>
-    /// Keeps the runs that started more than <paramref name="lateSeconds"/> after they were due. SQLite adds seconds
-    /// only to a <see cref="DateTime"/>, which is what the converted columns hold there; the other providers add them
-    /// to the instant.
+    /// Keeps the runs that started more than <paramref name="lateAfter"/> after they were due. Splits large offsets
+    /// into days, whole seconds, and milliseconds so SQL Server's 32-bit <c>DATEADD</c> never truncates fractional
+    /// seconds or overflows, and guards the addition with a <c>CASE</c> on <paramref name="latestDue"/> so SQL Server
+    /// cannot evaluate <c>DATEADD</c> on out-of-range rows before applying the <c>WHERE</c> filter.
     /// </summary>
     private static IQueryable<StartedRun> _WhereLate(
         TDbContext dbContext,
         IQueryable<StartedRun> runs,
-        double lateSeconds
+        TimeSpan lateAfter,
+        DateTimeOffset latestDue
     )
     {
-        return dbContext.Database.ProviderName is JobsSqlDialects.Sqlite
-            ? runs.Where(x =>
-                (DateTime?)(object?)x.StartedAt > ((DateTime)(object)x.ScheduledAt).AddSeconds(lateSeconds)
-            )
-            : runs.Where(x => x.StartedAt > x.ScheduledAt.AddSeconds(lateSeconds));
+        if (lateAfter == TimeSpan.Zero)
+        {
+            return runs.Where(x => x.StartedAt > x.ScheduledAt);
+        }
+
+        var days = lateAfter.Days;
+        var subDayTicks = lateAfter.Ticks % TimeSpan.TicksPerDay;
+
+        if (dbContext.Database.ProviderName is JobsSqlDialects.Sqlite)
+        {
+            var subDaySeconds = (double)subDayTicks / TimeSpan.TicksPerSecond;
+            return days == 0
+                ? runs.Where(x =>
+                    x.ScheduledAt < latestDue
+                    && (DateTime?)(object?)x.StartedAt > ((DateTime)(object)x.ScheduledAt).AddSeconds(subDaySeconds)
+                )
+                : runs.Where(x =>
+                    x.ScheduledAt < latestDue
+                    && (DateTime?)(object?)x.StartedAt
+                        > ((DateTime)(object)x.ScheduledAt).AddDays(days).AddSeconds(subDaySeconds)
+                );
+        }
+
+        var row = Expression.Parameter(typeof(StartedRun), "x");
+        var scheduledAt = Expression.Property(row, nameof(StartedRun.ScheduledAt));
+        var startedAt = Expression.Property(row, nameof(StartedRun.StartedAt));
+
+        Expression threshold = scheduledAt;
+        if (days != 0)
+        {
+            threshold = Expression.Call(
+                threshold,
+                typeof(DateTimeOffset).GetMethod(nameof(DateTimeOffset.AddDays), [typeof(double)])!,
+                _Parameter((double)days)
+            );
+        }
+
+        if (dbContext.Database.ProviderName is JobsSqlDialects.PostgreSql)
+        {
+            // PostgreSQL translates AddSeconds(double) to exact fractional intervals, keeping microsecond precision.
+            if (subDayTicks != 0)
+            {
+                threshold = Expression.Call(
+                    threshold,
+                    typeof(DateTimeOffset).GetMethod(nameof(DateTimeOffset.AddSeconds), [typeof(double)])!,
+                    _Parameter((double)subDayTicks / TimeSpan.TicksPerSecond)
+                );
+            }
+        }
+        else
+        {
+            var wholeSeconds = (int)(subDayTicks / TimeSpan.TicksPerSecond);
+            var milliseconds = (int)(subDayTicks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMillisecond);
+
+            if (wholeSeconds != 0)
+            {
+                threshold = Expression.Call(
+                    threshold,
+                    typeof(DateTimeOffset).GetMethod(nameof(DateTimeOffset.AddSeconds), [typeof(double)])!,
+                    _Parameter((double)wholeSeconds)
+                );
+            }
+
+            if (milliseconds != 0)
+            {
+                threshold = Expression.Call(
+                    threshold,
+                    typeof(DateTimeOffset).GetMethod(nameof(DateTimeOffset.AddMilliseconds), [typeof(double)])!,
+                    _Parameter((double)milliseconds)
+                );
+            }
+        }
+
+        var inBounds = Expression.LessThan(scheduledAt, _Parameter(latestDue));
+        var guardedThreshold = Expression.Condition(inBounds, threshold, scheduledAt);
+        var isLate = Expression.GreaterThan(startedAt, Expression.Convert(guardedThreshold, typeof(DateTimeOffset?)));
+        var predicate = Expression.Lambda<Func<StartedRun, bool>>(Expression.AndAlso(inBounds, isLate), row);
+
+        return runs.Where(predicate);
     }
 
     public Task<IReadOnlyList<JobFunctionStats>> ReadJobFunctionStatsRowsAsync(
@@ -805,6 +887,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.JoinId == null
+                    && x.JoinPolicy == null
                     && x.CompensationForStepId == null
                     && (
                         x.WorkflowId == null
@@ -830,6 +914,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.JoinId == null
+                    && x.JoinPolicy == null
                     && x.CompensationForStepId == null
                     && x.WorkflowId == null
                 ),
@@ -1060,7 +1146,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(query);
         Argument.IsNotNull(boundaries);
 
+        if (boundaries.Count < 2)
+        {
+            throw new ArgumentException("A bucketed count needs at least two edges.", nameof(boundaries));
+        }
+
         var edges = boundaries.ToArray();
+        for (var index = 1; index < edges.Length; index++)
+        {
+            if (edges[index] <= edges[index - 1])
+            {
+                throw new ArgumentException("The bucket edges must be strictly ascending.", nameof(boundaries));
+            }
+        }
 
         return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobRunBucket>>(
             async (dbContext, ct) =>

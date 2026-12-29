@@ -38,6 +38,47 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
         );
     }
 
+    protected override bool SupportsRefusedBlobDelete => true;
+
+    protected override async ValueTask<IAsyncDisposable> RefuseBlobDeleteAsync(
+        BlobLocation location,
+        CancellationToken cancellationToken
+    )
+    {
+        var (container, key) = BlobLocationResolver.Resolve(location, fixture.CrossOsNamingNormalizer);
+        var fullPath = $"{container}/{key}";
+        var parentDirectory = fullPath[..fullPath.LastIndexOf('/', StringComparison.Ordinal)];
+        var client = await fixture.Pool.AcquireAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            client.ChangePermissions(parentDirectory, 555); // SSH.NET reads the mode as octal digits
+        }
+        finally
+        {
+            await fixture.Pool.ReleaseAsync(client).ConfigureAwait(false);
+        }
+
+        return new SshDirectoryModeHandle(fixture.Pool, parentDirectory);
+    }
+
+    private sealed class SshDirectoryModeHandle(SftpClientPool pool, string directory) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            var client = await pool.AcquireAsync(CancellationToken.None).ConfigureAwait(false);
+
+            try
+            {
+                client.ChangePermissions(directory, 755);
+            }
+            finally
+            {
+                await pool.ReleaseAsync(client).ConfigureAwait(false);
+            }
+        }
+    }
+
     #region SSH-specific
 
     [Fact]
@@ -272,6 +313,31 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
         // then: the directory is not a blob, as GetBlobInfoAsync and every other provider agree
         exists.Should().BeFalse();
         (await storage.ExistsAsync(new BlobLocation(ContainerName, "docs/a.txt"), AbortToken)).Should().BeTrue();
+        await using (
+            var download = await storage.OpenReadStreamAsync(new BlobLocation(ContainerName, "docs"), AbortToken)
+        )
+        {
+            download.Should().BeNull();
+        }
+
+        (
+            await storage.CopyAsync(
+                new BlobLocation(ContainerName, "docs"),
+                new BlobLocation(ContainerName, "copy.txt"),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+        (
+            await storage.MoveAsync(
+                new BlobLocation(ContainerName, "docs"),
+                new BlobLocation(ContainerName, "moved.txt"),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
     }
 
     [Fact]

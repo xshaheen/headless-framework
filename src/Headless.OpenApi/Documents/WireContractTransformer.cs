@@ -19,8 +19,9 @@ namespace Headless.OpenApi;
 /// public <c>*ErrorCodes</c> classes from the application's own assemblies, endpoint assemblies, and
 /// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>. Discovery follows the host's static dependency graph so
 /// third-party packages are excluded and the tables do not change with runtime assembly load order. Any error code
-/// declared on an endpoint via <see cref="ProducesErrorCodeAttribute"/> also joins <c>x-headless-error-codes</c> so
-/// every code an operation lists in <c>x-headless-problem-codes</c> appears in the document catalog.
+/// declared on an endpoint via <see cref="ProducesErrorCodeAttribute"/> or <see cref="HttpContractMetadata"/> also
+/// joins <c>x-headless-error-codes</c> so every code an operation lists in <c>x-headless-problem-codes</c> appears in
+/// the document catalog.
 /// </remarks>
 internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 {
@@ -40,8 +41,20 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
         var errorCodes = HeadlessWireContract.ReadErrorCodes(catalogAssemblies, errorCodeClassAssemblies);
         var declaredCodes = context
             .DescriptionGroups.SelectMany(group => group.Items)
-            .SelectMany(description => description.GetEndpointMetadata().OfType<ProducesErrorCodeAttribute>())
-            .Select(attribute => attribute.Code)
+            .SelectMany(description =>
+            {
+                var metadata = description.GetEndpointMetadata();
+
+                return metadata
+                    .OfType<ProducesErrorCodeAttribute>()
+                    .Select(attribute => attribute.Code)
+                    .Concat(
+                        metadata
+                            .OfType<HttpContractMetadata>()
+                            .SelectMany(contract => contract.Responses)
+                            .SelectMany(response => response.ErrorCodes)
+                    );
+            })
             .Distinct(StringComparer.Ordinal);
 
         var mergedErrorCodes = _MergeDeclaredCodes(errorCodes, declaredCodes);

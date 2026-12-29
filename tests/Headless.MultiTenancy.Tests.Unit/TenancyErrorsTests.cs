@@ -7,7 +7,7 @@ namespace Tests;
 
 public sealed class TenancyErrorsTests
 {
-    private static readonly (Func<ErrorDescriptor> Describe, string Code)[] _AllDescriptors =
+    private static readonly (Func<Error> Describe, string Code)[] _AllDescriptors =
     [
         (() => TenancyErrors.TenantResolutionFailed(), TenancyErrors.Codes.TenantResolutionFailed),
         (() => TenancyErrors.TenantUnknown(), TenancyErrors.Codes.TenantUnknown),
@@ -39,14 +39,14 @@ public sealed class TenancyErrorsTests
 
                 // then
                 english.Code.Should().Be(code);
-                english.Description.Should().NotBeNullOrWhiteSpace();
+                english.Message.Should().NotBeNullOrWhiteSpace();
 
                 arabic.Code.Should().Be(code);
-                arabic.Description.Should().NotBeNullOrWhiteSpace();
+                arabic.Message.Should().NotBeNullOrWhiteSpace();
 
                 arabic
-                    .Description.Should()
-                    .NotBe(english.Description, because: $"{code} should be localized, not identical across cultures");
+                    .Message.Should()
+                    .NotBe(english.Message, because: $"{code} should be localized, not identical across cultures");
             }
         }
         finally

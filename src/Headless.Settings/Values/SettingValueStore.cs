@@ -132,7 +132,7 @@ internal sealed class SettingValueStore(
     }
 
     /// <inheritdoc/>
-    public async Task SetAsync(
+    public Task SetAsync(
         string name,
         string value,
         string providerName,
@@ -140,26 +140,15 @@ internal sealed class SettingValueStore(
         CancellationToken cancellationToken = default
     )
     {
-        _EnsureKey(providerName, providerKey, name);
+        Argument.IsNotNull(name);
+        Argument.IsNotNull(value);
 
-        var settingValue = await _repository
-            .FindAsync(name, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (settingValue is null)
-        {
-            settingValue = new SettingValueRecord(guidGenerator.Create(), name, value, providerName, providerKey);
-            await _repository.InsertAsync(settingValue, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            settingValue.Value = value;
-            await _repository.UpdateAsync(settingValue, cancellationToken).ConfigureAwait(false);
-        }
-
-        await SettingValueCacheInvalidation
-            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, _cacheExpiration, logger)
-            .ConfigureAwait(false);
+        return SetAllAsync(
+            new Dictionary<string, string?>(1, StringComparer.Ordinal) { [name] = value },
+            providerName,
+            providerKey,
+            cancellationToken
+        );
     }
 
     /// <inheritdoc/>
@@ -678,6 +667,8 @@ internal sealed class SettingValueStore(
 
         if (values.Count == 0)
         {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting write");
+
             return;
         }
 
@@ -799,25 +790,44 @@ internal sealed class SettingValueStore(
             .GetListEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (records.Count == 0)
+        if (records.Count > 0)
         {
-            return [];
+            await _repository.SaveEnlistedAsync(unitOfWork, [], [], records, cancellationToken).ConfigureAwait(false);
         }
 
-        await _repository.SaveEnlistedAsync(unitOfWork, [], [], records, cancellationToken).ConfigureAwait(false);
+        var removedNames = records.ConvertAll(static x => x.Name);
 
-        SettingValueCacheInvalidation.SyncAfterCommit(
-            unitOfWork,
-            cache,
-            _repository,
-            records.ConvertAll(x => x.Name),
-            providerName,
-            providerKey,
-            _cacheExpiration,
-            logger
-        );
+        unitOfWork.OnCompleted(async () =>
+        {
+            if (removedNames.Count > 0)
+            {
+                await SettingValueCacheInvalidation
+                    .SyncOrRemoveAsync(
+                        cache,
+                        _repository,
+                        removedNames,
+                        providerName,
+                        providerKey,
+                        _cacheExpiration,
+                        logger
+                    )
+                    .ConfigureAwait(false);
+            }
 
-        return records.ConvertAll(x => x.Name);
+            try
+            {
+                await _ClearEntriesWithoutRowAsync([.. removedNames], providerName, providerKey, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // The commit is durable; a cache-check fault must not fail post-commit callbacks.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                logger.LogFailedToCheckSettingCacheAfterDelete(exception);
+            }
+        });
+
+        return removedNames;
     }
 
     /// <summary>

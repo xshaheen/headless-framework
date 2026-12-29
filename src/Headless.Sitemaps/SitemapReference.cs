@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Sitemaps;
 
 /// <summary>Represents a node that references a sub-sitemap file in a sitemap index.</summary>
-[PublicAPI]
 public sealed record SitemapReference
 {
     /// <summary>

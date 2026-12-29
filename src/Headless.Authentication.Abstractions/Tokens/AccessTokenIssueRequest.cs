@@ -5,7 +5,6 @@ using System.Security.Claims;
 namespace Headless.Authentication;
 
 /// <summary>Request to mint a signed JWT access token for an active session.</summary>
-[PublicAPI]
 public sealed record AccessTokenIssueRequest
 {
     public required SessionRecord Session { get; init; }

@@ -2,9 +2,11 @@
 
 using System.Security.Claims;
 using Headless.Context;
+using Headless.Permissions;
 using Headless.Permissions.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Testing;
 
@@ -45,6 +47,25 @@ public sealed class AlwaysAllowAuthorizationServiceTests : TestBase
         var result = await _sut.AuthorizeAsync(user, resource, requirements);
 
         // then
+        result.Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_resolve_from_di_without_current_principal_accessor()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessPermissions(setup => setup.UseSqlServer());
+        services.AddAlwaysAllowAuthorization();
+
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // when
+        var service = provider.GetRequiredService<IAuthorizationService>();
+        var result = await service.AuthorizeAsync(new ClaimsPrincipal(), resource: null, policyName: "Orders.Edit");
+
+        // then
+        service.Should().BeOfType<AlwaysAllowAuthorizationService>().Which.CurrentPrincipal.Should().BeNull();
         result.Succeeded.Should().BeTrue();
     }
 

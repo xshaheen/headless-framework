@@ -12,6 +12,9 @@ namespace Headless.Caching;
 /// </summary>
 internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
 {
+    // Task.Wait(TimeSpan) rejects finite timeouts exceeding int.MaxValue milliseconds (~24.85 days).
+    private static readonly TimeSpan _MaxDrainTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+
     private readonly string _cacheName;
     private readonly int _capacity;
     private readonly TimeSpan _shutdownDrainTimeout;
@@ -36,12 +39,15 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
             );
         }
 
-        if (config.ShutdownDrainTimeout < TimeSpan.Zero && config.ShutdownDrainTimeout != Timeout.InfiniteTimeSpan)
+        if (
+            config.ShutdownDrainTimeout != Timeout.InfiniteTimeSpan
+            && (config.ShutdownDrainTimeout < TimeSpan.Zero || config.ShutdownDrainTimeout > _MaxDrainTimeout)
+        )
         {
             throw new ArgumentOutOfRangeException(
                 nameof(config),
                 config.ShutdownDrainTimeout,
-                "The cache event shutdown drain timeout must be non-negative or infinite."
+                "The cache event shutdown drain timeout must be between zero and int.MaxValue milliseconds, or infinite."
             );
         }
 
@@ -106,9 +112,11 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
         if (!state.Worker.Wait(_shutdownDrainTimeout))
         {
             _LogDrainTimeout();
-            _ = state.Cancellation.CancelAsync();
+            _CancelAndDeferDispose(state);
             return;
         }
+
+        state.Cancellation.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -127,7 +135,41 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
         catch (TimeoutException)
         {
             _LogDrainTimeout();
-            _ = state.Cancellation.CancelAsync();
+            _CancelAndDeferDispose(state);
+            return;
+        }
+
+        state.Cancellation.Dispose();
+    }
+
+    private void _CancelAndDeferDispose(DispatchState state)
+    {
+        var cancelTask = state.Cancellation.CancelAsync();
+        _ = _FinishCanceledShutdownAsync(state, cancelTask);
+    }
+
+    private async Task _FinishCanceledShutdownAsync(DispatchState state, Task cancelTask)
+    {
+        try
+        {
+            await cancelTask.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            HandlerErrorCallback(exception);
+        }
+
+        try
+        {
+            await state.Worker.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            HandlerErrorCallback(exception);
+        }
+        finally
+        {
+            state.Cancellation.Dispose();
         }
     }
 
@@ -154,8 +196,10 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
                     SingleWriter = false,
                 }
             );
+#pragma warning disable CA2000 // Ownership transfers to DispatchState and is disposed during Dispose/DisposeAsync.
             var cancellation = new CancellationTokenSource();
-            var worker = _ConsumeAsync(channel.Reader, cancellation);
+#pragma warning restore CA2000
+            var worker = _ConsumeAsync(channel.Reader, cancellation.Token);
             var state = new DispatchState(channel, cancellation, worker);
             Volatile.Write(ref _state, state);
 
@@ -183,13 +227,8 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
         return state;
     }
 
-    private async Task _ConsumeAsync(
-        ChannelReader<CacheEventDispatchEntry> reader,
-        CancellationTokenSource cancellation
-    )
+    private async Task _ConsumeAsync(ChannelReader<CacheEventDispatchEntry> reader, CancellationToken cancellationToken)
     {
-        var cancellationToken = cancellation.Token;
-
         try
         {
             await foreach (var entry in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -199,6 +238,7 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
                     await entry.InvokeAsync(HandlerErrorCallback, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception)
+                    when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     HandlerErrorCallback(exception);
                 }
@@ -227,8 +267,6 @@ internal sealed class CacheEventDispatcher : IDisposable, IAsyncDisposable
                 Interlocked.Add(ref _pending, -abandoned);
                 _RecordDropped(abandoned);
             }
-
-            cancellation.Dispose();
         }
     }
 

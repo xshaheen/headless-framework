@@ -1,4 +1,5 @@
 using Headless.Dashboard;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -170,9 +171,9 @@ public class Startup
 
     private static void _AddMessaging(IServiceCollection services)
     {
+        services.AddModule<Headless.Messaging.Dashboard.Auth.Demo.AppModule>();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.AddModule<Headless.Messaging.Dashboard.Auth.Demo.MessagingModule>();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             setup.UseInMemoryStorage();
             setup.UseInMemory();

@@ -271,7 +271,7 @@ public sealed class MessagingSearchOperationTests : TestBase
     // The change publisher polls every store in the background; an outbox that refuses those reads stays out of it.
     private static IDataStorage _QuietOutbox()
     {
-        var outbox = Substitute.For<IDataStorage>();
+        var outbox = Substitute.For<IDataStorage, IAdditionalOutboxOperations>();
         outbox
             .GetMessageChangeStartCursorAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("billing is down"));

@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -12,7 +13,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Tests;
 
 /// <summary>
-/// The replay and refusal policy of <see cref="UnitOfWorkRunner.RunAsync{TResult}" /> over fake resources and a
+/// The replay and refusal policy of <see cref="UnitOfWorkRunner.RunAsync{TSource, TBlock, TResult}" /> over fake resources and a
 /// fake replay loop, so the rules every provider shares are pinned without a database: the Docker suites prove
 /// the same outcomes per provider.
 /// </summary>
@@ -41,10 +42,10 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         await transaction.CommitAsync(AbortToken);
 
         var act = async () =>
-            await driver.RunAsync(
+            await driver.RunAsync<ResultBlock<int>, int>(
                 factory,
                 connection,
-                (_, _) => Task.FromResult(++blockRuns),
+                new ResultBlock<int>((_, _) => Task.FromResult(++blockRuns)),
                 UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.Unspecified,
                 AbortToken
@@ -54,6 +55,51 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         blockRuns.Should().Be(0);
         await unit.CompleteAsync(AbortToken);
         unit.State.Should().Be(UnitOfWorkState.Completed);
+    }
+
+    [Theory]
+    [InlineData(ConnectionState.Closed)]
+    [InlineData(ConnectionState.Open)]
+    public async Task should_roll_back_and_leave_the_connection_as_it_was_when_the_factory_cannot_enlist(
+        ConnectionState state
+    )
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+
+        if (state is ConnectionState.Open)
+        {
+            await connection.OpenAsync(AbortToken);
+        }
+
+        var driver = new DbConnectionUnitOfWorkDriver<SqliteConnection>();
+        var refused = new InvalidOperationException("refused");
+        DbTransaction? begun = null;
+        var factory = Substitute.For<IUnitOfWorkFactory>();
+        factory
+            .Enlist(Arg.Any<IUnitOfWorkResource>())
+            .Returns(call =>
+            {
+                begun = call.Arg<IUnitOfWorkResource>()
+                    .Should()
+                    .BeAssignableTo<IRelationalUnitOfWorkResource>()
+                    .Which.Transaction;
+
+                throw refused;
+            });
+
+        var act = async () =>
+            await driver.RunAsync<ResultBlock<bool>, bool>(
+                factory,
+                connection,
+                new ResultBlock<bool>((_, _) => Task.FromResult(true)),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.Unspecified,
+                AbortToken
+            );
+
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).Which.Should().BeSameAs(refused);
+        begun!.Connection.Should().BeNull("the rollback ends the transaction");
+        connection.State.Should().Be(state);
     }
 
     [Fact]
@@ -121,7 +167,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         var attempts = 0;
 
         var act = () =>
-            run.ExecuteAsync(
+            run.ExecuteAsync<int>(
                 async (unit, ct) =>
                 {
                     attempts++;
@@ -272,6 +318,25 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     }
 
     [Fact]
+    public async Task should_log_a_rollback_fault_and_return_the_failed_result()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger) { RollbackFault = new InvalidOperationException("rollback down") };
+        var refused = new ConflictError("test:refused", "The block refused.");
+
+        var result = await run.ExecuteAsync(
+            (_, _) => Task.FromResult(Result.Failure(refused)),
+            new ReplayOnceStrategy(),
+            AbortToken
+        );
+
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeSameAs(refused);
+        run.Resources.Should().ContainSingle().Which.CommitCalls.Should().Be(0);
+        logger.Entries.Should().ContainSingle(entry => entry.EventId.Id == 10 && entry.Level == LogLevel.Warning);
+    }
+
+    [Fact]
     public async Task should_warn_with_the_reason_when_a_prevented_unit_faults_under_a_strategy_that_would_replay_it()
     {
         var logger = new CapturingLogger<UnitOfWorkFactory>();
@@ -396,10 +461,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     public async Task should_keep_the_first_reason_when_replay_is_prevented_twice()
     {
         var factory = new UnitOfWorkFactory();
-        await using var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            AbortToken
-        );
+        await using var unit = factory.Enlist(new FakeUnitOfWorkResource());
 
         unit.PreventRetry("first");
         unit.PreventRetry("second");
@@ -413,14 +475,11 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     public async Task should_refuse_a_joined_call_that_passed_a_replay_policy_before_the_block_runs()
     {
         var factory = new UnitOfWorkFactory();
-        await using var owner = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            AbortToken
-        );
+        await using var owner = factory.Enlist(new FakeUnitOfWorkResource());
         var blockRuns = 0;
 
         var act = () =>
-            UnitOfWorkRunner.RunAsync(
+            DelegateRunner.RunAsync(
                 _ => ValueTask.FromResult<IUnitOfWork?>(owner),
                 _ => throw new InvalidOperationException("A joined call must not begin a unit."),
                 (_, _) => Task.FromResult(++blockRuns),
@@ -428,6 +487,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: true,
                 new ReplayOnceStrategy(),
+                rehearse: false,
                 NullLogger.Instance,
                 AbortToken
             );
@@ -464,20 +524,21 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     /// <summary>Replays the attempt once, on any fault: the runner's refusal rules must hold against it.</summary>
     private sealed class ReplayOnceStrategy : IUnitOfWorkExecutionStrategy
     {
-        public async Task<TResult> ExecuteAsync<TResult>(
-            Func<CancellationToken, Task<TResult>> attempt,
+        public async Task<TResult> ExecuteAsync<TState, TResult>(
+            TState state,
+            Func<TState, CancellationToken, Task<TResult>> attempt,
             CancellationToken cancellationToken
         )
         {
 #pragma warning disable ERP022 // Observing the first fault would make the double worse: an execution strategy discards it and replays.
             try
             {
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
             }
             catch (Exception)
             {
 #pragma warning disable ERP022 // The fake retry strategy discards the first failure on purpose: replaying after it is what the test observes.
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
 #pragma warning restore ERP022
             }
 #pragma warning restore ERP022
@@ -502,15 +563,15 @@ public sealed class UnitOfWorkRunnerTests : TestBase
 
         public Exception? RollbackFault { get; init; }
 
-        public Task<int> ExecuteAsync(
-            Func<IUnitOfWork, CancellationToken, Task<int>> operation,
+        public Task<TResult> ExecuteAsync<TResult>(
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
             IUnitOfWorkExecutionStrategy strategy,
             CancellationToken cancellationToken
         )
         {
             var beginFaults = BeginFaults;
 
-            return UnitOfWorkRunner.RunAsync(
+            return DelegateRunner.RunAsync(
                 static _ => ValueTask.FromResult<IUnitOfWork?>(null),
                 ct =>
                 {
@@ -522,13 +583,14 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                     var resource = new FakeUnitOfWorkResource { RollbackFault = RollbackFault };
                     Resources.Add(resource);
 
-                    return _factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), ct);
+                    return ValueTask.FromResult(_factory.Enlist(resource));
                 },
                 operation,
                 UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: false,
                 strategy,
+                rehearse: false,
                 (ILogger?)logger ?? NullLogger.Instance,
                 cancellationToken
             );

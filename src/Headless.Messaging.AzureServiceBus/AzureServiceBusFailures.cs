@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.WebSockets;
 using Azure.Messaging.ServiceBus;
 using Headless.Messaging.Transport;
 
@@ -9,17 +10,42 @@ namespace Headless.Messaging.AzureServiceBus;
 internal static class AzureServiceBusFailures
 {
     /// <summary>
-    /// Whether the call failed to communicate with the namespace or timed out. A missing or disabled entity, a message
+    /// Whether the call failed to communicate with the namespace or timed out (including <c>AmqpWebSockets</c>
+    /// <see cref="WebSocketException"/> and aggregated inner faults). A missing or disabled entity, a message
     /// over the size limit, an exceeded quota, or throttling is the service answering, so it returns
     /// <see langword="false" />.
     /// </summary>
-    public static bool IsUnreachable(Exception exception) =>
-        exception
-            is ServiceBusException
+    public static bool IsUnreachable(Exception exception)
+    {
+        if (
+            exception
+                is ServiceBusException
+                    {
+                        Reason: ServiceBusFailureReason.ServiceCommunicationProblem
+                            or ServiceBusFailureReason.ServiceTimeout,
+                    }
+                    or WebSocketException
+            || BrokerFailures.IsConnectivity(exception)
+        )
+        {
+            return true;
+        }
+
+        if (exception is AggregateException aggregate)
+        {
+            foreach (var inner in aggregate.InnerExceptions)
             {
-                Reason: ServiceBusFailureReason.ServiceCommunicationProblem or ServiceBusFailureReason.ServiceTimeout,
+                if (IsUnreachable(inner))
+                {
+                    return true;
+                }
             }
-        || BrokerFailures.IsConnectivity(exception);
+
+            return false;
+        }
+
+        return exception.InnerException is { } innerException && IsUnreachable(innerException);
+    }
 
     /// <summary>Whether the service refused the message because it is over the entity's size limit.</summary>
     public static bool IsMessageTooLarge(Exception exception) =>

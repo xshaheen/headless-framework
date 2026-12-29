@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>What a consume call did with the upload it was asked for.</summary>
-[PublicAPI]
 public enum TusConsumeOutcome
 {
     /// <summary>

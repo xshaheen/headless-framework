@@ -26,6 +26,7 @@ public sealed class MessagingHybridCacheBackplaneTests : TestBase
         // then - Direct keeps an open unit of work from capturing the invalidation; a system message needs no tenant
         await bus.Received(1)
             .PublishAsync(
+                HybridCacheTopics.Invalidated,
                 message,
                 Arg.Is<PublishOptions?>(options =>
                     options!.DeliveryMode == DeliveryMode.Direct && options.IsSystemMessage
@@ -39,7 +40,12 @@ public sealed class MessagingHybridCacheBackplaneTests : TestBase
     {
         // given
         var bus = Substitute.For<IBus>();
-        bus.PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<PublishOptions?>(), Arg.Any<CancellationToken>())
+        bus.PublishAsync(
+                HybridCacheTopics.Invalidated,
+                Arg.Any<CacheInvalidationMessage>(),
+                Arg.Any<PublishOptions?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(Task.FromException<PublishReceipt>(new InvalidOperationException("broker down")));
         var backplane = new MessagingHybridCacheBackplane(bus);
 

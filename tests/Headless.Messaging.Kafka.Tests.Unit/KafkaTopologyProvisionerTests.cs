@@ -49,17 +49,16 @@ public sealed class KafkaTopologyProvisionerTests : TestBase
     }
 
     [Fact]
-    public void should_skip_every_instance_bus_and_wildcard_subscriptions()
+    public void should_skip_every_instance_and_bus_subscriptions()
     {
         // given
         var topology = new MessagingTopology(
             [
                 new TopologySubscription("cache", MessageLane.Queue, ConsumerSubscriptionKind.EveryInstance, ["cache"]),
                 new TopologySubscription("billing", MessageLane.Bus, ConsumerSubscriptionKind.Competing, ["paid"]),
-                new TopologySubscription("audit", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["audit.*"]),
                 new TopologySubscription("orders", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["orders"]),
             ],
-            [new TopologyMessage("paid", MessageLane.Bus), new TopologyMessage("events.#", MessageLane.Queue)]
+            [new TopologyMessage("paid", MessageLane.Bus)]
         );
 
         // when
@@ -246,6 +245,39 @@ public sealed class KafkaTopologyProvisionerTests : TestBase
         act.Should()
             .Throw<ResourceProvisioningException>()
             .WithMessage("Kafka topic 'orders', 'payments' does not exist. Run 'resources provision'*");
+    }
+
+    [Fact]
+    public async Task should_not_mutate_main_config_and_should_strip_client_dotnet_keys_when_building_admin_client()
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "default-broker:9092",
+            MainConfig =
+            {
+                ["dotnet.producer.enable.delivery.reports"] = "true",
+                ["dotnet.consumer.consume.result.fields"] = "none",
+                ["socket.timeout.ms"] = "100",
+            },
+        };
+        AdminClientConfig? capturedConfig = null;
+        var provisioner = new KafkaTopologyProvisioner(
+            Options.Create(options),
+            config =>
+            {
+                capturedConfig = config;
+                // Build a real AdminClient to prove librdkafka accepts the filtered config.
+                using var real = KafkaTopics.BuildAdminClient(config);
+                return _admin;
+            },
+            _DescribeServed
+        );
+
+        await provisioner.ProvisionAsync(_OrdersTopology, AbortToken);
+
+        capturedConfig.Should().NotBeNull();
+        capturedConfig!.BootstrapServers.Should().Be("default-broker:9092");
+        options.MainConfig.Should().NotContainKey("bootstrap.servers");
     }
 
     private KafkaTopologyProvisioner _Create(Action<KafkaMessagingOptions>? configure = null)

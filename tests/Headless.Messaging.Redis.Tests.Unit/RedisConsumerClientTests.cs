@@ -135,6 +135,7 @@ public sealed class RedisConsumerClientTests : TestBase
                 tails,
                 TimeSpan.FromMilliseconds(10),
                 Arg.Any<Action<Exception?>?>(),
+                Arg.Any<Func<CancellationToken, ValueTask>?>(),
                 Arg.Any<CancellationToken>()
             );
         await _mockStreamManager
@@ -142,7 +143,7 @@ public sealed class RedisConsumerClientTests : TestBase
             .CreateStreamWithConsumerGroupAsync(default!, default!, AbortToken);
         _mockStreamManager
             .DidNotReceiveWithAnyArgs()
-            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, AbortToken);
+            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, default, AbortToken);
         await client.WaitUntilReadyAsync(AbortToken);
     }
 
@@ -332,6 +333,7 @@ public sealed class RedisConsumerClientTests : TestBase
                 TimeSpan.FromSeconds(42),
                 Arg.Any<TimeSpan>(),
                 Arg.Any<Action<Exception?>?>(),
+                Arg.Any<Func<CancellationToken, ValueTask>?>(),
                 Arg.Any<CancellationToken>()
             );
         _mockStreamManager
@@ -342,6 +344,7 @@ public sealed class RedisConsumerClientTests : TestBase
                 "orders:host-a:0",
                 Arg.Any<TimeSpan>(),
                 Arg.Any<Action<Exception?>?>(),
+                Arg.Any<Func<CancellationToken, ValueTask>?>(),
                 Arg.Any<CancellationToken>()
             );
     }
@@ -809,19 +812,154 @@ public sealed class RedisConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_acknowledge_exhausted_entries_while_paused()
+    {
+        // given: a paused consumer receives a batch with an exhausted entry
+        var batchYielded = _Signal();
+        var ackCalled = _Signal();
+        _mockStreamManager
+            .Ack(default!, default!, default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                ackCalled.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+        async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> staleWithExhausted()
+        {
+            batchYielded.TrySetResult();
+            yield return
+            [
+                new RedisStreamMessages(
+                    "headless:messaging:queue:orders.created",
+                    [],
+                    [new RedisExhaustedEntry("1-0", 11)]
+                ),
+            ];
+            await Task.CompletedTask;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _StubGroupReads(stale: _ => staleWithExhausted(), latest: _ => _ReadsUntilCancelled(_Signal(), cts.Token));
+        await using var client = await _SubscribeClientAsync();
+        await client.PauseAsync(AbortToken);
+
+        // when: listening runs while paused
+        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        try
+        {
+            // Let the consumer reach the exhausted entry while still paused.
+            await batchYielded.Task.Bounded();
+            ackCalled.Task.IsCompleted.Should().BeFalse();
+            await _mockStreamManager.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
+
+            // Resuming allows the exhausted entry to be acknowledged.
+            await client.ResumeAsync(AbortToken);
+            await ackCalled.Task.Bounded();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await listening.Bounded();
+        }
+    }
+
+    [Fact]
+    public async Task should_exit_listening_cleanly_when_zero_timeout_shutdown_disposes_stop_reading_before_linking()
+    {
+        // given: ShutdownAsync(TimeSpan.Zero) runs right after ListeningAsync tracks itself and disposes _stopReading
+        _StubGroupReads();
+        await using var client = await _SubscribeClientAsync();
+        client.ListeningTrackedHookForTest = () => client.ShutdownAsync(TimeSpan.Zero, AbortToken).AsTask();
+
+        // when
+        var act = () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask();
+
+        // then: exits cleanly instead of throwing ObjectDisposedException
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_keep_listening_when_acknowledging_a_malformed_entry_fails_on_sequential_consumer()
+    {
+        // given: concurrency 0 (sequential inline consumeAsync), malformed entry whose Ack fails, then a valid entry
+        var malformed = new StreamEntry(
+            "1-0",
+            [new NameValueEntry("headers", "not-json"), new NameValueEntry("body", "x")]
+        );
+        var valid = _ValidEntry("2-0");
+        var secondDelivered = _Signal();
+        var logger = new CapturingLogger<RedisConsumerClient>();
+
+        _mockStreamManager
+            .Ack(default!, default!, "1-0", AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromException(
+                    new RedisConnectionException(
+                        ConnectionFailureType.SocketClosed,
+                        CommandFlags.None,
+                        "connection lost",
+                        innerException: null,
+                        CommandStatus.Unknown
+                    )
+                )
+            );
+        _StubGroupReads(
+            pendingMessage: new RedisStreamMessages("headless:messaging:queue:orders.created", [malformed, valid])
+        );
+
+        await using var client = await _SubscribeClientAsync(
+            concurrency: 0,
+            onMessage: (_, _) =>
+            {
+                secondDelivered.TrySetResult();
+                return Task.CompletedTask;
+            },
+            logger: logger
+        );
+
+        // when & then: the transient Ack failure must not kill ListeningAsync before the valid entry is delivered
+        await _ListenDuringAsync(client, () => secondDelivered.Task.Bounded());
+        logger.Entries.Should().ContainSingle(entry => entry.EventId == 3031);
+    }
+
+    [Fact]
+    public async Task should_skip_null_stream_entries_and_deliver_following_entries()
+    {
+        // given: Redis 6.2 XAUTOCLAIM can return StreamEntry.Null for a deleted entry before a valid entry
+        var valid = _ValidEntry("2-0");
+        var validDelivered = _Signal();
+        _StubGroupReads(
+            pendingMessage: new RedisStreamMessages(
+                "headless:messaging:queue:orders.created",
+                [StreamEntry.Null, valid]
+            )
+        );
+
+        await using var client = await _SubscribeClientAsync(concurrency: 0, onMessage: (_, _) =>
+        {
+            validDelivered.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        // when & then: StreamEntry.Null is skipped instead of aborting _ConsumeMessages
+        await _ListenDuringAsync(client, () => validDelivered.Task.Bounded());
+    }
+
+    [Fact]
     public async Task should_report_failed_reads_as_broker_unreachable_and_the_recovery_once_as_reachable()
     {
         // given a read loop that cannot reach Redis twice, then reads it on every later poll
         var allReadsConsumed = _Signal();
+        var unreachable = new RedisConnectionException(
+            ConnectionFailureType.UnableToConnect,
+            CommandFlags.None,
+            "No connection is available",
+            innerException: null,
+            CommandStatus.Unknown
+        );
         _StubGroupReads(latest: onRead =>
-            _ReadsWithOutcomes(
-                onRead,
-                allReadsConsumed,
-                new RedisException("No connection is available"),
-                new RedisException("No connection is available"),
-                null,
-                null
-            )
+            _ReadsWithOutcomes(onRead, allReadsConsumed, unreachable, unreachable, null, null)
         );
         var reports = new ConcurrentQueue<MqLogType>();
         await using var client = await _SubscribeClientAsync(
@@ -836,6 +974,37 @@ public sealed class RedisConsumerClientTests : TestBase
 
         // the later successful read is not reported again
         reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
+    }
+
+    [Fact]
+    public async Task should_not_report_server_refusals_as_broker_unreachable_and_should_clear_outage_when_server_answers()
+    {
+        // given: NOPERM refusal -> connectivity outage -> OOM refusal (proves server answered again)
+        var allReadsConsumed = _Signal();
+        var noPerm = new RedisServerException(RedisErrorKind.NoPermission, CommandFlags.None, "NOPERM");
+        var unreachable = new RedisConnectionException(
+            ConnectionFailureType.UnableToConnect,
+            CommandFlags.None,
+            "No connection is available",
+            innerException: null,
+            CommandStatus.Unknown
+        );
+        var outOfMemory = new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "OOM");
+        _StubGroupReads(latest: onRead =>
+            _ReadsWithOutcomes(onRead, allReadsConsumed, noPerm, unreachable, outOfMemory)
+        );
+        var reports = new ConcurrentQueue<MqLogType>();
+        await using var client = await _SubscribeClientAsync(
+            topics: ["orders"],
+            onLog: log => reports.Enqueue(log.LogType),
+            subscriptionName: "test-group"
+        );
+
+        // when
+        await _ListenDuringAsync(client, () => allReadsConsumed.Task.Bounded(), TimeSpan.FromSeconds(1));
+
+        // then: only the connectivity outage tripped BrokerUnreachable, and the later server reply restored reachability
+        reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
     }
 
     // -------------------------------------------------------------------------
@@ -934,10 +1103,19 @@ public sealed class RedisConsumerClientTests : TestBase
                 ?? (pendingMessage is { } msg ? _Messages(msg) : _Messages())
             );
         _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
+            .PollStreamsStalePendingMessagesAsync(
+                default!,
+                default!,
+                default!,
+                default,
+                default,
+                default,
+                default,
+                AbortToken
+            )
             .ReturnsForAnyArgs(call => stale?.Invoke(call.ArgAt<Action<Exception?>?>(5)) ?? _Messages());
         _mockStreamManager
-            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
             .ReturnsForAnyArgs(call => latest?.Invoke(call.ArgAt<Action<Exception?>?>(4)) ?? _Messages());
     }
 
@@ -955,7 +1133,7 @@ public sealed class RedisConsumerClientTests : TestBase
         if (reads is not null || message is not null)
         {
             _mockStreamManager
-                .PollStreamsFromAsync(default!, default, default, AbortToken)
+                .PollStreamsFromAsync(default!, default, default, default, AbortToken)
                 .ReturnsForAnyArgs(call =>
                     reads is not null ? reads(call.ArgAt<Action<Exception?>?>(2)) : _Messages(message!.Value)
                 );

@@ -195,6 +195,33 @@ public sealed class RabbitMqBasicConsumerEnvelopeTests : TestBase
         facts.StoredAt.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(1_766_680_000_000L)] // milliseconds instead of seconds
+    [InlineData(long.MaxValue)]
+    [InlineData(long.MinValue)]
+    public async Task should_ignore_out_of_range_amqp_timestamp_and_admit_valid_raw_message(long unixTime)
+    {
+        // given
+        TransportMessage? received = null;
+        using var consumer = _CreateConsumer(message => received = message);
+        var properties = Substitute.For<IReadOnlyBasicProperties>();
+        properties.IsMessageIdPresent().Returns(true);
+        properties.MessageId.Returns("producer-99");
+        properties.IsTimestampPresent().Returns(true);
+        properties.Timestamp.Returns(new AmqpTimestamp(unixTime));
+
+        // when
+        await _DeliverAsync(consumer, _RawRoutingKey, properties);
+
+        // then
+        RabbitMqBasicConsumer.ReadNativeFacts(properties).StoredAt.Should().BeNull();
+        received.Should().NotBeNull();
+        received!.Value.Headers[Headers.MessageId].Should().Be("producer-99");
+        await _channel
+            .DidNotReceive()
+            .BasicRejectAsync(Arg.Any<ulong>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+    }
+
     private RabbitMqBasicConsumer _CreateConsumer(
         Action<TransportMessage> onMessage,
         Func<BasicDeliverEventArgs, IServiceProvider, List<KeyValuePair<string, string>>>? customHeadersBuilder = null

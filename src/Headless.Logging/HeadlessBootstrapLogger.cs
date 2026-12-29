@@ -22,7 +22,6 @@ namespace Headless.Logging;
 /// }
 /// </code>
 /// </example>
-[PublicAPI]
 public static class HeadlessBootstrapLogger
 {
     /// <summary>

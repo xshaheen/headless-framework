@@ -9,7 +9,6 @@ namespace Headless.Sequences;
 /// <param name="Previous">
 /// The highest value accepted before this call, or <see langword="null" /> when the counter had accepted none.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SequenceAdvance(SequenceAdvanceStatus Status, long? Previous)
 {

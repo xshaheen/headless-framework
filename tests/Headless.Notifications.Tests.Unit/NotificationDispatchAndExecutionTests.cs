@@ -20,11 +20,12 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero));
         var enqueuedMessages = new List<NotificationDispatchMessage>();
-        var queue = Substitute.For<IQueue>();
+        var queue = Substitute.For<ICommittedQueue>();
         queue
             .EnqueueAsync(
+                NotificationTopics.Dispatch,
                 Arg.Any<NotificationDispatchMessage>(),
-                Arg.Any<QueueOptions?>(),
+                Arg.Any<QueueOptions>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>
@@ -396,7 +397,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(Substitute.For<IQueue>());
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();

@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Provider implementations contribute this value during service registration; runtime behavior is never inferred by
 /// resolving transport or storage services.
 /// </summary>
-[PublicAPI]
 public sealed record MessagingProviderCapabilities
 {
     private MessagingProviderCapabilities(
@@ -208,7 +207,6 @@ public sealed record MessagingProviderCapabilities
 }
 
 /// <summary>Identifies the messaging subsystem role supplied by a provider contribution.</summary>
-[PublicAPI]
 public enum MessagingProviderRole
 {
     Transport = 0,
@@ -221,7 +219,6 @@ public enum MessagingProviderRole
 /// <see cref="MessagingOptions.MinimumInboxGuarantee"/> names the weakest one durable consumers accept.
 /// </summary>
 /// <remarks>Each member implies every weaker one, and the numeric values follow that order.</remarks>
-[PublicAPI]
 public enum InboxGuarantee
 {
     /// <summary>State and duplicate suppression are process-local and do not survive restart.</summary>

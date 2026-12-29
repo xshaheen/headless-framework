@@ -18,7 +18,6 @@ namespace Headless.Threading;
 /// </remarks>
 /// <param name="clock">The clock the waits run on; <see cref="TimeProvider.System"/> when omitted.</param>
 /// <param name="jitter">The jitter source; <see cref="Random.Shared"/> when omitted.</param>
-[PublicAPI]
 public sealed class ReconnectBackoff(TimeProvider? clock = null, Random? jitter = null)
 {
     /// <summary>The nominal first delay, and the shortest delay a reconnect waits.</summary>

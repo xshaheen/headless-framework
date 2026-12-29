@@ -3,7 +3,6 @@
 namespace Headless.Blobs;
 
 /// <summary>The <see cref="PresignedUploadConstraints"/> members a presigning backend enforces.</summary>
-[PublicAPI]
 [Flags]
 public enum PresignedUploadConstraintKinds
 {

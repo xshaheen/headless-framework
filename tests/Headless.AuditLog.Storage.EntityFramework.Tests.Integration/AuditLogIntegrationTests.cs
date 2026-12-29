@@ -108,8 +108,10 @@ public sealed class AuditLogIntegrationTests : TestBase
         // when
         await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, AbortToken);
 
-        // then
-        order.Id.Should().BePositive();
+        // then: until the changes are accepted, EF Core keeps the new key on the entry and leaves the entity alone
+        var id = db.Entry(order).Property(x => x.Id).CurrentValue;
+        id.Should().BePositive();
+        order.Id.Should().Be(0);
         db.Entry(order).State.Should().Be(EntityState.Added);
         db.ChangeTracker.Entries<AuditLogEntry>().Should().BeEmpty();
 
@@ -119,7 +121,7 @@ public sealed class AuditLogIntegrationTests : TestBase
         var entry = entries[0];
         entry.Action.Should().Be(AuditActionNames.Created);
         entry.EntityType.Should().Be(typeof(GeneratedOrder).FullName);
-        entry.EntityId.Should().Be(order.Id.ToString(CultureInfo.InvariantCulture));
+        entry.EntityId.Should().Be(id.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -138,8 +140,10 @@ public sealed class AuditLogIntegrationTests : TestBase
         // when
         db.SaveChanges(acceptAllChangesOnSuccess: false);
 
-        // then
-        order.Id.Should().BePositive();
+        // then: until the changes are accepted, EF Core keeps the new key on the entry and leaves the entity alone
+        var id = db.Entry(order).Property(x => x.Id).CurrentValue;
+        id.Should().BePositive();
+        order.Id.Should().Be(0);
         db.Entry(order).State.Should().Be(EntityState.Added);
         db.ChangeTracker.Entries<AuditLogEntry>().Should().BeEmpty();
 
@@ -149,7 +153,7 @@ public sealed class AuditLogIntegrationTests : TestBase
         var entry = entries[0];
         entry.Action.Should().Be(AuditActionNames.Created);
         entry.EntityType.Should().Be(typeof(GeneratedOrder).FullName);
-        entry.EntityId.Should().Be(order.Id.ToString(CultureInfo.InvariantCulture));
+        entry.EntityId.Should().Be(id.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]

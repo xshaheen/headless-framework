@@ -7,7 +7,6 @@ namespace Headless.Notifications;
 /// Channel identifiers are case-sensitive portable keys. Applications may add custom channels by registering an
 /// <see cref="INotificationChannelSender"/> for any other valid channel key.
 /// </remarks>
-[PublicAPI]
 public static class NotificationChannels
 {
     /// <summary>Email delivery through <c>IEmailSender</c>.</summary>
@@ -26,7 +25,6 @@ public static class NotificationChannels
 /// <c>RecipientId</c>) total 768 characters (1,536 bytes as <c>nvarchar</c>), fitting within SQL Server's
 /// 1,700-byte non-clustered index key limit.
 /// </remarks>
-[PublicAPI]
 public static class NotificationFieldLimits
 {
     /// <summary>Maximum length of a tenant identifier.</summary>

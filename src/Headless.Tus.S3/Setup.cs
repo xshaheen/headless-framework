@@ -15,7 +15,6 @@ using tusdotnet.Interfaces;
 namespace Headless.Tus;
 
 /// <summary>Extension methods to select the S3 TUS store.</summary>
-[PublicAPI]
 public static class SetupTusS3
 {
     /// <summary>

@@ -17,8 +17,10 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
 
     private sealed record PaymentCaptured(string UniqueId);
 
+    private readonly record struct StructEvent(string UniqueId);
+
     // A resource-bearing unit models the save pipeline having enlisted its transaction (or the caller's
-    // BeginAsync(db) unit) and handed it to the dispatcher.
+    // RunAsync(db, …) unit) and handed it to the dispatcher.
     private static IUnitOfWork _ResourceBearingUnitOfWork(IUnitOfWorkOutbox? outbox = null)
     {
         var unitOfWork = Substitute.For<IUnitOfWork>();
@@ -49,8 +51,17 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         return unitOfWork;
     }
 
-    private sealed class RecordingOutbox(Func<Task>? beforePublish = null) : IUnitOfWorkOutbox
+    private sealed class DispatchSynchronizationContext : SynchronizationContext;
+
+    // An outbox that records what its batches publish. The log shows when a batch opened, flushed, and was disposed.
+    private sealed class RecordingOutbox(
+        Func<Task>? beforePublish = null,
+        Exception? publishFailure = null,
+        int failAfter = 0
+    ) : IUnitOfWorkOutbox, IUnitOfWorkOutboxBatching
     {
+        public List<string> Log { get; } = [];
+
         public List<(
             Type GenericType,
             object? Payload,
@@ -58,87 +69,64 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
             IUnitOfWork UnitOfWork
         )> Published { get; } = [];
 
-        public async Task<PublishReceipt> PublishAsync<T>(
-            IUnitOfWork unitOfWork,
-            T? contentObj,
-            OutboxOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (beforePublish is not null)
-            {
-                await beforePublish().ConfigureAwait(false);
-            }
+        private Func<Task>? BeforePublish { get; } = beforePublish;
 
-            Published.Add((typeof(T), contentObj, options, unitOfWork));
-            return new PublishReceipt(options?.MessageId ?? Guid.NewGuid().ToString(), Guid.NewGuid());
-        }
+        private Exception? PublishFailure { get; } = publishFailure;
 
-        public Task<PublishReceipt> EnqueueAsync<T>(
-            IUnitOfWork unitOfWork,
-            T? contentObj,
-            OutboxOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException("Integration events take the bus lane.");
-        }
-    }
-
-    private sealed class DispatchSynchronizationContext : SynchronizationContext;
-
-    // An outbox that can open a store batch: publishes are recorded into the batch, and the log shows when the
-    // batch flushed and when it was disposed.
-    private sealed class BatchingOutbox(Exception? publishFailure = null) : IUnitOfWorkOutbox, IUnitOfWorkOutboxBatching
-    {
-        public List<string> Log { get; } = [];
-
-        public List<(Type GenericType, object? Payload, OutboxOptions? Options)> Batched { get; } = [];
-
-        public Exception? PublishFailure { get; } = publishFailure;
+        private int FailAfter { get; } = failAfter;
 
         public IOutboxStoreBatch BeginStoreBatch(IUnitOfWork unitOfWork)
         {
             Log.Add("begin");
-            return new RecordingBatch(this);
+            return new RecordingBatch(this, unitOfWork);
         }
 
         public Task<PublishReceipt> PublishAsync<T>(
             IUnitOfWork unitOfWork,
-            T? contentObj,
+            CommittedTopic<T> topic,
+            T? message,
             OutboxOptions? options,
             CancellationToken cancellationToken = default
         )
+            where T : class
         {
-            throw new InvalidOperationException("A batching outbox publishes through its batch.");
+            throw new InvalidOperationException("Integration events publish through the store batch.");
         }
 
         public Task<PublishReceipt> EnqueueAsync<T>(
             IUnitOfWork unitOfWork,
-            T? contentObj,
+            CommittedTopic<T> topic,
+            T? message,
             OutboxOptions? options,
             CancellationToken cancellationToken = default
         )
+            where T : class
         {
             throw new NotSupportedException("Integration events take the bus lane.");
         }
 
-        private sealed class RecordingBatch(BatchingOutbox owner) : IOutboxStoreBatch
+        private sealed class RecordingBatch(RecordingOutbox owner, IUnitOfWork unitOfWork) : IOutboxStoreBatch
         {
-            public Task<PublishReceipt> PublishAsync<T>(
+            public async Task<PublishReceipt> PublishAsync<T>(
                 T? contentObj,
                 OutboxOptions? options,
                 CancellationToken cancellationToken
             )
+                where T : class
             {
-                if (owner.Batched.Count == 1 && owner.PublishFailure is not null)
+                if (owner.PublishFailure is not null && owner.Published.Count == owner.FailAfter)
                 {
                     throw owner.PublishFailure;
                 }
 
+                if (owner.BeforePublish is not null)
+                {
+                    await owner.BeforePublish().ConfigureAwait(false);
+                }
+
                 owner.Log.Add("publish");
-                owner.Batched.Add((typeof(T), contentObj, options));
-                return Task.FromResult(new PublishReceipt(options?.MessageId ?? "id", Guid.NewGuid()));
+                owner.Published.Add((typeof(T), contentObj, options, unitOfWork));
+                return new PublishReceipt(options?.MessageId ?? "id", Guid.NewGuid());
             }
 
             public Task FlushAsync(CancellationToken cancellationToken)
@@ -155,29 +143,6 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         }
     }
 
-    private sealed class ThrowingOutbox : IUnitOfWorkOutbox
-    {
-        public Task<PublishReceipt> PublishAsync<T>(
-            IUnitOfWork unitOfWork,
-            T? contentObj,
-            OutboxOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new InvalidOperationException("Publish failed");
-        }
-
-        public Task<PublishReceipt> EnqueueAsync<T>(
-            IUnitOfWork unitOfWork,
-            T? contentObj,
-            OutboxOptions? options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new InvalidOperationException("Publish failed");
-        }
-    }
-
     #endregion
 
     #region Invoker cache
@@ -185,7 +150,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     [Fact]
     public async Task should_publish_runtime_typed_event_through_its_concrete_generic_overload_when_invoker()
     {
-        // given — the event is held as object; the invoker must route to the outbox's PublishAsync<OrderPlaced>,
+        // given — the event is held as object; the invoker must route to the batch's PublishAsync<OrderPlaced>,
         // not PublishAsync<object>, recovering the concrete type from the runtime instance.
         var cache = new IntegrationEventPublishInvokerCache();
         var outbox = new RecordingOutbox();
@@ -193,8 +158,9 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         object integrationEvent = new OrderPlaced("order-1");
 
         // when
-        var invoke = cache.GetPublishInvoker(integrationEvent.GetType());
-        await invoke(unitOfWork.Outbox, integrationEvent, new OutboxOptions(), AbortToken);
+        var invoke = cache.GetInvoker(integrationEvent.GetType());
+        await using var batch = unitOfWork.Outbox.BeginStoreBatch();
+        await invoke(batch, integrationEvent, new OutboxOptions(), AbortToken);
 
         // then — the concrete generic overload ran, and the binding carried the publishing handle with it
         outbox.Published.Should().ContainSingle();
@@ -210,11 +176,20 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         var cache = new IntegrationEventPublishInvokerCache();
 
         // when
-        var first = cache.GetPublishInvoker(typeof(OrderPlaced));
-        var second = cache.GetPublishInvoker(typeof(OrderPlaced));
+        var first = cache.GetInvoker(typeof(OrderPlaced));
+        var second = cache.GetInvoker(typeof(OrderPlaced));
 
         // then
         first.Should().BeSameAs(second);
+    }
+
+    [Fact]
+    public void should_refuse_a_struct_event_and_name_the_fix()
+    {
+        // a topic carries a class, so no topic could name the message of a struct event
+        var act = () => new IntegrationEventPublishInvokerCache().GetInvoker(typeof(StructEvent));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage($"*{nameof(StructEvent)}*");
     }
 
     [Fact]
@@ -223,13 +198,13 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         // given
         var cache = new IntegrationEventPublishInvokerCache();
         var outbox = new RecordingOutbox();
-        var binding = _ResourceBearingUnitOfWork(outbox).Outbox;
+        await using var binding = _ResourceBearingUnitOfWork(outbox).Outbox.BeginStoreBatch();
         object first = new OrderPlaced("order");
         object second = new PaymentCaptured("payment");
 
         // when
-        await cache.GetPublishInvoker(first.GetType())(binding, first, new OutboxOptions(), AbortToken);
-        await cache.GetPublishInvoker(second.GetType())(binding, second, new OutboxOptions(), AbortToken);
+        await cache.GetInvoker(first.GetType())(binding, first, new OutboxOptions(), AbortToken);
+        await cache.GetInvoker(second.GetType())(binding, second, new OutboxOptions(), AbortToken);
 
         // then
         outbox.Published.Select(x => x.GenericType).Should().Equal(typeof(OrderPlaced), typeof(PaymentCaptured));
@@ -240,10 +215,10 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     #region Dispatcher
 
     [Fact]
-    public async Task should_publish_every_event_into_one_batch_and_flush_it_before_returning_when_the_outbox_batches()
+    public async Task should_publish_every_event_into_one_batch_and_flush_it_before_returning_when_dispatched()
     {
         // given
-        var outbox = new BatchingOutbox();
+        var outbox = new RecordingOutbox();
         var unitOfWork = _ResourceBearingUnitOfWork(outbox);
         var dispatcher = new OutboxIntegrationEventDispatcher(new IntegrationEventPublishInvokerCache());
         IReadOnlyList<EventContext<object>> events =
@@ -259,11 +234,14 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         // then — one batch, the events in order with their concrete types, flushed inside the call
         outbox.Log.Should().Equal("begin", "publish", "publish", "publish", "flush", "dispose");
         outbox
-            .Batched.Select(x => x.GenericType)
+            .Published.Select(x => x.GenericType)
             .Should()
             .Equal(typeof(OrderPlaced), typeof(PaymentCaptured), typeof(OrderPlaced));
-        outbox.Batched.Select(x => x.Options!.MessageId).Should().Equal("occurrence-1", "occurrence-2", "occurrence-3");
-        outbox.Batched.Should().OnlyContain(x => x.Options!.IsRetainedForTransactionReplay);
+        outbox
+            .Published.Select(x => x.Options!.MessageId)
+            .Should()
+            .Equal("occurrence-1", "occurrence-2", "occurrence-3");
+        outbox.Published.Should().OnlyContain(x => x.Options!.IsRetainedForTransactionReplay);
     }
 
     [Fact]
@@ -271,7 +249,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     {
         // given
         var failure = new InvalidOperationException("Publish failed");
-        var outbox = new BatchingOutbox(failure);
+        var outbox = new RecordingOutbox(publishFailure: failure, failAfter: 1);
         var unitOfWork = _ResourceBearingUnitOfWork(outbox);
         var dispatcher = new OutboxIntegrationEventDispatcher(new IntegrationEventPublishInvokerCache());
         IReadOnlyList<EventContext<object>> events =
@@ -286,20 +264,6 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         // then — the failure surfaces from the dispatch, and the held row is dropped, not written
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         outbox.Log.Should().Equal("begin", "publish", "dispose");
-    }
-
-    [Fact]
-    public void should_cache_one_batch_invoker_per_event_type()
-    {
-        // given
-        var cache = new IntegrationEventPublishInvokerCache();
-
-        // when
-        var first = cache.GetBatchPublishInvoker(typeof(OrderPlaced));
-        var second = cache.GetBatchPublishInvoker(typeof(OrderPlaced));
-
-        // then
-        first.Should().BeSameAs(second);
     }
 
     [Fact]
@@ -366,7 +330,9 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     public async Task should_propagate_publish_failure_when_dispatch_async()
     {
         // given
-        var unitOfWork = _ResourceBearingUnitOfWork(new ThrowingOutbox());
+        var unitOfWork = _ResourceBearingUnitOfWork(
+            new RecordingOutbox(publishFailure: new InvalidOperationException("Publish failed"))
+        );
         var dispatcher = new OutboxIntegrationEventDispatcher(new IntegrationEventPublishInvokerCache());
         IReadOnlyList<EventContext<object>> events = [EventContext.Capture<object>(new OrderPlaced("order-1"))];
 
@@ -471,7 +437,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     [Fact]
     public async Task should_fail_loud_when_dispatch_async_under_a_resource_less_unit_of_work()
     {
-        // given — a resource-less unit (BeginAsync() with no db) coordinates nothing transactional, so an outbox
+        // given — a resource-less unit (RunAsync with no db) coordinates nothing transactional, so an outbox
         // write under it would still be autonomous; the guard is on the resource, not on the unit's presence.
         var unitOfWork = _ResourceLessUnitOfWork();
         var dispatcher = new OutboxIntegrationEventDispatcher(new IntegrationEventPublishInvokerCache());
@@ -481,7 +447,9 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         var act = async () => await dispatcher.DispatchAsync(unitOfWork, events, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IUnitOfWorkFactory.RunAsync(db, …)*"
+        );
     }
 
     #endregion

@@ -14,7 +14,6 @@ namespace Headless.DistributedLocks;
 /// This provider is not distributed and does not coordinate across application instances.
 /// A release wakes the waiters in this process at once, without any release signal transport.
 /// </remarks>
-[PublicAPI]
 public static class SetupDistributedLocksInMemory
 {
     extension(HeadlessDistributedLocksSetupBuilder setup)
@@ -50,9 +49,9 @@ public static class SetupDistributedLocksInMemory
     {
         public void AddServices(IServiceCollection services)
         {
-            services.AddProductionGuardRule(
-                ProductionGuardRules.DistributedLocksInMemory,
-                "In-memory locks coordinate only the callers in this process, so two replicas can hold the same lock at once. Use a distributed lock provider in Production."
+            services.AddDevelopmentOnlyRule(
+                DevelopmentOnlyRules.DistributedLocksInMemory,
+                "In-memory locks coordinate only the callers in this process, so two replicas can hold the same lock at once. Use a distributed lock provider instead."
             );
             _AddInMemoryDistributedLocksCore(services);
         }

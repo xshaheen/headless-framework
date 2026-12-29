@@ -135,10 +135,10 @@ The cache picks one timeout per call:
 
 ## Sliding expiration
 
-`SlidingExpiration` is an idle window for factory-backed entries. `Duration` stays the absolute cap from entry creation. Each value read re-arms the logical deadline to `min(now + SlidingExpiration, createdAt + Duration)`.
+`SlidingExpiration` is an idle window for factory-backed entries. `Duration` stays the absolute cap from entry creation. Each single-key value read (`GetAsync`, `GetOrAddAsync`) re-arms the logical deadline to `min(now + SlidingExpiration, createdAt + Duration)`.
 
-- The re-arm is throttled: a store writes it only when it moves the deadline out by more than `min(1 s, SlidingExpiration / 10)`. After its last value read, an entry stays readable for at least 90% of the idle window, and never more than one second short of it.
-- Metadata reads, such as `GetExpirationAsync`, `ExistsAsync`, key listing, and counts, do not re-arm.
+- The re-arm is throttled: a store writes it only when it moves the deadline out by more than `min(1 s, SlidingExpiration / 10)`. After its last single-key value read, an entry stays readable for at least 90% of the idle window, and never more than one second short of it.
+- Bulk reads (`GetAllAsync`, `GetByPrefixAsync`) and metadata reads (`GetExpirationAsync`, `ExistsAsync`, key listing, and counts) do not re-arm, keeping bulk reads O(1) read-only.
 - Call `ICache.RefreshAsync(key)` to re-arm a sliding entry without reading its value. It does nothing for a miss or a non-sliding entry. On Redis an untagged entry re-arms without transferring the value; a tagged entry falls back to a full read.
 - On Redis the key TTL follows the idle deadline.
 
@@ -156,12 +156,16 @@ Use the overload that takes a `CacheFactoryContext<T>` factory when the origin c
 - Conditional factories get the same timeout, fail-safe, soft-timeout, and eager-refresh behavior as the plain factory.
 
 ```csharp
+using System.Net;
+
 public sealed class FeedService(ICache cache, HttpClient httpClient)
 {
+    private static readonly CacheEntry<string> _Feed = new("feed.latest");
+
     public async Task<string?> GetFeedAsync(CancellationToken ct)
     {
-        var cached = await cache.GetOrAddAsync<string>(
-            "feed:latest",
+        var cached = await cache.GetOrAddAsync(
+            _Feed,
             async (context, token) =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.com/feed");
@@ -218,6 +222,8 @@ dotnet add package Headless.Caching.DistributedLocks
 Register any `Headless.DistributedLocks.*` provider, then call `setup.UseDistributedFactoryLock()` inside `AddHeadlessCaching`:
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
@@ -237,10 +243,12 @@ Opt in per entry:
 ```csharp
 public sealed class ReportService(ICache cache, IReportRepository repository)
 {
+    private static readonly CacheEntry<Report> _Daily = new("report.daily");
+
     public async Task<Report?> GetDailyReportAsync(CancellationToken ct)
     {
         var cached = await cache.GetOrAddAsync(
-            "report:daily",
+            _Daily,
             token => repository.BuildExpensiveReportAsync(token),
             new CacheEntryOptions
             {
@@ -263,7 +271,7 @@ public sealed class ReportService(ICache cache, IReportRepository repository)
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `ResourcePrefix` | `"cache:factory:"` | Prefix of the lock resource name, `{ResourcePrefix}{cacheName}:{key}`. A name over 255 characters becomes `{ResourcePrefix}sha256:{digest}` of `{cacheName}:{key}`, so a long key stays within every lock provider's name limit. At most 184 characters. The cache name is `default` for the unnamed cache, so two cache instances lock the same key separately. |
+| `ResourcePrefix` | `"cache:factory:"` | Prefix of the lock resource name, `{ResourcePrefix}{cacheName.Length}:{cacheName}:{key}`. A name over 255 characters becomes `{ResourcePrefix}sha256:{digest}` of `{cacheName.Length}:{cacheName}:{key}`, so a long key stays within every lock provider's name limit. At most 184 characters. The cache name is `default` for the unnamed cache, so two cache instances lock the same key separately. |
 | `TimeUntilExpires` | `null` | Lease TTL of each factory lock. `null` uses the lock provider's default lease. When set, it must be finite and positive; zero, negative, and `Timeout.InfiniteTimeSpan` fail at startup, because a lease that cannot expire would block every node forever after its holder crashes. |
 
 ```csharp

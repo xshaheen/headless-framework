@@ -501,6 +501,119 @@ describe('shell layout', () => {
     expect(screen.getByRole('button', { name: 'Resume live updates' })).toBeTruthy()
   })
 
+  it('does not permanently latch withSessionEnd when the handler defers navigation', async () => {
+    const { withSessionEnd } = await import('../src/app.tsx')
+    let calls = 0
+    const api = withSessionEnd(
+      {
+        request: async () => {
+          throw new DashboardApiError(401, 'Unauthorized')
+        },
+      },
+      (() => {
+        calls += 1
+        return calls > 1
+      }) as () => void,
+    )
+
+    await expect(api.request({ method: 'GET', path: 'x' })).rejects.toThrow()
+    await expect(api.request({ method: 'GET', path: 'x' })).rejects.toThrow()
+    await expect(api.request({ method: 'GET', path: 'x' })).rejects.toThrow()
+
+    expect(calls).toBe(2)
+  })
+
+  it('keeps Operation progress visible and disarms beforeunload when session expires mid-Operation', async () => {
+    const user = userEvent.setup()
+    const { withSessionEnd } = await import('../src/app.tsx')
+    const { createSessionGate } = await import('../src/session-gate.ts')
+    const { useOperations } = await import('@headless/dashboard-sdk/commands')
+
+    const redirect = vi.fn()
+    const sessionGate = createSessionGate(redirect)
+    let chunkCall = 0
+    const api = withSessionEnd(
+      {
+        request: async <T,>(request: ApiRequest) => {
+          if (request.path === 'jobs/commands/jobs.requeue/confirm') {
+            return {
+              operationId: 'op-1',
+              count: 2,
+              confirmation: 'confirm',
+              sample: [],
+              token: 'tok',
+              expiresAt: '2026-12-28T00:00:00Z',
+              chunkSize: 1,
+            } as T
+          }
+
+          if (request.path === 'jobs/commands/jobs.requeue/chunks') {
+            chunkCall += 1
+
+            if (chunkCall === 1) {
+              return {
+                operationId: 'op-1',
+                rows: [{ id: 'r-1', outcome: 'skipped', reason: 'already succeeded' }],
+                nextCursor: 'c-1',
+                done: false,
+              } as T
+            }
+
+            throw new DashboardApiError(401, 'Unauthorized')
+          }
+
+          return (await emptyAggregates(request)) as T
+        },
+      },
+      () => sessionGate.end('session-ended'),
+    )
+
+    function StarterView() {
+      const operations = useOperations()
+
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            operations.start({
+              module: 'jobs',
+              command: { ...requeue, id: 'jobs.requeue' },
+              filter: { status: 'failed' },
+              noun: 'failed runs',
+            })
+          }
+        >
+          Start bulk requeue
+        </button>
+      )
+    }
+
+    const modules = [moduleManifest('jobs')]
+    const files = { ...moduleFiles(modules), [chunkUrl('jobs', 'runs')]: { default: StarterView } }
+    renderShell(shellState(modules), {
+      path: '/jobs/runs',
+      files,
+      api: (request) => api.request(request),
+      sessionGate,
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Start bulk requeue' }))
+    await user.type(await screen.findByRole('textbox', { name: /Reason/ }), 'retry after outage')
+    await user.click(screen.getByRole('button', { name: 'Count rows' }))
+    await user.click(await screen.findByRole('button', { name: 'Requeue 2 failed runs' }))
+
+    await waitFor(() => expect(screen.getByText(/Your session ended/)).toBeTruthy())
+    expect(redirect).not.toHaveBeenCalled()
+    expect(screen.getByText('already succeeded')).toBeTruthy()
+
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(redirect).toHaveBeenCalledWith('session-ended')
+  })
+
   it('reads a stale module’s counts as en dashes, and announces it once', async () => {
     const api: ApiHandler = (request) =>
       request.path === 'counts'
@@ -533,6 +646,49 @@ describe('shell layout', () => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await waitFor(() => expect(counted()).toBe(2))
+  })
+
+  it('resets the counts debounce timer when switching products so the new product refetches its own live changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const base = twoProducts()
+    const state: BootstrapState = {
+      ...base,
+      modules: base.modules.map((module) => (module.id === 'audit' ? { ...module, objectKinds: { run: {} } } : module)),
+      products: base.products.map((product) =>
+        product.id === 'platform'
+          ? {
+              ...product,
+              sections: [
+                {
+                  module: 'audit',
+                  label: 'Audit',
+                  entries: [{ id: 'audit.nav.runs', label: 'Runs', route: 'runs', countKey: 'audit.runs' }],
+                },
+              ],
+            }
+          : product,
+      ),
+    }
+    const shell = renderShell(state, { path: '/jobs/runs', files: moduleFiles(state.modules) })
+    const countsFor = (product: string) =>
+      shell.requests.filter((request) => request.path === 'counts' && request.query?.product === product).length
+
+    await waitFor(() => expect(countsFor('jobs')).toBe(1))
+
+    // Arm the 5 s debounce timer on Jobs, then switch to Platform before it fires.
+    shell.stream.push('change', { module: 'jobs', kind: 'run', id: 'r1', topic: 'jobs.run', version: '1' })
+    await user.click(screen.getByRole('link', { name: /^Platform/ }))
+    await waitFor(() => expect(countsFor('platform')).toBe(1))
+
+    // A live change arrives on Platform while Jobs's old timer would still be pending.
+    shell.stream.push('change', { module: 'audit', kind: 'run', id: 'a1', topic: 'audit.run', version: '1' })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    await waitFor(() => expect(countsFor('platform')).toBe(2))
+    expect(countsFor('jobs')).toBe(1)
   })
 
   it('holds a counts refetch armed before Pause until Resume', async () => {
@@ -853,5 +1009,40 @@ describe('shell layout', () => {
 
     const attention = await screen.findByRole('button', { name: 'Attention' })
     expect(attention.className).toContain('hd-icon')
+  })
+
+  it('determines View only from the active module in a multi-module product rather than its first module', async () => {
+    const leases = moduleManifest('leases', { displayName: 'Leases', canOperate: false })
+    const rateLimits = moduleManifest('rate-limiting', { displayName: 'Rate limits', canOperate: true })
+    const state: BootstrapState = {
+      ...shellState([leases, rateLimits]),
+      products: [
+        {
+          id: 'platform',
+          label: 'Platform',
+          modules: ['leases', 'rate-limiting'],
+          sections: [
+            { module: 'leases', entries: [{ id: 'leases.nav', label: 'Leases', route: '' }] },
+            { module: 'rate-limiting', entries: [{ id: 'rl.nav', label: 'Rate limits', route: '' }] },
+          ],
+        },
+      ],
+    }
+
+    const first = renderShell(state, { path: '/rate-limiting', files: moduleFiles([leases, rateLimits]) })
+    await screen.findByRole('navigation', { name: 'Platform' })
+    expect(screen.queryByText('View only')).toBeNull()
+    first.unmount()
+
+    const reversed: BootstrapState = {
+      ...state,
+      modules: [
+        moduleManifest('leases', { displayName: 'Leases', canOperate: true }),
+        moduleManifest('rate-limiting', { displayName: 'Rate limits', canOperate: false }),
+      ],
+    }
+    renderShell(reversed, { path: '/rate-limiting', files: moduleFiles(reversed.modules) })
+    await screen.findByRole('navigation', { name: 'Platform' })
+    expect(screen.getByText('View only')).toBeTruthy()
   })
 })

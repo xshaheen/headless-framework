@@ -13,7 +13,6 @@ namespace Headless.Fencing;
 /// <param name="TenantId">The owning tenant, or empty for the host scope.</param>
 /// <param name="Kind">The lease kind.</param>
 /// <param name="Resource">The leased resource.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct LeaseKey(string TenantId, string Kind, string Resource)
 {

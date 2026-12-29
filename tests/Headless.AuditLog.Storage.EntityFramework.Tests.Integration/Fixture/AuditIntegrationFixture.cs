@@ -49,7 +49,11 @@ public static class AuditIntegrationFixture
 
         var clock = new FakeTimeProvider(Now);
         var currentTenant = new TestCurrentTenant { Id = TenantId };
-        var currentUser = new TestCurrentUser { UserId = new Headless.Primitives.UserId(UserId) };
+        var currentUser = new TestCurrentUser
+        {
+            IsAuthenticated = true,
+            UserId = new Headless.Primitives.UserId(UserId),
+        };
 
         var services = new ServiceCollection();
 

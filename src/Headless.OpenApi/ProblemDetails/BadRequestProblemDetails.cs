@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -9,6 +9,6 @@ namespace Headless.OpenApi;
 /// </summary>
 public sealed class BadRequestProblemDetails : HeadlessProblemDetails
 {
-    /// <summary>The stable descriptor identifying why the request was rejected, when one was supplied.</summary>
-    public ErrorDescriptor? Error { get; init; }
+    /// <summary>Why the request was rejected, identified by a stable code and a human-readable message.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

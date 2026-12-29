@@ -6,7 +6,6 @@ namespace Headless.Authentication;
 /// Optional observer notified on key session lifecycle transitions (issuance, rotation, reuse revocation, and explicit
 /// revocation) for auditing, metrics, or outbox event emission.
 /// </summary>
-[PublicAPI]
 public interface ISessionLifecycleHook
 {
     Task OnIssuedAsync(SessionRecord session, CancellationToken cancellationToken) => Task.CompletedTask;

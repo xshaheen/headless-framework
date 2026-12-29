@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "DecimalPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.DecimalPrimitive"/></summary>
 public sealed class DecimalPrimitiveTypeConverter : DecimalConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class DecimalPrimitiveTypeConverter : DecimalConverter
             return null;
         }
 
+        if (result is global::Headless.Primitives.DecimalPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new DecimalPrimitive((decimal)result);
+            return new global::Headless.Primitives.DecimalPrimitive((decimal)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse DecimalPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse DecimalPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.DecimalPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (decimal)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

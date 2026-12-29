@@ -9,7 +9,6 @@ namespace Headless.Hosting;
 /// <c>IServiceCollection.RequireSingletonService&lt;T&gt;(…)</c> are registered as scoped or transient. Every
 /// violation collected across the whole host is reported in a single throw.
 /// </summary>
-[PublicAPI]
 public sealed class InvalidServiceLifetimeException(string message, IReadOnlyList<ServiceLifetimeViolation> violations)
     : InvalidOperationException(message)
 {

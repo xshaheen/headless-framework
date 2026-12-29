@@ -60,7 +60,14 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _definitionManager.FindAsync("Users.Create", AbortToken).Returns(permission);
 
         // when
-        await _sut.SetAsync(_unit, "Users.Create", _ProviderName, _ProviderKey, isGranted: true, AbortToken);
+        await _sut.SetAsync(
+            _unit,
+            Permission.FromRuntimeName("Users.Create"),
+            _ProviderName,
+            _ProviderKey,
+            isGranted: true,
+            AbortToken
+        );
 
         // then the write enlisted and nothing was announced yet
         await _provider
@@ -75,12 +82,13 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _provider
             .DidNotReceiveWithAnyArgs()
             .SetAsync(default(PermissionDefinition)!, default!, default, AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
 
         // and the announcement goes out when the unit commits
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m =>
                     m.PermissionNames.Single() == "Users.Create"
                     && m.ProviderName == _ProviderName
@@ -122,9 +130,9 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _provider
             .DidNotReceiveWithAnyArgs()
             .SetVersionedAsync(default!, default!, default!, cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
         await _CommitAsync();
-        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
     }
 
     [Fact]
@@ -182,7 +190,14 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _currentTenant.Name.Returns("Tenant A");
 
         // when the write ran in tenant-a, and the unit completes after the code left it
-        await _sut.SetAsync(_unit, names, _ProviderName, _ProviderKey, isGranted: false, AbortToken);
+        await _sut.SetAsync(
+            _unit,
+            [.. names.Select(Permission.FromRuntimeName)],
+            _ProviderName,
+            _ProviderKey,
+            isGranted: false,
+            AbortToken
+        );
         _currentTenant.Id.Returns((string?)null);
         await _CommitAsync();
 
@@ -190,6 +205,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _currentTenant.Received(1).Change("tenant-a", "Tenant A");
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -207,10 +223,11 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
 
         // then
         _grantStore.ReceivedCalls().Should().BeEmpty();
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -245,12 +262,14 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "admin"),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
             );
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "auditor"),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
@@ -263,9 +282,10 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // given
         Func<Task>[] removals =
         [
-            () => _sut.UnsetAsync(_unit, "", _ProviderName, _ProviderKey, AbortToken),
             () => _sut.UnsetAsync(_unit, [], _ProviderName, _ProviderKey, AbortToken),
-            () => _sut.UnsetAsync(_unit, "Users.Create", _ProviderName, "", AbortToken),
+            () => _sut.UnsetAsync(_unit, (Permission)null!, _ProviderName, _ProviderKey, AbortToken),
+            () => _sut.UnsetAsync(_unit, [null!], _ProviderName, _ProviderKey, AbortToken),
+            () => _sut.UnsetAsync(_unit, Permission.FromRuntimeName("Users.Create"), _ProviderName, "", AbortToken),
             () => _sut.DeleteAsync(_unit, _ProviderName, (string)null!, AbortToken),
             () => _sut.DeleteAsync(_unit, _ProviderName, "admin ", AbortToken),
             () => _sut.DeleteAsync(_unit, null!, _ProviderKey, AbortToken),
@@ -299,10 +319,18 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     {
         // given
         _definitionManager.FindAsync("Missing", AbortToken).Returns((PermissionDefinition?)null);
-        _errorsDescriptor.PermissionIsNotDefined("Missing").Returns(new ErrorDescriptor("g:missing", "missing"));
+        _errorsDescriptor.PermissionIsNotDefined("Missing").Returns(new ConflictError("g:missing", "missing"));
 
         // when
-        var act = () => _sut.SetAsync(_unit, "Missing", _ProviderName, _ProviderKey, isGranted: true, AbortToken);
+        var act = () =>
+            _sut.SetAsync(
+                _unit,
+                Permission.FromRuntimeName("Missing"),
+                _ProviderName,
+                _ProviderKey,
+                isGranted: true,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -317,7 +345,15 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     public async Task should_refuse_a_null_unit()
     {
         // when
-        var act = () => _sut.SetAsync(null!, "Users.Create", _ProviderName, _ProviderKey, isGranted: true, AbortToken);
+        var act = () =>
+            _sut.SetAsync(
+                null!,
+                Permission.FromRuntimeName("Users.Create"),
+                _ProviderName,
+                _ProviderKey,
+                isGranted: true,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();
@@ -333,7 +369,15 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _grantProviderManager.ValueProviders.Returns([new AutonomousOnlyProvider()]);
 
         // when
-        var act = () => _sut.SetAsync(_unit, "Users.Create", "Custom", _ProviderKey, isGranted: true, AbortToken);
+        var act = () =>
+            _sut.SetAsync(
+                _unit,
+                Permission.FromRuntimeName("Users.Create"),
+                "Custom",
+                _ProviderKey,
+                isGranted: true,
+                AbortToken
+            );
 
         // then
         await act.Should()
@@ -344,7 +388,8 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         [
             async () =>
                 await _sut.SetVersionedAsync(_unit, _States(isGranted: true), "Custom", _ProviderKey, "v1", AbortToken),
-            () => _sut.UnsetAsync(_unit, "Users.Create", "Custom", _ProviderKey, AbortToken),
+            () =>
+                _sut.UnsetAsync(_unit, Permission.FromRuntimeName("Users.Create"), "Custom", _ProviderKey, AbortToken),
             () => _sut.DeleteAsync(_unit, "Custom", _ProviderKey, AbortToken),
             () => _sut.DeleteAsync(_unit, "Custom", [_ProviderKey], AbortToken),
             () => _sut.DeleteByProviderKeyPrefixAsync(_unit, "Custom", "ad", AbortToken),
@@ -386,20 +431,33 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Delete"]);
 
         // when — autonomous unset publishes immediately
-        await _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAndCommitAsync(
+            Permission.FromRuntimeName("Users.Create"),
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
 
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Create"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
             );
 
         // when — enlisted unset defers publication until commit
-        await _sut.UnsetAsync(_unit, "Users.Delete", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(
+            _unit,
+            Permission.FromRuntimeName("Users.Delete"),
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -408,6 +466,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -437,20 +496,33 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Read"]);
 
         // when the autonomous batch runs, it announces only the removed name, immediately
-        await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAndCommitAsync(
+            [.. names.Select(Permission.FromRuntimeName)],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
 
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Create" })),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
             );
 
         // when the enlisted batch runs, it announces only after the commit
-        await _sut.UnsetAsync(_unit, names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(
+            _unit,
+            [.. names.Select(Permission.FromRuntimeName)],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Read" })),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -459,6 +531,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Read" })),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -487,8 +560,19 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Retired"]);
 
         // when
-        await _sut.UnsetAsync("Users.Retired", _ProviderName, _ProviderKey, AbortToken);
-        await _sut.UnsetAsync(_unit, "Users.Retired", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAndCommitAsync(
+            Permission.FromRuntimeName("Users.Retired"),
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
+        await _sut.UnsetAsync(
+            _unit,
+            Permission.FromRuntimeName("Users.Retired"),
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
         await _CommitAsync();
 
         // then both paths reached the provider and announced the removal
@@ -498,6 +582,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken);
         await _bus.Received(2)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Retired"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -518,8 +603,19 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Retired"]);
 
         // when
-        await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
-        await _sut.UnsetAsync(_unit, names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAndCommitAsync(
+            [.. names.Select(Permission.FromRuntimeName)],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
+        await _sut.UnsetAsync(
+            _unit,
+            [.. names.Select(Permission.FromRuntimeName)],
+            _ProviderName,
+            _ProviderKey,
+            AbortToken
+        );
 
         // then the provider was asked to remove both names on each path
         await _provider
@@ -546,11 +642,13 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _definitionManager.FindAsync("Users.Retired", AbortToken).Returns((PermissionDefinition?)null);
         _errorsDescriptor
             .PermissionsProviderNotFound("Missing")
-            .Returns(new ErrorDescriptor("g:provider_missing", "missing"));
+            .Returns(new ConflictError("g:provider_missing", "missing"));
 
         // when
-        var autonomous = () => _sut.UnsetAsync("Users.Retired", "Missing", _ProviderKey, AbortToken);
-        var enlisted = () => _sut.UnsetAsync(_unit, "Users.Retired", "Missing", _ProviderKey, AbortToken);
+        var autonomous = () =>
+            _sut.UnsetAndCommitAsync(Permission.FromRuntimeName("Users.Retired"), "Missing", _ProviderKey, AbortToken);
+        var enlisted = () =>
+            _sut.UnsetAsync(_unit, Permission.FromRuntimeName("Users.Retired"), "Missing", _ProviderKey, AbortToken);
 
         // then
         await autonomous.Should().ThrowAsync<ConflictException>();
@@ -567,14 +665,86 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _definitionManager.FindAsync("Users.Create", AbortToken).Returns(disabled);
         _errorsDescriptor
             .PermissionDisabled("Users.Create")
-            .Returns(new ErrorDescriptor("g:permission_disabled", "disabled"));
+            .Returns(new ConflictError("g:permission_disabled", "disabled"));
 
         // when
-        var act = () => _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+        var act = () =>
+            _sut.UnsetAndCommitAsync(
+                Permission.FromRuntimeName("Users.Create"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
         _grantStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_provider_store_and_announcement_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // when — empty batch for both a registered enlistable provider and an unregistered provider
+        await _sut.DeleteAsync(_unit, _ProviderName, [], AbortToken);
+        await _sut.DeleteAsync(_unit, "RetiredProvider", [], AbortToken);
+
+        // then
+        _provider.ReceivedCalls().Should().BeEmpty();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_not_throw_for_non_enlistable_provider_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given — a provider that cannot join a unit of work
+        var nonEnlistable = new AutonomousOnlyProvider();
+        _grantProviderManager.ValueProviders.Returns([_provider, nonEnlistable]);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, nonEnlistable.Name, [], AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _provider.ReceivedCalls().Should().BeEmpty();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_non_enlistable_provider_with_not_supported_for_non_empty_keys_even_when_unit_completed()
+    {
+        // given — a provider that cannot join a unit of work and a completed unit
+        var nonEnlistable = new AutonomousOnlyProvider();
+        _grantProviderManager.ValueProviders.Returns([_provider, nonEnlistable]);
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, nonEnlistable.Name, [_ProviderKey], AbortToken);
+
+        // then — non-empty batch keeps the provider capability failure rather than preempting it with unit state
+        await act.Should()
+            .ThrowExactlyAsync<NotSupportedException>()
+            .WithMessage("*'Custom'*IEnlistablePermissionGrantProvider*");
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
     }
 
     private static Dictionary<string, bool?> _States(bool? isGranted)

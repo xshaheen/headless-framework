@@ -63,7 +63,10 @@ public sealed class ConsumerTuningProviderConfigTests : TestBase
         metadata.ProviderConfigs.Values.Should().BeEquivalentTo<object>([kept, other]);
     }
 
-    private sealed record TunedMessage;
+    private sealed record TunedMessage
+    {
+        public static readonly SignalTopic<TunedMessage> Topic = new("TunedMessage");
+    }
 
     private sealed record FakeProviderConfig(string Value);
 

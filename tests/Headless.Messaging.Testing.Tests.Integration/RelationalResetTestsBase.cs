@@ -10,7 +10,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-public sealed record GatedEvent(string Id);
+public sealed record GatedEvent(string Id)
+{
+    public static readonly SignalTopic<GatedEvent> Topic = new("tests.messaging-testing.gated-event");
+}
 
 /// <summary>Holds a consumption open until the test releases it, so a test can race a reset against in-flight work.</summary>
 public sealed class GatedConsumer : IConsume<GatedEvent>
@@ -38,7 +41,10 @@ public sealed class GatedConsumer : IConsume<GatedEvent>
 public sealed class GatedModule : IMessagingModule
 {
     // The registered singleton is resolved before one is built, so the test drives the instance it holds.
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(GatedEvent.Topic);
+
         catalog.AddBusConsumer<GatedConsumer, GatedEvent>(
             "tests.messaging-testing.gated",
             everyInstance: false,
@@ -47,6 +53,7 @@ public sealed class GatedModule : IMessagingModule
                     .GetServiceOrCreateInstance<GatedConsumer>(services)
                     .ConsumeAsync((ConsumeContext<GatedEvent>)context, cancellationToken)
         );
+    }
 }
 
 /// <summary>
@@ -89,7 +96,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
         var consumer = host.Provider.GetRequiredService<GatedConsumer>();
 
-        await harness.Publisher.PublishAsync(new GatedEvent("G1"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GatedEvent.Topic, new GatedEvent("G1"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // when: the consumer is mid-execution, so its received row is still Scheduled; whether the reset holds while
@@ -120,7 +127,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
         var consumer = host.Provider.GetRequiredService<GatedConsumer>();
 
-        await harness.Publisher.PublishAsync(new GatedEvent("G2"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GatedEvent.Topic, new GatedEvent("G2"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         try
@@ -151,7 +158,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
         var tables = host.Provider.GetRequiredService<IStorageTableNames>();
 
-        await harness.Publisher.PublishAsync(new GatedEvent("G4"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GatedEvent.Topic, new GatedEvent("G4"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         try
@@ -200,6 +207,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var queued = new MessageListQuery { MessageType = MessageType.Publish, Status = StatusName.Queued };
 
         await harness.Publisher.PublishAsync(
+            GatedEvent.Topic,
             new GatedEvent("G3"),
             new PublishOptions { Delay = TimeSpan.FromSeconds(30) },
             AbortToken
@@ -261,7 +269,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var consumer = host.Provider.GetRequiredService<GatedConsumer>();
 
         await _StoreAndAbandonOnAnotherHostAsync(connectionString);
-        await harness.Publisher.PublishAsync(new GatedEvent("G5"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GatedEvent.Topic, new GatedEvent("G5"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         try
@@ -315,7 +323,11 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var consumer = host.Provider.GetRequiredService<GatedConsumer>();
         var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
         await _StoreAndAbandonOnAnotherHostAsync(host.ConnectionString);
-        await harness.Publisher.PublishAsync(new GatedEvent("flush-local"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            GatedEvent.Topic,
+            new GatedEvent("flush-local"),
+            cancellationToken: AbortToken
+        );
 
         try
         {
@@ -355,7 +367,11 @@ public abstract partial class RelationalResetTestsBase : TestBase
         var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
         await _StoreAndAbandonOnAnotherHostAsync(host.ConnectionString);
         consumer.Release();
-        await harness.Publisher.PublishAsync(new GatedEvent("reset-local"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            GatedEvent.Topic,
+            new GatedEvent("reset-local"),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForInboxCommittedAsync<GatedEvent>(
             timeout: _LoadedDatabaseBound,
             cancellationToken: AbortToken
@@ -406,7 +422,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<GatedEvent>(_MessageName, MessageLanes.Bus);
+            messaging.Message(GatedEvent.Topic, MessageLanes.Bus);
             messaging.AddModule<GatedModule>();
         });
         return services;

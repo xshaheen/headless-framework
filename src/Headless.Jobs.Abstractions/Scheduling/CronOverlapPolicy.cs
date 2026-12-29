@@ -22,7 +22,6 @@ namespace Headless.Jobs;
 /// <c>CANCEL_OTHER</c>) is not offered: cron occurrences have no durable cross-node cancellation to build it on.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public enum CronOverlapPolicy
 {
     /// <summary>Default. Occurrences are materialized on schedule whether or not an earlier one is unfinished.</summary>

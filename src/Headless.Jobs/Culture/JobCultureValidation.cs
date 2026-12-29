@@ -19,7 +19,6 @@ internal static partial class JobCultureValidation
     /// <see cref="BaseJobEntity.UICulture"/> pair (including <see langword="null"/> and single-slot values)
     /// across the schedule pipeline without capturing ambient culture or expanding a single slot.
     /// </summary>
-    [MustDisposeResource]
     internal static IDisposable PreserveStoredCultureScope()
     {
         var previous = _PreserveStoredCulture.Value;
@@ -83,7 +82,6 @@ internal static partial class JobCultureValidation
         return culture.Name;
     }
 
-    [MustDisposeResource]
     internal static IDisposable? EnterCultureScope(string? cultureTag, string? uiCultureTag, ILogger? logger)
     {
         var resolvedCulture = _ParseStoredTag(cultureTag, nameof(JobExecutionState.Culture), logger);

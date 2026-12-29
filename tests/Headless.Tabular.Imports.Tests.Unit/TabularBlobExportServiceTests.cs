@@ -116,4 +116,167 @@ public sealed class TabularBlobExportServiceTests : TestBase
         await using var rr = await reader.OpenAsync(dl!.Stream, TabularFormat.Xlsx, cancellationToken: AbortToken);
         rr.Headers.Should().Equal("Key", "Value");
     }
+
+    [Fact]
+    public async Task should_delete_already_uploaded_parts_when_multi_part_enumeration_or_presigning_fails()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.SweepInterval = null);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var exporter = sp.GetRequiredService<ITabularBlobExportService>();
+        TabularColumn[] columns = [new() { Key = "k", Header = "Key" }];
+
+        // 1. Multi-part enumeration throws after parts 1 and 2 have already been uploaded.
+        // Also verify a failed cleanup delete on part 1 does not skip deleting part 2 or mask the original failure.
+        static async IAsyncEnumerable<IReadOnlyList<TabularCellValue>> failingMultiPartRows()
+        {
+            yield return ["R1"];
+            yield return ["R2"];
+            yield return ["R3"];
+            yield return ["R4"];
+            yield return ["R5"];
+            await Task.Yield();
+            throw new IOException("Source enumeration failed.");
+        }
+
+        blobs.ShouldFailDelete = static loc => loc.Path.EndsWith("-part-0001.csv", StringComparison.Ordinal);
+
+        var actEnumFail = () =>
+            exporter
+                .ExportToBlobsAsync(
+                    new TabularBlobExportRequest
+                    {
+                        Container = "exports",
+                        PathPrefix = "cleanup/multi",
+                        Format = TabularFormat.Csv,
+                        MaxRowsPerPart = 2,
+                    },
+                    columns,
+                    failingMultiPartRows(),
+                    AbortToken
+                )
+                .AsTask();
+
+        await actEnumFail.Should().ThrowAsync<IOException>().WithMessage("*Source enumeration failed*");
+        (await blobs.ExistsAsync(new BlobLocation("exports", "cleanup/multi-part-0001.csv"), AbortToken))
+            .Should()
+            .BeTrue();
+        (await blobs.ExistsAsync(new BlobLocation("exports", "cleanup/multi-part-0002.csv"), AbortToken))
+            .Should()
+            .BeFalse();
+        blobs.ShouldFailDelete = null;
+
+        // 2. Single-part presigning throws after upload succeeded.
+        static async IAsyncEnumerable<IReadOnlyList<TabularCellValue>> singlePartRows()
+        {
+            yield return ["S1"];
+            await Task.CompletedTask;
+        }
+
+        blobs.FailPresign = true;
+        var actPresignFail = () =>
+            exporter
+                .ExportToBlobsAsync(
+                    new TabularBlobExportRequest
+                    {
+                        Container = "exports",
+                        PathPrefix = "cleanup/single",
+                        Format = TabularFormat.Csv,
+                        PresignedDownloadExpiry = TimeSpan.FromMinutes(10),
+                    },
+                    columns,
+                    singlePartRows(),
+                    AbortToken
+                )
+                .AsTask();
+
+        await actPresignFail.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Presign failed*");
+        (await blobs.ExistsAsync(new BlobLocation("exports", "cleanup/single.csv"), AbortToken)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("exports", "/", null)]
+    [InlineData("exports", "///", null)]
+    [InlineData("exports", "/abs/path", null)]
+    [InlineData("exports", "../escape", null)]
+    [InlineData("exports", "valid/prefix", "bad\r\nname.csv")]
+    [InlineData("exports", "valid/prefix", "report.csv\r\n")]
+    [InlineData("exports", "valid/prefix", "dir/report.csv")]
+    [InlineData("exports", "valid/prefix", ".csv")]
+    public async Task should_reject_invalid_export_prefix_or_download_file_name_before_enumerating_rows(
+        string container,
+        string pathPrefix,
+        string? downloadFileName
+    )
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.SweepInterval = null);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var exporter = sp.GetRequiredService<ITabularBlobExportService>();
+        TabularColumn[] columns = [new() { Key = "k", Header = "Key" }];
+
+        var enumerated = false;
+        async IAsyncEnumerable<IReadOnlyList<TabularCellValue>> trackedRows()
+        {
+            enumerated = true;
+            yield return ["A"];
+            await Task.CompletedTask;
+        }
+
+        var actSingle = () =>
+            exporter
+                .ExportToBlobsAsync(
+                    new TabularBlobExportRequest
+                    {
+                        Container = container,
+                        PathPrefix = pathPrefix,
+                        Format = TabularFormat.Csv,
+                        PresignedDownloadExpiry = TimeSpan.FromMinutes(5),
+                        DownloadFileName = downloadFileName,
+                    },
+                    columns,
+                    trackedRows(),
+                    AbortToken
+                )
+                .AsTask();
+
+        await actSingle.Should().ThrowAsync<ArgumentException>();
+        enumerated.Should().BeFalse();
+
+        var actMulti = () =>
+            exporter
+                .ExportToBlobsAsync(
+                    new TabularBlobExportRequest
+                    {
+                        Container = container,
+                        PathPrefix = pathPrefix,
+                        Format = TabularFormat.Csv,
+                        MaxRowsPerPart = 10,
+                        PresignedDownloadExpiry = TimeSpan.FromMinutes(5),
+                        DownloadFileName = downloadFileName,
+                    },
+                    columns,
+                    trackedRows(),
+                    AbortToken
+                )
+                .AsTask();
+
+        await actMulti.Should().ThrowAsync<ArgumentException>();
+        enumerated.Should().BeFalse();
+    }
 }

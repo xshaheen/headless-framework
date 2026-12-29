@@ -10,7 +10,6 @@ namespace Headless.UnitOfWork;
 /// <see cref="Completed" /> or <see cref="Failed" />. Rollback and abandonment move from
 /// <see cref="Active" /> directly to <see cref="Failed" />. Only <see cref="Active" /> accepts registrations.
 /// </remarks>
-[PublicAPI]
 public enum UnitOfWorkState
 {
     /// <summary>The unit is open, owns its resource (if any), and accepts registrations.</summary>

@@ -18,7 +18,7 @@ public static partial class Argument
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [return: SystemNotNull]
     public static T IsNotNull<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] T? argument,
+        [SystemNotNull] T? argument,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
@@ -40,7 +40,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T IsNotNull<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] T? argument,
+        [SystemNotNull] T? argument,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )

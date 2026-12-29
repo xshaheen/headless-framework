@@ -9,7 +9,6 @@ using Headless.IO;
 namespace System.IO;
 
 /// <summary>Extension methods for reading from, writing to, and converting <see cref="Stream"/> instances.</summary>
-[PublicAPI]
 public static class HeadlessStreamExtensions
 {
     #region Converter
@@ -61,7 +60,6 @@ public static class HeadlessStreamExtensions
     /// <returns>The full content of the stream as a string.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while reading the stream.</exception>
-    [MustUseReturnValue]
     public static string GetAllText(this Stream stream, Encoding? encoding = null)
     {
         Argument.IsNotNull(stream);
@@ -84,7 +82,6 @@ public static class HeadlessStreamExtensions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> or <paramref name="encoding"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while reading the stream.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
-    [MustUseReturnValue]
     public static async Task<string> GetAllTextAsync(
         this Stream stream,
         Encoding encoding,
@@ -93,6 +90,7 @@ public static class HeadlessStreamExtensions
     {
         Argument.IsNotNull(stream);
         Argument.IsNotNull(encoding);
+        cancellationToken.ThrowIfCancellationRequested();
 
         stream.ResetPosition();
         using var reader = new StreamReader(stream, encoding, leaveOpen: true);
@@ -111,7 +109,6 @@ public static class HeadlessStreamExtensions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while reading the stream.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
-    [MustUseReturnValue]
     public static Task<string> GetAllTextAsync(this Stream stream, CancellationToken cancellationToken = default)
     {
         return stream.GetAllTextAsync(StringHelper.Utf8WithoutBom, cancellationToken);
@@ -128,7 +125,6 @@ public static class HeadlessStreamExtensions
     /// <returns>A byte array containing the full content of the stream.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while reading the stream.</exception>
-    [MustUseReturnValue]
     public static byte[] GetAllBytes(this Stream stream)
     {
         Argument.IsNotNull(stream);
@@ -141,11 +137,28 @@ public static class HeadlessStreamExtensions
         }
 
         // Seekable streams expose their length, so read straight into an exact-size buffer and skip the
-        // MemoryStream + second ToArray() copy.
+        // MemoryStream + second ToArray() copy, trimming if the stream reaches EOF earlier than reported.
         if (stream.CanSeek)
         {
-            var buffer = new byte[checked((int)stream.Length)];
-            stream.ReadExactly(buffer);
+            var expectedLength = checked((int)stream.Length);
+            if (expectedLength == 0)
+            {
+                return [];
+            }
+
+            var buffer = new byte[expectedLength];
+            var totalRead = 0;
+
+            while (totalRead < expectedLength)
+            {
+                var bytesRead = stream.Read(buffer, totalRead, expectedLength - totalRead);
+                if (bytesRead == 0)
+                {
+                    return buffer[..totalRead];
+                }
+
+                totalRead += bytesRead;
+            }
 
             return buffer;
         }
@@ -165,10 +178,10 @@ public static class HeadlessStreamExtensions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while reading the stream.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
-    [MustUseReturnValue]
     public static async Task<byte[]> GetAllBytesAsync(this Stream stream, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
 
         stream.ResetPosition();
 
@@ -178,11 +191,31 @@ public static class HeadlessStreamExtensions
         }
 
         // Seekable streams expose their length, so read straight into an exact-size buffer and skip the
-        // MemoryStream + second ToArray() copy.
+        // MemoryStream + second ToArray() copy, trimming if the stream reaches EOF earlier than reported.
         if (stream.CanSeek)
         {
-            var buffer = new byte[checked((int)stream.Length)];
-            await stream.ReadExactlyAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var expectedLength = checked((int)stream.Length);
+            if (expectedLength == 0)
+            {
+                return [];
+            }
+
+            var buffer = new byte[expectedLength];
+            var totalRead = 0;
+
+            while (totalRead < expectedLength)
+            {
+                var bytesRead = await stream
+                    .ReadAsync(buffer.AsMemory(totalRead, expectedLength - totalRead), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (bytesRead == 0)
+                {
+                    return buffer[..totalRead];
+                }
+
+                totalRead += bytesRead;
+            }
 
             return buffer;
         }
@@ -249,6 +282,7 @@ public static class HeadlessStreamExtensions
         cancellationToken.ThrowIfCancellationRequested();
         await using var writer = new StreamWriter(stream, encoding, leaveOpen: true);
         await writer.WriteAsync(text.AsMemory(), cancellationToken).ConfigureAwait(false);
+        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -283,7 +317,6 @@ public static class HeadlessStreamExtensions
     /// <returns>A new <see cref="MemoryStream"/> containing the copied content.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while copying.</exception>
-    [MustUseReturnValue]
     public static MemoryStream CreateMemoryStream(this Stream stream)
     {
         Argument.IsNotNull(stream);
@@ -305,7 +338,6 @@ public static class HeadlessStreamExtensions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="IOException">Thrown when an I/O error occurs while copying.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
-    [MustUseReturnValue]
     public static async Task<MemoryStream> CreateMemoryStreamAsync(
         this Stream stream,
         CancellationToken cancellationToken = default

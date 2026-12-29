@@ -2444,14 +2444,4 @@ public sealed class JobExecutionTimeoutTests : TestBase
             return next(cancellationToken);
         }
     }
-
-    private sealed class WallClockJumpableFakeTimeProvider(DateTimeOffset startTime) : FakeTimeProvider(startTime)
-    {
-        private long _wallClockOffsetTicks;
-
-        public void JumpWallClock(TimeSpan delta) => Interlocked.Add(ref _wallClockOffsetTicks, delta.Ticks);
-
-        public override DateTimeOffset GetUtcNow() =>
-            base.GetUtcNow().AddTicks(Volatile.Read(ref _wallClockOffsetTicks));
-    }
 }

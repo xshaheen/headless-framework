@@ -12,7 +12,9 @@ namespace Tests.Values;
 public sealed class SettingsSnapshotTests : TestBase
 {
     private const string _PublicLimit = "RateLimit.Public";
+    private static readonly Setting<string?> _PublicLimitKey = new(_PublicLimit, SettingScope.User);
     private const string _UserLimit = "RateLimit.User";
+    private static readonly Setting<string?> _UserLimitKey = new(_UserLimit, SettingScope.User);
 
     private readonly Dictionary<string, string?> _stored = [with(StringComparer.Ordinal)];
     private readonly ISettingManager _settingManager = Substitute.For<ISettingManager>();
@@ -35,7 +37,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         _settingManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Setting>>(),
                 SettingValueProviderNames.Global,
                 null,
                 true,
@@ -44,7 +46,7 @@ public sealed class SettingsSnapshotTests : TestBase
             .Returns(call =>
                 _readFailure is not null
                     ? Task.FromException<IReadOnlyList<SettingValue>>(_readFailure)
-                    : _ReadStoredAsync(call.Arg<IReadOnlyCollection<string>>())
+                    : _ReadStoredAsync([.. call.Arg<IReadOnlyCollection<Setting>>().Select(setting => setting.Name)])
             );
 
         _definitionManager
@@ -176,7 +178,7 @@ public sealed class SettingsSnapshotTests : TestBase
         using var listLogs = new RecordingLoggerProvider();
         // given - a record holding a list compares by reference, so equality of T cannot decide the revision
         using var sut = new SettingsSnapshot<ListPolicy>(
-            [_PublicLimit, _UserLimit],
+            [_PublicLimitKey, _UserLimitKey],
             values => new ListPolicy([.. values.Values]),
             TimeSpan.FromMinutes(1),
             _settingManager,
@@ -802,7 +804,7 @@ public sealed class SettingsSnapshotTests : TestBase
     private SettingsSnapshot<Policy> _CreateSut(Func<IReadOnlyDictionary<string, string?>, Policy>? bind = null)
     {
         return new SettingsSnapshot<Policy>(
-            [_PublicLimit, _UserLimit],
+            [_PublicLimitKey, _UserLimitKey],
             values =>
             {
                 Interlocked.Increment(ref _binds);

@@ -6,7 +6,6 @@ namespace Headless.Caching;
 /// Base options shared by every cache provider (for example <c>InMemoryCacheOptions</c>, <c>RedisCacheOptions</c>,
 /// <c>HybridCacheOptions</c>). Provider-specific options extend this class.
 /// </summary>
-[PublicAPI]
 public class CacheOptions
 {
     /// <summary>

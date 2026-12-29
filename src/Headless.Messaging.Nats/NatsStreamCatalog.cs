@@ -14,11 +14,11 @@ namespace Headless.Messaging.Nats;
 /// Declare a stream when its name, subjects, or limits matter to operators, or when it is provisioned outside the
 /// application (the NATS CLI, Terraform, the NACK Kubernetes controller) and Headless must never change it.
 /// </remarks>
-[PublicAPI]
 public sealed class NatsStreamCatalog
 {
-    // nats-server rejects stream names containing whitespace, '.', '*', '>', '/', or '\' (they become file names and
-    // subject tokens), and Headless reserves the names it derives.
+    // nats-server rejects stream names longer than JSMaxNameLen (255 bytes) or containing whitespace, control chars,
+    // '.', '*', '>', '/', or '\' (they become file names and subject tokens), and Headless reserves the names it derives.
+    private const int _MaxStreamNameBytes = 255;
     private static readonly char[] _InvalidNameCharacters = ['.', '*', '>', '/', '\\'];
 
     // Subject spaces Headless or the server owns: replies, JetStream's API, system events, and inboxes.
@@ -105,32 +105,90 @@ public sealed class NatsStreamCatalog
         return this;
     }
 
-    // Declarations are validated as written; the prefix rewrites them afterwards, uniformly, so no two of them can come
-    // to overlap and none moves into a reserved subject space.
+    // Declarations are validated as written; applying a host prefix rewrites owned stream names and 'headless.' subjects,
+    // which can collide with a bound stream's name or subjects, so the rewritten catalog is re-validated before mutating.
     internal void ApplyHostPrefix(string hostPrefix)
     {
-        for (var i = 0; i < _streams.Count; i++)
+        if (hostPrefix.Length == 0)
         {
-            var spec = _streams[i];
-            _streams[i] = spec with
-            {
-                Name = spec.Owned ? NatsPhysicalAddress.OwnedDeclaredStream(hostPrefix, spec.Name) : spec.Name,
-                Subjects =
-                [
-                    .. spec.Subjects.Select(subject => NatsPhysicalAddress.DeclaredSubject(hostPrefix, subject)),
-                ],
-            };
+            return;
         }
+
+        var rewritten = new List<NatsStreamSpec>(_streams.Count);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var spec in _streams)
+        {
+            var newName = spec.Owned ? NatsPhysicalAddress.OwnedDeclaredStream(hostPrefix, spec.Name) : spec.Name;
+
+            if (Encoding.UTF8.GetByteCount(newName) > _MaxStreamNameBytes)
+            {
+                throw new InvalidOperationException(
+                    $"NATS stream '{spec.Name}' with host prefix '{hostPrefix}' becomes '{newName}', which exceeds the {_MaxStreamNameBytes}-byte NATS limit."
+                );
+            }
+
+            if (!names.Add(newName))
+            {
+                throw new InvalidOperationException(
+                    $"NATS stream '{newName}' collides with another declared stream after applying host prefix '{hostPrefix}'."
+                );
+            }
+
+            string[] newSubjects =
+            [
+                .. spec.Subjects.Select(subject => NatsPhysicalAddress.DeclaredSubject(hostPrefix, subject)),
+            ];
+
+            for (var i = 0; i < newSubjects.Length; i++)
+            {
+                for (var j = i + 1; j < newSubjects.Length; j++)
+                {
+                    if (NatsStreamReconciliation.Overlaps(newSubjects[i], newSubjects[j]))
+                    {
+                        throw new InvalidOperationException(
+                            $"NATS stream '{newName}' has overlapping subjects '{newSubjects[i]}' and '{newSubjects[j]}' after applying host prefix '{hostPrefix}'."
+                        );
+                    }
+                }
+
+                var overlapping = rewritten.Find(other =>
+                    other.Subjects.Any(otherSubject => NatsStreamReconciliation.Overlaps(otherSubject, newSubjects[i]))
+                );
+                if (overlapping is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"NATS stream '{newName}' subject '{newSubjects[i]}' overlaps stream '{overlapping.Name}' after applying host prefix '{hostPrefix}'."
+                    );
+                }
+            }
+
+            rewritten.Add(spec with { Name = newName, Subjects = newSubjects });
+        }
+
+        _streams.Clear();
+        _streams.AddRange(rewritten);
     }
 
     private void _ValidateName(string name)
     {
         Argument.IsNotNullOrWhiteSpace(name);
 
-        if (name.IndexOfAny(_InvalidNameCharacters) >= 0 || name.Any(char.IsWhiteSpace))
+        if (
+            name.IndexOfAny(_InvalidNameCharacters) >= 0
+            || name.Any(static c => char.IsWhiteSpace(c) || char.IsControl(c))
+        )
         {
             throw new ArgumentException(
-                $"NATS stream name '{name}' cannot contain whitespace, '.', '*', '>', '/', or '\\'.",
+                $"NATS stream name '{name}' cannot contain whitespace, control characters, '.', '*', '>', '/', or '\\'.",
+                nameof(name)
+            );
+        }
+
+        if (Encoding.UTF8.GetByteCount(name) > _MaxStreamNameBytes)
+        {
+            throw new ArgumentException(
+                $"NATS stream name '{name}' exceeds the {_MaxStreamNameBytes}-byte NATS limit.",
                 nameof(name)
             );
         }
@@ -156,12 +214,14 @@ public sealed class NatsStreamCatalog
             throw new ArgumentException($"NATS stream '{name}' must declare at least one subject.", nameof(subjects));
         }
 
+        var accepted = new List<string>(subjects.Count);
+
         foreach (var subject in subjects)
         {
-            if (string.IsNullOrWhiteSpace(subject) || subject.Split('.').Any(string.IsNullOrEmpty))
+            if (NatsExternalSubjectRules.FilterError(subject) is { } error)
             {
                 throw new ArgumentException(
-                    $"NATS stream '{name}' has an invalid subject '{subject}'.",
+                    $"NATS stream '{name}' has an invalid subject '{subject}': {error}.",
                     nameof(subjects)
                 );
             }
@@ -170,6 +230,15 @@ public sealed class NatsStreamCatalog
             {
                 throw new ArgumentException(
                     $"NATS stream '{name}' subject '{subject}' overlaps a reserved subject space ({string.Join(", ", _ReservedSubjects)}).",
+                    nameof(subjects)
+                );
+            }
+
+            var intraOverlap = accepted.Find(other => NatsStreamReconciliation.Overlaps(other, subject));
+            if (intraOverlap is not null)
+            {
+                throw new ArgumentException(
+                    $"NATS stream '{name}' has overlapping subjects '{intraOverlap}' and '{subject}'.",
                     nameof(subjects)
                 );
             }
@@ -186,12 +255,13 @@ public sealed class NatsStreamCatalog
                     nameof(subjects)
                 );
             }
+
+            accepted.Add(subject);
         }
     }
 }
 
 /// <summary>Configures a stream declared with <see cref="NatsStreamCatalog.Own"/>.</summary>
-[PublicAPI]
 public sealed class NatsStreamBuilder
 {
     private readonly List<string> _subjects = [];

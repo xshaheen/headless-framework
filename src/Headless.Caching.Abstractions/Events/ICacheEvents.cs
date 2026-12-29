@@ -26,7 +26,6 @@ namespace Headless.Caching;
 /// In-memory evictions fire on <see cref="Eviction"/> of the concrete in-memory cache.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ICacheEvents
 {
     /// <summary>A value was served (fresh, or a fail-safe stale reserve — see <see cref="CacheHitEventArgs.IsStale"/>).</summary>
@@ -94,7 +93,6 @@ public interface ICacheEvents
 }
 
 /// <summary>The low-level memory (L1) tier events of a hybrid cache.</summary>
-[PublicAPI]
 public interface ICacheMemoryEvents
 {
     /// <summary>The L1 store read hit.</summary>
@@ -105,7 +103,6 @@ public interface ICacheMemoryEvents
 }
 
 /// <summary>The low-level distributed (L2) tier events of a hybrid cache.</summary>
-[PublicAPI]
 public interface ICacheDistributedEvents
 {
     /// <summary>The L2 store read hit.</summary>

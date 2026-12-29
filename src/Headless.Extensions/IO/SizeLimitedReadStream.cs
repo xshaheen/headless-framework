@@ -14,7 +14,6 @@ namespace Headless.IO;
 /// consuming an arbitrarily large caller buffer from the inner stream.
 /// </remarks>
 #pragma warning disable CA1065 // Stream requires unsupported Length and Position property members.
-[PublicAPI]
 public sealed class SizeLimitedReadStream : Stream, IHasIsDisposed
 {
     private readonly Stream _stream;

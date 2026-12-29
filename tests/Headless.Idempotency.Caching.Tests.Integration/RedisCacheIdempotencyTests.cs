@@ -203,14 +203,18 @@ public sealed class RedisCacheIdempotencyTests(RedisIdempotencyFixture fixture) 
     {
         await using var host = await fixture.CreateHostAsync(_Prefix(), AbortToken);
         var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(cancellationToken: AbortToken);
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                var enlisted = async () =>
+                    await unit.Idempotency.AdmitAsync(_Key(), _Fingerprint, cancellationToken: AbortToken);
 
-        var enlisted = async () =>
-            await unit.Idempotency.AdmitAsync(_Key(), _Fingerprint, cancellationToken: AbortToken);
-
-        (await enlisted.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("UsePostgreSql, UseSqlServer, or UseInMemory");
+                (await enlisted.Should().ThrowAsync<InvalidOperationException>())
+                    .Which.Message.Should()
+                    .Contain("UsePostgreSql, UseSqlServer, or UseInMemory");
+            },
+            AbortToken
+        );
     }
 
     private static async Task<IdempotentAdmission> _AdmitAsync(RedisIdempotencyHost host, string key)

@@ -51,19 +51,32 @@ internal sealed class HybridCacheInvalidationRouter(
 
     public async ValueTask OnSubscriptionEstablishedAsync(long generation, CancellationToken cancellationToken)
     {
-        if (cacheProvider.GetCacheOrNull(CacheConstants.HybridCacheProvider) is HybridCache defaultCache)
-        {
-            await defaultCache.FlushLocalAfterSubscriptionGapAsync(generation, cancellationToken).ConfigureAwait(false);
-        }
+        await _FlushCacheAsync(CacheConstants.HybridCacheProvider, generation, cancellationToken).ConfigureAwait(false);
 
         foreach (var name in cacheProvider.RegisteredNames)
         {
-            if (cacheProvider.GetCacheOrNull(name) is HybridCache namedCache)
+            await _FlushCacheAsync(name, generation, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask _FlushCacheAsync(string cacheName, long generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (cacheProvider.GetCacheOrNull(cacheName) is HybridCache cache)
             {
-                await namedCache
-                    .FlushLocalAfterSubscriptionGapAsync(generation, cancellationToken)
-                    .ConfigureAwait(false);
+                await cache.FlushLocalAfterSubscriptionGapAsync(generation, cancellationToken).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+#pragma warning disable CA1031 // One failing or disposed hybrid cache must not skip flushing the remaining hybrid caches.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToFlushCacheAfterSubscriptionGap(exception, cacheName, generation);
         }
     }
 
@@ -76,7 +89,7 @@ internal sealed class HybridCacheInvalidationRouter(
 internal static partial class HybridCacheInvalidationRouterLoggerExtensions
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 301,
         EventName = "FailedToProcessCacheInvalidation",
         Level = LogLevel.Error,
         Message = "Failed to process cache invalidation message (instanceId={InstanceId}, keyCount={KeyCount}, hasPrefix={HasPrefix}, flushAll={FlushAll})"
@@ -88,5 +101,18 @@ internal static partial class HybridCacheInvalidationRouterLoggerExtensions
         int keyCount,
         bool hasPrefix,
         bool flushAll
+    );
+
+    [LoggerMessage(
+        EventId = 302,
+        EventName = "FailedToFlushCacheAfterSubscriptionGap",
+        Level = LogLevel.Error,
+        Message = "Failed to flush local hybrid cache {CacheName} after subscription gap (generation={Generation})"
+    )]
+    internal static partial void LogFailedToFlushCacheAfterSubscriptionGap(
+        this ILogger logger,
+        Exception exception,
+        string cacheName,
+        long generation
     );
 }

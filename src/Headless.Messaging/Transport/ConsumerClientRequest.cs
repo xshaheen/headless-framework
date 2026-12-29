@@ -12,7 +12,6 @@ namespace Headless.Messaging.Transport;
 /// derived from <see cref="SubscriptionName"/> and <see cref="InstanceId"/>, and that the broker removes once the process
 /// no longer holds it.
 /// </remarks>
-[PublicAPI]
 public sealed record ConsumerClientRequest
 {
     /// <summary>Initializes a new instance of the <see cref="ConsumerClientRequest"/> class.</summary>
@@ -98,7 +97,6 @@ public sealed record ConsumerClientRequest
 }
 
 /// <summary>How the processes that open one subscription share its messages.</summary>
-[PublicAPI]
 public enum ConsumerSubscriptionKind
 {
     /// <summary>

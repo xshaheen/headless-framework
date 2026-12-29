@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// handle so the branch can be extended further. Once <see cref="JobWorkflowBuilder.Build"/> has been called the owning
 /// chain is frozen and every authoring method on its handles throws.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowNodeBuilder
 {
     private readonly JobWorkflowBuilder _owner;
@@ -520,7 +519,7 @@ public sealed class JobWorkflowNodeBuilder
     /// This node already has a success edge, fan-out, or decision, <paramref name="configure"/> declared no path or
     /// duplicate paths, or the owning workflow has already been built.
     /// </exception>
-    public JobWorkflowNodeBuilder Decide([InstantHandle] Action<JobDecisionPathsBuilder> configure)
+    public JobWorkflowNodeBuilder Decide(Action<JobDecisionPathsBuilder> configure)
     {
         Argument.IsNotNull(configure);
         _owner.EnsureNotBuilt();

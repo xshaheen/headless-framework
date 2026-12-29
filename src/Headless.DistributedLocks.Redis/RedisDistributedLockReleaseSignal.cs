@@ -40,6 +40,7 @@ internal sealed class RedisDistributedLockReleaseSignal : IDistributedLockReleas
     private readonly Task _subscribeTask;
     private readonly Action<RedisChannel, RedisValue> _handler;
     private IDistributedLockReleaseListener[]? _listeners;
+    private int _disposed;
 
     public RedisDistributedLockReleaseSignal(
         IConnectionMultiplexer connection,
@@ -80,6 +81,11 @@ internal sealed class RedisDistributedLockReleaseSignal : IDistributedLockReleas
     /// <summary>Stops the subscribe loop and removes the channel subscription. The shared multiplexer is not disposed.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         await _disposeTokenSource.CancelAsync().ConfigureAwait(false);
         await _subscribeTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 

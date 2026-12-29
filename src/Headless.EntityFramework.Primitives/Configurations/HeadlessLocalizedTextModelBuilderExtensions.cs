@@ -13,7 +13,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// Model-building helpers for <see cref="LocalizedText"/> columns: provider-aware JSON column types,
 /// <see cref="LocalizedTextFunctions.Value"/> SQL translation, and save-synced cross-language search columns.
 /// </summary>
-[PublicAPI]
 public static class HeadlessLocalizedTextModelBuilderExtensions
 {
     internal const string PostgreSqlProviderName = "Npgsql.EntityFrameworkCore.PostgreSQL";

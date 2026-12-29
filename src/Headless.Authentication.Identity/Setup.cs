@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Authentication;
 
 /// <summary>Registers ASP.NET Core Identity credential verifiers (password, TOTP, and passkey).</summary>
-[PublicAPI]
 public static class SetupAuthenticationIdentity
 {
     extension(HeadlessAuthenticationSetupBuilder setup)
@@ -127,48 +126,54 @@ public static class SetupAuthenticationIdentity
             {
                 services.TryAddScoped<IIdentityUserLookup<TUser>, DefaultIdentityUserLookup<TUser>>();
                 services.TryAddScoped<IIdentitySubjectMapper<TUser>, DefaultIdentitySubjectMapper<TUser>>();
-                services.TryAddScoped<
-                    ICredentialVerifier<PasswordCredential>,
-                    IdentityPasswordCredentialVerifier<TUser>
-                >();
+                services.TryAddScoped<ICredentialVerifier<PasswordCredential>>(
+                    static sp => new IdentityPasswordCredentialVerifier<TUser>(
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        sp.GetRequiredService<IIdentityUserLookup<TUser>>(),
+                        sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                        sp.GetService<SignInManager<TUser>>(),
+                        totpStore: _IsEncryptedTotpRegistered(sp) ? sp.GetService<ITotpStore>() : null
+                    )
+                );
                 services.TryAddScoped<
                     ICredentialVerifier<PasskeyCredential>,
                     IdentityPasskeyCredentialVerifier<TUser>
                 >();
 
-                // When AddTotp() registered the standalone encrypted verifiers, wrap them with Identity account
-                // eligibility, lockout accounting, and subject mapping; preserve custom app-registered verifiers.
-                if (_HasStandaloneVerifier<TotpCredentialVerifier>(services))
-                {
-                    _ReplaceIfDefaultVerifier<TotpCredential>(
-                        services,
-                        static sp => new IdentityEncryptedTotpCredentialVerifier<TUser>(
-                            sp.GetRequiredService<TotpCredentialVerifier>(),
+                // Decide at resolve time whether AddTotp() registered the standalone encrypted verifiers so wrapping
+                // works regardless of registration order, while preserving custom app-registered verifiers.
+                _ReplaceIfDefaultVerifier<TotpCredential>(services, TotpCredentialVerifier.DefaultFactory, static sp =>
+                    sp.GetService<TotpCredentialVerifier>() is { } encryptedTotp
+                        ? new IdentityEncryptedTotpCredentialVerifier<TUser>(
+                            encryptedTotp,
                             sp.GetRequiredService<UserManager<TUser>>(),
                             sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
                             sp.GetRequiredService<TimeProvider>(),
                             sp.GetService<SignInManager<TUser>>()
                         )
-                    );
-                }
-                else
-                {
-                    services.TryAddScoped<ICredentialVerifier<TotpCredential>, IdentityTotpCredentialVerifier<TUser>>();
-                }
+                        : new IdentityTotpCredentialVerifier<TUser>(
+                            sp.GetRequiredService<UserManager<TUser>>(),
+                            sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                            sp.GetRequiredService<ITotpReplayGuard>(),
+                            sp.GetRequiredService<TimeProvider>(),
+                            sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                            sp.GetService<SignInManager<TUser>>()
+                        )
+                );
 
-                if (_HasStandaloneVerifier<RecoveryCodeCredentialVerifier>(services))
-                {
-                    _ReplaceIfDefaultVerifier<RecoveryCodeCredential>(
-                        services,
-                        static sp => new IdentityRecoveryCodeCredentialVerifier<TUser>(
-                            sp.GetRequiredService<RecoveryCodeCredentialVerifier>(),
-                            sp.GetRequiredService<UserManager<TUser>>(),
-                            sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
-                            sp.GetRequiredService<TimeProvider>(),
-                            sp.GetService<SignInManager<TUser>>()
-                        )
-                    );
-                }
+                _ReplaceIfDefaultVerifier<RecoveryCodeCredential>(
+                    services,
+                    RecoveryCodeCredentialVerifier.DefaultFactory,
+                    static sp => new IdentityRecoveryCodeCredentialVerifier<TUser>(
+                        _GetRequiredRecoveryCodeVerifier(sp),
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetService<SignInManager<TUser>>()
+                    )
+                );
 
                 return;
             }
@@ -195,7 +200,8 @@ public static class SetupAuthenticationIdentity
                     sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
                     sp.GetService<SignInManager<TUser>>(),
-                    optionsName: realm
+                    optionsName: realm,
+                    totpStore: _IsEncryptedTotpRegistered(sp) ? sp.GetService<ITotpStore>() : null
                 )
             );
 
@@ -218,23 +224,21 @@ public static class SetupAuthenticationIdentity
                         sp.GetRequiredService<ITotpReplayGuard>(),
                         sp.GetRequiredService<TimeProvider>(),
                         sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                        sp.GetService<SignInManager<TUser>>(),
                         optionsName: realm
                     );
             });
 
-            if (_HasStandaloneVerifier<RecoveryCodeCredentialVerifier>(services))
-            {
-                services.TryAddKeyedScoped<ICredentialVerifier<RecoveryCodeCredential>>(realm, (sp, _) =>
-                    new IdentityRecoveryCodeCredentialVerifier<TUser>(
-                        sp.GetRequiredService<RecoveryCodeCredentialVerifier>(),
-                        sp.GetRequiredService<UserManager<TUser>>(),
-                        sp.GetKeyedService<IIdentitySubjectMapper<TUser>>(realm)
-                            ?? sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
-                        sp.GetRequiredService<TimeProvider>(),
-                        sp.GetService<SignInManager<TUser>>()
-                    )
-                );
-            }
+            services.TryAddKeyedScoped<ICredentialVerifier<RecoveryCodeCredential>>(realm, (sp, _) =>
+                new IdentityRecoveryCodeCredentialVerifier<TUser>(
+                    _GetRequiredRecoveryCodeVerifier(sp),
+                    sp.GetRequiredService<UserManager<TUser>>(),
+                    sp.GetKeyedService<IIdentitySubjectMapper<TUser>>(realm)
+                        ?? sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                    sp.GetRequiredService<TimeProvider>(),
+                    sp.GetService<SignInManager<TUser>>()
+                )
+            );
 
             services.TryAddKeyedScoped<ICredentialVerifier<PasskeyCredential>>(realm, (sp, _) =>
                 new IdentityPasskeyCredentialVerifier<TUser>(
@@ -249,28 +253,25 @@ public static class SetupAuthenticationIdentity
             );
         }
 
-        private static bool _HasStandaloneVerifier<TVerifier>(IServiceCollection services)
-        {
-            foreach (var descriptor in services)
-            {
-                if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(TVerifier))
-                {
-                    return true;
-                }
-            }
+        private static bool _IsEncryptedTotpRegistered(IServiceProvider sp) =>
+            sp.GetService<IServiceProviderIsService>()?.IsService(typeof(TotpCredentialVerifier)) ?? true;
 
-            return false;
-        }
+        private static RecoveryCodeCredentialVerifier _GetRequiredRecoveryCodeVerifier(IServiceProvider sp) =>
+            sp.GetService<RecoveryCodeCredentialVerifier>()
+            ?? throw new InvalidOperationException(
+                "Recovery-code verification requires encrypted TOTP. Call AddTotp() inside AddHeadlessAuthentication(...) alongside AddIdentityVerifiers."
+            );
 
         private static void _ReplaceIfDefaultVerifier<TCredential>(
             IServiceCollection services,
+            Func<IServiceProvider, ICredentialVerifier<TCredential>> defaultFactory,
             Func<IServiceProvider, ICredentialVerifier<TCredential>> factory
         )
         {
-            // Only replace the default factory registered by AddTotp (ServiceType == ICredentialVerifier<T>,
-            // ImplementationFactory != null, ImplementationType == null). A custom app verifier registered via
-            // AddVerifier<TCredential, TCustom>() uses ImplementationType and is preserved untouched.
-            for (var i = 0; i < services.Count; i++)
+            // Only replace the exact default factory delegate registered by AddTotp(). Every other registration
+            // (custom verifiers registered by type, instance, or factory, or an earlier AddIdentityVerifiers<TUser>())
+            // stays untouched.
+            for (var i = services.Count - 1; i >= 0; i--)
             {
                 var descriptor = services[i];
 
@@ -279,12 +280,11 @@ public static class SetupAuthenticationIdentity
                     continue;
                 }
 
-                if (descriptor.ImplementationType is not null)
+                if (ReferenceEquals(descriptor.ImplementationFactory, defaultFactory))
                 {
-                    return;
+                    services[i] = ServiceDescriptor.Scoped(factory);
                 }
 
-                services[i] = ServiceDescriptor.Scoped(factory);
                 return;
             }
 

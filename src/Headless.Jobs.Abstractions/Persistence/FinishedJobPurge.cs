@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 namespace Headless.Jobs;
 
 /// <summary>One bounded pass that deletes finished runs past their retention window.</summary>
-[PublicAPI]
 public sealed record FinishedJobPurgeRequest
 {
     /// <summary>
@@ -47,7 +46,6 @@ public sealed record FinishedJobPurgeRequest
 }
 
 /// <summary>Result of one bounded finished-run purge pass.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct FinishedJobPurgeResult
 {

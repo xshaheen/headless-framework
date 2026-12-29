@@ -15,7 +15,6 @@ namespace Headless.Context;
 /// the ambient culture or host default. Use <see cref="PreferredLocaleCultureExtensions.ToCultureInfo"/> when your
 /// store persists <see cref="PreferredLocale"/>.
 /// </remarks>
-[PublicAPI]
 public interface IRecipientLocaleResolver
 {
     /// <summary>Resolves the preferred culture for <paramref name="context"/>, or <see langword="null"/> when unset.</summary>
@@ -26,7 +25,6 @@ public interface IRecipientLocaleResolver
 }
 
 /// <summary>Input context describing the target recipient for <see cref="IRecipientLocaleResolver"/>.</summary>
-[PublicAPI]
 public sealed record RecipientLocaleContext
 {
     /// <summary>Gets the tenant identifier, or <see langword="null"/> for host scope.</summary>
@@ -43,7 +41,6 @@ public sealed record RecipientLocaleContext
 }
 
 /// <summary>Bridges <see cref="PreferredLocale"/> (<c>language-ISO3Country</c>) to a runtime <see cref="CultureInfo"/>.</summary>
-[PublicAPI]
 public static class PreferredLocaleCultureExtensions
 {
     private static readonly Lazy<

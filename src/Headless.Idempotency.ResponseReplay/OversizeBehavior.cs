@@ -3,7 +3,6 @@
 namespace Headless.Idempotency;
 
 /// <summary>How request bodies exceeding <c>HttpIdempotencyOptions.MaxBodySizeForHashing</c> are handled.</summary>
-[PublicAPI]
 public enum OversizeBehavior
 {
     /// <summary>

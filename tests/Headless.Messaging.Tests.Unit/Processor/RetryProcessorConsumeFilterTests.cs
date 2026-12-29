@@ -191,11 +191,12 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging.AddModule<BillingModule>().AddModule<OrdersModule>();
-            messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
-            messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
+            messaging.Message(InvoiceIssued.Topic, MessageLanes.Bus);
+            messaging.Message(OrderShipped.Topic, MessageLanes.Bus);
         });
         services.AddHeadlessMessaging(setup =>
         {
+            setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
             if (consumeOnly is not null)
             {
@@ -331,7 +332,8 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
         public ConsumerExecutorDescriptor AttachRuntimeSubscription(string identity)
         {
             var runtime = provider.GetRequiredService<IRuntimeConsumerRegistry>();
-            runtime.Register<InvoiceIssued>(
+            runtime.Register(
+                InvoiceIssued.Topic,
                 static (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions { Identity = identity, HandlerId = identity }
             );

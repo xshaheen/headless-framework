@@ -34,7 +34,6 @@ namespace Headless.Tus;
 /// volume needs a file system whose exclusive create is atomic.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class TusFileSystemStore
     : ITusStore,
         ITusPipelineStore,
@@ -159,7 +158,19 @@ public sealed partial class TusFileSystemStore
     /// <inheritdoc />
     public Task<long?> GetUploadLengthAsync(string fileId, CancellationToken cancellationToken)
     {
-        return _Current().GetUploadLengthAsync(fileId, cancellationToken);
+        return _GetUploadLengthAsync(_CurrentFolder(create: false), fileId, cancellationToken);
+    }
+
+    private async Task<long?> _GetUploadLengthAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _StoreFor(folder).GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -210,8 +221,7 @@ public sealed partial class TusFileSystemStore
         {
             return await _StoreFor(folder).GetUploadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
         }
-        catch (DirectoryNotFoundException)
-            when (!string.Equals(folder, _root, StringComparison.Ordinal) && Directory.Exists(_root))
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
         {
             // Tenant folders appear on the first write. A lookup before then has no metadata to return.
             return null;
@@ -220,13 +230,15 @@ public sealed partial class TusFileSystemStore
 
     /// <inheritdoc />
     /// <exception cref="TusStoreException">
-    /// Thrown when the upload already has another length, or holds more bytes than <paramref name="uploadLength"/>.
-    /// The length stays as it was.
+    /// Thrown when the upload does not exist, already has another length, or holds more bytes than
+    /// <paramref name="uploadLength"/>. The length stays as it was.
     /// </exception>
     public async Task SetUploadLengthAsync(string fileId, long uploadLength, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
         var store = _StoreFor(folder);
+
+        await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
         // tusdotnet's HTTP checks cover a client; these cover a direct caller, and keep a deferred length declarable.
         if (await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false) is { } current)
@@ -338,9 +350,18 @@ public sealed partial class TusFileSystemStore
     #region Concatenation
 
     /// <inheritdoc />
-    public Task<FileConcat> GetUploadConcatAsync(string fileId, CancellationToken cancellationToken)
+    public async Task<FileConcat> GetUploadConcatAsync(string fileId, CancellationToken cancellationToken)
     {
-        return _Current().GetUploadConcatAsync(fileId, cancellationToken);
+        var folder = _CurrentFolder(create: false);
+
+        try
+        {
+            return await _StoreFor(folder).GetUploadConcatAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            return null!;
+        }
     }
 
     /// <inheritdoc />
@@ -482,6 +503,11 @@ public sealed partial class TusFileSystemStore
         );
     }
 
+    private bool _IsUncreatedTenantFolder(string folder)
+    {
+        return !string.Equals(folder, _root, StringComparison.Ordinal) && Directory.Exists(_root);
+    }
+
     /// <summary>
     /// Removes an upload: the data file first, without which it does not exist, then tusdotnet's sidecars and this
     /// store's. What a delete that stops part-way leaves is found by the next cleanup pass.
@@ -496,6 +522,10 @@ public sealed partial class TusFileSystemStore
             {
                 File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
             }
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            // Tenant folders appear on the first write. Deleting from an uncreated tenant folder is a no-op.
         }
         finally
         {

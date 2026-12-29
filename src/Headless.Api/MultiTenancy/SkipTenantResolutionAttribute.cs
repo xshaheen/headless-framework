@@ -12,6 +12,5 @@ namespace Headless.Api;
 /// trigger tenant resolution. Differs from <see cref="AllowMissingTenantAttribute"/>, which still
 /// allows resolution to run but relaxes the requirement that a tenant was found.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class SkipTenantResolutionAttribute : Attribute;

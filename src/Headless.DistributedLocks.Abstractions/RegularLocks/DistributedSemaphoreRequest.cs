@@ -24,5 +24,4 @@ namespace Headless.DistributedLocks;
 /// </remarks>
 /// <param name="Resource">The resource the semaphore guards. Must be non-null and non-whitespace.</param>
 /// <param name="MaxCount">The maximum number of concurrent holders of <paramref name="Resource"/>. Must be at least 1.</param>
-[PublicAPI]
 public sealed record DistributedSemaphoreRequest(string Resource, int MaxCount);

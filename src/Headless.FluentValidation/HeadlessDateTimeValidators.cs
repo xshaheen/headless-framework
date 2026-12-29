@@ -25,7 +25,6 @@ namespace FluentValidation;
 /// instant or earlier. <c>InThePast</c> / <c>InTheFuture</c> are strict (the present instant fails both).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessDateTimeValidators
 {
     extension<T>(IRuleBuilder<T, DateTimeOffset> rule)
@@ -38,7 +37,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value < provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+                .WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value is strictly after the current instant.</summary>
@@ -49,7 +48,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value > provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value is the current instant or later.</summary>
@@ -60,7 +59,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value >= provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value is the current instant or earlier.</summary>
@@ -71,7 +70,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value <= provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
     }
 
@@ -85,7 +84,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value < provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+                .WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is strictly after the current instant.</summary>
@@ -96,7 +95,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value > provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value, when present, is the current instant or later.</summary>
@@ -107,7 +106,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value >= provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is the current instant or earlier.</summary>
@@ -118,7 +117,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value <= provider.GetUtcNow())
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
     }
 
@@ -132,7 +131,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => _ToUtc(value) < provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+                .WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value is strictly after the current instant (compared in UTC).</summary>
@@ -143,7 +142,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => _ToUtc(value) > provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value is the current instant or later (compared in UTC).</summary>
@@ -154,7 +153,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => _ToUtc(value) >= provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value is the current instant or earlier (compared in UTC).</summary>
@@ -165,7 +164,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => _ToUtc(value) <= provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
     }
 
@@ -179,7 +178,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || _ToUtc(value.Value) < provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+                .WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is strictly after the current instant (compared in UTC).</summary>
@@ -190,7 +189,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || _ToUtc(value.Value) > provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value, when present, is the current instant or later (compared in UTC).</summary>
@@ -201,7 +200,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || _ToUtc(value.Value) >= provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is the current instant or earlier (compared in UTC).</summary>
@@ -212,7 +211,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || _ToUtc(value.Value) <= provider.GetUtcNow().UtcDateTime)
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
     }
 
@@ -225,8 +224,7 @@ public static class HeadlessDateTimeValidators
         {
             var provider = timeProvider ?? TimeProvider.System;
 
-            return rule.Must(value => value < _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+            return rule.Must(value => value < _Today(provider)).WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value is strictly after the current UTC date.</summary>
@@ -236,8 +234,7 @@ public static class HeadlessDateTimeValidators
         {
             var provider = timeProvider ?? TimeProvider.System;
 
-            return rule.Must(value => value > _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+            return rule.Must(value => value > _Today(provider)).WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value is the current UTC date or later.</summary>
@@ -248,7 +245,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value >= _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value is the current UTC date or earlier.</summary>
@@ -259,7 +256,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value <= _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
 
         /// <summary>
@@ -289,7 +286,7 @@ public static class HeadlessDateTimeValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.MinimumAge());
+                .WithError(() => FluentValidatorErrors.MinimumAge());
         }
     }
 
@@ -303,7 +300,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value < _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInPast());
+                .WithError(() => FluentValidatorErrors.MustBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is strictly after the current UTC date.</summary>
@@ -314,7 +311,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value > _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustBeInFuture());
         }
 
         /// <summary>Validates that the value, when present, is the current UTC date or later.</summary>
@@ -325,7 +322,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value >= _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInPast());
+                .WithError(() => FluentValidatorErrors.MustNotBeInPast());
         }
 
         /// <summary>Validates that the value, when present, is the current UTC date or earlier.</summary>
@@ -336,7 +333,7 @@ public static class HeadlessDateTimeValidators
             var provider = timeProvider ?? TimeProvider.System;
 
             return rule.Must(value => value is null || value.Value <= _Today(provider))
-                .WithErrorDescriptor(() => FluentValidatorErrors.MustNotBeInFuture());
+                .WithError(() => FluentValidatorErrors.MustNotBeInFuture());
         }
 
         /// <summary>
@@ -366,7 +363,7 @@ public static class HeadlessDateTimeValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.MinimumAge());
+                .WithError(() => FluentValidatorErrors.MinimumAge());
         }
     }
 

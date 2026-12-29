@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Permissions.Testing;
 
 /// <summary>Configures which endpoints and authorization declarations the permission assertion accepts.</summary>
-[PublicAPI]
 public sealed class EndpointPermissionAssertionOptions
 {
     /// <summary>

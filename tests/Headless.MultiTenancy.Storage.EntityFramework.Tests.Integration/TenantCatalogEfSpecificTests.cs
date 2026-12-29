@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Caching;
 using Headless.EntityFramework;
 using Headless.MultiTenancy;
@@ -103,6 +104,29 @@ public abstract class TenantCatalogEfSpecificTests<TFixture>(TFixture fixture) :
         {
             await host.StopAsync(AbortToken);
         }
+    }
+
+    [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_catalog_is_read_inside_it()
+    {
+        // given (the application's own context joins the scope, as a repository's connection does)
+        await fixture.ResetAsync(AbortToken);
+        var store = await fixture.GetStoreAsync(AbortToken);
+
+        // when (a read that joined too would make this a distributed commit, which fails here on either database)
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var db = new TenantCatalogDbContext(fixture.DbOptions);
+            await db.Database.OpenConnectionAsync(AbortToken);
+            await store.FindByIdentifierAsync("acme", AbortToken);
+            await store.FindByIdAsync("ten_1", AbortToken);
+            await ((ITenantDirectory)store).GetAllAsync(AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     [Fact]

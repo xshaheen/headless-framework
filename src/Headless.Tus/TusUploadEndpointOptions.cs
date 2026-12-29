@@ -10,7 +10,6 @@ namespace Headless.Tus;
 /// Options for one upload endpoint declared through <c>AddUploadEndpoint</c> and served by
 /// <c>MapHeadlessTus</c>. Every endpoint has its own instance, validated when the host starts.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TusUploadEndpointOptions
 {
@@ -171,14 +170,17 @@ public sealed class TusUploadEndpointOptions
 
 internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusUploadEndpointOptions>
 {
+    // Cap durations at 10 years so adding Expiration or FinishedUploadRetention to UtcNow never overflows DateTimeOffset.
+    private static readonly TimeSpan _MaxDuration = TimeSpan.FromDays(3650);
+
     public TusUploadEndpointOptionsValidator()
     {
         RuleFor(x => x.MaxSize).GreaterThan(0);
         RuleFor(x => x.PublicPathPrefix)
             .Must(_IsPathPrefix)
             .WithMessage("PublicPathPrefix must be a rooted path of unescaped URL segments.");
-        RuleFor(x => x.Expiration).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.FinishedUploadRetention).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.Expiration).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxDuration);
+        RuleFor(x => x.FinishedUploadRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxDuration);
         RuleForEach(x => x.AllowedContentTypes).NotEmpty();
         RuleForEach(x => x.AllowedFileExtensions).NotEmpty();
         RuleForEach(x => x.RequiredMetadata).NotEmpty();

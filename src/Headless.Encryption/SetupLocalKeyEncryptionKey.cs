@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Encryption;
 
 /// <summary>Chooses the local key-encryption key, held by the host, as the encryption key-encryption key.</summary>
-[PublicAPI]
 public static class SetupLocalKeyEncryptionKey
 {
     extension(HeadlessEncryptionSetupBuilder setup)

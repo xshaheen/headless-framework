@@ -94,6 +94,12 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 ApiMessagesText.Problem.BadRequest()
             },
             {
+                nameof(IProblemDetailsCreator.Conflict),
+                StatusCodes.Status409Conflict,
+                HeadlessProblemDetailsConstants.Titles.Conflict,
+                ApiMessagesText.Problem.Conflict()
+            },
+            {
                 nameof(IProblemDetailsCreator.Forbidden),
                 StatusCodes.Status403Forbidden,
                 HeadlessProblemDetailsConstants.Titles.Forbidden,
@@ -115,7 +121,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 nameof(IProblemDetailsCreator.PreconditionFailed),
                 StatusCodes.Status412PreconditionFailed,
                 HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
-                ApiMessagesText.Problem.PreconditionFailed()
+                ApiMessagesText.General.PreconditionFailed()
             },
             {
                 nameof(IProblemDetailsCreator.PreconditionRequired),
@@ -161,6 +167,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(),
             nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(),
             nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(),
+            nameof(IProblemDetailsCreator.Conflict) => creator.Conflict(),
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(),
@@ -181,8 +188,81 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             result.Detail.Should().Be(expectedDetail);
         }
 
-        result.Extensions.Should().NotContainKey("error").And.NotContainKey("errors");
+        result.Extensions.Should().NotContainKey("errors");
+
+        if (_DefaultCode(expectedStatus) is { } code)
+        {
+            result.Extensions["error"].Should().Be(new ProblemDetailsError { Code = code, Message = result.Detail! });
+        }
+        else
+        {
+            result.Extensions.Should().NotContainKey("error", "no error kind answers this status by default");
+        }
+
         _AssertNormalized(result);
+    }
+
+    // The code a client reads when the failure named none of its own, or null for a status no error kind answers.
+    private static string? _DefaultCode(int status)
+    {
+        return status switch
+        {
+            StatusCodes.Status400BadRequest => "g:invalid_request",
+            StatusCodes.Status401Unauthorized => "g:unauthenticated",
+            StatusCodes.Status403Forbidden => "g:forbidden",
+            StatusCodes.Status404NotFound => "g:not_found",
+            StatusCodes.Status409Conflict => "g:conflict",
+            StatusCodes.Status412PreconditionFailed => "g:precondition_failed",
+            StatusCodes.Status429TooManyRequests => "g:rate_limited",
+            StatusCodes.Status503ServiceUnavailable => "g:unavailable",
+            _ => null,
+        };
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status401Unauthorized)]
+    [InlineData(StatusCodes.Status403Forbidden)]
+    [InlineData(StatusCodes.Status404NotFound)]
+    [InlineData(StatusCodes.Status409Conflict)]
+    [InlineData(StatusCodes.Status412PreconditionFailed)]
+    [InlineData(StatusCodes.Status429TooManyRequests)]
+    [InlineData(StatusCodes.Status503ServiceUnavailable)]
+    public void should_add_the_default_error_when_an_app_writes_a_problem_without_one(int status)
+    {
+        // given
+        var creator = _CreateCreator();
+        var problemDetails = new ProblemDetails { Status = status, Detail = "Order 7 is closed." };
+
+        // when - twice, because a filter and the problem details service can both normalize one body
+        creator.Normalize(problemDetails);
+        creator.Normalize(problemDetails);
+
+        // then
+        problemDetails.Detail.Should().Be("Order 7 is closed.");
+        problemDetails
+            .Extensions["error"]
+            .Should()
+            .Be(new ProblemDetailsError { Code = _DefaultCode(status)!, Message = "Order 7 is closed." });
+    }
+
+    [Fact]
+    public void should_keep_what_an_app_wrote_in_error_or_errors_when_normalizing()
+    {
+        // given
+        var creator = _CreateCreator();
+        var own = new { code = "billing:declined" };
+        var ownList = new[] { "a", "b" };
+        var single = new ProblemDetails { Status = 409, Extensions = { ["error"] = own } };
+        var many = new ProblemDetails { Status = 409, Extensions = { ["errors"] = ownList } };
+
+        // when
+        creator.Normalize(single);
+        creator.Normalize(many);
+
+        // then
+        single.Extensions["error"].Should().BeSameAs(own);
+        many.Extensions["errors"].Should().BeSameAs(ownList);
+        many.Extensions.Should().NotContainKey("error", "a body carries one of the two");
     }
 
     [Fact]
@@ -264,10 +344,10 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         // given
         var creator = _CreateCreator();
-        var errors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+        var errors = new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)
         {
-            ["Email"] = [new ErrorDescriptor("Invalid email", "INVALID_EMAIL")],
-            ["Age"] = [new ErrorDescriptor("Must be positive", "POSITIVE")],
+            ["Email"] = [new ValidationError("app:invalid_email", "Invalid email")],
+            ["Age"] = [new ValidationError("app:positive", "Must be positive", ("min", 1))],
         };
 
         // when
@@ -277,29 +357,13 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         result.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
         result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.UnprocessableEntity);
         result.Detail.Should().Be(ApiMessagesText.Problem.UnprocessableEntity());
-        result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
-        _AssertNormalized(result);
-    }
-
-    [Fact]
-    public void should_create_conflict_with_409_and_errors()
-    {
-        // given
-        var creator = _CreateCreator();
-        var errors = new List<ErrorDescriptor>
-        {
-            new("Resource already exists", "EXISTS"),
-            new("Cannot modify locked resource", "LOCKED"),
-        };
-
-        // when
-        var result = creator.Conflict(errors);
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status409Conflict);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        result.Detail.Should().Be(ApiMessagesText.Problem.Conflict());
-        result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
+        result
+            .Extensions.Should()
+            .ContainKey("errors")
+            .WhoseValue.Should()
+            .BeEquivalentTo(
+                errors.ToDictionary(x => x.Key, x => x.Value.Select(ProblemDetailsError.From), StringComparer.Ordinal)
+            );
         _AssertNormalized(result);
     }
 
@@ -318,6 +382,11 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         nameof(IProblemDetailsCreator.BadRequest),
         StatusCodes.Status400BadRequest,
         HeadlessProblemDetailsConstants.Titles.BadRequest
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.Conflict),
+        StatusCodes.Status409Conflict,
+        HeadlessProblemDetailsConstants.Titles.Conflict
     )]
     [InlineData(
         nameof(IProblemDetailsCreator.Forbidden),
@@ -368,7 +437,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // given
         var creator = _CreateCreator();
         const string detail = "Caller supplied detail.";
-        var error = new ErrorDescriptor("custom-code", "custom description");
+        var error = new ConflictError("custom-code", "custom description");
 
         // when
         var result = factory switch
@@ -376,6 +445,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(detail, error),
             nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(detail, error),
             nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(detail, error),
+            nameof(IProblemDetailsCreator.Conflict) => creator.Conflict(detail, error),
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(detail, error),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(detail, error),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(detail, error),
@@ -391,14 +461,14 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         result.Status.Should().Be(expectedStatus);
         result.Title.Should().Be(expectedTitle);
         result.Detail.Should().Be(detail);
-        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
+        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(ProblemDetailsError.From(error));
         result.Extensions.Should().NotContainKey("errors");
         _AssertNormalized(result);
     }
 
     [Theory]
     [MemberData(nameof(DefaultSingleErrorFactories))]
-    public void should_promote_error_description_into_detail_when_detail_is_omitted(
+    public void should_promote_error_message_into_detail_when_detail_is_omitted(
         string factory,
         int expectedStatus,
         string expectedTitle,
@@ -407,7 +477,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         // given
         var creator = _CreateCreator();
-        var error = new ErrorDescriptor("app:reason", "Specific failure reason.");
+        var error = new ConflictError("app:reason", "Specific failure reason.");
 
         // when
         var result = factory switch
@@ -415,6 +485,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(error: error),
             nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(error: error),
             nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(error: error),
+            nameof(IProblemDetailsCreator.Conflict) => creator.Conflict(error: error),
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(error: error),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(error: error),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(error: error),
@@ -429,8 +500,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // then
         result.Status.Should().Be(expectedStatus);
         result.Title.Should().Be(expectedTitle);
-        result.Detail.Should().Be(error.Description);
-        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
+        result.Detail.Should().Be(error.Message);
+        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(ProblemDetailsError.From(error));
         _AssertNormalized(result);
     }
 
@@ -538,7 +609,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 StatusCodes.Status412PreconditionFailed,
                 HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
                 HeadlessProblemDetailsConstants.Types.PreconditionFailed,
-                ApiMessagesText.Problem.PreconditionFailed()
+                ApiMessagesText.General.PreconditionFailed()
             },
             {
                 StatusCodes.Status413PayloadTooLarge,
@@ -630,6 +701,29 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         problemDetails.Title.Should().Be("custom-title");
         problemDetails.Type.Should().Be("custom-type");
         problemDetails.Detail.Should().Be("custom-detail");
+    }
+
+    public static TheoryData<ProblemDetails> ValidationProblems()
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal) { ["size"] = ["Too large."] };
+
+        return
+        [
+            new HttpValidationProblemDetails(errors) { Status = StatusCodes.Status400BadRequest },
+            new ValidationProblemDetails(errors) { Status = StatusCodes.Status400BadRequest },
+        ];
+    }
+
+    [Theory]
+    [MemberData(nameof(ValidationProblems), DisableDiscoveryEnumeration = true)]
+    public void should_add_no_default_error_when_a_validation_problem_reports_its_fields(ProblemDetails problemDetails)
+    {
+        // when
+        _CreateCreator().Normalize(problemDetails);
+
+        // then
+        problemDetails.Extensions.Should().NotContainKey("error");
+        problemDetails.Detail.Should().BeNull();
     }
 
     #endregion

@@ -29,7 +29,7 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
         await using var command = new NpgsqlCommand(
-            "SELECT now() = @instant AND clock_timestamp() = @instant",
+            "SELECT now() = @instant AND clock_timestamp() = @instant AND statement_timestamp() = @instant",
             connection,
             transaction
         );
@@ -45,7 +45,7 @@ public sealed class PostgreSqlTestClockTests(HeadlessPostgreSqlFixture fixture)
         await using var normal = new NpgsqlConnection(fixture.ConnectionString);
         await normal.OpenAsync(AbortToken);
         await using var real = new NpgsqlCommand(
-            "SELECT now() = pg_catalog.now() AND clock_timestamp() > @instant",
+            "SELECT now() = pg_catalog.now() AND clock_timestamp() > @instant AND statement_timestamp() > @instant",
             normal
         );
         real.Parameters.AddWithValue("instant", start + delta);

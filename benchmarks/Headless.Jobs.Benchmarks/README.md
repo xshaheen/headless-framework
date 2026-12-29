@@ -11,3 +11,10 @@ dotnet run -c Release --project benchmarks/Headless.Jobs.Benchmarks -- --filter 
 
 Compare raw artifacts from independent baseline and candidate launches. The string-intermediate method is the
 compatibility baseline; the direct method exercises the production typed-read path.
+
+`JobRunBenchmarks` measures what one run costs around the handler: the generated invoker that builds the job, and the
+execute middleware chain with zero, one, and three middlewares. Read `Allocated`:
+
+```bash
+make bench-compare BENCH_AREA=Jobs BENCH_FILTER='*JobRunBenchmarks*' BASE=origin/main
+```

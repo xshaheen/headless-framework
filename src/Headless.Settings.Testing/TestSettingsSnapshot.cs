@@ -24,7 +24,6 @@ namespace Headless.Settings.Testing;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The type the settings are bound to.</typeparam>
-[PublicAPI]
 public sealed class TestSettingsSnapshot<T> : ISettingsSnapshot<T>
 {
     private readonly Lock _lock = new();

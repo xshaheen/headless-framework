@@ -7,7 +7,6 @@ namespace Headless.Emails;
 /// <c>setup.AddNamed("marketing", i =&gt; i.UseAwsSes(…))</c>. The default (unkeyed) sender is resolved directly
 /// as <see cref="IEmailSender"/> and is not exposed through this provider.
 /// </summary>
-[PublicAPI]
 public interface IEmailSenderProvider
 {
     /// <summary>Gets the email sender registered under the specified name.</summary>

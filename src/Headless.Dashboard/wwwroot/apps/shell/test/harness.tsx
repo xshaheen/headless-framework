@@ -8,6 +8,7 @@ import { ShellApp } from '../src/app.tsx'
 import type { BootstrapState } from '../src/bootstrap.ts'
 import { createModuleLoader, type ModuleImporter } from '../src/module-loader.ts'
 import { buildRoutes } from '../src/router.tsx'
+import type { SessionGate } from '../src/session-gate.ts'
 
 /** Answers the shell's API calls in a test; throw a `DashboardApiError` to answer with its status. */
 export type ApiHandler = (request: ApiRequest) => unknown
@@ -19,6 +20,7 @@ export interface RenderShellOptions {
   /** The module files by URL; a URL not listed fails to load as a missing file would. */
   files?: Record<string, unknown>
   signOut?: () => Promise<void>
+  sessionGate?: SessionGate
 }
 
 export const emptyAggregates: ApiHandler = (request) => {
@@ -70,6 +72,7 @@ export function renderShell(state: BootstrapState, options: RenderShellOptions =
       stream={stream}
       loader={loader}
       signOut={signOut}
+      sessionGate={options.sessionGate}
     />,
   )
 

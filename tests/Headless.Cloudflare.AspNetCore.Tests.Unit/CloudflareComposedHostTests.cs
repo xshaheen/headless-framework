@@ -34,8 +34,9 @@ public sealed class CloudflareComposedHostTests : TestBase
 {
     private const string _ApplicationName = "Tests.CloudflareComposed";
 
-    // The dashboard names its session cookie after a slug of the application name.
-    private const string _SessionCookie = "__Host-headless-dashboard-tests-cloudflarecomposed";
+    // The dashboard names its session cookie after a slug of the application name (with a short deterministic hash
+    // suffix whenever non-alphanumeric separators are normalized).
+    private const string _SessionCookie = "__Host-headless-dashboard-tests-cloudflarecomposed-5b377dab";
     private const string _ViewPolicy = "dashboard-view";
     private const string _Visitor = "203.0.113.7";
     private const string _Snapshot = "snapshot";

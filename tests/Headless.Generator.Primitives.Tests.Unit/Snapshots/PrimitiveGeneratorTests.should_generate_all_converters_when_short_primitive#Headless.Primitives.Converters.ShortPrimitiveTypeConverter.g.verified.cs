@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "ShortPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.ShortPrimitive"/></summary>
 public sealed class ShortPrimitiveTypeConverter : Int16Converter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class ShortPrimitiveTypeConverter : Int16Converter
             return null;
         }
 
+        if (result is global::Headless.Primitives.ShortPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new ShortPrimitive((short)result);
+            return new global::Headless.Primitives.ShortPrimitive((short)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse ShortPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse ShortPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.ShortPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (short)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

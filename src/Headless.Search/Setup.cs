@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Search;
 
 /// <summary>Registers search.</summary>
-[PublicAPI]
 public static class SetupSearch
 {
     extension(IServiceCollection services)

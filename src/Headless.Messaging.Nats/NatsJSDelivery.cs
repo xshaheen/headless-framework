@@ -11,7 +11,8 @@ namespace Headless.Messaging.Nats;
 /// </summary>
 internal sealed class NatsJSDelivery : IAsyncDisposable
 {
-    // The longest delay Task.Delay accepts; a longer one throws synchronously instead of returning a task.
+    // Bounds accepted by Task.Delay without completing synchronously (sub-millisecond) or throwing ArgumentOutOfRangeException.
+    private static readonly TimeSpan _MinDelay = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan _MaxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     private readonly CancellationTokenSource _progressCts = new();
@@ -36,7 +37,7 @@ internal sealed class NatsJSDelivery : IAsyncDisposable
         Msg = msg;
         _progress =
             ackWait > TimeSpan.Zero
-                ? _KeepInProgressAsync(msg, ackWait / 2, clock, onProgressFailure, _progressCts.Token)
+                ? _KeepInProgressAsync(msg, _ClampInterval(ackWait / 2), clock, onProgressFailure, _progressCts.Token)
                 : Task.CompletedTask;
     }
 
@@ -59,6 +60,16 @@ internal sealed class NatsJSDelivery : IAsyncDisposable
         _progressCts.Dispose();
     }
 
+    private static TimeSpan _ClampInterval(TimeSpan interval)
+    {
+        if (interval < _MinDelay)
+        {
+            return _MinDelay;
+        }
+
+        return interval > _MaxDelay ? _MaxDelay : interval;
+    }
+
     private static async Task _KeepInProgressAsync(
         INatsJSMsg<ReadOnlyMemory<byte>> msg,
         TimeSpan interval,
@@ -67,16 +78,6 @@ internal sealed class NatsJSDelivery : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        // The constructor must not run the loop inline on the delivery's receive path. A delay of a millisecond or
-        // more never completes synchronously, so the first await already leaves the constructor and a yield would only
-        // cost a thread-pool hop per delivery. An interval outside that range (an AckWait set through the raw consumer
-        // callback) can complete at once, or make Task.Delay throw before it awaits, and so loop inline; only those
-        // cases yield first.
-        if (interval < TimeSpan.FromMilliseconds(1) || interval > _MaxDelay)
-        {
-            await Task.Yield();
-        }
-
         while (!cancellationToken.IsCancellationRequested)
         {
             try

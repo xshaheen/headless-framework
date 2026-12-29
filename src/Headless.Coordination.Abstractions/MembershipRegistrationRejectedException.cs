@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// same <see cref="NodeId"/>, or the store lost the node's generation record (a reset or lossy failover) in between.
 /// </summary>
 /// <param name="identity">The node and incarnation identity whose registration was refused.</param>
-[PublicAPI]
 public sealed class MembershipRegistrationRejectedException(NodeIdentity identity)
     : CoordinationException(
         $"The coordination store refused the registration of '{identity}': either a newer incarnation of node id "

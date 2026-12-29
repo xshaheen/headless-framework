@@ -80,7 +80,7 @@ public sealed class DevSmsSenderCaptureTests : TestBase
         var destinations = new List<SmsRequestDestination> { new(20, "1") };
 
         // when
-        await sender.SendBulkAsync(
+        _ = await sender.SendBulkAsync(
             new SendBulkSmsRequest
             {
                 Destinations = destinations,
@@ -163,7 +163,7 @@ public sealed class DevSmsSenderCaptureTests : TestBase
         activity.SetIdFormat(ActivityIdFormat.W3C).Start();
 
         // when
-        await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        _ = await sender.SendAsync(SmsRequests.Single(), AbortToken);
 
         // then
         var captured = _store.Query(new()).Single();

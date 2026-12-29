@@ -8,9 +8,7 @@
     <InternalsVisibleTo Include="Headless.Api.Mvc.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Mediator.Abstractions" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\Headless.Mediator\Headless.Mediator.csproj" />
   </ItemGroup>
 </Project>

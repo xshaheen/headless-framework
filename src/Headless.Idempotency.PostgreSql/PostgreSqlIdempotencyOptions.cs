@@ -11,7 +11,6 @@ namespace Headless.Idempotency.PostgreSql;
 /// holds the records. The schema that holds the record table is shared by every idempotency provider and configured
 /// through <see cref="IdempotencyStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlIdempotencyOptions : RelationalIdempotencyOptions
 {

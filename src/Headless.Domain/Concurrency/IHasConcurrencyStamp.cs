@@ -7,7 +7,6 @@ namespace Headless.Domain;
 /// The stamp is typically a random token (for example a GUID) refreshed on every write. Persistence layers
 /// compare the stored stamp against the incoming value before committing and reject writes where the values differ.
 /// </remarks>
-[PublicAPI]
 public interface IHasConcurrencyStamp
 {
     /// <summary>Gets an opaque token that changes on every write for optimistic concurrency checks.</summary>

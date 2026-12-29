@@ -17,6 +17,7 @@ using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.Notifications;
 using Headless.RateLimiting;
+using Headless.Reliability;
 using Headless.Sequences;
 using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
@@ -179,9 +180,11 @@ builder.Services.AddHeadlessBlobs(setup =>
     setup.UseFileSystem(options => options.BaseDirectoryPath = sandbox.ClaimCheckDirectoryPath())
 );
 
+builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<Headless.Dashboards.Sandbox.JobsModule>();
+    // The sandbox jobs fail on purpose, so a failure stays on the board instead of retrying.
+    options.DefaultFailurePolicy<NoRetryFailurePolicy>();
     options.ConfigureScheduler(scheduler =>
     {
         // Short cadences so each dashboard state shows within seconds of a scenario call.
@@ -199,9 +202,9 @@ builder.Services.AddHeadlessJobs(options =>
     }
 });
 
+builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Dashboards.Sandbox.MessagingModule>();
     // The sandbox consumer's failures are deliberate, so they fail terminally instead of following the default
     // consume policy (immediate, then delayed retries). A terminal Failed generation is what inbox operations such
     // as Force reprocess act on; one still waiting for a retry is refused as Active. RetryPolicy would not do this:
@@ -253,16 +256,16 @@ builder.Services.AddHeadlessMessaging(setup =>
     });
 });
 
-// The Contracts view lists declared contracts only. Each keeps the name its type already publishes under by
-// convention, so declaring it renames no stored row.
+// The Contracts view lists declared contracts only. Each contract takes its name from the
+// message's topic, so declaring it renames no stored row.
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<SandboxOrderPlaced>(nameof(SandboxOrderPlaced), MessageLanes.Bus);
-    messaging.Message<SandboxPaymentCaptured>(nameof(SandboxPaymentCaptured), MessageLanes.Bus);
-    messaging.Message<SandboxShipmentRequested>(nameof(SandboxShipmentRequested), MessageLanes.Queue);
-    messaging.Message<SandboxStockCounted>(nameof(SandboxStockCounted), MessageLanes.Queue);
+    messaging.Message(SandboxOrderPlaced.Topic, MessageLanes.Bus);
+    messaging.Message(SandboxPaymentCaptured.Topic, MessageLanes.Bus);
+    messaging.Message(SandboxShipmentRequested.Topic, MessageLanes.Queue);
+    messaging.Message(SandboxStockCounted.Topic, MessageLanes.Queue);
     messaging
-        .Message<SandboxDocumentAttached>(nameof(SandboxDocumentAttached), MessageLanes.Bus)
+        .Message(SandboxDocumentAttached.Topic, MessageLanes.Bus)
         .OnBus(bus => bus.ClaimCheck(SandboxDocumentAttached.ClaimCheckThresholdBytes));
 });
 

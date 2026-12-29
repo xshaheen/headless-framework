@@ -10,7 +10,6 @@ namespace Headless.Sql;
 /// <summary>
 /// Registration extensions for the SQLite SQL data-access provider.
 /// </summary>
-[PublicAPI]
 public static class SetupSqlSqlite
 {
     extension(IServiceCollection services)

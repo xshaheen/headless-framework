@@ -198,6 +198,67 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public virtual async Task should_not_trace_an_unportable_correlation_id_and_still_store_the_message()
+    {
+        // given: received and published messages whose correlation and causation ids contain characters that cannot
+        // round-trip through every database column (NUL rejected by PostgreSQL; unpaired surrogate rejected by Npgsql
+        // and rewritten to U+FFFD by SqlClient)
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var name = $"trace-unportable-{Guid.NewGuid():N}";
+        string[] unportableIds = [$"corr-nul-{Guid.NewGuid():N}\0tail", $"corr-surrogate-{Guid.NewGuid():N}\uD800tail"];
+
+        foreach (var badId in unportableIds)
+        {
+            var received = await storage.StoreReceivedMessageAsync(
+                name,
+                $"trace.unportable.{Guid.NewGuid():N}",
+                _CorrelatedMessage(badId, badId),
+                AbortToken
+            );
+            var published = await storage.StoreMessageAsync(
+                name,
+                _CorrelatedMessage(badId, badId),
+                cancellationToken: AbortToken
+            );
+
+            // when
+            var trace = await _TraceAsync(monitoring, badId);
+
+            // then: both rows stored cleanly, and neither trace nor list filter throws or returns rows for the id
+            (await monitoring.GetReceivedMessageAsync(received.StorageId, AbortToken)).Should().NotBeNull();
+            (await monitoring.GetPublishedMessageAsync(published.StorageId, AbortToken)).Should().NotBeNull();
+            trace.Received.Should().BeEmpty();
+            trace.Published.Should().BeEmpty();
+            foreach (var messageType in (MessageType[])[MessageType.Subscribe, MessageType.Publish])
+            {
+                (await _ListByCorrelationAsync(monitoring, messageType, name, badId)).Items.Should().BeEmpty();
+                var count = await monitoring.CountMessagesAsync(
+                    new MessageListQuery
+                    {
+                        MessageType = messageType,
+                        Name = name,
+                        CorrelationId = badId,
+                    },
+                    cancellationToken: AbortToken
+                );
+                count.Should().Be(new MessageCount(0, Capped: false));
+            }
+        }
+
+        // Valid surrogate pairs are valid Unicode and still round-trip through both stores and lookups.
+        var validSurrogatePair = $"corr-pair-{Guid.NewGuid():N}-\U0001F600";
+        var pairedRow = await storage.StoreMessageAsync(
+            name,
+            _CorrelatedMessage(validSurrogatePair, validSurrogatePair),
+            cancellationToken: AbortToken
+        );
+        var pairedTrace = await _TraceAsync(monitoring, validSurrogatePair);
+        pairedTrace.Published.Select(static row => row.StorageId).Should().Equal(pairedRow.StorageId);
+        pairedTrace.Published[0].CausationId.Should().Be(validSurrogatePair);
+    }
+
+    [Fact]
     public virtual async Task should_not_trace_a_row_on_a_lane_the_store_does_not_recognize()
     {
         // given: a row on an unrecognized lane that carries the correlation id, beside a Bus row that carries it too

@@ -10,7 +10,6 @@ namespace Headless.Dashboard;
 /// <see cref="IDashboardRelatedSource"/>, without referencing each other's packages. This record grows by
 /// <see langword="init"/> members.
 /// </remarks>
-[PublicAPI]
 public sealed record ObjectRef
 {
     /// <summary>Gets the id of the module that owns the object.</summary>
@@ -35,7 +34,6 @@ public sealed record ObjectRef
 /// few fields every list shows.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardObject
 {
     /// <summary>Gets the object's reference.</summary>

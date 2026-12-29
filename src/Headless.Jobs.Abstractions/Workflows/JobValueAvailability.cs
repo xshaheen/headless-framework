@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Availability of a persisted step result or checkpoint value read from the Jobs store.
 /// </summary>
-[PublicAPI]
 public enum JobValueAvailability
 {
     /// <summary>No value exists, or the caller is not authorized to read the named step.</summary>

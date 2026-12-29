@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>Lifecycle status of a persisted workflow instance.</summary>
-[PublicAPI]
 public enum JobWorkflowStatus
 {
     /// <summary>The workflow has been enqueued and has not reached a final outcome yet.</summary>

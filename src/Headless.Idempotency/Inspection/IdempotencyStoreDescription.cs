@@ -3,7 +3,6 @@
 namespace Headless.Idempotency;
 
 /// <summary>The idempotency store this host runs on and the defaults its admissions use.</summary>
-[PublicAPI]
 public sealed record IdempotencyStoreDescription
 {
     /// <summary>Gets the provider package, for example <c>Headless.Idempotency.PostgreSql</c>.</summary>

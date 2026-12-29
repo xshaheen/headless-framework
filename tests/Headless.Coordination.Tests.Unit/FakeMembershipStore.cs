@@ -10,6 +10,7 @@ internal sealed class FakeMembershipStore : IMembershipStore
     private readonly Lock _heartbeatLock = new();
     private readonly List<(int Count, TaskCompletionSource Signal)> _heartbeatWaiters = [];
     private readonly TaskCompletionSource _leaveEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _readEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public NodeIncarnation NextIncarnation { get; set; } = new(1);
 
@@ -34,11 +35,23 @@ internal sealed class FakeMembershipStore : IMembershipStore
 
     public bool ThrowOnRead { get; set; }
 
+    public bool BlockOnRead { get; set; }
+
+    public bool ReadInFlight { get; private set; }
+
+    public bool LeaveObservedReadInFlight { get; private set; }
+
+    public Task ReadEntered => _readEntered.Task;
+
+    public TaskCompletionSource ReadRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public bool ThrowOnReadNodeLiveness { get; set; }
 
     public bool ThrowOnLeave { get; set; }
 
     public bool BlockOnLeave { get; set; }
+
+    public TaskCompletionSource? LeaveRelease { get; set; }
 
     /// <summary>Completes when a leave reaches the store, so a test can act once the caller's leave budget is armed.</summary>
     public Task LeaveEntered => _leaveEntered.Task;
@@ -124,6 +137,7 @@ internal sealed class FakeMembershipStore : IMembershipStore
     public async ValueTask LeaveAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        LeaveObservedReadInFlight = ReadInFlight;
         _leaveEntered.TrySetResult();
 
         if (ThrowOnLeave)
@@ -131,7 +145,11 @@ internal sealed class FakeMembershipStore : IMembershipStore
             throw new InvalidOperationException("leave unavailable");
         }
 
-        if (BlockOnLeave)
+        if (LeaveRelease is { } release)
+        {
+            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (BlockOnLeave)
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         }
@@ -139,16 +157,30 @@ internal sealed class FakeMembershipStore : IMembershipStore
         Leaves.Add(identity);
     }
 
-    public ValueTask<IReadOnlyList<NodeLivenessSnapshot>> ReadLivenessAsync(
+    public async ValueTask<IReadOnlyList<NodeLivenessSnapshot>> ReadLivenessAsync(
         CancellationToken cancellationToken = default
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
         ReadLivenessCalls++;
+        _readEntered.TrySetResult();
 
         if (ThrowOnRead)
         {
             throw new InvalidOperationException("store unavailable");
+        }
+
+        if (BlockOnRead)
+        {
+            ReadInFlight = true;
+            try
+            {
+                await ReadRelease.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                ReadInFlight = false;
+            }
         }
 
         // Mirror the real store SPI contract: snapshots are returned sorted by identity.
@@ -160,7 +192,7 @@ internal sealed class FakeMembershipStore : IMembershipStore
                     .OrderBy(static snapshot => snapshot.Identity.ToString(), StringComparer.Ordinal)
                     .ToArray();
 
-        return ValueTask.FromResult(snapshots);
+        return snapshots;
     }
 
     public ValueTask<NodeLivenessState?> ReadNodeLivenessAsync(

@@ -12,7 +12,7 @@ namespace Headless.Search.PostgreSql;
 /// <see cref="PostgreSqlSearchHealthChecksExtensions.AddPostgreSqlSearch" />.
 /// </summary>
 internal sealed class PostgreSqlSearchHealthCheck(
-    IOptions<PostgreSqlSearchOptions> options,
+    IOptionsMonitor<PostgreSqlSearchOptions> options,
     PostgreSqlSearch.ReadinessPlan plan
 ) : IHealthCheck
 {
@@ -36,7 +36,7 @@ internal sealed class PostgreSqlSearchHealthCheck(
 
         try
         {
-            settings = options.Value;
+            settings = options.CurrentValue;
         }
 #pragma warning disable CA1031 // A health check is a reporting boundary: invalid options report failure status instead of crashing activation.
         catch (Exception exception) when (exception is not OperationCanceledException)

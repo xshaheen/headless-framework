@@ -102,4 +102,14 @@ public sealed class DeadOwnerReconcileIntervalTests : TestBase
         interval.Should().Be(TimeSpan.FromMinutes(1));
         logs.Entries.Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_non_positive_configured_interval(int seconds)
+    {
+        var action = () => DeadOwnerReconcileInterval.Resolve(TimeSpan.FromSeconds(seconds), _DefaultCoordination);
+
+        action.Should().Throw<ArgumentOutOfRangeException>().And.ParamName.Should().Be("configured");
+    }
 }

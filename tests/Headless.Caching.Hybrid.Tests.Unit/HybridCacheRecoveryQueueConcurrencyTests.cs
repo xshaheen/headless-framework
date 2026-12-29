@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -118,6 +119,70 @@ public sealed class HybridCacheRecoveryQueueConcurrencyTests : TestBase
 
         // then
         replayedAfterDrop.Should().BeEmpty("a replay that comes after a newer write would undo it");
+    }
+
+    [Fact]
+    public async Task should_keep_dispose_token_alive_until_in_flight_recovery_pass_completes_on_dispose_async()
+    {
+        // given — a recovery queue whose timer tick starts a replay pass parked on a gate
+        using var logs = new RecordingLoggerProvider();
+        var options = new HybridCacheOptions { EnableAutoRecovery = true, AutoRecoveryDelay = TimeSpan.FromSeconds(5) };
+        var queue = new HybridCacheRecoveryQueue(options, _timeProvider, logs.CreateLogger<HybridCache>());
+        var replayStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseReplay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accessedWaitHandleWithoutOde = false;
+
+        queue.Enqueue(
+            "key",
+            HybridCacheRecoveryKind.SetEntry,
+            _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5),
+            async ct =>
+            {
+                replayStarted.TrySetResult();
+                await releaseReplay.Task.ConfigureAwait(false);
+                // Accessing WaitHandle on a CancellationToken whose owning CTS was already disposed throws
+                // ObjectDisposedException even after cancellation.
+                _ = ct.WaitHandle;
+                accessedWaitHandleWithoutOde = true;
+                ct.ThrowIfCancellationRequested();
+                return HybridCacheRecoveryReplayOutcome.Replayed;
+            }
+        );
+
+        // when — timer fires, pass enters replay, and shutdown begins while the pass is still active
+        _timeProvider.Advance(options.AutoRecoveryDelay);
+        await replayStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        async Task disposeAndDrainAsync()
+        {
+            if ((object)queue is IAsyncDisposable asyncDisposable)
+            {
+                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+
+            queue.Dispose();
+            await queue.DrainAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var disposeTask = disposeAndDrainAsync();
+        try
+        {
+            disposeTask.IsCompleted.Should().BeFalse("shutdown must wait for the in-flight recovery pass to finish");
+        }
+        finally
+        {
+            releaseReplay.TrySetResult();
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+
+        // then — the token source stayed alive until the pass finished and no unexpected error was logged
+        accessedWaitHandleWithoutOde
+            .Should()
+            .BeTrue(
+                "the dispose CancellationTokenSource must not be disposed while an in-flight pass still holds its token"
+            );
+        logs.Entries.Should().NotContain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error);
     }
 
     private HybridCacheRecoveryQueue _CreateQueue()

@@ -28,6 +28,25 @@ internal interface IRedisStreamManager
         TimeSpan pollDelay,
         Action<Exception?>? onRead,
         CancellationToken token
+    ) =>
+        PollStreamsLatestMessagesAsync(
+            streams,
+            consumerGroup,
+            consumerName,
+            pollDelay,
+            onRead,
+            waitIfPaused: null,
+            token
+        );
+
+    IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsLatestMessagesAsync(
+        string[] streams,
+        string consumerGroup,
+        string consumerName,
+        TimeSpan pollDelay,
+        Action<Exception?>? onRead,
+        Func<CancellationToken, ValueTask>? waitIfPaused,
+        CancellationToken token
     );
 
     IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsPendingMessagesAsync(
@@ -43,7 +62,7 @@ internal interface IRedisStreamManager
     /// Polls the groups' pending entries with XAUTOCLAIM, claiming for <paramref name="consumerName"/> each entry pending
     /// longer than <paramref name="claimMinIdleTime"/>, and periodically deletes the group's idle consumers that hold no
     /// pending entry. <paramref name="onRead"/> hears of each claim pass the token did not end, as
-    /// <see cref="PollStreamsLatestMessagesAsync"/> describes.
+    /// <c>PollStreamsLatestMessagesAsync</c> describes.
     /// </summary>
     IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsStalePendingMessagesAsync(
         string[] streams,
@@ -52,6 +71,27 @@ internal interface IRedisStreamManager
         TimeSpan claimMinIdleTime,
         TimeSpan pollDelay,
         Action<Exception?>? onRead,
+        CancellationToken token
+    ) =>
+        PollStreamsStalePendingMessagesAsync(
+            streams,
+            consumerGroup,
+            consumerName,
+            claimMinIdleTime,
+            pollDelay,
+            onRead,
+            waitIfPaused: null,
+            token
+        );
+
+    IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsStalePendingMessagesAsync(
+        string[] streams,
+        string consumerGroup,
+        string consumerName,
+        TimeSpan claimMinIdleTime,
+        TimeSpan pollDelay,
+        Action<Exception?>? onRead,
+        Func<CancellationToken, ValueTask>? waitIfPaused,
         CancellationToken token
     );
 
@@ -64,12 +104,20 @@ internal interface IRedisStreamManager
     /// <summary>
     /// Polls <paramref name="startPositions"/> with group-less XREAD, advancing each stream past the entries it
     /// yields, so the reads need no consumer group and leave nothing on the server. <paramref name="onRead"/> hears of
-    /// each read the token did not end, as <see cref="PollStreamsLatestMessagesAsync"/> describes.
+    /// each read the token did not end, as <c>PollStreamsLatestMessagesAsync</c> describes.
     /// </summary>
     IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsFromAsync(
         StreamPosition[] startPositions,
         TimeSpan pollDelay,
         Action<Exception?>? onRead,
+        CancellationToken token
+    ) => PollStreamsFromAsync(startPositions, pollDelay, onRead, waitIfPaused: null, token);
+
+    IAsyncEnumerable<IEnumerable<RedisStreamMessages>> PollStreamsFromAsync(
+        StreamPosition[] startPositions,
+        TimeSpan pollDelay,
+        Action<Exception?>? onRead,
+        Func<CancellationToken, ValueTask>? waitIfPaused,
         CancellationToken token
     );
 

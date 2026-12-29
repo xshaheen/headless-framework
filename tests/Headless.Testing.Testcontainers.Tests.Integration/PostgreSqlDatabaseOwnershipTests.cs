@@ -72,6 +72,40 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
         databases.Should().Contain(fixture.DatabaseName, "a live owner keeps its databases through another's sweep");
     }
 
+    [Fact]
+    public async Task should_continue_sweeping_and_creating_database_when_one_dead_owner_cannot_be_dropped()
+    {
+        var stuckOrphan = TestDatabaseOwner.NewId();
+        var droppableOrphan = TestDatabaseOwner.NewId();
+        await _ExecuteAsync($"CREATE DATABASE \"{stuckOrphan}\";");
+        await _ExecuteAsync($"ALTER DATABASE \"{stuckOrphan}\" WITH IS_TEMPLATE true;");
+        await _ExecuteAsync($"CREATE DATABASE \"{droppableOrphan}\";");
+
+        try
+        {
+            var next = await PostgreSqlDatabaseOwnership.CreateAsync(() => fixture.AdminConnectionString, AbortToken);
+            var created = next.OwnerId;
+
+            try
+            {
+                var databases = await _DatabasesAsync();
+                databases.Should().Contain(created);
+                databases.Should().NotContain(droppableOrphan);
+                databases.Should().Contain(stuckOrphan);
+            }
+            finally
+            {
+                await next.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _ExecuteAsync($"ALTER DATABASE \"{stuckOrphan}\" WITH IS_TEMPLATE false;");
+            await _ExecuteAsync($"DROP DATABASE IF EXISTS \"{stuckOrphan}\" WITH (FORCE);");
+            await _ExecuteAsync($"DROP DATABASE IF EXISTS \"{droppableOrphan}\" WITH (FORCE);");
+        }
+    }
+
     private async Task<List<string>> _DatabasesAsync()
     {
         await using var connection = new NpgsqlConnection(fixture.AdminConnectionString);

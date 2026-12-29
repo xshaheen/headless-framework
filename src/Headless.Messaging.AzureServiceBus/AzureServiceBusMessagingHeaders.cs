@@ -3,7 +3,6 @@
 namespace Headless.Messaging.AzureServiceBus;
 
 /// <summary>Framework-defined header names used with the Azure Service Bus transport.</summary>
-[PublicAPI]
 public static class AzureServiceBusMessagingHeaders
 {
     /// <summary>

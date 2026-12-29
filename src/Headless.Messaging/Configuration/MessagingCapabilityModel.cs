@@ -8,7 +8,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Composes immutable provider contributions into the runtime capability authority.</summary>
-[PublicAPI]
 public sealed class MessagingCapabilityModel : IMessageCapabilityGate
 {
     private readonly FrozenDictionary<MessagingProviderRole, MessagingProviderCapabilities[]> _providersByRole;
@@ -452,7 +451,6 @@ public sealed class MessagingCapabilityModel : IMessageCapabilityGate
 }
 
 /// <summary>Frozen provider capability authority used by bootstrap and direct publisher gates.</summary>
-[PublicAPI]
 public interface IMessagingCapabilityModel
 {
     /// <summary>The inert declarations contributed before the service provider was built.</summary>

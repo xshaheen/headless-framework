@@ -18,7 +18,6 @@ namespace Headless.EntityFramework;
 /// processor type more than once removes the prior registration and inserts the new one at its effective
 /// priority.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDbContextOptions
 {
     private static readonly Type[] _TerminalProcessorOrder =
@@ -54,7 +53,9 @@ public sealed class HeadlessDbContextOptions
 
     /// <summary>
     /// Registers a save-entry processor. The processor is resolved from the request <see cref="IServiceProvider"/>
-    /// once per <c>SaveChanges</c> call and invoked once per tracked entity, in the order processors were added.
+    /// once per <c>SaveChanges</c> call and invoked in registration order during the initial pass and again during
+    /// domain-event recollection whenever a tracked entity enters a mutating state (<c>Added</c>, <c>Modified</c>,
+    /// or <c>Deleted</c>) not yet processed in that save.
     /// </summary>
     /// <typeparam name="TProcessor">Processor implementation to register.</typeparam>
     /// <param name="lifetime">DI lifetime used when registering and resolving the processor.</param>
@@ -111,6 +112,12 @@ public sealed class HeadlessDbContextOptions
     internal bool HasOnlyBuiltInSaveEntryProcessors =>
         _saveEntryProcessors.TrueForAll(static x => Array.IndexOf(_BuiltInProcessorTypes, x.ImplementationType) >= 0);
 
+    /// <summary>Whether a save hands the created, updated, and deleted events of its entities to the dispatcher.</summary>
+    internal bool DispatchesLifecycleEvents =>
+        // The one adds the events to the entity, and the other collects them from it.
+        _HasSaveEntryProcessor(typeof(HeadlessLocalEventSaveEntryProcessor))
+        && _HasSaveEntryProcessor(typeof(HeadlessMessageCollectorSaveEntryProcessor));
+
     internal IHeadlessSaveEntryProcessor[] ResolveSaveEntryProcessors(IServiceProvider serviceProvider)
     {
         return
@@ -120,6 +127,8 @@ public sealed class HeadlessDbContextOptions
             ),
         ];
     }
+
+    private bool _HasSaveEntryProcessor(Type type) => _saveEntryProcessors.Exists(x => x.ImplementationType == type);
 
     private void _InsertSaveEntryProcessor(SaveEntryProcessorRegistration registration)
     {

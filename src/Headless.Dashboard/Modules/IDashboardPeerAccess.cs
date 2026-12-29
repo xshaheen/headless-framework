@@ -17,15 +17,14 @@ namespace Headless.Dashboard;
 /// </para>
 /// <para>
 /// The module registers the scheme and the policy with the host's authentication and authorization; the shell fails
-/// when it maps the module's endpoints if the scheme is not registered, and when it authorizes a peer call if the
-/// policy is not. The shell reads both once, when it maps the endpoints.
+/// when it maps the module's endpoints if the scheme is not registered, and at host startup if the policy is not.
+/// The shell reads both once, when it maps the endpoints.
 /// </para>
 /// <para>
 /// Implemented by module packages on their <see cref="IDashboardModule"/>. New members arrive as default interface
 /// members; existing members never gain a parameter.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardPeerAccess
 {
     /// <summary>Gets the authentication scheme that signs peer calls in, such as a shared-key or mTLS scheme.</summary>

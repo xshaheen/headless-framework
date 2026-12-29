@@ -20,14 +20,14 @@ namespace Headless.EntityFramework.Testing;
 /// <param name="matchKinds">
 /// Command kinds eligible for <see cref="Commands"/>. Defaults to <see cref="DbCommandKinds.All"/>.
 /// </param>
-[PublicAPI]
+/// <exception cref="ArgumentOutOfRangeException"><paramref name="matchKinds"/> contains unknown flags.</exception>
 public sealed class DbCommandRecorderInterceptor(
     Func<DbCommand, bool>? match = null,
     DbCommandKinds matchKinds = DbCommandKinds.All
 ) : DbCommandInterceptor
 {
     private readonly Func<DbCommand, bool>? _match = match;
-    private readonly DbCommandKinds _matchKinds = matchKinds;
+    private readonly DbCommandKinds _matchKinds = DbCommandKindsGuard.EnsureKnown(matchKinds);
     private readonly ConcurrentQueue<RecordedDbCommand> _commands = new();
     private int _allCount;
     private int _matchingCount;

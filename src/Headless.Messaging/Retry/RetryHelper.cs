@@ -261,17 +261,11 @@ internal static class RetryHelper
                 );
                 ctsOwned = false;
             }
-            catch (OperationCanceledException oce)
-                when (cancellationToken.IsCancellationRequested
-                    && (oce.CancellationToken == cancellationToken || oce.CancellationToken == callbackCts.Token)
-                )
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // #13 — Host shutdown observed during WaitAsync. The OCE may carry either the outer
-                // host token (when WaitAsync raises it directly) or the inner linked callbackCts.Token
-                // (when a cooperative callback awaits something tied to its CT and the linked CTS
-                // fires first). Both indicate shutdown — accept either token-identity.
-                // Cancel the linked CTS so a cooperative callback sees cancellation and unwinds
-                // cleanly instead of touching a disposed scope. Not a callback fault — debug log only.
+                // Host shutdown observed during WaitAsync. Match RetryHelper.IsCancellation by gating on the
+                // outer token rather than strict token identity so callbacks that create a nested linked CTS
+                // (such as HttpClient) are still treated as shutdown cancellation, not callback faults.
                 logger.OnTerminalCallbackCancelledAtShutdown(storageId);
                 try
                 {
@@ -283,6 +277,20 @@ internal static class RetryHelper
                     // ignored
                 }
 #pragma warning restore ERP022
+
+                if (!callbackTask.IsCompleted)
+                {
+                    // WaitAsync abandoned the wait while the callback is still unwinding; defer CTS disposal
+                    // until the callback completes so reading callbackCts.Token does not throw ObjectDisposedException.
+                    var localCts = callbackCts;
+                    _ = callbackTask.ContinueWith(
+                        _ => localCts.Dispose(),
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                    ctsOwned = false;
+                }
             }
             catch (Exception callbackEx)
             {

@@ -47,9 +47,10 @@ namespace Headless.Blobs;
 /// <c>blobs-azure-{name}</c> for a named one, which reads one page of the account's container list.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupAzureBlob
 {
+    private static readonly AzureBlobNamingNormalizer _Normalizer = new();
+
     extension(HeadlessBlobsSetupBuilder setup)
     {
         /// <summary>
@@ -58,9 +59,10 @@ public static class SetupAzureBlob
         /// (<c>Headless:Blobs:Azure</c>) configuration section.
         /// </summary>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. When
-        /// <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in DI is
-        /// used. Provide a factory to point the default store at a specific storage account.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobsSetupBuilder UseAzure(Func<IServiceProvider, BlobServiceClient>? clientFactory = null)
         {
@@ -78,9 +80,10 @@ public static class SetupAzureBlob
         /// </summary>
         /// <param name="setupAction">Options configuration delegate.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. When
-        /// <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in DI is
-        /// used. Provide a factory to point the default store at a specific storage account.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobsSetupBuilder UseAzure(
             Action<AzureStorageOptions> setupAction,
@@ -104,9 +107,10 @@ public static class SetupAzureBlob
         /// </summary>
         /// <param name="setupAction">Options configuration delegate.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. When
-        /// <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in DI is
-        /// used. Provide a factory to point the default store at a specific storage account.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobsSetupBuilder UseAzure(
             Action<AzureStorageOptions, IServiceProvider> setupAction,
@@ -130,9 +134,10 @@ public static class SetupAzureBlob
         /// </summary>
         /// <param name="configuration">Configuration section to bind.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. When
-        /// <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in DI is
-        /// used. Provide a factory to point the default store at a specific storage account.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for the default store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobsSetupBuilder UseAzure(
             IConfiguration configuration,
@@ -160,22 +165,18 @@ public static class SetupAzureBlob
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(sp => new AzureBlobStoreClient(
+            clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>()
+        ));
         services.AddSingleton<IBlobStorage>(sp =>
         {
             var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
             var timeProvider = sp.GetRequiredService<TimeProvider>();
             var options = sp.GetRequiredService<IOptions<AzureStorageOptions>>();
             var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
-            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+            var client = sp.GetRequiredService<AzureBlobStoreClient>().Client;
 
-            return new AzureBlobStorage(
-                client,
-                mimeTypeProvider,
-                timeProvider,
-                options,
-                new AzureBlobNamingNormalizer(),
-                logger
-            )
+            return new AzureBlobStorage(client, mimeTypeProvider, timeProvider, options, _Normalizer, logger)
             {
                 StorageJsonOptions = StorageJson.ForHost(sp),
             };
@@ -187,19 +188,14 @@ public static class SetupAzureBlob
         services.AddSingleton<IBlobContainerManager>(sp =>
         {
             var options = sp.GetRequiredService<IOptions<AzureStorageOptions>>().Value;
-            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+            var client = sp.GetRequiredService<AzureBlobStoreClient>().Client;
 
-            return new AzureBlobContainerManager(
-                client,
-                new AzureBlobNamingNormalizer(),
-                options.ContainerPublicAccessType
-            );
+            return new AzureBlobContainerManager(client, _Normalizer, options.ContainerPublicAccessType);
         });
 
         services.AddHeadlessHealthCheck(
             "blobs-azure",
-            (provider, cancellationToken) =>
-                _PingAsync(provider, clientFactory, Options.DefaultName, cancellationToken),
+            (provider, cancellationToken) => _PingAsync(provider, name: null, cancellationToken),
             HeadlessHealthCheckTags.Blobs
         );
 
@@ -212,22 +208,21 @@ public static class SetupAzureBlob
         Func<IServiceProvider, BlobServiceClient>? clientFactory
     )
     {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddKeyedSingleton(name, (sp, _) =>
+            new AzureBlobStoreClient(
+                clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>()
+            )
+        );
         services.AddKeyedSingleton<IBlobStorage>(name, (sp, _) =>
         {
             var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
             var timeProvider = sp.GetRequiredService<TimeProvider>();
             var options = Options.Create(sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name));
             var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
-            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+            var client = sp.GetRequiredKeyedService<AzureBlobStoreClient>(name).Client;
 
-            return new AzureBlobStorage(
-                client,
-                mimeTypeProvider,
-                timeProvider,
-                options,
-                new AzureBlobNamingNormalizer(),
-                logger
-            )
+            return new AzureBlobStorage(client, mimeTypeProvider, timeProvider, options, _Normalizer, logger)
             {
                 StorageJsonOptions = StorageJson.ForHost(sp),
             };
@@ -242,35 +237,29 @@ public static class SetupAzureBlob
         services.AddKeyedSingleton<IBlobContainerManager>(name, (sp, _) =>
         {
             var options = sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name);
-            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+            var client = sp.GetRequiredKeyedService<AzureBlobStoreClient>(name).Client;
 
-            return new AzureBlobContainerManager(
-                client,
-                new AzureBlobNamingNormalizer(),
-                options.ContainerPublicAccessType
-            );
+            return new AzureBlobContainerManager(client, _Normalizer, options.ContainerPublicAccessType);
         });
 
         services.AddHeadlessHealthCheck(
             "blobs-azure-" + name,
-            (provider, cancellationToken) => _PingAsync(provider, clientFactory, name, cancellationToken),
+            (provider, cancellationToken) => _PingAsync(provider, name, cancellationToken),
             HeadlessHealthCheckTags.Blobs
         );
 
         return services;
     }
 
-    private static async Task _PingAsync(
-        IServiceProvider services,
-        Func<IServiceProvider, BlobServiceClient>? clientFactory,
-        string optionsName,
-        CancellationToken cancellationToken
-    )
+    private static async Task _PingAsync(IServiceProvider services, string? name, CancellationToken cancellationToken)
     {
-        var client = clientFactory is not null
-            ? clientFactory(services)
-            : services.GetRequiredService<BlobServiceClient>();
+        var client = (
+            name is null
+                ? services.GetRequiredService<AzureBlobStoreClient>()
+                : services.GetRequiredKeyedService<AzureBlobStoreClient>(name)
+        ).Client;
 
+        var optionsName = name ?? Options.DefaultName;
         var containerName = services
             .GetRequiredService<IOptionsMonitor<AzureStorageOptions>>()
             .Get(optionsName)
@@ -278,9 +267,11 @@ public static class SetupAzureBlob
 
         if (containerName is not null)
         {
+            var resolvedContainer = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
+
             // Least privilege: reading one container's properties needs only a container-scoped reader role.
             await client
-                .GetBlobContainerClient(containerName)
+                .GetBlobContainerClient(resolvedContainer)
                 .GetPropertiesAsync(cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
 
@@ -304,7 +295,6 @@ public static class SetupAzureBlob
 /// <see cref="HeadlessBlobInstanceBuilder"/>. See <see cref="SetupAzureBlob"/> for the client-resolution and
 /// presigned-forwarding behavior.
 /// </summary>
-[PublicAPI]
 public static class SetupAzureBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
@@ -315,9 +305,10 @@ public static class SetupAzureBlobNamed
         /// and never inherit values from the default section.
         /// </summary>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store.
-        /// When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in
-        /// DI is used. Provide a factory when two named Azure stores target different storage accounts.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobInstanceBuilder UseAzure(Func<IServiceProvider, BlobServiceClient>? clientFactory = null)
         {
@@ -339,9 +330,10 @@ public static class SetupAzureBlobNamed
         /// </summary>
         /// <param name="setupAction">Options configuration delegate.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store.
-        /// When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in
-        /// DI is used. Provide a factory when two named Azure stores target different storage accounts.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobInstanceBuilder UseAzure(
             Action<AzureStorageOptions> setupAction,
@@ -366,9 +358,10 @@ public static class SetupAzureBlobNamed
         /// </summary>
         /// <param name="setupAction">Options configuration delegate.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store.
-        /// When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in
-        /// DI is used. Provide a factory when two named Azure stores target different storage accounts.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobInstanceBuilder UseAzure(
             Action<AzureStorageOptions, IServiceProvider> setupAction,
@@ -393,9 +386,10 @@ public static class SetupAzureBlobNamed
         /// </summary>
         /// <param name="configuration">Configuration section to bind.</param>
         /// <param name="clientFactory">
-        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store.
-        /// When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/> registered in
-        /// DI is used. Provide a factory when two named Azure stores target different storage accounts.
+        /// Optional factory that supplies the <see cref="BlobServiceClient"/> for this specific store. Runs once per
+        /// store and is shared by <see cref="IBlobStorage"/>, <see cref="IBlobContainerManager"/>, and the readiness
+        /// health check. When <see langword="null"/> (the default), the ambient <see cref="BlobServiceClient"/>
+        /// registered in DI is used.
         /// </param>
         public HeadlessBlobInstanceBuilder UseAzure(
             IConfiguration configuration,

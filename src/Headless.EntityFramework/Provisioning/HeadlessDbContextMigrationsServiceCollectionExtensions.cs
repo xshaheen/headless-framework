@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.EntityFramework;
 
 /// <summary>Registers EF Core migrations as a provisioned resource.</summary>
-[PublicAPI]
 public static class HeadlessDbContextMigrationsServiceCollectionExtensions
 {
     /// <summary>

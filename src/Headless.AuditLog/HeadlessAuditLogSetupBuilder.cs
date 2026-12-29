@@ -12,7 +12,6 @@ namespace Headless.AuditLog;
 /// (e.g., <c>UseEntityFramework</c>, <c>UsePostgreSql</c>, <c>UseSqlServer</c>) that selects
 /// and wires the storage backend.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessAuditLogSetupBuilder
 {
     internal HeadlessAuditLogSetupBuilder(IServiceCollection services)
@@ -123,6 +122,66 @@ public sealed class HeadlessAuditLogSetupBuilder
         Argument.IsNotNull(configuration);
 
         Services.BindOptions<AuditLogStorageOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="AuditLogRetentionOptions"/> from the canonical
+    /// <see cref="AuditLogRetentionOptions.SectionPath"/> (<c>Headless:AuditLog:Retention</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessAuditLogSetupBuilder ConfigureRetention()
+    {
+        Services.AddOptions<AuditLogRetentionOptions>().BindSection(AuditLogRetentionOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="AuditLogRetentionOptions"/> from <paramref name="configuration"/>; pass the
+    /// <c>Headless:AuditLog:Retention</c> section. Repeated calls compose in registration order with the delegate
+    /// overloads.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessAuditLogSetupBuilder ConfigureRetention(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<AuditLogRetentionOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures <see cref="AuditLogRetentionOptions"/> for scheduled audit-log purging. Repeated calls compose in
+    /// registration order.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the retention options.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessAuditLogSetupBuilder ConfigureRetention(Action<AuditLogRetentionOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures <see cref="AuditLogRetentionOptions"/> with access to the resolved <see cref="IServiceProvider"/>.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the retention options using resolved services.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessAuditLogSetupBuilder ConfigureRetention(Action<AuditLogRetentionOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
 
         return this;
     }

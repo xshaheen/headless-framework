@@ -7,7 +7,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Extension methods that attach AWS SQS provider-specific options to a message contract.</summary>
-[PublicAPI]
 public static class AwsMessageBuilderExtensions
 {
     /// <summary>
@@ -53,7 +52,6 @@ public static class AwsMessageBuilderExtensions
 
 /// <summary>Fluent builder for AWS SQS publish options applied to a single message type.</summary>
 /// <typeparam name="TMessage">The message type being configured.</typeparam>
-[PublicAPI]
 public sealed class AwsMessageConfigBuilder<TMessage>
     where TMessage : class
 {

@@ -9,7 +9,6 @@ namespace Headless.MultiTenancy;
 /// exists for app-owned fan-out (for example, a cron job that iterates every tenant), not for
 /// framework-built features.
 /// </summary>
-[PublicAPI]
 public interface ITenantDirectory
 {
     /// <summary>Returns every tenant known to the store, including disabled tenants.</summary>

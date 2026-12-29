@@ -3,7 +3,6 @@
 namespace Headless.Coordination;
 
 /// <summary>Specifies the action taken when the local process loses its membership identity.</summary>
-[PublicAPI]
 public enum MembershipLostBehavior
 {
     /// <summary>

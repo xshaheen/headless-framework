@@ -14,48 +14,66 @@ public sealed class OrderCreatedModule : IMessagingModule
 {
     public const string Identity = "tests.messaging-testing.order-created";
 
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<OrderCreatedConsumer, OrderCreatedEvent>(
             Identity,
             everyInstance: false,
             TestDispatch.FromServices<OrderCreatedConsumer, OrderCreatedEvent>()
         );
+    }
 }
 
 public sealed class FailingModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<FailingConsumer, OrderCreatedEvent>(
             "tests.messaging-testing.failing",
             everyInstance: false,
             TestDispatch.FromServices<FailingConsumer, OrderCreatedEvent>()
         );
+    }
 }
 
 public sealed class TestConsumerModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<TestConsumer<OrderCreatedEvent>, OrderCreatedEvent>(
             "tests.messaging-testing.test-consumer",
             everyInstance: false,
             TestDispatch.FromServices<TestConsumer<OrderCreatedEvent>, OrderCreatedEvent>()
         );
+    }
 }
 
 public sealed class NotifyingModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<NotifyingConsumer, OrderCreatedEvent>(
             "tests.messaging-testing.notifying",
             everyInstance: false,
             TestDispatch.FromServices<NotifyingConsumer, OrderCreatedEvent>()
         );
+    }
 }
 
 public sealed class LaneModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<BusLaneConsumer, OrderCreatedEvent>(
             "tests.messaging-testing.bus-lane",
             everyInstance: false,
@@ -72,6 +90,8 @@ public sealed class DurableLaneModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
         catalog.AddBusConsumer<BusLaneConsumer, OrderCreatedEvent>(
             "tests.messaging-testing.durable-bus-lane",
             everyInstance: false,
@@ -86,28 +106,41 @@ public sealed class DurableLaneModule : IMessagingModule
 
 public sealed class StandaloneOrderPlacedModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(StandaloneOrderPlaced.Topic);
+
         catalog.AddBusConsumer<StandaloneOrderPlacedConsumer, StandaloneOrderPlaced>(
             "tests.messaging-testing.standalone-order-placed",
             everyInstance: false,
             TestDispatch.FromServices<StandaloneOrderPlacedConsumer, StandaloneOrderPlaced>()
         );
+    }
 }
 
 public sealed class CoordinatedOrderPlacedModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(CoordinatedOrderPlaced.Topic);
+
         catalog.AddBusConsumer<CoordinatedOrderPlacedConsumer, CoordinatedOrderPlaced>(
             "tests.messaging-testing.coordinated-order-placed",
             everyInstance: false,
             TestDispatch.FromServices<CoordinatedOrderPlacedConsumer, CoordinatedOrderPlaced>()
         );
+    }
 }
 
 public sealed class SharedHostModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(AlphaEvent.Topic);
+        catalog.AddTopic(BetaEvent.Topic);
+        catalog.AddTopic(GammaEvent.Topic);
+        catalog.AddTopic(DeltaEvent.Topic);
+
         catalog.AddBusConsumer<AlphaConsumer, AlphaEvent>(
             "tests.messaging-testing.alpha",
             everyInstance: false,
@@ -133,32 +166,44 @@ public sealed class SharedHostModule : IMessagingModule
 
 public sealed class TenantCaptureModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(TenantOrderEvent.Topic);
+
         catalog.AddBusConsumer<TenantCapturingConsumer, TenantOrderEvent>(
             "tests.tenant-propagation.capture",
             everyInstance: false,
             TestDispatch.FromServices<TenantCapturingConsumer, TenantOrderEvent>()
         );
+    }
 }
 
 public sealed class FlakyTenantModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(TenantOrderEvent.Topic);
+
         catalog.AddBusConsumer<FlakyTenantConsumer, TenantOrderEvent>(
             "tests.tenant-propagation.flaky",
             everyInstance: false,
             TestDispatch.FromServices<FlakyTenantConsumer, TenantOrderEvent>()
         );
+    }
 }
 
 public sealed class TenantRepublishModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(TenantOrderUpstream.Topic);
+
         catalog.AddBusConsumer<ChainedRepublishConsumer, TenantOrderUpstream>(
             "tests.tenant-propagation.republish",
             everyInstance: false,
             TestDispatch.FromServices<ChainedRepublishConsumer, TenantOrderUpstream>()
         );
+    }
 }
 
 internal static class TestDispatch

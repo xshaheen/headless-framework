@@ -26,7 +26,6 @@ namespace Headless.PushNotifications;
 /// </description></item>
 /// </list>
 /// </remarks>
-[PublicAPI]
 public sealed record PushNotificationRequest
 {
     /// <summary>Gets the notification title displayed to the user, or <see langword="null"/> for a data-only message.</summary>
@@ -49,9 +48,10 @@ public sealed record PushNotificationRequest
     /// Defaults to <see langword="null"/>, which disables collapsing.
     /// </summary>
     /// <remarks>
-    /// Each provider maps and limits the key: APNs maps this value to the <c>apns-collapse-id</c> header, which
-    /// Apple caps at 64 UTF-8 bytes, and Firebase maps it to the Android collapse key and to the same APNs header
-    /// through its iOS bridge. Providers reject a key over their limit with <see cref="ArgumentException"/>.
+    /// A non-null value must not be empty or whitespace. Each provider maps and limits the key: APNs maps this value
+    /// to the <c>apns-collapse-id</c> header, which Apple caps at 64 UTF-8 bytes, and Firebase maps it to the Android
+    /// collapse key and to the same APNs header through its iOS bridge. Providers reject a blank key or a key over
+    /// their limit with <see cref="ArgumentException"/>.
     /// </remarks>
     public string? CollapseKey { get; init; }
 

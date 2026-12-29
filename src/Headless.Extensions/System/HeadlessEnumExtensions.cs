@@ -12,7 +12,6 @@ using Headless.Reflection;
 namespace System;
 
 /// <summary>Extension methods for reading metadata (display names, descriptions, and locales) from enum values.</summary>
-[PublicAPI]
 public static class HeadlessEnumExtensions
 {
     private static readonly ConditionalWeakTable<Type, ConcurrentDictionary<ulong, object>> _LocaleCache = [];
@@ -73,15 +72,40 @@ public static class HeadlessEnumExtensions
     /// when the value is not a declared member (for example an undefined cast or a combination of <c>[Flags]</c> values).
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumValue"/> is <see langword="null"/>.</exception>
-    [RequiresUnreferencedCode("Uses Type.GetMember which is not compatible with trimming.")]
-    [SystemPure, JetBrainsPure, MustUseReturnValue]
+    [RequiresUnreferencedCode("Uses Type.GetField which is not compatible with trimming.")]
+    [SystemPure]
     public static MemberInfo? GetEnumMemberInfo(this Enum enumValue)
     {
-        // GetMember returns an empty array for values without a declared field (undefined casts, flag
-        // combinations); indexing [0] would throw IndexOutOfRangeException, so return null instead.
-        var members = Argument.IsNotNull(enumValue).GetType().GetMember(enumValue.ToString());
+        // GetField searches only public static fields, avoiding collisions with inherited System.Enum/System.Object
+        // methods (such as Equals or HasFlag) and returning null for undefined casts or flag combinations.
+        return Argument
+            .IsNotNull(enumValue)
+            .GetType()
+            .GetField(enumValue.ToString(), BindingFlags.Public | BindingFlags.Static);
+    }
 
-        return members.Length > 0 ? members[0] : null;
+    [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
+    private static string _ComputeDisplayName(Enum value)
+    {
+        var displayName = value.GetFirstAttribute<DisplayNameAttribute>()?.DisplayName;
+
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            return displayName;
+        }
+
+        displayName = value.GetFirstAttribute<DisplayAttribute>()?.Name;
+
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            return displayName;
+        }
+
+        var name = value.ToString();
+
+        // Enum member names never start with a digit or a sign, so this is an undefined value's number
+        // ("999", "-5"): keep it intact instead of splitting it into words.
+        return name.Length > 0 && (char.IsDigit(name[0]) || name[0] == '-') ? name : name.ToSentence();
     }
 
     extension(Enum? enumValue)
@@ -93,7 +117,7 @@ public static class HeadlessEnumExtensions
         /// <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public T? GetFirstAttribute<T>()
             where T : Attribute
         {
@@ -108,7 +132,7 @@ public static class HeadlessEnumExtensions
         /// The resolved display name, or <see cref="string.Empty"/> if the enum value is <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string GetDisplayName()
         {
             if (enumValue is null)
@@ -116,30 +140,17 @@ public static class HeadlessEnumExtensions
                 return string.Empty;
             }
 
-            var inner = _DisplayNameCache.GetValue(enumValue.GetType(), _CreateDisplayNameInner);
+            var enumType = enumValue.GetType();
 
-            return inner.GetOrAdd(enumValue, static value =>
+            // Only cache declared members so arbitrary cast integers from untrusted inputs cannot grow static memory.
+            if (!Enum.IsDefined(enumType, enumValue))
             {
-                var displayName = value.GetFirstAttribute<DisplayNameAttribute>()?.DisplayName;
+                return _ComputeDisplayName(enumValue);
+            }
 
-                if (!string.IsNullOrWhiteSpace(displayName))
-                {
-                    return displayName;
-                }
+            var inner = _DisplayNameCache.GetValue(enumType, _CreateDisplayNameInner);
 
-                displayName = value.GetFirstAttribute<DisplayAttribute>()?.Name;
-
-                if (!string.IsNullOrWhiteSpace(displayName))
-                {
-                    return displayName;
-                }
-
-                var name = value.ToString();
-
-                // Enum member names never start with a digit or a sign, so this is an undefined value's number
-                // ("999", "-5"): keep it intact instead of splitting it into words.
-                return name.Length > 0 && (char.IsDigit(name[0]) || name[0] == '-') ? name : name.ToSentence();
-            });
+            return inner.GetOrAdd(enumValue, static value => _ComputeDisplayName(value));
         }
 
         /// <summary>Gets the description declared on the enum value via <see cref="DescriptionAttribute"/>.</summary>
@@ -148,7 +159,7 @@ public static class HeadlessEnumExtensions
         /// <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string? GetDescription()
         {
             if (enumValue is null)
@@ -156,7 +167,14 @@ public static class HeadlessEnumExtensions
                 return null;
             }
 
-            var inner = _DescriptionCache.GetValue(enumValue.GetType(), _CreateDescriptionInner);
+            var enumType = enumValue.GetType();
+
+            if (!Enum.IsDefined(enumType, enumValue))
+            {
+                return null;
+            }
+
+            var inner = _DescriptionCache.GetValue(enumType, _CreateDescriptionInner);
 
             return inner.GetOrAdd(enumValue, static value =>
             {
@@ -178,7 +196,7 @@ public static class HeadlessEnumExtensions
         /// or the default display name when neither locale is declared.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string GetLocaleName(string locale, string? fallbackLocale = null)
         {
             return enumValue.GetLocale(locale, fallbackLocale).DisplayName;
@@ -186,16 +204,27 @@ public static class HeadlessEnumExtensions
 
         /// <summary>
         /// Gets the default and all locale-specific values declared on the enum value via
-        /// <see cref="LocaleAttribute"/>. Results are cached per enum type and value.
+        /// <see cref="LocaleAttribute"/>. Declared member results are cached per enum type and value.
         /// </summary>
         /// <returns>An <see cref="AllLocaleValue{T}"/> holding the default value and every declared locale entry.</returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public AllLocaleValue<T> GetAllLocales()
         {
-            Argument.IsNotNull(enumValue);
+            if (!Enum.IsDefined(enumValue))
+            {
+                return new AllLocaleValue<T>(
+                    new EnumLocale<T>
+                    {
+                        DisplayName = enumValue.GetDisplayName(),
+                        Description = null,
+                        Value = enumValue,
+                    },
+                    []
+                );
+            }
 
-            var enumType = enumValue.GetType();
+            var enumType = typeof(T);
             var rawValue = _GetEnumRawValue(enumValue);
             var inner = _LocaleCache.GetValue(enumType, _CreateLocaleInner);
 
@@ -233,15 +262,18 @@ public static class HeadlessEnumExtensions
                 );
         }
 
-        /// <summary>Gets the localized value of the enum value for the requested locale.</summary>
-        /// <param name="locale">The locale key (e.g. <c>"ar"</c>) to look up.</param>
+        /// <summary>
+        /// Gets the localized value of the enum value for the requested locale using case-insensitive BCP-47 tag
+        /// matching. Entries with a blank display name are treated as absent so fallback and default resolution proceed.
+        /// </summary>
+        /// <param name="locale">The locale key (e.g. <c>"ar"</c> or <c>"ar-EG"</c>) to look up.</param>
         /// <param name="fallbackLocale">(Optional) A locale key to fall back to when <paramref name="locale"/> has no entry.</param>
         /// <returns>
-        /// The <see cref="EnumLocale{T}"/> for <paramref name="locale"/>, for <paramref name="fallbackLocale"/>
-        /// when it has a non-empty display name, or the default value when neither locale is declared.
+        /// The <see cref="EnumLocale{T}"/> for <paramref name="locale"/> when it has a non-empty display name,
+        /// for <paramref name="fallbackLocale"/> when it has a non-empty display name, or the default value otherwise.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public EnumLocale<T> GetLocale(string locale, string? fallbackLocale = null)
         {
             var (defaultValue, locales) = enumValue.GetAllLocales();
@@ -251,7 +283,10 @@ public static class HeadlessEnumExtensions
             // path called once per localized field rendered.
             for (var i = 0; i < locales.Length; i++)
             {
-                if (string.Equals(locales[i].Key, locale, StringComparison.Ordinal))
+                if (
+                    string.Equals(locales[i].Key, locale, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(locales[i].Locale.DisplayName)
+                )
                 {
                     return locales[i].Locale;
                 }
@@ -261,13 +296,13 @@ public static class HeadlessEnumExtensions
             {
                 for (var i = 0; i < locales.Length; i++)
                 {
-                    if (!string.Equals(locales[i].Key, fallbackLocale, StringComparison.Ordinal))
+                    if (
+                        string.Equals(locales[i].Key, fallbackLocale, StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(locales[i].Locale.DisplayName)
+                    )
                     {
-                        continue;
+                        return locales[i].Locale;
                     }
-
-                    // A declared-but-blank fallback display name is treated as absent, so the default wins.
-                    return string.IsNullOrWhiteSpace(locales[i].Locale.DisplayName) ? defaultValue : locales[i].Locale;
                 }
             }
 

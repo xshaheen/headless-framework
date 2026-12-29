@@ -216,9 +216,11 @@ public static class HeadlessRandomExtensions
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="objects">The non-empty span to pick from.</param>
         /// <returns>A randomly selected element of <paramref name="objects"/>.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="random"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="objects"/> is empty.</exception>
         public T GetRandomOf<T>(params ReadOnlySpan<T> objects)
         {
+            Argument.IsNotNull(random);
             Argument.IsNotEmpty(objects);
 
             return objects[random.Next(0, objects.Length)];
@@ -228,10 +230,11 @@ public static class HeadlessRandomExtensions
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="list">The non-empty list to pick from.</param>
         /// <returns>A randomly selected element of <paramref name="list"/>.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when <paramref name="list"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="random"/> or <paramref name="list"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="list"/> is empty.</exception>
         public T GetRandomOfList<T>(IList<T> list)
         {
+            Argument.IsNotNull(random);
             Argument.IsNotNullOrEmpty(list);
 
             return list[random.Next(0, list.Count)];
@@ -241,10 +244,11 @@ public static class HeadlessRandomExtensions
         /// <typeparam name="T">The element type.</typeparam>
         /// <param name="items">The non-empty sequence to shuffle.</param>
         /// <returns>A new <see cref="List{T}"/> containing the elements of <paramref name="items"/> in random order.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when <paramref name="items"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="random"/> or <paramref name="items"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="items"/> is empty.</exception>
         public List<T> GenerateRandomizedList<T>(IEnumerable<T> items)
         {
+            Argument.IsNotNull(random);
             Argument.IsNotNullOrEmpty(items);
 
             var result = items.ToList();

@@ -15,7 +15,6 @@ namespace Headless.DistributedLocks;
 /// Call <c>services.AddHeadlessDistributedLocks(setup => setup.Use…(…))</c> once per
 /// application to wire a backend provider and the shared lock infrastructure.
 /// </summary>
-[PublicAPI]
 public static class SetupDistributedLocks
 {
     private const string _ProvidersHint = "`UseInMemory`, `UseRedis`, `UsePostgreSql`, or `UseSqlServer`";
@@ -100,6 +99,8 @@ public static class SetupDistributedLocks
             extension.AddServices(services);
         }
 
+        setup.ReleaseSignal?.Invoke(services);
+
         foreach (var action in setup.CrossCuttingExtensions)
         {
             action(services);
@@ -148,7 +149,6 @@ public static class SetupDistributedLocks
 /// (<see cref="IDistributedLock"/>, <see cref="IDistributedReadWriteLock"/>, and
 /// <see cref="IDistributedSemaphoreProvider"/>) from an <see cref="IDistributedLocksOptionsExtension"/>.
 /// </summary>
-[PublicAPI]
 public static class DistributedLockCoreServiceCollectionExtensions
 {
     /// <summary>

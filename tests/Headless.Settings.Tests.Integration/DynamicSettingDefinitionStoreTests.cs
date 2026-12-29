@@ -41,7 +41,6 @@ public sealed class DynamicSettingDefinitionStoreTests(SettingsTestFixture fixtu
         afterDefinitions.Should().BeEquivalentTo(_SettingDefinitions);
     }
 
-    [UsedImplicitly]
     private sealed class SettingsDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

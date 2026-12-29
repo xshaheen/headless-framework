@@ -4,7 +4,6 @@ using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInCreateOrderResponse
 {
     [JsonPropertyName("id")]

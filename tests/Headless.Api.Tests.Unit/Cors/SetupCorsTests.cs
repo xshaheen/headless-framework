@@ -58,6 +58,8 @@ public sealed class SetupCorsTests : TestBase
         policy.AllowAnyMethod.Should().BeTrue();
         policy.PreflightMaxAge.Should().Be(TimeSpan.FromMinutes(10));
         policy.ExposedHeaders.Should().BeEquivalentTo(HeadlessCorsOptions.FrameworkExposedHeaders);
+        // Spelled out: a browser client reads these to refresh a token after a 401 and to follow pagination links.
+        policy.ExposedHeaders.Should().Contain(["WWW-Authenticate", "Link"]);
     }
 
     [Fact]
@@ -83,7 +85,7 @@ public sealed class SetupCorsTests : TestBase
             _AddEnvironment(services, Environments.Development);
             services.AddHeadlessAllowAnyCors(options =>
             {
-                options.ExposedHeaders = ["ETag", "Link"];
+                options.ExposedHeaders = ["ETag", "X-Total-Count"];
                 options.MaxAge = TimeSpan.FromMinutes(10);
             });
         });
@@ -92,7 +94,9 @@ public sealed class SetupCorsTests : TestBase
         policy.SupportsCredentials.Should().BeFalse();
         policy.AllowAnyHeader.Should().BeTrue();
         policy.AllowAnyMethod.Should().BeTrue();
-        policy.ExposedHeaders.Should().BeEquivalentTo([.. HeadlessCorsOptions.FrameworkExposedHeaders, "Link"]);
+        policy
+            .ExposedHeaders.Should()
+            .BeEquivalentTo([.. HeadlessCorsOptions.FrameworkExposedHeaders, "X-Total-Count"]);
         policy.PreflightMaxAge.Should().Be(TimeSpan.FromMinutes(10));
     }
 

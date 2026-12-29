@@ -23,8 +23,8 @@ internal sealed class ReplySender(
     /// <param name="reply">The reply message.</param>
     /// <param name="cancellationToken">Token to cancel the send.</param>
     /// <returns>
-    /// Whether the transport accepted the reply, the address was refused, or the send failed. Either failure is logged,
-    /// and this reply is never retried.
+    /// Whether the transport accepted the reply, the address was refused, the send failed, or the transport timed out
+    /// or cancelled internally (an unknown outcome). Non-sent outcomes are logged, and this reply is never retried.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled.</exception>
     public async ValueTask<ReplySendOutcome> SendAsync(
@@ -55,6 +55,11 @@ internal sealed class ReplySender(
         {
             throw;
         }
+        catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+        {
+            logger.ReplySendFailed(e, ReplyProtocol.SanitizeRequestId(requestId));
+            return ReplySendOutcome.TimedOut;
+        }
         catch (Exception e)
         {
             logger.ReplySendFailed(e, ReplyProtocol.SanitizeRequestId(requestId));
@@ -74,4 +79,7 @@ internal enum ReplySendOutcome
 
     /// <summary>The transport refused or failed the send, for example because the reply was too large.</summary>
     Failed,
+
+    /// <summary>The transport timed out or cancelled internally, so whether the broker accepted the reply is unknown.</summary>
+    TimedOut,
 }

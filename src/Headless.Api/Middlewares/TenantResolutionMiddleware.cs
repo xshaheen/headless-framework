@@ -50,7 +50,7 @@ internal sealed partial class TenantResolutionMiddleware(
             return;
         }
 
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (!ClaimsPrincipalAuthentication.IsAuthenticated(context.User))
         {
             _WarnIfMiddlewareLikelyMisordered(context);
             await next(context).ConfigureAwait(false);

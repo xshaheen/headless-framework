@@ -15,7 +15,7 @@ public sealed record GeoCoordinateView(double Latitude, double Longitude)
     /// <summary>Returns a string formatted as <c>(&lt;latitude&gt;, &lt;longitude&gt;)</c>.</summary>
     public override string ToString()
     {
-        return $"({Latitude}, {Longitude})";
+        return string.Create(CultureInfo.InvariantCulture, $"({Latitude}, {Longitude})");
     }
 
     /// <summary>

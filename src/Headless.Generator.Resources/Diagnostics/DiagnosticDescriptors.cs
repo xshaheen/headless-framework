@@ -9,14 +9,14 @@ namespace Headless.Generator.Resources.Diagnostics;
 /// <remarks>
 /// Every descriptor is declared with a literal ID, category, and severity so the release-tracking analyzer can check it
 /// against <c>AnalyzerReleases.Shipped.md</c> and <c>AnalyzerReleases.Unshipped.md</c>. Text comes from
-/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's row in the utilities guide.
+/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
 /// </remarks>
 internal static class DiagnosticDescriptors
 {
     private const string _Category = "Headless.Generator.Resources";
 
     private const string _HelpLinkBase =
-        "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/utilities.md#";
+        "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#";
 
     private static readonly ResourceManager _Resources = new(
         "Headless.Generator.Resources.Resources.DiagnosticMessages",
@@ -205,6 +205,42 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor MissingErrorKind = new(
+        "HRESX016",
+        _Resource("MissingErrorKindTitle"),
+        _Resource("MissingErrorKindMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("MissingErrorKindMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx016",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor ErrorKindUsedAsGroup = new(
+        "HRESX017",
+        _Resource("ErrorKindUsedAsGroupTitle"),
+        _Resource("ErrorKindUsedAsGroupMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ErrorKindUsedAsGroupMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx017",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor ErrorKindInTranslation = new(
+        "HRESX018",
+        _Resource("ErrorKindInTranslationTitle"),
+        _Resource("ErrorKindInTranslationMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ErrorKindInTranslationMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx018",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawErrorCodeLiteral = new(
         "HRESX100",
         _Resource("RawErrorCodeLiteralTitle"),
@@ -215,6 +251,19 @@ internal static class DiagnosticDescriptors
         description: _Resource("RawErrorCodeLiteralMessage"),
         helpLinkUri: _HelpLinkBase + "hresx100",
         customTags: _CustomTags
+    );
+
+    // Reported at the end of the compilation, which the tag tells the IDE.
+    public static readonly DiagnosticDescriptor ValidationTextLiteral = new(
+        "HRESX101",
+        _Resource("ValidationTextLiteralTitle"),
+        _Resource("ValidationTextLiteralMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("ValidationTextLiteralMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx101",
+        customTags: [.. _CustomTags, WellKnownDiagnosticTags.CompilationEnd]
     );
 
     private static LocalizableResourceString _Resource(string resourceName) =>

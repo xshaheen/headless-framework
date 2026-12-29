@@ -241,7 +241,7 @@ public sealed partial class FactoryCacheCoordinator
         // staleCandidate always carries a physical expiration: _IsStaleCandidate (the only gate that assigns a
         // stale candidate) requires PhysicalExpiresAt.HasValue, so the throttle restamp can always be written.
         var physicalExpiresAt = staleCandidate.PhysicalExpiresAt!.Value;
-        var logicalExpiresAt = _Min(now.Add(options.FailSafeThrottleDuration), physicalExpiresAt);
+        var logicalExpiresAt = _Min(now.SafeAdd(options.FailSafeThrottleDuration), physicalExpiresAt);
 
         // Preserve the stale entry's metadata across the throttle restamp (ETag/LastModifiedAt/Tags), but drop
         // EagerRefreshAt: a restamped stale reserve must not trigger an eager refresh on top of the throttle.
@@ -264,6 +264,8 @@ public sealed partial class FactoryCacheCoordinator
             // The birth time alone would make the next factory read see that invalidated reserve as stale and run
             // the failing factory again; this stamp tells factory reads to hold it back until the window ends.
             ThrottledUntil = logicalExpiresAt,
+            SkipMemoryCacheWrite = options.SkipMemoryCacheWrite,
+            SkipDistributedCacheWrite = options.SkipDistributedCacheWrite,
             IsRestamp = true,
             IsFactoryWrite = true,
         };

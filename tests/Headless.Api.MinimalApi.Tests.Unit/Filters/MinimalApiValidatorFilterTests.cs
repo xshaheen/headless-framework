@@ -148,7 +148,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
 
         // then
         result.Should().BeAssignableTo<IResult>();
-        creator.Received(1).UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>());
+        creator.Received(1).UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>());
     }
 
     #endregion
@@ -259,7 +259,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.Count == 2 && d["name"].Count == 1 && d["email"].Count == 1
                 )
             );
@@ -288,15 +288,15 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         // when
         await filter.InvokeAsync(context, next);
 
-        // then — ToErrorDescriptors() camelizes property keys: "Name" → "name", "Email" → "email"
+        // then — ToValidationErrors() camelizes property keys: "Name" → "name", "Email" → "email"
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.ContainsKey("name")
                     && d.ContainsKey("email")
-                    && d["name"].Any(e => e.Description == "Name error from validator 1")
-                    && d["email"].Any(e => e.Description == "Email error from validator 2")
+                    && d["name"].Any(e => e.Message == "Name error from validator 1")
+                    && d["email"].Any(e => e.Message == "Email error from validator 2")
                 )
             );
     }
@@ -328,21 +328,21 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         // when
         await filter.InvokeAsync(context, next);
 
-        // then — ToErrorDescriptors() camelizes keys: "Name" → "name"
+        // then — ToValidationErrors() camelizes keys: "Name" → "name"
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.ContainsKey("name")
                     && d["name"].Count == 2
-                    && d["name"].Any(e => e.Description == "Name must not be empty")
-                    && d["name"].Any(e => e.Description == "Name must be at least 3 characters")
+                    && d["name"].Any(e => e.Message == "Name must not be empty")
+                    && d["name"].Any(e => e.Message == "Name must be at least 3 characters")
                 )
             );
     }
 
     [Fact]
-    public async Task should_return_problem_when_request_type_mismatch()
+    public async Task should_fail_as_a_host_fault_when_the_endpoint_takes_no_argument_of_the_validated_type()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
@@ -352,16 +352,13 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         var next = _CreateNext();
 
         // when
-        var result = await filter.InvokeAsync(context, next);
+        var act = async () => await filter.InvokeAsync(context, next);
 
-        // then
-        result.Should().BeAssignableTo<IResult>();
-        creator
-            .Received(1)
-            .BadRequest(
-                detail: Arg.Is<string?>(d => !string.IsNullOrEmpty(d)),
-                error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type")
-            );
+        // then - no request can cause this: the endpoint was mapped with a validator for a type it does not take
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).WithMessage(
+            $"*{nameof(ValidatorFilterTestRequest)}*"
+        );
+        creator.DidNotReceiveWithAnyArgs().BadRequest();
     }
 
     #endregion
@@ -369,7 +366,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
     #region Edge Cases
 
     [Fact]
-    public async Task should_handle_null_request_in_arguments()
+    public async Task should_answer_400_when_the_request_leaves_out_an_optional_argument()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
@@ -383,12 +380,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
 
         // then
         result.Should().BeAssignableTo<IResult>();
-        creator
-            .Received(1)
-            .BadRequest(
-                detail: Arg.Is<string?>(d => !string.IsNullOrEmpty(d)),
-                error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type")
-            );
+        creator.Received(1).BadRequest();
     }
 
     [Fact]
@@ -435,7 +427,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.ContainsKey("name") && d["name"].Count == 1
                 )
             );
@@ -444,7 +436,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
     [Fact]
     public async Task should_camelize_property_keys_in_error_descriptors()
     {
-        // given — ToErrorDescriptors() normalizes property paths to camelCase
+        // given — ToValidationErrors() normalizes property paths to camelCase
         var creator = _CreateProblemDetailsCreator();
         var filter = _CreateFilter<ValidatorFilterTestRequest>();
         var validator = _CreateMockValidator(
@@ -465,10 +457,41 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.ContainsKey("firstName") && d["firstName"].Count == 1
                 )
             );
+    }
+
+    [Fact]
+    public async Task should_fail_as_a_host_fault_when_value_type_request_is_absent_from_arguments()
+    {
+        // given
+        var creator = _CreateProblemDetailsCreator();
+        var filter = _CreateFilter<ValidatorFilterStructRequest>();
+        var validator = new ValidatorFilterStructRequestValidator();
+        var context = _CreateContextWithMismatchedRequest(validator, creator);
+        var next = _CreateNext();
+
+        // when
+        var act = async () => await filter.InvokeAsync(context, next);
+
+        // then
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).WithMessage(
+            $"*{nameof(ValidatorFilterStructRequest)}*"
+        );
+        creator.DidNotReceiveWithAnyArgs().BadRequest();
+        creator.DidNotReceiveWithAnyArgs().UnprocessableEntity(default!);
+    }
+
+    public readonly record struct ValidatorFilterStructRequest(string Name);
+
+    public sealed class ValidatorFilterStructRequestValidator : AbstractValidator<ValidatorFilterStructRequest>
+    {
+        public ValidatorFilterStructRequestValidator()
+        {
+            RuleFor(x => x.Name).NotEmpty();
+        }
     }
 
     #endregion
@@ -557,11 +580,11 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         var creator = Substitute.For<IProblemDetailsCreator>();
 
         creator
-            .BadRequest(detail: Arg.Any<string?>(), error: Arg.Any<ErrorDescriptor?>())
+            .BadRequest(detail: Arg.Any<string?>(), error: Arg.Any<Error?>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status400BadRequest, Title = "Bad Request" });
 
         creator
-            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>())
+            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status422UnprocessableEntity,
@@ -600,7 +623,8 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
 
         var context = Substitute.For<EndpointFilterInvocationContext>();
         context.HttpContext.Returns(httpContext);
-        context.Arguments.Returns(request is null ? [] : [request]);
+        // ASP.NET Core passes null for an optional argument the request leaves out.
+        context.Arguments.Returns([request]);
 
         return context;
     }

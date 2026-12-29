@@ -11,7 +11,9 @@ namespace Headless.HtmlRendering.Internal;
 /// </summary>
 internal sealed class HtmlEncoderServiceProvider(IServiceProvider inner, HtmlEncoder htmlEncoder)
     : IServiceProvider,
-        IKeyedServiceProvider
+        IKeyedServiceProvider,
+        IServiceProviderIsService,
+        IServiceProviderIsKeyedService
 {
     public object? GetService(Type serviceType)
     {
@@ -20,14 +22,27 @@ internal sealed class HtmlEncoderServiceProvider(IServiceProvider inner, HtmlEnc
             return htmlEncoder;
         }
 
+        if (_IsWrapperServiceType(serviceType))
+        {
+            return this;
+        }
+
         return inner.GetService(serviceType);
     }
 
     public object? GetKeyedService(Type serviceType, object? serviceKey)
     {
-        if (serviceKey is null && serviceType == typeof(HtmlEncoder))
+        if (serviceKey is null)
         {
-            return htmlEncoder;
+            if (serviceType == typeof(HtmlEncoder))
+            {
+                return htmlEncoder;
+            }
+
+            if (_IsWrapperServiceType(serviceType))
+            {
+                return this;
+            }
         }
 
         return inner is IKeyedServiceProvider keyed ? keyed.GetKeyedService(serviceType, serviceKey) : null;
@@ -35,9 +50,17 @@ internal sealed class HtmlEncoderServiceProvider(IServiceProvider inner, HtmlEnc
 
     public object GetRequiredKeyedService(Type serviceType, object? serviceKey)
     {
-        if (serviceKey is null && serviceType == typeof(HtmlEncoder))
+        if (serviceKey is null)
         {
-            return htmlEncoder;
+            if (serviceType == typeof(HtmlEncoder))
+            {
+                return htmlEncoder;
+            }
+
+            if (_IsWrapperServiceType(serviceType))
+            {
+                return this;
+            }
         }
 
         if (inner is IKeyedServiceProvider keyed)
@@ -49,4 +72,31 @@ internal sealed class HtmlEncoderServiceProvider(IServiceProvider inner, HtmlEnc
             $"The inner service provider does not implement {nameof(IKeyedServiceProvider)}."
         );
     }
+
+    public bool IsService(Type serviceType)
+    {
+        if (serviceType == typeof(HtmlEncoder) || _IsWrapperServiceType(serviceType))
+        {
+            return true;
+        }
+
+        return inner.GetService(typeof(IServiceProviderIsService)) is IServiceProviderIsService isService
+            && isService.IsService(serviceType);
+    }
+
+    public bool IsKeyedService(Type serviceType, object? serviceKey)
+    {
+        if (serviceKey is null && (serviceType == typeof(HtmlEncoder) || _IsWrapperServiceType(serviceType)))
+        {
+            return true;
+        }
+
+        return inner.GetService(typeof(IServiceProviderIsKeyedService)) is IServiceProviderIsKeyedService isKeyedService
+            && isKeyedService.IsKeyedService(serviceType, serviceKey);
+    }
+
+    private static bool _IsWrapperServiceType(Type serviceType) =>
+        serviceType == typeof(IServiceProvider)
+        || serviceType == typeof(IServiceProviderIsService)
+        || serviceType == typeof(IServiceProviderIsKeyedService);
 }

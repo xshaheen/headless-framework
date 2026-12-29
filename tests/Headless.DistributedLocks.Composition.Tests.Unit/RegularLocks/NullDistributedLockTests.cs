@@ -150,9 +150,106 @@ public sealed class NullDistributedLockTests : TestBase
         await cts.CancelAsync();
 
         // when
-        var act = async () => await provider.AcquireAsync(Faker.Random.AlphaNumeric(10), cancellationToken: cts.Token);
+        var acquire = async () => await provider.AcquireAsync("resource", cancellationToken: cts.Token);
+        var isLocked = async () => await provider.IsLockedAsync("resource", cts.Token);
+        var getExpiration = async () => await provider.GetExpirationAsync("resource", cts.Token);
+        var getLockInfo = async () => await provider.GetLockInfoAsync("resource", cts.Token);
+        var listActive = async () => await provider.ListActiveLocksAsync(cts.Token);
+        var countActive = async () => await provider.GetActiveLocksCountAsync(cts.Token);
 
         // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await acquire.Should().ThrowAsync<OperationCanceledException>();
+        await isLocked.Should().ThrowAsync<OperationCanceledException>();
+        await getExpiration.Should().ThrowAsync<OperationCanceledException>();
+        await getLockInfo.Should().ThrowAsync<OperationCanceledException>();
+        await listActive.Should().ThrowAsync<OperationCanceledException>();
+        await countActive.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_validate_constructor_and_method_arguments()
+    {
+        // given
+        var nullTimeProvider = () => new NullDistributedLock(null!);
+        var provider = _CreateProvider();
+
+        // when / then
+        nullTimeProvider.Should().Throw<ArgumentNullException>().WithParameterName("timeProvider");
+
+        await FluentActions
+            .Awaiting(() => provider.AcquireAsync(" ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.TryAcquireAsync("orders:1 ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.RenewAsync("resource", " ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("leaseId");
+        await FluentActions
+            .Awaiting(() => provider.ReleaseAsync("resource", " ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("leaseId");
+        await FluentActions
+            .Awaiting(() => provider.IsLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetExpirationAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetLockInfoAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetLeaseIdAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+
+        await FluentActions
+            .Awaiting(() =>
+                provider.AcquireAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.Zero },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                provider.AcquireAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(-2) },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                provider.AcquireAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions
+                    {
+                        AcquireTimeout = TimeSpan.FromSeconds(5),
+                        NotifyWaitersOnRelease = false,
+                    },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>();
     }
 }

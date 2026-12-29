@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// <see cref="SourceName"/>: consumers subscribe via <c>AddSource</c> / <c>AddMeter</c> with that name, or the typed
 /// <c>AddJobsInstrumentation()</c> extension on <c>TracerProviderBuilder</c>.
 /// </summary>
-[PublicAPI]
 public static class JobsDiagnostics
 {
     /// <summary>The full activity-source and meter name used by the Jobs subsystem (<c>Headless.Jobs</c>).</summary>

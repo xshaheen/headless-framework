@@ -12,7 +12,6 @@ namespace Headless.DistributedLocks;
 /// subscribe via <see cref="SourceName"/> (<c>AddSource</c>/<c>AddMeter</c>) or the typed
 /// <c>AddDistributedLocksInstrumentation()</c> extensions on the OpenTelemetry provider builders.
 /// </summary>
-[PublicAPI]
 public static class DistributedLocksDiagnostics
 {
     /// <summary>The full activity-source / meter name used by the distributed-locks subsystem.</summary>

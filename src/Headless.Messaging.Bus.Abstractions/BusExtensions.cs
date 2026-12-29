@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Each callback runs synchronously once on a fresh builder before delegating to the existing options overload.
 /// Async-void callbacks are unsupported. The publisher retains ownership of validation and delivery policy.
 /// </remarks>
-[PublicAPI]
 public static class BusExtensions
 {
     extension(IBus bus)
@@ -17,16 +16,18 @@ public static class BusExtensions
         /// <summary>Publishes a nullable message payload with a freshly built options snapshot.</summary>
         /// <exception cref="ArgumentNullException">The bus or configuration callback is null.</exception>
         public Task<PublishReceipt> PublishAsync<T>(
-            T? contentObj,
+            SignalTopic<T> topic,
+            T? message,
             Action<PublishOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         )
+            where T : class
         {
             Argument.IsNotNull(bus);
             Argument.IsNotNull(configure);
             var builder = new PublishOptionsBuilder();
             configure(builder);
-            return bus.PublishAsync(contentObj, builder.Build(), cancellationToken);
+            return bus.PublishAsync(topic, message, builder.Build(), cancellationToken);
         }
     }
 }

@@ -7,7 +7,6 @@ namespace Headless.Api;
 /// <summary>
 /// Associates a controller with a specific API surface partition.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class, Inherited = true, AllowMultiple = false)]
 public sealed class ApiSurfaceAttribute(string surfaceName) : Attribute, IApiSurfaceMetadata
 {

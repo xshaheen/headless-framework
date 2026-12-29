@@ -40,6 +40,12 @@ internal sealed class GatedRemoteCache(TimeProvider timeProvider)
     /// <summary>When set, the factory-store SetEntryAsync throws this before the gate.</summary>
     public Exception? WriteFault { get; set; }
 
+    /// <summary>When set, RemoveAsync throws this exception.</summary>
+    public Exception? RemoveFault { get; set; }
+
+    /// <summary>When set, ExpireAsync throws this exception.</summary>
+    public Exception? ExpireFault { get; set; }
+
     /// <summary>Completed when a gated TryGetEntryAsync has started and is parked on the gate.</summary>
     public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -290,5 +296,25 @@ internal sealed class GatedRemoteCache(TimeProvider timeProvider)
     {
         await _WaitReadGateAsync(cancellationToken);
         await base.RefreshAsync(key, cancellationToken);
+    }
+
+    public override ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
+    {
+        if (RemoveFault is { } fault)
+        {
+            throw fault;
+        }
+
+        return base.RemoveAsync(key, cancellationToken);
+    }
+
+    public override ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default)
+    {
+        if (ExpireFault is { } fault)
+        {
+            throw fault;
+        }
+
+        return base.ExpireAsync(key, cancellationToken);
     }
 }

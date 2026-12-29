@@ -208,8 +208,8 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
 
         if (_Arguments(type, typeof(IEnumerable<>)) is { } item)
         {
-            // The mapper reads a collection of simple values from repeated names too.
-            if (name.Length > 0 && _EnumType(item[0]) is { } itemType)
+            // The mapper reads a collection of simple values from repeated names too, including at the root prefix.
+            if (_EnumType(item[0]) is { } itemType)
             {
                 values.Add(new RequestEnumValue(RequestEnumSource.Form, name, itemType, IsCollection: true));
             }
@@ -239,8 +239,75 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             || type == typeof(string)
             || type == typeof(decimal)
             || type == typeof(Uri)
-            || type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
-                .Any(x => string.Equals(x.Name, "TryParse", StringComparison.Ordinal));
+            || _ImplementsSelfIParsable(type)
+            || _HasStaticTryParse(type);
+    }
+
+    private static bool _ImplementsSelfIParsable(Type type)
+    {
+        if (type.IsInterface || type.IsAbstract)
+        {
+            return false;
+        }
+
+        foreach (var iface in type.GetInterfaces())
+        {
+            if (
+                iface.IsGenericType
+                && iface.GetGenericTypeDefinition() == typeof(IParsable<>)
+                && iface.GetGenericArguments()[0] == type
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _HasStaticTryParse(Type type)
+    {
+        var byRefType = type.MakeByRefType();
+
+        foreach (
+            var method in type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+        )
+        {
+            if (
+                method.IsAbstract
+                || method.IsGenericMethodDefinition
+                || method.ReturnType != typeof(bool)
+                || !string.Equals(method.Name, "TryParse", StringComparison.Ordinal)
+            )
+            {
+                continue;
+            }
+
+            var parameters = method.GetParameters();
+
+            if (
+                parameters.Length == 2
+                && parameters[0].ParameterType == typeof(string)
+                && parameters[1].IsOut
+                && parameters[1].ParameterType == byRefType
+            )
+            {
+                return true;
+            }
+
+            if (
+                parameters.Length == 3
+                && parameters[0].ParameterType == typeof(string)
+                && parameters[1].ParameterType == typeof(IFormatProvider)
+                && parameters[2].IsOut
+                && parameters[2].ParameterType == byRefType
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static Type[]? _Arguments(Type type, Type definition) =>

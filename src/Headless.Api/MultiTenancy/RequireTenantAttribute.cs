@@ -11,6 +11,5 @@ namespace Headless.Api;
 /// Consumed by <c>TenantRequirementHandler</c> inside the ASP.NET Core authorization pipeline.
 /// When the tenant is absent, the handler fails with a <c>g:tenant_required</c> 403 response.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class RequireTenantAttribute : Attribute;

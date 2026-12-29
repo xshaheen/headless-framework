@@ -39,7 +39,12 @@ internal sealed class GeneratorData
     /// The <c>T</c> of the type's <c>IPrimitive&lt;T&gt;</c>: the directly wrapped primitive for a nested primitive,
     /// else the underlying type. <c>Validate</c>, <c>TryCreate</c>, and <c>GetUnderlyingPrimitiveValue</c> use it.
     /// </summary>
-    public string WrappedTypeName => ParentPrimitives.Count == 0 ? PrimitiveTypeFriendlyName : ParentPrimitives[0].Name;
+    public string WrappedTypeName =>
+        ParentPrimitives.Count == 0 ? PrimitiveTypeFriendlyName : $"global::{ParentPrimitives[0].FullyQualifiedName}";
+
+    /// <summary>Whether <see cref="WrappedTypeName"/> is a value type.</summary>
+    public bool WrappedTypeIsValueType =>
+        ParentPrimitives.Count == 0 ? PrimitiveTypeIsValueType : ParentPrimitives[0].IsValueType;
 
     /// <summary>
     /// An expression that turns <paramref name="expression"/>, of type <see cref="WrappedTypeName"/>, into the stored
@@ -84,6 +89,18 @@ internal sealed class GeneratorData
 
     /// <summary>Whether the type is a value type (struct).</summary>
     public required bool IsValueType { get; init; }
+
+    /// <summary>Whether the type is a record or record struct.</summary>
+    public required bool IsRecord { get; init; }
+
+    /// <summary>Whether the type is sealed (always true for structs).</summary>
+    public required bool IsSealed { get; init; }
+
+    /// <summary>Whether the type has public accessibility.</summary>
+    public required bool IsPublic { get; init; }
+
+    /// <summary>The accessibility modifier for generated converters matching the primitive's accessibility.</summary>
+    public string ConverterAccessibility => IsPublic ? "public" : "internal";
 
     /// <summary>The modifiers of the type (e.g., "public partial").</summary>
     public required string Modifiers { get; init; }
@@ -217,8 +234,14 @@ internal sealed class GeneratorData
             (isNumeric || info.UnderlyingType == PrimitiveUnderlyingType.Char || isDateOrTime)
             && !info.ImplementsIComparisonOperators;
 
+        // An interpolated string prefers ISpanFormattable to ToString(), so a number whose type declares its own text, such
+        // as a mask, must not implement it.
         var generateSpanFormattable =
-            (info.UnderlyingType == PrimitiveUnderlyingType.Guid || isDateOrTime) && !info.ImplementsISpanFormattable;
+            (
+                (isNumeric && !info.HasExplicitToStringMethod)
+                || info.UnderlyingType == PrimitiveUnderlyingType.Guid
+                || isDateOrTime
+            ) && !info.ImplementsISpanFormattable;
 
         var generateUtf8SpanFormattable =
             info.UnderlyingImplementsIUtf8SpanFormattable && !info.ImplementsIUtf8SpanFormattable;
@@ -259,6 +282,9 @@ internal sealed class GeneratorData
             ClassName = info.ClassName.EscapeIdentifier(),
             UnescapedClassName = info.ClassName,
             IsValueType = info.IsValueType,
+            IsRecord = info.IsRecord,
+            IsSealed = info.IsSealed,
+            IsPublic = info.IsPublic,
             Modifiers = info.Modifiers,
             GenerateSubtractionOperators = generateSubtraction,
             GenerateAdditionOperators = generateAddition,

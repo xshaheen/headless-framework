@@ -6,7 +6,6 @@ namespace Headless.Captcha;
 /// Represents common inputs accepted when verifying a token across providers: a required client response token and an
 /// optional remote IP address.
 /// </summary>
-[PublicAPI]
 public class CaptchaVerifyRequest
 {
     /// <summary>The response token produced by the client widget.</summary>

@@ -10,25 +10,25 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "TimeOnlyPrimitive"/></summary>
-public sealed class TimeOnlyPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<TimeOnlyPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.TimeOnlyPrimitive"/></summary>
+public sealed class TimeOnlyPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.TimeOnlyPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, TimeOnlyPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.TimeOnlyPrimitive value)
     {
         parameter.Value = (TimeOnly)value;
     }
 
-    public override TimeOnlyPrimitive Parse(object value)
+    public override global::Headless.Primitives.TimeOnlyPrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.TimeOnly timeOnly => new TimeOnlyPrimitive(timeOnly),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.TimeOnly.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new TimeOnlyPrimitive(result),
+            global::System.TimeOnly timeOnly => new global::Headless.Primitives.TimeOnlyPrimitive(timeOnly),
+            global::System.TimeSpan timeSpan when timeSpan >= global::System.TimeSpan.Zero && timeSpan < global::System.TimeSpan.FromDays(1) => new global::Headless.Primitives.TimeOnlyPrimitive(global::System.TimeOnly.FromTimeSpan(timeSpan)),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.TimeOnly.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.TimeOnlyPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to TimeOnlyPrimitive"),
         };
     }

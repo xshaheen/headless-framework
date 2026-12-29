@@ -78,8 +78,7 @@ public static class SetupMessagingDashboard
         /// <summary>
         /// Adds the Messaging module bound from <paramref name="configuration"/>, with the keys <c>ViewPolicy</c>,
         /// <c>OperatePolicy</c>, <c>PayloadPolicy</c>, <c>NodeName</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>,
-        /// <c>StoreTimeout</c>, <c>ForwardedAccess</c>, and <c>Forwarding</c> (<c>Key</c>, <c>PreviousKey</c>,
-        /// <c>Policy</c>, <c>MaxClockSkew</c>, <c>AllowInsecurePeers</c>, <c>MaxResponseBytes</c>).
+        /// <c>StoreTimeout</c>, <c>SearchTimeout</c>, and <c>TraceLimit</c>.
         /// </summary>
         /// <param name="configuration">The configuration section to bind.</param>
         /// <returns>The same builder for chaining.</returns>
@@ -124,7 +123,7 @@ public static class SetupMessagingDashboard
         /// is never called.
         /// </para>
         /// </remarks>
-        /// <param name="setupAction">Configures the module's policies, node name, and forwarding.</param>
+        /// <param name="setupAction">Configures the module's policies, node name, and read limits.</param>
         /// <returns>The same builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
@@ -138,7 +137,7 @@ public static class SetupMessagingDashboard
         }
 
         /// <summary>Adds the Messaging module to a dashboard-only host, configured with the service provider.</summary>
-        /// <param name="setupAction">Configures the module's policies, node name, and forwarding.</param>
+        /// <param name="setupAction">Configures the module's policies, node name, and read limits.</param>
         /// <returns>The same builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
@@ -273,7 +272,7 @@ public static class SetupMessagingDashboard
         {
             var directory = provider.GetRequiredService<PeerDirectory>();
             var options = provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value;
-            directory.AddLocalName(options.EffectiveNodeName);
+            directory.AddLocalName(new CurrentNodeIdentity(options.EffectiveNodeName));
 
             return new MessagingForwarding(
                 directory,

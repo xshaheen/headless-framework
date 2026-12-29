@@ -3,7 +3,6 @@
 namespace Headless.HtmlRendering;
 
 /// <summary>Standard page sizes for <see cref="PrintDocumentLayout"/> <c>@page</c> rules.</summary>
-[PublicAPI]
 public enum PrintPageSize
 {
     /// <summary>ISO A4 (210mm × 297mm).</summary>

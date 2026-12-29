@@ -14,7 +14,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Encryption;
 
 /// <summary>Chooses PostgreSQL as the encryption key store.</summary>
-[PublicAPI]
 public static class SetupEncryptionPostgreSql
 {
     extension(HeadlessEncryptionSetupBuilder setup)

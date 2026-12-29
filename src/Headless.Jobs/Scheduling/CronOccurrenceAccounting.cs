@@ -32,7 +32,6 @@ namespace Headless.Jobs;
 /// restating it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class CronOccurrenceAccounting
 {
     /// <summary>The only status that can fail to account for its instant.</summary>
@@ -126,7 +125,6 @@ public static class CronOccurrenceAccounting
 /// projector in-memory) from string comparisons that cannot throw, and an unrecognized status therefore lands as
 /// "not live, not repurposable, accounts for its instant" — the fail-closed answer.
 /// </remarks>
-[PublicAPI]
 public sealed class CronOccurrenceInstantView
 {
     /// <summary>Identity of the occurrence row.</summary>

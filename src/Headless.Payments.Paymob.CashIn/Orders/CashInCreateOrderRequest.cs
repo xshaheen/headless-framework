@@ -13,7 +13,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// <c>CreateOrder</c> for standard orders and <c>CreateDeliveryOrder</c> when Paymob's
 /// courier delivery service is needed.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInCreateOrderRequest
 {
     private CashInCreateOrderRequest() { }

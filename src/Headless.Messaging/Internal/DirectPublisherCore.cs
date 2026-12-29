@@ -22,7 +22,6 @@ internal static class DirectPublisherCore
         IMessageSerializer serializer,
         BrokerAddress brokerAddress,
         Func<TransportMessage, CancellationToken, Task<OperateResult>> sendTransport,
-        Func<long> nowMs,
         MessagingTelemetry telemetry,
         TimeSpan transportPublishTimeout,
         TimeProvider timeProvider,
@@ -57,7 +56,7 @@ internal static class DirectPublisherCore
             : null;
         var publishToken = publishCts?.Token ?? timeoutCts.Token;
 
-        var traceHandle = _TracingBeforeSend(transportMsg, lane, brokerAddress, nowMs, telemetry);
+        var traceHandle = _TracingBeforeSend(transportMsg, lane, brokerAddress, timeProvider, telemetry);
         try
         {
             var result = await sendTransport(transportMsg, publishToken).ConfigureAwait(false);
@@ -65,11 +64,11 @@ internal static class DirectPublisherCore
             if (!result.Succeeded)
             {
                 var ex = new MessageSendFailedException(result.ToString(), result.Exception);
-                _TracingErrorSend(traceHandle, transportMsg, lane, brokerAddress, ex, nowMs, telemetry);
+                _TracingErrorSend(traceHandle, transportMsg, lane, brokerAddress, ex, timeProvider, telemetry);
                 throw ex;
             }
 
-            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, nowMs, telemetry);
+            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, timeProvider, telemetry);
             return true;
         }
         catch (OperationCanceledException ex)
@@ -82,18 +81,24 @@ internal static class DirectPublisherCore
                 brokerAddress,
                 ex,
                 telemetry.Masker,
-                traceHandle.ElapsedMs(nowMs()),
+                traceHandle.ElapsedMs(timeProvider),
                 lane
             );
 
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (!timeoutCts.IsCancellationRequested)
+            {
+                throw new MessageSendFailedException("The transport cancelled the publish on its own.", ex);
+            }
+
             throw;
         }
         catch (Exception e) when (e is not MessageSendFailedException)
         {
             try
             {
-                _TracingErrorSend(traceHandle, transportMsg, lane, brokerAddress, e, nowMs, telemetry);
+                _TracingErrorSend(traceHandle, transportMsg, lane, brokerAddress, e, timeProvider, telemetry);
             }
 #pragma warning disable ERP022 // Intentional: tracing failure should not mask the original exception
             catch
@@ -110,7 +115,7 @@ internal static class DirectPublisherCore
         TransportMessage message,
         MessageLane lane,
         BrokerAddress brokerAddress,
-        Func<long> nowMs,
+        TimeProvider timeProvider,
         MessagingTelemetry telemetry
     )
     {
@@ -121,10 +126,15 @@ internal static class DirectPublisherCore
             return default;
         }
 
-        var now = nowMs();
-        var activity = telemetry.PublishStart(message, lane, brokerAddress, now);
+        var startedAt = timeProvider.GetTimestamp();
+        var activity = telemetry.PublishStart(
+            message,
+            lane,
+            brokerAddress,
+            timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
+        );
 
-        return new MessagingTraceHandle(activity, now);
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private static void _TracingAfterSend(
@@ -132,7 +142,7 @@ internal static class DirectPublisherCore
         TransportMessage message,
         MessageLane lane,
         BrokerAddress brokerAddress,
-        Func<long> nowMs,
+        TimeProvider timeProvider,
         MessagingTelemetry telemetry
     )
     {
@@ -145,8 +155,8 @@ internal static class DirectPublisherCore
             traceHandle.Activity,
             message,
             brokerAddress,
-            traceHandle.StartTimestampMs!.Value,
-            nowMs(),
+            timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(timeProvider)!.Value,
             lane
         );
     }
@@ -157,7 +167,7 @@ internal static class DirectPublisherCore
         MessageLane lane,
         BrokerAddress brokerAddress,
         Exception exception,
-        Func<long> nowMs,
+        TimeProvider timeProvider,
         MessagingTelemetry telemetry
     )
     {
@@ -172,7 +182,7 @@ internal static class DirectPublisherCore
             brokerAddress,
             exception,
             telemetry.Masker,
-            traceHandle.ElapsedMs(nowMs()),
+            traceHandle.ElapsedMs(timeProvider),
             lane
         );
     }

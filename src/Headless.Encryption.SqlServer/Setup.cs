@@ -14,7 +14,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Encryption;
 
 /// <summary>Chooses SQL Server as the encryption key store.</summary>
-[PublicAPI]
 public static class SetupEncryptionSqlServer
 {
     extension(HeadlessEncryptionSetupBuilder setup)

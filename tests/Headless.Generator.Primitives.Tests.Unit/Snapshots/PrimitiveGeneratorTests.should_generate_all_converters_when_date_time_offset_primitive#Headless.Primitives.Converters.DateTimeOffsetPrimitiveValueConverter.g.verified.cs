@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "DateTimeOffsetPrimitive"/></summary>
-public sealed class DateTimeOffsetPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffsetPrimitive, DateTimeOffset>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.DateTimeOffsetPrimitive"/></summary>
+public sealed class DateTimeOffsetPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.DateTimeOffsetPrimitive, DateTimeOffset>
 {
-    public DateTimeOffsetPrimitiveValueConverter() : base(v => (DateTimeOffset)v, v => (DateTimeOffsetPrimitive)v) { }
+    public DateTimeOffsetPrimitiveValueConverter() : base(v => (DateTimeOffset)v, v => (global::Headless.Primitives.DateTimeOffsetPrimitive)v) { }
 
-    public DateTimeOffsetPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (DateTimeOffset)v, v => (DateTimeOffsetPrimitive)v, mappingHints) { }
+    public DateTimeOffsetPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (DateTimeOffset)v, v => (global::Headless.Primitives.DateTimeOffsetPrimitive)v, mappingHints) { }
 }

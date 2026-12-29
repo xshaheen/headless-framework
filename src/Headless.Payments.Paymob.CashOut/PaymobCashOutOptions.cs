@@ -16,7 +16,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// Authentication uses the OAuth 2.0 password grant; the token is cached and refreshed
 /// automatically based on <c>TokenRefreshBuffer</c>.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PaymobCashOutOptions
 {

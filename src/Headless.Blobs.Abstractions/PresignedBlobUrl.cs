@@ -12,7 +12,6 @@ namespace Headless.Blobs;
 /// The signed deadline, with the backend's own clock and rounding applied. The URL can stop working earlier, because
 /// the credentials that signed it can expire or be revoked first.
 /// </param>
-[PublicAPI]
 public sealed record PresignedBlobUrl(Uri Url, DateTimeOffset ExpiresAt)
 {
     /// <summary>Returns the deadline with the URL redacted, so logging the value does not leak a working link.</summary>

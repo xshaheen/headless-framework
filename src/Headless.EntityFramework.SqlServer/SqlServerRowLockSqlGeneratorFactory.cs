@@ -73,7 +73,8 @@ internal sealed class SqlServerRowLockSqlGeneratorFactory(
                 + target.Request.Wait switch
                 {
                     // READPAST fails under SERIALIZABLE, the TransactionScope default, and under SNAPSHOT, unless the
-                    // table itself names REPEATABLEREAD. READCOMMITTEDLOCK does not lift the refusal.
+                    // table itself names a level that allows it. REPEATABLEREAD does. READCOMMITTEDLOCK does too, but not
+                    // on a table that also takes UPDLOCK, as this one does.
                     RowLockWait.SkipLocked => isShare ? ", READPAST" : ", REPEATABLEREAD, READPAST",
                     RowLockWait.NoWait => ", NOWAIT",
                     _ => "",

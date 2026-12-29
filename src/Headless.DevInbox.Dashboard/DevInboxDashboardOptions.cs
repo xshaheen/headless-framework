@@ -9,7 +9,6 @@ namespace Headless.DevInbox.Dashboard;
 /// <summary>
 /// Settings of the Dev inbox dashboard module: the view and operate policies every dashboard module carries.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DevInboxDashboardOptions : DashboardModuleOptions
 {

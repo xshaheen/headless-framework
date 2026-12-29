@@ -49,7 +49,7 @@ internal sealed class WaitingRows
     private readonly TimeSpan _grace;
     private readonly TimeSpan _leaseDuration;
     private readonly TimeSpan _tick;
-    private readonly int _passesPerRenewal;
+    private readonly long _passesPerRenewal;
     private readonly TimeProvider _clock;
     private readonly TimeProvider _backoffClock;
     private readonly ILogger _logger;
@@ -91,7 +91,7 @@ internal sealed class WaitingRows
         var renewalInterval = policy.ResolveLeaseRenewalInterval();
         var quarterGrace = TimeSpan.FromTicks(Math.Max(1, _grace.Ticks / 4));
         _tick = quarterGrace < renewalInterval ? quarterGrace : renewalInterval;
-        _passesPerRenewal = (int)Math.Max(1, renewalInterval.Ticks / _tick.Ticks);
+        _passesPerRenewal = Math.Max(1L, renewalInterval.Ticks / _tick.Ticks);
         _clock = clock;
         _backoffClock = backoffClock;
         _logger = logger;
@@ -102,7 +102,7 @@ internal sealed class WaitingRows
     {
         // A retry pickup arrives holding a claim of unknown age, so its first renewal comes at half the cadence.
         work.PassesUntilHold =
-            work.Message.Lease.State is RowLeaseState.Active ? Math.Max(1, _passesPerRenewal / 2) : 0;
+            work.Message.Lease.State is RowLeaseState.Active ? Math.Max(1L, _passesPerRenewal / 2) : 0;
 
         lock (_sync)
         {

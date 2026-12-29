@@ -16,7 +16,6 @@ namespace Headless.Idempotency;
 /// carries its own lease, so every call locks exactly one row. Enlisted calls are never retried. Application code reaches it through
 /// <c>unit.Idempotency</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkIdempotency : IUnitOfWorkFeature
 {

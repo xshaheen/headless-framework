@@ -44,6 +44,8 @@ internal static class CompilationExtensions
         List<INamedTypeSymbol> domainTypes
     )
     {
+        var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
         while (true)
         {
             var underlyingType = type.GetPrimitiveUnderlyingType();
@@ -53,17 +55,22 @@ internal static class CompilationExtensions
                 return (underlyingType, type);
             }
 
-            var domainType = type.Interfaces.FirstOrDefault(x => x.IsImplementIPrimitive());
+            if (!visited.Add(type))
+            {
+                return (PrimitiveUnderlyingType.Other, type);
+            }
+
+            var domainType = type.AllInterfaces.FirstOrDefault(x => x.IsImplementIPrimitive());
 
             if (domainType is null)
             {
                 return (PrimitiveUnderlyingType.Other, type);
             }
 
-            // Recurse into the domain type
+            // Recurse into the domain type; a non-named type argument (such as an array) is unsupported, not fatal.
             if (domainType.TypeArguments[0] is not INamedTypeSymbol primitiveType)
             {
-                throw new InvalidOperationException("primitiveType is null");
+                return (PrimitiveUnderlyingType.Other, type);
             }
 
             domainTypes.Add(type);

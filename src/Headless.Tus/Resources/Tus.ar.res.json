@@ -2,6 +2,7 @@
   "text": {
     "refusal": {
       "metadata_key_invalid": "لا يجوز أن يحتوي مفتاح Upload-Metadata على مسافة أو رمز تحكم.",
+      "metadata_key_reserved": "مفتاح Upload-Metadata \"{key}\" غير مسموح به: المفاتيح التي تبدأ بـ \"{prefix}\" محجوزة للخادم.",
       "metadata_required": "يجب أن يحمل الرفع قيمة في حقل البيانات الوصفية \"{field}\".",
       "content_type_missing": "يجب أن يعلن الرفع نوع محتواه في حقل البيانات الوصفية \"filetype\".",
       "content_type_not_allowed": "نوع المحتوى \"{contentType}\" غير مسموح به.",

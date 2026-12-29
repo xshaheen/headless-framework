@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>Configures one surface before registration freezes its definition.</summary>
-[PublicAPI]
 public sealed class ApiSurfaceBuilder(string surfaceName)
 {
     public string SurfaceName { get; } = Argument.IsNotNullOrWhiteSpace(surfaceName);
@@ -33,7 +32,6 @@ public sealed class ApiSurfaceBuilder(string surfaceName)
 }
 
 /// <summary>Configures document identity independently of ApiExplorer version groups.</summary>
-[PublicAPI]
 public sealed class ApiSurfaceOpenApiOptions(string surfaceName)
 {
     public string DocumentName { get; set; } = surfaceName.ToLowerInvariant();

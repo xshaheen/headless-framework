@@ -14,7 +14,6 @@ namespace Headless.Cloudflare;
 /// purges those again, which is harmless.
 /// </remarks>
 /// <param name="message">The message that describes the error.</param>
-[PublicAPI]
 public sealed class CloudflareApiException(string message) : Exception(message)
 {
     /// <summary>Gets the HTTP status code Cloudflare returned.</summary>

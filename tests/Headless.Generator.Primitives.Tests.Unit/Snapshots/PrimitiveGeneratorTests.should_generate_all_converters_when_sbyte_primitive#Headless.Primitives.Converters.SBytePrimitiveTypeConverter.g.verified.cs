@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "SBytePrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.SBytePrimitive"/></summary>
 public sealed class SBytePrimitiveTypeConverter : SByteConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class SBytePrimitiveTypeConverter : SByteConverter
             return null;
         }
 
+        if (result is global::Headless.Primitives.SBytePrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new SBytePrimitive((sbyte)result);
+            return new global::Headless.Primitives.SBytePrimitive((sbyte)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse SBytePrimitive", ex);
+            throw new global::System.FormatException("Cannot parse SBytePrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.SBytePrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (sbyte)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

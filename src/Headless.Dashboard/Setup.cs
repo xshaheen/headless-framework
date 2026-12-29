@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.Checks;
 using Headless.Hosting;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -15,7 +17,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Dashboard;
 
 /// <summary>Registers the Headless dashboard and mounts it on the host's endpoints.</summary>
-[PublicAPI]
 public static class SetupDashboard
 {
     /// <summary>
@@ -42,7 +43,8 @@ public static class SetupDashboard
         /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">
-        /// <paramref name="configure"/> chose no authentication mode, or the dashboard is already registered.
+        /// <paramref name="configure"/> chose no authentication mode, or more than one, or the dashboard is already
+        /// registered.
         /// </exception>
         public IServiceCollection AddHeadlessDashboard(Action<HeadlessDashboardSetupBuilder> configure)
         {
@@ -104,6 +106,13 @@ public static class SetupDashboard
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IAuthorizationHandler, DashboardAccessHandler>());
 
             services.Configure<HeadlessDashboardOptions, HeadlessDashboardOptionsValidator>(setup.ApplyTo);
+            services.PostConfigure<HeadlessDashboardOptions>(static options =>
+            {
+                if (!string.IsNullOrEmpty(options.BasePath))
+                {
+                    options.BasePath = DashboardSpaHelper.NormalizeBasePath(options.BasePath);
+                }
+            });
 
             services.TryAddSingleton<DashboardModuleCatalog>();
             DashboardForwardingSetup.AddForwarding(services);
@@ -113,6 +122,7 @@ public static class SetupDashboard
             DashboardServing.AddServingServices(services);
             services.TryAddSingleton<DashboardManifestProvider>();
             services.AddStartupValidator<ContributionOverrideValidator>();
+            services.AddStartupValidator<DashboardShellPolicyStartupValidator>();
             services.AddTransient<IStartupFilter>(_ => new DashboardStartupFilter(registration));
 
             return services;
@@ -127,13 +137,17 @@ public static class SetupDashboard
     /// <remarks>
     /// The <c>Headless</c> prefix marks the Headless-owned dashboard, as <c>AddHeadlessDashboard</c> does.
     /// Host-specific conventions for every dashboard endpoint, such as rate limiting, go on the returned builder.
+    /// Do not call this method on a prefixed route group such as <c>app.MapGroup("/admin")</c>: route groups do not set
+    /// <c>HttpRequest.PathBase</c>, so startup fails with <see cref="InvalidOperationException"/>; use
+    /// <see cref="HeadlessDashboardSetupBuilder.SetBasePath"/> or <c>UsePathBase</c> instead.
     /// </remarks>
     /// <param name="endpoints">The host's endpoint route builder, such as the <c>WebApplication</c>.</param>
     /// <returns>A builder for conventions that apply to every dashboard endpoint.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// The dashboard is not registered through <c>AddHeadlessDashboard(...)</c>, is already mapped, or its base path is
-    /// the root.
+    /// the root. Startup also throws <see cref="InvalidOperationException"/> if the dashboard is mapped on a prefixed
+    /// route group.
     /// </exception>
     public static IEndpointConventionBuilder MapHeadlessDashboard(this IEndpointRouteBuilder endpoints)
     {
@@ -155,6 +169,8 @@ public static class SetupDashboard
 
         var group = endpoints.MapGroup(basePath).WithMetadata(new DashboardModeMetadata(AuthenticationName));
         registration.Group = group;
+        registration.BasePath = basePath;
+        registration.MountedOnRouteGroup = endpoints is RouteGroupBuilder;
 
         foreach (var mapEndpoints in registration.EndpointMappers)
         {
@@ -204,11 +220,17 @@ internal sealed class DashboardRegistration(IReadOnlyList<DashboardModuleDescrip
 
     /// <summary>The dashboard's route group at its base path; <see langword="null"/> until the dashboard is mapped.</summary>
     public RouteGroupBuilder? Group { get; set; }
+
+    /// <summary>The normalized base path passed to <c>MapGroup</c> when the dashboard was mapped.</summary>
+    public string? BasePath { get; set; }
+
+    /// <summary>Whether <c>MapHeadlessDashboard()</c> was called on a <see cref="RouteGroupBuilder"/>.</summary>
+    public bool MountedOnRouteGroup { get; set; }
 }
 
 /// <summary>
-/// Fails the host's start when the dashboard is registered but never mapped, so a missing
-/// <c>MapHeadlessDashboard()</c> call is not a dashboard that silently answers 404.
+/// Fails the host's start when the dashboard is registered but never mapped, or when it is mapped on a prefixed route
+/// group, so a misconfigured mount is not a dashboard that silently answers 404.
 /// </summary>
 internal sealed class DashboardStartupFilter(DashboardRegistration registration) : IStartupFilter
 {
@@ -227,6 +249,153 @@ internal sealed class DashboardStartupFilter(DashboardRegistration registration)
                         + "app.MapHeadlessDashboard() on the host's endpoints."
                 );
             }
+
+            if (registration.MountedOnRouteGroup && registration.BasePath is { } basePath)
+            {
+                _EnsureNotOnPrefixedRouteGroup(app, basePath);
+            }
         };
+    }
+
+    private static void _EnsureNotOnPrefixedRouteGroup(IApplicationBuilder app, string basePath)
+    {
+        var endpointDataSource = app.ApplicationServices.GetService<EndpointDataSource>();
+
+        if (endpointDataSource is null)
+        {
+            return;
+        }
+
+        var documentEndpoint = endpointDataSource
+            .Endpoints.OfType<RouteEndpoint>()
+            .FirstOrDefault(static endpoint =>
+                endpoint.Metadata.GetMetadata<DashboardDocumentEndpointMetadata>() is not null
+            );
+
+        if (documentEndpoint is null)
+        {
+            return;
+        }
+
+        var expectedPattern = RoutePatternFactory.Parse(basePath + DashboardServing.DocumentRoutePattern);
+        var actualSegments = documentEndpoint.RoutePattern.PathSegments;
+        var extraSegmentCount = actualSegments.Count - expectedPattern.PathSegments.Count;
+
+        if (extraSegmentCount <= 0)
+        {
+            return;
+        }
+
+        var examplePrefix = _BuildExamplePrefix(actualSegments, extraSegmentCount);
+
+        throw new InvalidOperationException(
+            $"MapHeadlessDashboard() was called on a route group with a prefix (the document endpoint mapped to "
+                + $"'{documentEndpoint.RoutePattern.RawText}' instead of '{expectedPattern.RawText}'). Route group "
+                + $"prefixes do not set HttpRequest.PathBase, so dashboard asset and API URLs would answer 404. Mount "
+                + $"MapHeadlessDashboard() without a route-group prefix and use "
+                + $"SetBasePath(\"{examplePrefix}{basePath}\") or UsePathBase(\"{examplePrefix}\") for the whole host."
+        );
+    }
+
+    private static string _BuildExamplePrefix(IReadOnlyList<RoutePatternPathSegment> segments, int count)
+    {
+        var builder = new StringBuilder();
+
+        for (var i = 0; i < count; i++)
+        {
+            if (segments[i].Parts is not [RoutePatternLiteralPart literal])
+            {
+                return "/admin";
+            }
+
+            builder.Append('/').Append(literal.Content);
+        }
+
+        var candidate = builder.ToString();
+
+        return HeadlessDashboardOptionsValidator.IsValidBasePath(candidate) ? candidate : "/admin";
+    }
+}
+
+/// <summary>
+/// Fails host startup when a shell module configures a ViewPolicy, OperatePolicy, PayloadPolicy, or PeerPolicy that
+/// the host does not register.
+/// </summary>
+internal sealed class DashboardShellPolicyStartupValidator(
+    IOptionsMonitor<DashboardAuthenticationOptions> auth,
+    DashboardRegistration registration,
+    DashboardManifestProvider manifestProvider,
+    IServiceProvider services
+) : IHeadlessStartupValidator
+{
+    public async Task ValidateAsync(CancellationToken cancellationToken)
+    {
+        var policies = services.GetService<IAuthorizationPolicyProvider>();
+        if (policies is null)
+        {
+            return;
+        }
+
+        var config = auth.Get(SetupDashboard.AuthenticationName);
+
+        if (config.Mode == DashboardAuthenticationMode.Host)
+        {
+            foreach (var descriptor in registration.Modules)
+            {
+                var moduleOptions = descriptor.ResolveOptions(services);
+                await _EnsureModulePolicyAsync(policies, descriptor.Id, moduleOptions.ViewPolicy, "ViewPolicy")
+                    .ConfigureAwait(false);
+                await _EnsureModulePolicyAsync(policies, descriptor.Id, moduleOptions.OperatePolicy, "OperatePolicy")
+                    .ConfigureAwait(false);
+
+                if (moduleOptions is IDashboardPayloadPolicyOptions payload)
+                {
+                    await _EnsureModulePolicyAsync(policies, descriptor.Id, payload.PayloadPolicy, "PayloadPolicy")
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (config.Mode != DashboardAuthenticationMode.Anonymous)
+        {
+            foreach (var module in manifestProvider.Manifest.Modules)
+            {
+                if (module.IsRefused || module.Module is not IDashboardPeerAccess peer)
+                {
+                    continue;
+                }
+
+                if (
+                    string.IsNullOrEmpty(peer.PeerPolicy)
+                    || await policies.GetPolicyAsync(peer.PeerPolicy).ConfigureAwait(false) is null
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"Dashboard module '{module.Id}' admits peer calls under the authorization policy "
+                            + $"'{peer.PeerPolicy}', which the host does not register."
+                    );
+                }
+            }
+        }
+    }
+
+    private static async Task _EnsureModulePolicyAsync(
+        IAuthorizationPolicyProvider policies,
+        string moduleId,
+        string? policyName,
+        string optionName
+    )
+    {
+        if (string.IsNullOrEmpty(policyName))
+        {
+            return;
+        }
+
+        if (await policies.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
+        {
+            throw new InvalidOperationException(
+                $"Dashboard module '{moduleId}' sets {optionName} to '{policyName}', which the host does not register."
+            );
+        }
     }
 }

@@ -406,7 +406,7 @@ public sealed class BatchConsumerExecutionTests : TestBase
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                    messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                 );
                 configureServices?.Invoke(services);
             },
@@ -433,6 +433,7 @@ public sealed class BatchConsumerExecutionTests : TestBase
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
             .EnqueueAsync(
+                BatchExecutionOrder.Topic,
                 new BatchExecutionOrder(id),
                 new QueueOptions { MessageId = id, DeliverWithin = deliverWithin },
                 AbortToken
@@ -522,6 +523,8 @@ public sealed class BatchConsumerExecutionTests : TestBase
 public sealed record BatchExecutionOrder(string Id)
 {
     public const string Name = "tests.batch.execution-order";
+
+    public static readonly SignalTopic<BatchExecutionOrder> Topic = new(Name);
 }
 
 /// <summary>The batch consumer under test; its dispatch hands every batch to the test's probe.</summary>
@@ -538,7 +541,10 @@ public sealed class BatchExecutionConsumer(BatchExecutionProbe probe, IServicePr
 
 public sealed class BatchExecutionModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchExecutionOrder.Topic);
+
         catalog.AddQueueBatchConsumer<BatchExecutionConsumer, BatchExecutionOrder>(
             BatchExecutionConsumer.Identity,
             static (services, context, cancellationToken) =>
@@ -546,6 +552,7 @@ public sealed class BatchExecutionModule : IMessagingModule
                     .CreateInstance<BatchExecutionConsumer>(services)
                     .ConsumeAsync((ConsumeBatchContext<BatchExecutionOrder>)context, cancellationToken)
         );
+    }
 }
 
 /// <summary>One call of the batch handler, as the handler saw it.</summary>

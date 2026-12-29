@@ -3,6 +3,7 @@
 using System.Data;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -12,13 +13,12 @@ using Polly.Retry;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// EF Core entry points for the unit of work: <c>BeginAsync(db)</c> (owned mode — the unit begins the
-/// transaction eagerly and owns commit), <c>Enlist(db, transaction)</c> (observed mode — the caller commits),
-/// and <c>RunAsync(db, …)</c> (execution-strategy-safe block). Every misuse fails with a message that names the
-/// remedy.
+/// EF Core entry points for the unit of work: <c>RunAsync(db, …)</c> (an execution-strategy-safe block that owns
+/// its transaction) and <c>Enlist(db, transaction)</c> (observed mode — the caller commits). Every misuse fails
+/// with a message that names the remedy.
 /// </summary>
 /// <remarks>
-/// Begin, enlist, and run bind the unit to the context — and to the connection beneath it — which is how the
+/// Enlist and run bind the unit to the context — and to the connection beneath it — which is how the
 /// save pipeline, a domain-event handler, a raw-ADO helper, and anything else holding the context reach the
 /// unit that owns its transaction (<see cref="HeadlessDbContextUnitOfWorkExtensions.UnitOfWork" />). The binding
 /// hides terminal units automatically, and evicts an owned unit whose transaction ended without going through the
@@ -28,7 +28,7 @@ namespace Headless.UnitOfWork;
 /// caller that already opened the transaction; a joined block that completes or rolls the unit back itself is
 /// refused once it returns. A second context built over the same connection joins the same way: it adopts the
 /// unit's transaction on its first lookup, so two <see cref="DbContext" /> types over one database commit
-/// atomically in one unit. A second <c>BeginAsync</c> or <c>Enlist</c> on a bound context, or on one whose
+/// atomically in one unit. An <c>Enlist</c> on a bound context, or on one whose
 /// connection carries a live unit, is refused instead, because an owning handle over someone else's transaction
 /// has no honest semantics, and so is any EF entry point on a context whose connection a raw-ADO unit owns, which
 /// an EF block cannot join. An owned <c>RunAsync</c> block also refuses a context that already tracks an entity, with
@@ -38,28 +38,42 @@ namespace Headless.UnitOfWork;
 /// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
 /// </para>
+/// <para>
+/// A block that returns a failed <see cref="Result" /> or <see cref="Result{T}" /> rolls back as one that throws does,
+/// and its result is returned without a replay. A block that joined a live unit cannot roll back, so its failure marks
+/// the unit rollback-only (<see cref="IUnitOfWork.RollbackOnlyError" />): the owner then rolls back too, and throws
+/// <see cref="UnitOfWorkRollbackOnlyException" /> when it returned a success. A failure inside a tuple, a record, or an
+/// ASP.NET Core result is not seen.
+/// </para>
+/// <para>
+/// An owned block that does not commit, for whatever reason, leaves the context tracking nothing, so a later save on it
+/// cannot store what the block rolled back. A committed block keeps its entities tracked.
+/// </para>
+/// <para>
+/// Inside a durable message consumer under the transactional inbox guarantee, <c>RunAsync(db, …)</c> on the scoped
+/// context of an EF messaging storage joins the consume attempt, so the command commits with the inbox record. Inside
+/// the transactional inbox of a raw-connection messaging storage, an owned block would commit apart from that record,
+/// so it throws <see cref="InvalidOperationException" /> before it runs. The message names the EF storage and the
+/// setting that turns the transactional inbox off.
+/// </para>
 /// </remarks>
-[PublicAPI]
 public static class UnitOfWorkFactoryEntityFrameworkExtensions
 {
     private const string _ExistingTransactionMessage =
-        "The DbContext already has an active transaction. Begin the unit of work before beginning the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.";
+        "The DbContext already has an active transaction. Let IUnitOfWorkFactory.RunAsync(db, …) begin the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.";
 
     extension(IUnitOfWorkFactory factory)
     {
         /// <summary>
-        /// Begins an owned unit of work on <paramref name="db" /> at <see cref="IsolationLevel.ReadCommitted" />:
-        /// the transaction is started on this line and <c>CompleteAsync</c> commits it, then drains.
+        /// Opens an owned unit on <paramref name="db" /> at <see cref="IsolationLevel.ReadCommitted" /> that the
+        /// caller ends by hand. Tests that hold two units at once use it; applications run a block through
+        /// <c>RunAsync</c>.
         /// </summary>
-        /// <param name="db">The context whose database transaction the unit owns.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the transaction begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
         /// <exception cref="InvalidOperationException">
-        /// The context or its connection already carries an active unit of work (join it with <c>RunAsync</c>
-        /// or pass it along), the context already has an active transaction (use <c>Enlist</c> instead), or the
-        /// configured execution strategy retries (use <c>RunAsync</c> instead).
+        /// The context or its connection already carries an active unit of work, the context already has an active
+        /// transaction, or the configured execution strategy retries.
         /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(DbContext db, CancellationToken cancellationToken = default)
+        internal ValueTask<IUnitOfWork> BeginAsync(DbContext db, CancellationToken cancellationToken = default)
         {
             return _BeginAsync(
                 factory,
@@ -70,20 +84,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             );
         }
 
-        /// <summary>
-        /// Begins an owned unit of work on <paramref name="db" /> at <paramref name="isolation" />: the transaction
-        /// is started on this line and <c>CompleteAsync</c> commits it, then drains.
-        /// </summary>
-        /// <param name="db">The context whose database transaction the unit owns.</param>
-        /// <param name="isolation">Transaction isolation level.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the transaction begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The context or its connection already carries an active unit of work (join it with <c>RunAsync</c>
-        /// or pass it along), the context already has an active transaction (use <c>Enlist</c> instead), or the
-        /// configured execution strategy retries (use <c>RunAsync</c> instead).
-        /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <summary>Opens a hand-ended owned unit on <paramref name="db" /> at <paramref name="isolation" />.</summary>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             DbContext db,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default
@@ -106,6 +108,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </exception>
         public IUnitOfWork Enlist(DbContext db, IDbContextTransaction transaction)
         {
+            Argument.IsNotNull(factory);
             Argument.IsNotNull(db);
             Argument.IsNotNull(transaction);
 
@@ -314,15 +317,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         {
             Argument.IsNotNull(operation);
 
-            return _RunCoreAsync(
+            return _RunCoreAsync<VoidBlock, bool>(
                 factory,
                 db,
-                async (unitOfWork, ct) =>
-                {
-                    await operation(unitOfWork, ct).ConfigureAwait(false);
-
-                    return true;
-                },
+                new VoidBlock(operation),
                 scopeOption,
                 isolation,
                 retry,
@@ -339,7 +337,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
         /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
@@ -405,7 +403,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// unit cannot replay on its own, so it throws before the block runs when this is not <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
-        /// <returns>The final block's result, including after an explicit rollback.</returns>
+        /// <returns>The final block's result, including after an explicit rollback. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
         /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
@@ -492,7 +490,15 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         {
             Argument.IsNotNull(operation);
 
-            return _RunCoreAsync(factory, db, operation, scopeOption, isolation, retry, cancellationToken);
+            return _RunCoreAsync<ResultBlock<TResult>, TResult>(
+                factory,
+                db,
+                new ResultBlock<TResult>(operation),
+                scopeOption,
+                isolation,
+                retry,
+                cancellationToken
+            );
         }
     }
 
@@ -504,44 +510,47 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNull(factory);
         Argument.IsNotNull(db);
 
-        var unit = await factory
-            .BeginAsync(
-                async ct =>
-                {
-                    // An owning begin on a context (or connection) that already carries a live unit is refused:
-                    // RunAsync is the join, and a second transaction on the same context is never the answer. A
-                    // stale unit is abandoned inline, so its transaction is gone before the begin below.
-                    await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
+        // An owning begin on a context (or connection) that already carries a live unit is refused: RunAsync is the
+        // join, and a second transaction on the same context is never the answer. A stale unit is abandoned inline,
+        // so its transaction is gone before the begin below.
+        await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
 
-                    _ThrowIfInTransaction(db);
+        _ThrowIfInTransaction(db);
 
-                    if (rejectRetryingStrategy)
-                    {
-                        var strategy = db.Database.CreateExecutionStrategy();
+        if (rejectRetryingStrategy)
+        {
+            var strategy = db.Database.CreateExecutionStrategy();
 
-                        if (strategy.RetriesOnFailure)
-                        {
-                            throw new InvalidOperationException(
-                                $"The configured execution strategy '{strategy.GetType().FullName}' does not support user-initiated transactions. "
-                                    + "Use the execution strategy returned by 'Database.CreateExecutionStrategy()' to execute all the operations in the transaction as a retriable unit."
-                                    + " Use IUnitOfWorkFactory.RunAsync(db, …) to run the unit of work as a retriable block."
-                            );
-                        }
-                    }
+            if (strategy.RetriesOnFailure)
+            {
+                throw new InvalidOperationException(
+                    $"The configured execution strategy '{strategy.GetType().FullName}' does not support user-initiated transactions. "
+                        + "Use the execution strategy returned by 'Database.CreateExecutionStrategy()' to execute all the operations in the transaction as a retriable unit."
+                        + " Use IUnitOfWorkFactory.RunAsync(db, …) to run the unit of work as a retriable block."
+                );
+            }
+        }
 
-                    var transaction = await db.Database.BeginTransactionAsync(isolation, ct).ConfigureAwait(false);
+        var transaction = await db.Database.BeginTransactionAsync(isolation, cancellationToken).ConfigureAwait(false);
+        var resource = new EfUnitOfWorkResource(db, transaction, owned: true);
 
-                    return new EfUnitOfWorkResource(db, transaction, owned: true);
-                },
-                cancellationToken: cancellationToken
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            var unit = factory.Enlist(resource);
+            DbContextUnitOfWorkBinding.Bind(db, unit);
 
-        DbContextUnitOfWorkBinding.Bind(db, unit);
+            return unit;
+        }
+        catch
+        {
+            // No unit owns the transaction yet, so an app's own factory that throws would leave it open on the context.
+            await resource.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
 
-        return unit;
+            throw;
+        }
     }
 
     private static void _ThrowIfInTransaction(DbContext db)
@@ -552,59 +561,105 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         }
     }
 
-    private static Task<TResult> _RunCoreAsync<TResult>(
+    private static async Task<TResult> _RunCoreAsync<TBlock, TResult>(
         IUnitOfWorkFactory factory,
         DbContext db,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        TBlock block,
         UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         RetryStrategyOptions? retry,
         CancellationToken cancellationToken
     )
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
+        Argument.IsNotNull(factory);
         Argument.IsNotNull(db);
 
         var strategy = db.Database.CreateExecutionStrategy();
 
-        // A call that passed a policy can replay under a strategy that never retries, so the tracker reset
-        // follows either source of replay.
-        var replayGuard = new DbContextReplayGuard(db, strategy.RetriesOnFailure || retry is not null);
+        // Independent of the strategy, as the refusal of a tracked entity is: a host whose strategy never retries (SQLite
+        // in a test) finds what production would.
+        var rehearse = UnitOfWorkRunner.Rehearses(factory);
+
+        // A call that passed a policy can replay under a strategy that never retries, and a rehearsed one runs again
+        // under any strategy, so the tracker reset follows every source of a second run.
+        var replayGuard = new DbContextReplayGuard(
+            db,
+            strategy.RetriesOnFailure || retry is not null || rehearse,
+            rehearse
+        );
         IUnitOfWorkExecutionStrategy replayLoop = retry is null
             ? new EfUnitOfWorkExecutionStrategy(strategy)
             : new EfConflictReplayExecutionStrategy(strategy, retry);
 
-        return UnitOfWorkRunner.RunAsync(
-            async scope =>
+        try
+        {
+            return await UnitOfWorkRunner
+                .RunAsync<DbContextSource, GuardedBlock<TBlock, TResult>, TResult>(
+                    new DbContextSource(factory, db, isolation, replayGuard),
+                    new GuardedBlock<TBlock, TResult>(replayGuard, block),
+                    scopeOption,
+                    isolation,
+                    hasReplayPolicy: retry is not null,
+                    replayLoop,
+                    rehearse,
+                    UnitOfWorkRunner.LoggerFor(factory),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            replayGuard.AfterRun();
+        }
+    }
+
+    private readonly struct DbContextSource(
+        IUnitOfWorkFactory factory,
+        DbContext db,
+        IsolationLevel isolation,
+        DbContextReplayGuard replayGuard
+    ) : IUnitOfWorkSource
+    {
+        public async ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
+        {
+            var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scopeOption).ConfigureAwait(false);
+
+            // Only a call that begins its own unit needs an empty tracker. A joined block works on what its owner
+            // tracks. An open transaction is named first: enlisting it lets the block join with its tracked entities,
+            // while an empty tracker alone would still meet this refusal at the begin. The lookup already abandoned a
+            // stale unit, so its transaction is not reported here.
+            if (joined is null)
             {
-                var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope).ConfigureAwait(false);
+                _ThrowIfInTransaction(db);
+                RawInboxAttempt.ThrowIfRunning();
+                replayGuard.ThrowIfTracksEntities();
+            }
 
-                // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
-                // owner tracks. An open transaction is named first: enlisting it lets the block join with its
-                // tracked entities, while an empty tracker alone would still meet this refusal at the begin. The
-                // lookup already abandoned a stale unit, so its transaction is not reported here.
-                if (joined is null)
-                {
-                    _ThrowIfInTransaction(db);
-                    replayGuard.ThrowIfTracksEntities();
-                }
+            return joined;
+        }
 
-                return joined;
-            },
-            // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and
-            // a transient failure replays with a fresh unit and transaction.
-            ct =>
-            {
-                replayGuard.BeforeAttempt();
+        public async ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken)
+        {
+            replayGuard.BeforeAttempt();
 
-                return _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct);
-            },
-            (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
-            scopeOption,
-            isolation,
-            hasReplayPolicy: retry is not null,
-            replayLoop,
-            UnitOfWorkRunner.LoggerFor(factory),
-            cancellationToken
-        );
+            // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and a
+            // transient failure replays with a fresh unit and transaction.
+            return replayGuard.Began(
+                await _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
+    }
+
+    /// <summary>The caller's block under the context's replay guard.</summary>
+    private readonly struct GuardedBlock<TBlock, TResult>(DbContextReplayGuard replayGuard, TBlock block)
+        : IUnitOfWorkBlock<TResult>
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
+    {
+        public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+        {
+            return replayGuard.RunAsync<TBlock, TResult>(unitOfWork, block, cancellationToken);
+        }
     }
 }

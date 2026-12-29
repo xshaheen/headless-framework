@@ -25,6 +25,7 @@ import {
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { NodeIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
+import { useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import {
@@ -50,6 +51,7 @@ import { CellText, FilterNote, StaleNotice, useClusterCounts, useKeptOpenRow, us
 const MIN_REFRESH_MS = 5_000
 
 export default function ClusterView() {
+  const client = useQueryClient()
   const format = useFormat()
   const summary = useSummary()
   const [params] = useSearchParams()
@@ -130,8 +132,8 @@ export default function ClusterView() {
       <StaleNotice
         what="these nodes"
         onRefresh={() => {
-          void nodes.refetch()
-          void duties.refetch()
+          void client.invalidateQueries({ queryKey: queryKeys.nodes })
+          void client.invalidateQueries({ queryKey: queryKeys.summary })
         }}
         failed={nodes.isError || summary.isError}
       />

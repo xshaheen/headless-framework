@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless;
 using Headless.Testing.Tests;
 
 namespace Tests.Core;
@@ -94,6 +95,187 @@ public sealed class ProcessExtensionsTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task run_as_task_returns_result_when_token_cancels_after_process_already_exited()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test uses POSIX sh and mkfifo.");
+
+        // given - the main shell writes its PID to readyFifo, spawns a grandchild that holds stdout open until
+        // releaseFifo is written, and exits cleanly with code 0. Cancelling cts after the main shell has exited
+        // (while stdio is still draining) must not turn a completed process into OperationCanceledException.
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-proc-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var readyFifo = Path.Combine(tempDir, "ready.fifo");
+        var releaseFifo = Path.Combine(tempDir, "release.fifo");
+
+        try
+        {
+            await _MakeFifoAsync(readyFifo);
+            await _MakeFifoAsync(releaseFifo);
+
+            var psi = _Shell("echo done; (read _ < \"$2\") & echo $$ > \"$1\"; exit 0", readyFifo, releaseFifo);
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+            var runTask = psi.RunAsTaskAsync(cts.Token);
+
+            var shellPidText = (await File.ReadAllTextAsync(readyFifo, AbortToken)).Trim();
+            var shellPid = int.Parse(shellPidText, CultureInfo.InvariantCulture);
+
+            // Wait until the main shell process has exited so WaitForExitAsync in RunAsTaskAsync can complete.
+            try
+            {
+                using var shellProcess = Process.GetProcessById(shellPid);
+                await shellProcess.WaitForExitAsync(AbortToken);
+            }
+            catch (ArgumentException)
+            {
+                // Already exited before GetProcessById.
+            }
+
+            await cts.CancelAsync();
+            await File.WriteAllTextAsync(releaseFifo, "go\n", AbortToken);
+
+            // when
+            var result = await runTask;
+
+            // then
+            result.ExitCode.Should().Be(0);
+            result.Output.Should().Contain(new ProcessOutput(ProcessOutputType.StandardOutput, "done"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task run_as_task_kills_process_and_waits_for_exit_when_canceled()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test uses POSIX sh and mkfifo.");
+
+        // given
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-proc-cancel-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var readyFifo = Path.Combine(tempDir, "ready.fifo");
+
+        try
+        {
+            await _MakeFifoAsync(readyFifo);
+            var psi = _Shell("echo $$ > \"$1\"; sleep 60", readyFifo);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+            var runTask = psi.RunAsTaskAsync(cts.Token);
+            var pidText = (await File.ReadAllTextAsync(readyFifo, AbortToken)).Trim();
+            var pid = int.Parse(pidText, CultureInfo.InvariantCulture);
+
+            // when
+            await cts.CancelAsync();
+            var act = async () => await runTask;
+
+            // then
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            var findProcess = () => Process.GetProcessById(pid);
+            findProcess
+                .Should()
+                .Throw<ArgumentException>("the killed process must have exited before RunAsTaskAsync returns");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task process_helper_redirects_and_closes_standard_input_in_all_overloads()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test uses POSIX sh.");
+
+        // given - when stdin is redirected and closed, fd 0 is a pipe at EOF; without redirection it is inherited
+        // (typically /dev/null or a tty, or open). Reading stdin via cat must see immediate EOF and fd 0 must be a pipe.
+        const string script = "test -p /dev/fd/0 && cat";
+
+        // when
+        var taskResult1 = await ProcessHelper.RunAsTaskAsync("/bin/sh", $"-c \"{script}\"", AbortToken);
+        var taskResult2 = await ProcessHelper.RunAsTaskAsync(
+            "/bin/sh",
+            ["-c", script],
+            workingDirectory: null,
+            AbortToken
+        );
+
+        var stream1 = new List<ProcessStreamedOutput>();
+        await foreach (var item in ProcessHelper.RunAndStreamAsync("/bin/sh", $"-c \"{script}\"", AbortToken))
+        {
+            stream1.Add(item);
+        }
+
+        var stream2 = new List<ProcessStreamedOutput>();
+        await foreach (
+            var item in ProcessHelper.RunAndStreamAsync("/bin/sh", ["-c", script], workingDirectory: null, AbortToken)
+        )
+        {
+            stream2.Add(item);
+        }
+
+        // then
+        taskResult1.ExitCode.Should().Be(0);
+        taskResult2.ExitCode.Should().Be(0);
+        stream1.Should().Contain(new ProcessStreamedOutput(ProcessStreamedOutputType.ExitCode, "0"));
+        stream2.Should().Contain(new ProcessStreamedOutput(ProcessStreamedOutputType.ExitCode, "0"));
+    }
+
+    [Fact]
+    public async Task run_as_task_does_not_hang_when_a_detached_grandchild_holds_stdio_open()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test uses POSIX sh and mkfifo.");
+
+        // given - direct shell prints output, spawns a grandchild blocked on a FIFO while inheriting stdout, and exits
+        // immediately; without a bounded drain, RunAsTaskAsync would block until the FIFO is unblocked in finally
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-grandchild-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var releaseFifo = Path.Combine(tempDir, "release.fifo");
+
+        try
+        {
+            await _MakeFifoAsync(releaseFifo);
+            var psi = _Shell("echo done; (read _ < \"$1\") & exit 0", releaseFifo);
+
+            // when
+            var result = await psi.RunAsTaskAsync(AbortToken);
+
+            // then
+            result.ExitCode.Should().Be(0);
+            result.Output.Should().Contain(new ProcessOutput(ProcessOutputType.StandardOutput, "done"));
+        }
+        finally
+        {
+            try
+            {
+                await File.WriteAllTextAsync(releaseFifo, "go\n", AbortToken);
+            }
+            catch (IOException)
+            {
+                // Grandchild already exited.
+            }
+
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private async Task _MakeFifoAsync(string path)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "/usr/bin/mkfifo",
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add(path);
+        var result = await psi.RunAsTaskAsync(AbortToken);
+        result.ExitCode.Should().Be(0);
     }
 
     /// <summary>

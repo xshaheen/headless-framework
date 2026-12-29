@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Tests.MultiTenancy;
@@ -174,6 +175,80 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
         await act.Should().ThrowAsync<JobValidationException>();
     }
 
+    [Theory]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    [InlineData("leading-tab")]
+    [InlineData("nul")]
+    [InlineData("newline")]
+    [InlineData("high-surrogate")]
+    [InlineData("low-surrogate")]
+    public async Task explicit_tenant_with_non_portable_characters_or_surrounding_whitespace_is_rejected(string kind)
+    {
+        var badTenant = _BadTenant(kind);
+        var job = new TimeJobEntity { Function = _Function, TenantId = badTenant };
+
+        var act = () => _InvokeAsync(job, ambientTenant: null, propagate: false);
+
+        var ex = await act.Should().ThrowAsync<JobValidationException>();
+        ex.Which.Message.Should().NotContain(badTenant);
+    }
+
+    [Theory]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    [InlineData("leading-tab")]
+    [InlineData("nul")]
+    [InlineData("newline")]
+    [InlineData("high-surrogate")]
+    [InlineData("low-surrogate")]
+    public async Task ambient_tenant_with_non_portable_characters_or_surrounding_whitespace_is_rejected_and_logged_without_value(
+        string kind
+    )
+    {
+        var badTenant = _BadTenant(kind);
+        var job = new TimeJobEntity { Function = _Function };
+        var logger = new CapturingLogger<TenantPropagationScheduleMiddleware>();
+
+        var act = () => _InvokeAsync(job, ambientTenant: badTenant, propagate: true, logger: logger);
+
+        var ex = await act.Should().ThrowAsync<JobValidationException>();
+        ex.Which.Message.Should().NotContain(badTenant);
+        var entry = logger.Entries.Should().ContainSingle(x => x.EventId == 3401).Subject;
+        entry.Message.Should().Contain(badTenant.Length.ToString(CultureInfo.InvariantCulture));
+        entry.Message.Should().NotContain(badTenant);
+    }
+
+    private static string _BadTenant(string kind) =>
+        kind switch
+        {
+            "leading-space" => " acme",
+            "trailing-space" => "acme ",
+            "leading-tab" => "\tacme",
+            "nul" => "acme\0",
+            "newline" => "ac\nme",
+            "high-surrogate" => "acme\uD800",
+            "low-surrogate" => "acme\uDC00",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+    [Theory]
+    [InlineData("acme corp")]
+    [InlineData("شركة-αβγ")]
+    [InlineData(null)]
+    public async Task valid_tenant_ids_including_inner_space_non_ascii_and_max_length_are_accepted(string? candidate)
+    {
+        var tenantId = candidate ?? new string('a', JobsTenancyOptions.TenantIdMaxLength);
+        var explicitJob = new TimeJobEntity { Function = _Function, TenantId = tenantId };
+        var ambientJob = new TimeJobEntity { Function = _Function };
+
+        await _InvokeAsync(explicitJob, ambientTenant: null, propagate: false);
+        await _InvokeAsync(ambientJob, ambientTenant: tenantId, propagate: true);
+
+        explicitJob.TenantId.Should().Be(tenantId);
+        ambientJob.TenantId.Should().Be(tenantId);
+    }
+
     [Fact]
     public async Task an_explicit_tenant_differing_from_ambient_is_kept_by_default()
     {
@@ -223,7 +298,8 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
         string? ambientTenant,
         bool propagate,
         bool strict = false,
-        bool rejectCrossTenant = false
+        bool rejectCrossTenant = false,
+        ILogger<TenantPropagationScheduleMiddleware>? logger = null
     )
     {
         var tenant = Substitute.For<ICurrentTenant>();
@@ -236,7 +312,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
                 RejectCrossTenantEnqueue = rejectCrossTenant,
             }
         );
-        var middleware = new TenantPropagationScheduleMiddleware(tenant, options);
+        var middleware = new TenantPropagationScheduleMiddleware(tenant, options, logger);
         var context = new JobScheduleContext(_Descriptor, job, NullServiceProvider.Instance);
         var nextCalled = false;
 
@@ -251,5 +327,26 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
         );
 
         return nextCalled;
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, int EventId, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            Entries.Add((logLevel, eventId.Id, formatter(state, exception)));
+        }
     }
 }

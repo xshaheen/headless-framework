@@ -4,7 +4,6 @@ namespace Headless.Fencing;
 
 /// <summary>One page of an <see cref="IFencedLeaseInspector" /> list.</summary>
 /// <remarks>This record grows by <see langword="init" /> members.</remarks>
-[PublicAPI]
 public sealed record FencedLeasePage
 {
     /// <summary>The most leases one page holds.</summary>

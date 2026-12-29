@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.Threading;
 using Headless.UnitOfWork;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Headless.Sql;
 
@@ -33,12 +35,15 @@ namespace Headless.Sql;
 /// <c>SqlException</c>). A fault from the commit keeps its own type even then, because the commit may have landed.
 /// </para>
 /// <para>
-/// Only autonomous calls retry. A call running inside a caller's transaction must never be retried by the store: a
-/// deadlock has already rolled that transaction back (on SQL Server later statements on the connection would even
-/// autocommit one by one), so only the transaction's owner can run the whole unit again.
+/// The call never joins the caller's <see cref="TransactionScope" />: it commits, and stays committed, whether that
+/// scope completes or rolls back. <see cref="Transaction.Current" /> is <see langword="null" /> while an attempt runs.
+/// </para>
+/// <para>
+/// Only autonomous calls retry. A call running on a caller's connection and transaction must never be retried by the
+/// store: a deadlock has already rolled that transaction back (on SQL Server later statements on the connection would
+/// even autocommit one by one), so only the transaction's owner can run the whole unit again.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlAutonomousTransaction
 {
     /// <summary>Runs <paramref name="body" /> in a new transaction, retrying a transient fault raised before the commit.</summary>
@@ -131,7 +136,30 @@ public static class SqlAutonomousTransaction
             : _RetryAsync(attempt, timeProvider, onRetry, observer: null, cancellationToken);
     }
 
-    private static async ValueTask<T> _RetryAsync<T>(
+    private static ValueTask<T> _RetryAsync<T>(
+        Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
+        TimeProvider timeProvider,
+        Action<Exception, int>? onRetry,
+        SqlAutonomousTelemetry.Observer? observer,
+        CancellationToken cancellationToken
+    )
+    {
+        // A connection opened inside the caller's scope would join it, and the caller's rollback would then undo a write
+        // this call already reported as committed.
+        return AmbientTransaction.RunSuppressedValueTaskAsync(
+            (attempt, timeProvider, onRetry, observer, cancellationToken),
+            static state =>
+                _ExecuteRetryAsync(
+                    state.attempt,
+                    state.timeProvider,
+                    state.onRetry,
+                    state.observer,
+                    state.cancellationToken
+                )
+        );
+    }
+
+    private static async ValueTask<T> _ExecuteRetryAsync<T>(
         Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
         TimeProvider timeProvider,
         Action<Exception, int>? onRetry,

@@ -176,6 +176,25 @@ public sealed partial class PaymobCashInBrokerTests
         error!.Exception.Should().BeOfType<JsonException>();
     }
 
+    [Fact]
+    public async Task should_return_unknown_when_a_2xx_money_call_contains_an_out_of_range_cairo_timestamp()
+    {
+        // given - "0001-01-01T00:00:00" with Cairo +02:00 precedes DateTimeOffset.MinValue
+        var node = JsonNode.Parse(CashInTestData.CallbackTransactionJson)!;
+        node["data"] = new JsonObject { ["created_at"] = "0001-01-01T00:00:00" };
+        using var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(node.ToJsonString()),
+        });
+
+        // when
+        var (outcome, error, _) = await _InvokeAsync(MoneyCall.Refund, handler);
+
+        // then
+        outcome.Should().Be(PaymobCashInOutcome.Unknown);
+        error!.Exception.Should().BeOfType<JsonException>();
+    }
+
     [Theory]
     [MemberData(nameof(MoneyCalls))]
     public async Task should_throw_operation_canceled_without_sending_when_canceled_before_a_money_call(MoneyCall call)
@@ -256,6 +275,197 @@ public sealed partial class PaymobCashInBrokerTests
         outcome.Should().Be(expected);
         hasValue.Should().BeTrue("the parsed answer is kept on every outcome");
         (error is null).Should().Be(expected is PaymobCashInOutcome.Succeeded);
+    }
+
+    [Theory]
+    [InlineData(MoneyCall.Refund)]
+    [InlineData(MoneyCall.Void)]
+    [InlineData(MoneyCall.WalletPay)]
+    [InlineData(MoneyCall.KioskPay)]
+    public async Task should_return_unknown_when_2xx_money_call_omits_success_and_pending_flags(MoneyCall call)
+    {
+        // given - omitting success and pending must not look like a definite rejection
+        var node = JsonNode.Parse(_TransactionBody(call, success: true, pending: false))!.AsObject();
+        node.Remove("success");
+        node.Remove("pending");
+
+        using var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(node.ToJsonString()),
+        });
+
+        // when
+        var (outcome, _, _) = await _InvokeAsync(call, handler);
+
+        // then
+        outcome.Should().Be(PaymobCashInOutcome.Unknown);
+    }
+
+    [Theory]
+    [InlineData(MoneyCall.SavedTokenPay, null, null)]
+    [InlineData(MoneyCall.SavedTokenPay, "", "")]
+    [InlineData(MoneyCall.SavedTokenPay, "in_progress", "false")]
+    [InlineData(MoneyCall.CashCollectionPay, null, null)]
+    [InlineData(MoneyCall.CashCollectionPay, "1", "0")]
+    public async Task should_return_unknown_when_2xx_string_flags_are_null_empty_or_unrecognized(
+        MoneyCall call,
+        string? successFlag,
+        string? pendingFlag
+    )
+    {
+        // given
+        var node = JsonNode.Parse(_TransactionBody(call, success: true, pending: false))!.AsObject();
+        node["success"] = successFlag is null ? null : JsonValue.Create(successFlag);
+        node["pending"] = pendingFlag is null ? null : JsonValue.Create(pendingFlag);
+
+        using var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(node.ToJsonString()),
+        });
+
+        // when
+        var (outcome, _, _) = await _InvokeAsync(call, handler);
+
+        // then
+        outcome.Should().Be(PaymobCashInOutcome.Unknown);
+    }
+
+    [Theory]
+    [InlineData("", "100")]
+    [InlineData("   ", "100")]
+    [InlineData("192", "")]
+    [InlineData("192", "   ")]
+    public async Task should_throw_argument_exception_before_sending_when_refund_or_void_fields_are_blank(
+        string transactionId,
+        string amountCents
+    )
+    {
+        // given
+        using var handler = new StubHandler(_ => throw new InvalidOperationException("must not be sent"));
+        using var httpClient = new HttpClient(handler);
+        var broker = new PaymobCashInBroker(
+            httpClient,
+            _SetupGentAuthenticationToken().authenticator,
+            fixture.OptionsAccessor
+        );
+
+        // when
+        var refundAct = () => broker.RefundTransactionAsync(new(transactionId, amountCents), AbortToken);
+
+        // then
+        await refundAct.Should().ThrowAsync<ArgumentException>();
+
+        if (string.IsNullOrWhiteSpace(transactionId))
+        {
+            var voidAct = () => broker.VoidTransactionAsync(new(transactionId), AbortToken);
+            await voidAct.Should().ThrowAsync<ArgumentException>();
+        }
+
+        handler.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_validate_iframe_arguments_and_escape_path_segments_for_iframe_order_and_transaction_urls()
+    {
+        // given
+        var (authenticator, _) = _SetupGentAuthenticationToken();
+        var capturedUris = new List<Uri>();
+        using var handler = new StubHandler(req =>
+        {
+            capturedUris.Add(req.RequestUri!);
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var httpClient = new HttpClient(handler);
+        var broker = new PaymobCashInBroker(httpClient, authenticator, fixture.OptionsAccessor);
+
+        // when / then - blank iframeId or token rejected
+        var emptyIframe = () => broker.CreateIframeSrc("", "tok");
+        var emptyToken = () => broker.CreateIframeSrc("123", " ");
+        emptyIframe.Should().Throw<ArgumentException>();
+        emptyToken.Should().Throw<ArgumentException>();
+
+        // path metacharacters must be escaped as a single path segment
+        var iframeUrl = broker.CreateIframeSrc("123/../evil?x=1#frag", "tok+1");
+        iframeUrl.Should().Contain("123%2F..%2Fevil%3Fx%3D1%23frag");
+        iframeUrl.Should().Contain("payment_token=tok%2B1");
+
+        _ = await broker.GetOrderAsync("123/other?a=1", AbortToken);
+        _ = await broker.GetTransactionAsync("456/../789#h", AbortToken);
+
+        capturedUris.Should().HaveCount(2);
+        capturedUris[0].AbsoluteUri.Should().Contain("123%2Fother%3Fa%3D1");
+        capturedUris[1].AbsoluteUri.Should().Contain("456%2F..%2F789%23h");
+    }
+
+    [Theory]
+    [InlineData(MoneyCall.Refund)]
+    [InlineData(MoneyCall.CreateOrder)]
+    public async Task should_return_unknown_when_money_call_answers_408_request_timeout(MoneyCall call)
+    {
+        // given - 408 Request Timeout leaves ambiguity when an intermediary timed out after forwarding
+        using var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.RequestTimeout));
+
+        // when
+        var (outcome, error, _) = await _InvokeAsync(call, handler);
+
+        // then
+        outcome.Should().Be(PaymobCashInOutcome.Unknown);
+        error!.StatusCode.Should().Be(HttpStatusCode.RequestTimeout);
+    }
+
+    [Fact]
+    public async Task should_invalidate_cached_token_on_http_401_so_the_next_call_refreshes()
+    {
+        // given
+        var tokenCalls = 0;
+        var orderCalls = 0;
+        using var handler = new StubHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/auth/tokens", StringComparison.Ordinal))
+            {
+                var n = Interlocked.Increment(ref tokenCalls);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{"token":"tok-{{n}}"}"""),
+                };
+            }
+
+            if (Interlocked.Increment(ref orderCalls) == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("expired") };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"id":42,"currency":"EGP","amount_cents":1000,"payment_method":"tbc","api_source":"INVOICE","merchant":{"id":1}}"""
+                ),
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var httpClientFactory = Substitute.For<IHttpClientFactory>();
+        httpClientFactory.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(handler, disposeHandler: false));
+
+        var timeProvider = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero)
+        );
+        using var authenticator = new PaymobCashInAuthenticator(
+            httpClientFactory,
+            timeProvider,
+            fixture.OptionsAccessor
+        );
+        var broker = new PaymobCashInBroker(httpClient, authenticator, fixture.OptionsAccessor);
+
+        // when - first call gets 401; next call within TokenRefreshBuffer must fetch a fresh token
+        var first = await broker.GetOrderAsync("42", AbortToken);
+        var second = await broker.GetOrderAsync("42", AbortToken);
+
+        // then
+        first.IsRejected.Should().BeTrue();
+        first.Error!.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        second.IsSucceeded.Should().BeTrue();
+        tokenCalls.Should().Be(2);
     }
 
     [Fact]

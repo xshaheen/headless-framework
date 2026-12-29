@@ -7,6 +7,8 @@ namespace Tests;
 
 public sealed class MessagingOptionsExtensionsTests : TestBase
 {
+    private static readonly SignalTopic<string> _Text = new("text.sent");
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -21,6 +23,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
         if (publish)
         {
             await bus.PublishAsync(
+                _Text,
                 "message",
                 options =>
                 {
@@ -40,6 +43,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
         else
         {
             await queue.EnqueueAsync(
+                _Text,
                 "message",
                 options =>
                 {
@@ -63,9 +67,10 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
             .Should()
             .ContainSingle()
             .Subject.GetArguments();
-        arguments.Should().HaveElementAt(0, "message");
-        arguments.Should().HaveElementAt(2, caller.Token);
-        var optionsSnapshot = arguments[1].Should().BeAssignableTo<MessageOptions>().Subject;
+        arguments.Should().HaveElementAt(0, _Text);
+        arguments.Should().HaveElementAt(1, "message");
+        arguments.Should().HaveElementAt(3, caller.Token);
+        var optionsSnapshot = arguments[2].Should().BeAssignableTo<MessageOptions>().Subject;
         optionsSnapshot.CorrelationId.Should().Be("corr");
         optionsSnapshot.CausationId.Should().Be("cause");
         optionsSnapshot.MessageId.Should().Be("id");
@@ -96,12 +101,13 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
         var original = cancel
             ? Task.FromCanceled<PublishReceipt>(callerToken)
             : Task.FromException<PublishReceipt>(failure);
-        bus.PublishAsync("message", Arg.Any<PublishOptions>(), callerToken).Returns(original);
-        queue.EnqueueAsync("message", Arg.Any<QueueOptions>(), callerToken).Returns(original);
+        bus.PublishAsync(_Text, "message", Arg.Any<PublishOptions>(), callerToken).Returns(original);
+        queue.EnqueueAsync(_Text, "message", Arg.Any<QueueOptions>(), callerToken).Returns(original);
         var calls = 0;
 
         var result = publish
             ? bus.PublishAsync(
+                _Text,
                 "message",
                 _ =>
                 {
@@ -110,6 +116,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
                 callerToken
             )
             : queue.EnqueueAsync(
+                _Text,
                 "message",
                 _ =>
                 {
@@ -141,6 +148,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
         var callbacks = 0;
         Action missingBus = () =>
             _ = nullBus.PublishAsync(
+                _Text,
                 "message",
                 _ =>
                 {
@@ -150,6 +158,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
             );
         Action missingQueue = () =>
             _ = nullQueue.EnqueueAsync(
+                _Text,
                 "message",
                 _ =>
                 {
@@ -157,8 +166,8 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
                 },
                 AbortToken
             );
-        Action missingPublishCallback = () => _ = bus.PublishAsync("message", configure: null!, AbortToken);
-        Action missingQueueCallback = () => _ = queue.EnqueueAsync("message", configure: null!, AbortToken);
+        Action missingPublishCallback = () => _ = bus.PublishAsync(_Text, "message", configure: null!, AbortToken);
+        Action missingQueueCallback = () => _ = queue.EnqueueAsync(_Text, "message", configure: null!, AbortToken);
 
         missingBus.Should().Throw<ArgumentNullException>().WithParameterName("bus");
         missingQueue.Should().Throw<ArgumentNullException>().WithParameterName("queue");
@@ -184,6 +193,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
         }
         Action publish = () =>
             _ = bus.PublishAsync(
+                _Text,
                 "message",
                 options =>
                 {
@@ -198,6 +208,7 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
             );
         Action enqueue = () =>
             _ = queue.EnqueueAsync(
+                _Text,
                 "message",
                 options =>
                 {
@@ -222,16 +233,26 @@ public sealed class MessagingOptionsExtensionsTests : TestBase
     {
         var bus = Substitute.For<IBus>();
         var queue = Substitute.For<IQueue>();
-        await bus.PublishAsync<string>(null, options => options.WithTenantId("tenant"), AbortToken);
-        await queue.EnqueueAsync<string>(null, options => options.WithTenantId("tenant"), AbortToken);
+        await bus.PublishAsync<string>(_Text, null, options => options.WithTenantId("tenant"), AbortToken);
+        await queue.EnqueueAsync<string>(_Text, null, options => options.WithTenantId("tenant"), AbortToken);
 
-        await bus.PublishAsync<string>(null, _ => { }, AbortToken);
-        await queue.EnqueueAsync<string>(null, _ => { }, AbortToken);
+        await bus.PublishAsync<string>(_Text, null, _ => { }, AbortToken);
+        await queue.EnqueueAsync<string>(_Text, null, _ => { }, AbortToken);
 
         await bus.Received(1)
-            .PublishAsync<string>(null, Arg.Is<PublishOptions>(options => options == new PublishOptions()), AbortToken);
+            .PublishAsync<string>(
+                _Text,
+                null,
+                Arg.Is<PublishOptions>(options => options == new PublishOptions()),
+                AbortToken
+            );
         await queue
             .Received(1)
-            .EnqueueAsync<string>(null, Arg.Is<QueueOptions>(options => options == new QueueOptions()), AbortToken);
+            .EnqueueAsync<string>(
+                _Text,
+                null,
+                Arg.Is<QueueOptions>(options => options == new QueueOptions()),
+                AbortToken
+            );
     }
 }

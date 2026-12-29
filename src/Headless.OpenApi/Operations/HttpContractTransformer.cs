@@ -34,6 +34,27 @@ internal sealed class HttpContractTransformer : IOpenApiOperationTransformer
     }
 
     /// <summary>
+    /// Renders only the response headers of every <see cref="HttpContractMetadata"/> on the operation, after later
+    /// transformers have added their error responses.
+    /// </summary>
+    internal sealed class ResponseHeadersTransformer : IOpenApiOperationTransformer
+    {
+        public Task TransformAsync(
+            OpenApiOperation operation,
+            OpenApiOperationTransformerContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            foreach (var contract in context.Description.GetEndpointMetadata().OfType<HttpContractMetadata>())
+            {
+                _AddResponseHeaders(operation, contract.ResponseHeaders);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// Renders one contract on the operation, for a transformer that derives a contract from the application's
     /// services rather than from endpoint metadata.
     /// </summary>

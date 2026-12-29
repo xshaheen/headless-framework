@@ -13,7 +13,6 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Builds the fenced-row table descriptor of an entity from the context's relational model.</summary>
-[PublicAPI]
 public static class HeadlessFencingDbContextExtensions
 {
     private static readonly ConditionalWeakTable<IModel, ConcurrentDictionary<DescriptorKey, object>> _Descriptors = [];

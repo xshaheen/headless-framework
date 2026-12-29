@@ -4,6 +4,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Settings.Internal;
 
@@ -23,7 +24,8 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
 {
     /// <summary>
     /// Verifies that <see cref="SettingValueRecord"/>, <see cref="SettingValueScope"/>, and
-    /// <see cref="SettingDefinitionRecord"/> are registered in the EF model and that SQL Server compares provider keys with binary collation.
+    /// <see cref="SettingDefinitionRecord"/> are registered in the EF model and that SQL Server compares setting
+    /// and provider names and provider keys with binary collation.
     /// </summary>
     /// <param name="cancellationToken">Token to observe for cancellation.</param>
     /// <exception cref="InvalidOperationException">
@@ -51,6 +53,39 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
             nameof(SettingValueRecord.ProviderKey),
             nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
         );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingValueRecord),
+            nameof(SettingValueRecord.Name),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingValueRecord),
+            nameof(SettingValueRecord.ProviderName),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingDefinitionRecord),
+            nameof(SettingDefinitionRecord.Name),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+
+        // The seeder saves the definitions of the host. Without definitions, or with the seeder off, the host may only
+        // read, and then no save raises an event.
+        if (
+            services.GetRequiredService<IOptions<SettingManagementOptions>>().Value.SaveStaticSettingsToDatabase
+            && (
+                await services
+                    .GetRequiredService<IStaticSettingDefinitionStore>()
+                    .GetAllAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count != 0
+        )
+        {
+            DomainEventDispatcherCheck.EnsureRegistered(context, services, "Headless.Settings");
+        }
     }
 
     /// <summary>

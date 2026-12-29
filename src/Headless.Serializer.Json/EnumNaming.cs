@@ -23,7 +23,6 @@ namespace Headless.Serializer;
 /// Enums the framework declares keep their stored spelling, because the framework's own tables and queries name them.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class EnumNaming
 {
     // The product every assembly built from this repository's src/ carries (src/Directory.Build.props).

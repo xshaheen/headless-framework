@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
-[PublicAPI]
 public static class HeadlessOptionsServiceCollectionExtensions
 {
     extension(IServiceCollection services)
@@ -208,11 +207,33 @@ public static class HeadlessOptionsServiceCollectionExtensions
             Argument.IsNotNull(services);
             optionName ??= Options.Options.DefaultName;
 
-            return services
-                .AddOptionValidator<TOptions, TOptionValidator>()
-                .AddOptions<TOptions>(optionName)
-                ._ValidateFunc(validation)
-                .ValidateFluentValidation()
+            if (string.Equals(optionName, Options.Options.DefaultName, StringComparison.Ordinal))
+            {
+                return services
+                    .AddOptionValidator<TOptions, TOptionValidator>()
+                    .AddOptions<TOptions>(optionName)
+                    ._ValidateFunc(validation)
+                    .ValidateFluentValidation()
+                    .ValidateOnStart();
+            }
+
+            var validatorLifetime = services
+                .FirstOrDefault(static d =>
+                    !d.IsKeyedService
+                    && d.ServiceType == typeof(IValidator<TOptions>)
+                    && d.ImplementationType == typeof(TOptionValidator)
+                )
+                ?.Lifetime
+                ?? ServiceLifetime.Singleton;
+
+            services.TryAdd(
+                new ServiceDescriptor(typeof(TOptionValidator), typeof(TOptionValidator), validatorLifetime)
+            );
+
+            var builder = services.AddOptions<TOptions>(optionName)._ValidateFunc(validation);
+
+            return OptionsBuilderFluentValidationExtensions
+                .ValidateFluentValidationFor<TOptions, TOptionValidator>(builder)
                 .ValidateOnStart();
         }
 
@@ -246,7 +267,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services' container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -290,9 +312,9 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> bound to the
-        /// <paramref name="sectionPath"/> section of DI's <see cref="IConfiguration"/>, with FluentValidation
-        /// startup validation reporting the exact configuration key path.
+        /// Registers <see cref="IOptions{TOptions}"/> bound to the <paramref name="sectionPath"/> section of DI's
+        /// <see cref="IConfiguration"/>, with FluentValidation startup validation reporting the exact configuration
+        /// key path (use <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
         /// <typeparam name="TOptionValidator">The fluent validator of the options.</typeparam>
@@ -326,9 +348,10 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> bound to the
-        /// <paramref name="sectionPath"/> section of DI's <see cref="IConfiguration"/> when one is registered,
-        /// with FluentValidation startup validation reporting the exact configuration key path. Unlike
+        /// Registers <see cref="IOptions{TOptions}"/> bound to the <paramref name="sectionPath"/> section of DI's
+        /// <see cref="IConfiguration"/> when one is registered, with FluentValidation startup validation reporting
+        /// the exact configuration key path (use <see cref="AddSingletonOptionValue{TOption}"/> to inject
+        /// <typeparamref name="TOption"/> directly). Unlike
         /// <see cref="Configure{TOption, TOptionValidator}(IServiceCollection, string, string?, Func{TOption, bool}?, Action{BinderOptions}?)"/>,
         /// this method succeeds without throwing when the container has no <see cref="IConfiguration"/> registration
         /// (for example in unit tests built on a bare <see cref="IServiceCollection"/>).
@@ -367,7 +390,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -391,7 +415,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -419,7 +444,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         #region Configure With Validate Data Annotation
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs data annotation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -454,7 +480,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs data annotation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -487,7 +514,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs data annotation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -524,7 +552,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         #region Configure With Validate Fluent Validation
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -554,7 +583,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>
@@ -581,7 +611,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
+        /// Registers <see cref="IOptions{TOptions}"/> in the service container (use
+        /// <see cref="AddSingletonOptionValue{TOption}"/> to inject <typeparamref name="TOption"/> directly).
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
         /// <typeparam name="TOption">The type of the options.</typeparam>

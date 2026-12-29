@@ -108,7 +108,7 @@ internal sealed class ConnekioSmsSender(
     // as a failed response rather than thrown, without the UTF-16 payload string StringContent required.
     private async ValueTask<SendSingleSmsResponse> _SendAsync(
         Uri endpoint,
-        [InstantHandle] Func<HttpContent> contentFactory,
+        Func<HttpContent> contentFactory,
         int destinationCount,
         CancellationToken cancellationToken
     )

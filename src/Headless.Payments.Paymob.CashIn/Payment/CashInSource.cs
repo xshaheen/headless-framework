@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInSource
 {
     public static readonly CashInSource Kiosk = new("AGGREGATOR", "AGGREGATOR");

@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.AuditLog;
 
 /// <summary>Configures Entity Framework audit log storage on SQL Server.</summary>
-[PublicAPI]
 public static class SetupAuditLogSqlServerEntityFramework
 {
     extension(HeadlessAuditLogSetupBuilder setup)

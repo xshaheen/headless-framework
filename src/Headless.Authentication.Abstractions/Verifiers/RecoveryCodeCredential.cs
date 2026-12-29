@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for single-use MFA recovery code verification.</summary>
-[PublicAPI]
 public sealed record RecoveryCodeCredential
 {
     /// <summary>Subject / user identifier whose recovery codes verify <see cref="Code"/>.</summary>

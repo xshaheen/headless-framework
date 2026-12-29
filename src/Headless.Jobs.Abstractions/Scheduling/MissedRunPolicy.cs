@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// has shipped only fire-once and do-nothing for cron triggers for two decades, systemd runs exactly one
 /// catch-up, and Hangfire's per-occurrence <c>Strict</c> mode is not its default.
 /// </remarks>
-[PublicAPI]
 public enum MissedRunPolicy
 {
     /// <summary>

@@ -28,11 +28,29 @@ export function pausable(stream: DashboardStream): PausableStream {
   const handlers = new Map<StreamEventName, Set<(data: never) => void>>()
   const listeners = new Set<() => void>()
   let queue: [StreamEventName, unknown][] | null = null
+  let replay: [StreamEventName, unknown][] | null = null
   let pending = 0
 
-  const dispatch = (type: StreamEventName, data: unknown) =>
-    handlers.get(type)?.forEach((handler) => handler(data as never))
-  const notify = () => listeners.forEach((listener) => listener())
+  function dispatch(type: StreamEventName, data: unknown) {
+    // Isolate each listener so one failure cannot drop sibling listeners or remaining queued events on resume.
+    for (const handler of [...(handlers.get(type) ?? [])]) {
+      try {
+        handler(data as never)
+      } catch {
+        // Keep replaying for the other views; a throwing handler never wedges Pause.
+      }
+    }
+  }
+
+  function notify() {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // Keep notifying remaining subscribers such as the top-bar indicator and count catch-up.
+      }
+    }
+  }
 
   return {
     subscribe: (topics) => stream.subscribe(topics),
@@ -59,6 +77,9 @@ export function pausable(stream: DashboardStream): PausableStream {
             }
 
             notify()
+          } else if (replay && held.has(type)) {
+            // Keep synchronous arrivals behind older events still draining from the replay queue.
+            replay.push([type, data])
           } else {
             dispatch(type, data)
           }
@@ -80,8 +101,38 @@ export function pausable(stream: DashboardStream): PausableStream {
       const waiting = queue
       queue = paused ? [] : null
       pending = 0
-      waiting?.forEach(([type, data]) => dispatch(type, data))
-      notify()
+
+      if (!waiting || waiting.length === 0) {
+        notify()
+        return
+      }
+
+      if (replay) {
+        replay.push(...waiting)
+        notify()
+        return
+      }
+
+      replay = [...waiting]
+
+      try {
+        while (replay.length > 0) {
+          if (queue !== null) {
+            // A replayed handler paused the stream again: keep the remaining older events ahead of any newer ones.
+            const remaining = replay
+            const combined = [...remaining, ...queue]
+            pending += remaining.filter(([eventType]) => eventType !== 'subscribed').length
+            queue = combined.length <= maxHeld ? combined : [['reset', {}]]
+            break
+          }
+
+          const [type, data] = replay.shift()!
+          dispatch(type, data)
+        }
+      } finally {
+        replay = null
+        notify()
+      }
     },
 
     getPending: () => (queue ? pending : null),

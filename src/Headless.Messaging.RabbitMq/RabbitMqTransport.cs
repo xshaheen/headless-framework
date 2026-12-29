@@ -16,6 +16,10 @@ internal sealed class RabbitMqTransport(
     bool deadLettering = false
 ) : IBusTransport, IQueueTransport
 {
+    // RabbitMQ rejects per-message expiration above 2^32 - 1 ms (~49.7 days) with 406 PRECONDITION_FAILED; longer
+    // deadlines are left to the consumer's DeliverByEnvelope check instead.
+    private static readonly TimeSpan _MaxPerMessageTtl = TimeSpan.FromMilliseconds(uint.MaxValue);
+
     private readonly IConnectionChannelPool _connectionChannelPool = connectionChannelPool;
     private readonly string _exchange = RabbitMqPhysicalAddress.Exchange(connectionChannelPool.Exchange, lane);
     private readonly MessageLane _lane = lane;
@@ -81,6 +85,7 @@ internal sealed class RabbitMqTransport(
             if (
                 !deadLettering
                 && DeliverByEnvelope.GetTimeToLive(_lane, message.Headers, _timeProvider.GetUtcNow()) is { } remaining
+                && remaining <= _MaxPerMessageTtl
             )
             {
                 // RabbitMQ takes the TTL in milliseconds as a string. A sub-millisecond remainder would truncate to

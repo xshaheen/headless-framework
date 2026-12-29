@@ -10,7 +10,6 @@ namespace Headless.Sequences;
 /// </param>
 /// <param name="IssuedOn">The date the number was taken, in the policy's time zone.</param>
 /// <param name="Text">The number formatted with the policy's template, or the bare value when it has none.</param>
-[PublicAPI]
 public sealed record SequenceNumber(long Value, string? Partition, DateOnly IssuedOn, string Text)
 {
     /// <inheritdoc />

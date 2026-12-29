@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// <see cref="MessagingOptions"/> property silently drops out of the DI-resolved
 /// instance if the maintainer forgets to update <c>CopyTo</c>.
 /// </remarks>
-[PublicAPI]
 public sealed partial class MessagingSetupBuilder : IMessagingBuilder
 {
     /// <summary>
@@ -120,14 +119,10 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     }
 
     /// <summary>
-    /// Adds one assembly's generated consumers, for example <c>AddModule&lt;Billing.MessagingModule&gt;()</c>. Equivalent
-    /// to the same call on <c>services.ConfigureMessaging(...)</c>; adding a module more than once is harmless.
+    /// Adds only the consumers of one generated module. An application calls
+    /// <c>services.AddModule&lt;Billing.AppModule&gt;()</c> instead, which registers everything the project declares. Adding
+    /// a module more than once, by either call, is harmless.
     /// </summary>
-    /// <remarks>
-    /// The Messaging source generator emits one <see cref="IMessagingModule"/> per assembly that declares
-    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> consumers. Its consumers register when
-    /// messaging starts.
-    /// </remarks>
     /// <typeparam name="TModule">The generated <see cref="IMessagingModule"/> of the assembly.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     public MessagingSetupBuilder AddModule<TModule>()
@@ -359,7 +354,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public MessagingSetupBuilder Tune(string identity, [InstantHandle] Action<ConsumerTuningBuilder> configure)
+    public MessagingSetupBuilder Tune(string identity, Action<ConsumerTuningBuilder> configure)
     {
         Services.AddConsumerTuning(identity, configure);
         return this;
@@ -393,7 +388,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public MessagingSetupBuilder DefaultFailurePolicy([InstantHandle] Action<FailurePolicyBuilder> configure)
+    public MessagingSetupBuilder DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         Options.DefaultFailurePolicy = FailurePolicyDefinition.Create(configure);
         return this;
@@ -443,18 +438,6 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
         Argument.IsNotNull(extension);
 
         Extensions.Add(extension);
-    }
-
-    /// <inheritdoc />
-    public IMessagingBuilder WithMessageNameMapping<TMessage>(string messageName)
-        where TMessage : class
-    {
-        MessagingOptions.ValidateMessageName(messageName);
-
-        // Folded with every other declaration when the host's consumer registry freezes, where a second mapping of the
-        // type to a different name fails.
-        Services.AddSingleton<MessageDeclaration>(new MessageNameMappingDeclaration(typeof(TMessage), messageName));
-        return this;
     }
 
     /// <inheritdoc />

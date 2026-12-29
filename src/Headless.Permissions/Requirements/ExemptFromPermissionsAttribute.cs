@@ -24,7 +24,6 @@ namespace Headless.Permissions;
 /// <param name="reason">Why the endpoint needs no permission, such as "every signed-in user reads their own profile".</param>
 /// <exception cref="ArgumentNullException"><paramref name="reason"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException"><paramref name="reason"/> is empty or white space.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class ExemptFromPermissionsAttribute(string reason) : Attribute
 {

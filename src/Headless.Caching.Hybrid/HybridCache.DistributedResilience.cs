@@ -77,15 +77,33 @@ public sealed partial class HybridCache
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                 : new CancellationTokenSource();
 
-            var operationTask = operation(operationCts.Token).AsTask();
+            Task<T> operationTask;
+
+            try
+            {
+                operationTask = operation(operationCts.Token).AsTask();
+            }
+            catch (Exception exception)
+                when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+            {
+                operationCts.Dispose();
+                operationCts = null;
+                _RecordL2ReadFailure(exception, key, cancellationToken);
+
+                if (cacheOptions.ReThrowDistributedCacheExceptions)
+                {
+                    throw;
+                }
+
+                return DistributedCacheReadResult<T>.Failed(exception);
+            }
 
             // WaitAsync rather than a Task.Delay raced through Task.WhenAny: one timer and no extra cancellation
-            // source or WhenAny task per read, and no timer at all when the read already finished. The wait never
-            // throws here; the read's own outcome is surfaced and classified by awaiting it below. Caller
-            // cancellation reaches the read through operationCts, so the wait itself takes no token.
-            await ((Task)operationTask.WaitAsync(timeout, _timeProvider, CancellationToken.None)).ConfigureAwait(
-                ConfigureAwaitOptions.SuppressThrowing
-            );
+            // source or WhenAny task per read, and no timer at all when the read already finished. Pass
+            // cancellationToken here as well so caller cancellation wakes immediately even when L2 ignores the
+            // token (e.g. StackExchange.Redis). The wait never throws here; the read's own outcome is classified below.
+            var waitTask = operationTask.WaitAsync(timeout, _timeProvider, cancellationToken);
+            await ((Task)waitTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             if (operationTask.IsCompleted)
             {
@@ -113,17 +131,30 @@ public sealed partial class HybridCache
                 }
             }
 
-            // Timeout fired: abandon the operation the same way whether or not the caller also cancelled — cancel
-            // its token, observe its eventual fault, and defer disposal until it completes, so the synchronous
-            // finally below never disposes the CTS while the operation still holds its token.
-            await operationCts.CancelAsync().ConfigureAwait(false);
-            _ObserveAbandonedL2Read(operationTask, key);
-            CacheDetachedTask.DisposeAfter(operationCts, operationTask);
+            // Timeout or caller cancellation fired before L2 finished: attach fault observation and deferred CTS
+            // disposal before CancelAsync so a throwing cancellation callback cannot leak operationTask or let
+            // finally dispose the CTS while the operation still holds its token.
+            var abandonedCts = operationCts;
             operationCts = null;
+            _ObserveAbandonedL2Read(operationTask, key);
+            CacheDetachedTask.DisposeAfter(abandonedCts, operationTask);
 
-            // Log the timeout before honouring caller cancellation: the L2 read genuinely timed out regardless of
-            // whether the caller token also fired, so an early throw must not swallow the diagnostic.
-            _logger.LogDistributedCacheReadTimedOut(key, timeout, timeoutKind.ToString());
+            try
+            {
+                await abandonedCts.CancelAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // A throwing cancellation callback must not break timeout degradation or caller cancellation.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                _logger.LogFailedToReadFromL2Cache(exception, key);
+            }
+
+            // Log a timeout only when WaitAsync faulted with TimeoutException (not on caller cancellation alone).
+            if (waitTask.IsFaulted)
+            {
+                _logger.LogDistributedCacheReadTimedOut(key, timeout, timeoutKind.ToString());
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -248,7 +279,9 @@ public sealed partial class HybridCache
                 return false;
             }
 
-            Interlocked.Exchange(ref _openUntilTicks, timeProvider.GetUtcNow().UtcTicks + _durationTicks);
+            var nowTicks = timeProvider.GetUtcNow().UtcTicks;
+            var openUntilTicks = _durationTicks > long.MaxValue - nowTicks ? long.MaxValue : nowTicks + _durationTicks;
+            Interlocked.Exchange(ref _openUntilTicks, openUntilTicks);
             var oldState = Interlocked.Exchange(ref _state, _Open);
             changed = oldState == _Closed;
 

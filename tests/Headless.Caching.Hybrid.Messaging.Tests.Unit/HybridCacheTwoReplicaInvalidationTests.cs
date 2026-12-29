@@ -32,6 +32,7 @@ public sealed class HybridCacheTwoReplicaInvalidationTests : TestBase
         await first
             .GetRequiredService<IBus>()
             .PublishAsync(
+                HybridCacheTopics.Invalidated,
                 new CacheInvalidationMessage { InstanceId = "external-writer", Key = "key" },
                 cancellationToken: AbortToken
             );
@@ -88,6 +89,7 @@ public sealed class HybridCacheTwoReplicaInvalidationTests : TestBase
         await using var handle = await second
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<TopologyProbe>(
+                TopologyProbe.Topic,
                 static (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions
                 {
@@ -199,5 +201,8 @@ public sealed class HybridCacheTwoReplicaInvalidationTests : TestBase
         }
     }
 
-    public sealed record TopologyProbe(string Value);
+    public sealed record TopologyProbe(string Value)
+    {
+        public static readonly SignalTopic<TopologyProbe> Topic = new("TopologyProbe");
+    }
 }

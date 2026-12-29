@@ -26,7 +26,6 @@ public sealed class ChangeableTimezoneTimeProvider(TimeZoneInfo defaultTimeZone)
     /// <summary>Overrides <see cref="LocalTimeZone"/> with <paramref name="newTimeZone"/> until the returned scope is disposed.</summary>
     /// <param name="newTimeZone">The time zone to use as <see cref="LocalTimeZone"/> for the lifetime of the returned scope.</param>
     /// <returns>An <see cref="IDisposable"/> that restores the previously effective time zone when disposed.</returns>
-    [MustDisposeResource]
     public IDisposable ChangeTimeZone(TimeZoneInfo newTimeZone)
     {
         var previousTimeZone = _currentLocalTimeZone;

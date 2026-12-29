@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -16,11 +17,11 @@ public sealed class EndpointGroupTests : TestBase
     public void should_map_the_endpoints_of_a_group_on_the_application()
     {
         // given
-        using var services = MinimalApiTestHost.CreateServices();
+        using var services = MinimalApiTestHost.CreateServices(services => services.AddModule<OrdersModule>());
         var app = new TestEndpointRouteBuilder(services);
 
         // when
-        var returned = app.MapEndpoints<OrderEndpoints>();
+        var returned = app.MapEndpoints();
 
         // then
         returned.Should().BeSameAs(app);
@@ -31,11 +32,11 @@ public sealed class EndpointGroupTests : TestBase
     public void should_apply_the_prefix_and_conventions_of_the_route_group_it_is_mapped_on()
     {
         // given
-        using var services = MinimalApiTestHost.CreateServices();
+        using var services = MinimalApiTestHost.CreateServices(services => services.AddModule<OrdersModule>());
         var app = new TestEndpointRouteBuilder(services);
 
         // when
-        app.MapGroup("/v1").RequireAuthorization().MapEndpoints<OrderEndpoints>();
+        app.MapGroup("/v1").RequireAuthorization().MapEndpoints();
 
         // then
         _Routes(app).Should().Equal("GET /v1/orders/", "POST /v1/orders/");
@@ -47,23 +48,31 @@ public sealed class EndpointGroupTests : TestBase
     {
         // given
         using var services = MinimalApiTestHost.CreateServices(services =>
-            services.AddHeadlessApiSurface("portal", surface => surface.RoutePrefix = "portal")
+            services
+                .AddHeadlessApiSurface("portal", surface => surface.RoutePrefix = "portal")
+                .AddModule<PortalModule>()
         );
         var app = new TestEndpointRouteBuilder(services);
 
         // when
-        app.MapEndpoints<PortalProfileEndpoints>().MapEndpoints<PortalInvoiceEndpoints>();
+        app.MapEndpoints();
 
         // then
         _Routes(app).Should().Equal("GET /portal/profile", "GET /portal/invoices");
     }
 
     [Fact]
-    public void should_reject_a_null_route_builder()
+    public void should_map_a_group_that_implements_map_explicitly()
     {
-        var act = () => ((IEndpointRouteBuilder)null!).MapEndpoints<OrderEndpoints>();
+        // given
+        using var services = MinimalApiTestHost.CreateServices(services => services.AddModule<ExplicitModule>());
+        var app = new TestEndpointRouteBuilder(services);
 
-        act.Should().Throw<ArgumentNullException>().WithParameterName("endpoints");
+        // when
+        app.MapEndpoints();
+
+        // then
+        _Routes(app).Should().Equal("GET /explicit");
     }
 
     private static IEnumerable<RouteEndpoint> _Endpoints(IEndpointRouteBuilder app) =>
@@ -74,6 +83,47 @@ public sealed class EndpointGroupTests : TestBase
             .Select(endpoint =>
                 $"{endpoint.Metadata.GetRequiredMetadata<IHttpMethodMetadata>().HttpMethods.Single()} /{endpoint.RoutePattern.RawText!.TrimStart('/')}"
             );
+
+    private sealed class OrdersModule : IModule
+    {
+        static void IModule.Register(IServiceCollection services) =>
+            GeneratedEndpointGroups.Record(
+                services,
+                GeneratedEndpointGroups.Map<OrderEndpoints>,
+                typeof(OrderEndpoints)
+            );
+    }
+
+    private sealed class PortalModule : IModule
+    {
+        static void IModule.Register(IServiceCollection services) =>
+            GeneratedEndpointGroups.Record(
+                services,
+                static endpoints =>
+                {
+                    GeneratedEndpointGroups.Map<PortalProfileEndpoints>(endpoints);
+                    GeneratedEndpointGroups.Map<PortalInvoiceEndpoints>(endpoints);
+                },
+                typeof(PortalProfileEndpoints),
+                typeof(PortalInvoiceEndpoints)
+            );
+    }
+
+    private sealed class ExplicitModule : IModule
+    {
+        static void IModule.Register(IServiceCollection services) =>
+            GeneratedEndpointGroups.Record(
+                services,
+                GeneratedEndpointGroups.Map<ExplicitEndpoints>,
+                typeof(ExplicitEndpoints)
+            );
+    }
+
+    private sealed class ExplicitEndpoints : IEndpointGroup
+    {
+        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints) =>
+            endpoints.MapGet("/explicit", () => "explicit");
+    }
 
     private sealed class OrderEndpoints : IEndpointGroup
     {

@@ -52,7 +52,7 @@
             "DynamicDefinitionsMemoryCacheExpiration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how long the local in-memory definition cache is considered fresh before re-checking the distributed stamp. Default: 30 seconds.",
+              "description": "Gets or sets how long the local in-memory definition cache is considered fresh before re-checking the distributed stamp. TimeSpan.Zero re-checks the stamp on every read; a negative value is refused at startup. Default: 30 seconds.",
               "default": "00:00:30"
             },
             "IsDynamicSettingStoreEnabled": {

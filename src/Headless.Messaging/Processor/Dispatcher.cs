@@ -489,6 +489,7 @@ internal sealed class Dispatcher
     )
     {
         IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
+        var handedOff = false;
 
         try
         {
@@ -504,7 +505,7 @@ internal sealed class Dispatcher
                 // The hand-over returns once the message is queued behind its key, so the transport callback that
                 // admitted it is free to admit the next one; a full sequencer makes it wait here instead.
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(TasksCts.Token, cancellationToken);
-                await sequencers
+                handedOff = await sequencers
                     .EnqueueAsync(new SequencedWork(message, descriptor, RetryAttempt: null), linked.Token)
                     .ConfigureAwait(false);
             }
@@ -525,11 +526,11 @@ internal sealed class Dispatcher
                 // transport callback that admitted the message is free to admit the next one. A stopped batcher leaves
                 // the stored row to the retry pickup.
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(TasksCts.Token, cancellationToken);
-                _ = await batcher.EnqueueAsync(message, descriptor, linked.Token).ConfigureAwait(false);
+                handedOff = await batcher.EnqueueAsync(message, descriptor, linked.Token).ConfigureAwait(false);
             }
             else if (_ShouldUseParallelExecute(message))
             {
-                await _WriteToChannelAsync(
+                handedOff = await _WriteToChannelAsync(
                         ReceivedChannel,
                         new ReceivedDispatchWork(message, descriptor, RetryAttempt: null),
                         cancellationToken
@@ -549,12 +550,20 @@ internal sealed class Dispatcher
             }
         }
         catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _IsCancellationRequested())
         {
-            // Expected during shutdown
+            // Expected during shutdown. A store client's own timeout has the same type and is logged below.
         }
         catch (Exception e)
         {
             _logger.SubscriberInvocationFailed(e, message.StorageId);
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                _ReleaseHalfOpenProbe(message);
+            }
         }
     }
 
@@ -596,7 +605,7 @@ internal sealed class Dispatcher
             }
             finally
             {
-                await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(attempt, executionState).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -1323,9 +1332,10 @@ internal sealed class Dispatcher
         }
         finally
         {
+            _ReleaseHalfOpenProbe(message);
             if (retryAttempt is not null)
             {
-                await retryAttempt.CompleteAsync(executionState!.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(retryAttempt, executionState!).ConfigureAwait(false);
             }
         }
     }
@@ -1442,9 +1452,9 @@ internal sealed class Dispatcher
                     .ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // Expected during shutdown
+            // Expected during shutdown. A store client's own timeout has the same type and is logged below.
         }
         catch (Exception e)
         {
@@ -1452,9 +1462,10 @@ internal sealed class Dispatcher
         }
         finally
         {
+            _ReleaseHalfOpenProbe(message);
             if (retryAttempt is not null)
             {
-                await retryAttempt.CompleteAsync(executionState!.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(retryAttempt, executionState!).ConfigureAwait(false);
             }
         }
     }
@@ -1523,6 +1534,7 @@ internal sealed class Dispatcher
         catch (OperationCanceledException) when (TasksCts.IsCancellationRequested)
         {
             // Stopping: a first dispatch falls due on its own, and a claimed retry gives its claim back now.
+            _ReleaseHalfOpenProbe(message);
             if (work.RetryAttempt is { } stopping)
             {
                 await stopping.AbandonAsync().ConfigureAwait(false);
@@ -1538,7 +1550,7 @@ internal sealed class Dispatcher
         }
 
         // A message that carried the HalfOpen probe gives the slot back, so the circuit can admit another probe.
-        _circuitBreaker?.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), message.ProbeEpoch);
+        _ReleaseHalfOpenProbe(message);
 
         if (work.RetryAttempt is not { } attempt)
         {
@@ -1771,6 +1783,14 @@ internal sealed class Dispatcher
     {
         var unstarted = await sequencers.StopAsync().ConfigureAwait(false);
 
+        foreach (var work in unstarted)
+        {
+            if (work.RetryAttempt is null)
+            {
+                _ReleaseHalfOpenProbe(work.Message);
+            }
+        }
+
         await _ReleaseAbandonedAsync(unstarted.Select(static work => work.RetryAttempt).OfType<RetryDispatchAttempt>())
             .ConfigureAwait(false);
     }
@@ -1835,6 +1855,23 @@ internal sealed class Dispatcher
         }
     }
 
+    /// <summary>
+    /// Releases the claim of a persisted retry that has run, unless its state write already cleared it, and only logs a
+    /// release the store fails: the claim runs out on its own, while a fault that left here would end the loop the
+    /// retry ran on and stop the host with it.
+    /// </summary>
+    private async ValueTask _CompleteRetryAsync(RetryDispatchAttempt attempt, RetryExecutionState executionState)
+    {
+        try
+        {
+            await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.RetryClaimReleaseFailed(e, attempt.Identity.StorageId);
+        }
+    }
+
     private async Task<List<ReceivedDispatchWork>> _AbandonUnreadRetryWorkAsync()
     {
         // Durable ordinary items already committed to storage and fall due on their own for retry pickup; dropping
@@ -1867,6 +1904,10 @@ internal sealed class Dispatcher
                 else if (_IsProcessLocalRuntimeWork(received.Descriptor))
                 {
                     unrecoverableReceived.Add(received);
+                }
+                else
+                {
+                    _ReleaseHalfOpenProbe(received.Message);
                 }
             }
         }
@@ -1902,7 +1943,8 @@ internal sealed class Dispatcher
         {
             if (drainCts.Token.IsCancellationRequested)
             {
-                break;
+                _ReleaseHalfOpenProbe(work.Message);
+                continue;
             }
 
             await _ProcessReceivedMessageAsync(work, drainCts.Token).ConfigureAwait(false);
@@ -1936,7 +1978,17 @@ internal sealed class Dispatcher
         return Math.Min(500, Math.Max(10, (int)Math.Log2(_publishChannelSize) * 10));
     }
 
-    private async ValueTask _WriteToChannelAsync<T>(
+    private void _ReleaseHalfOpenProbe(MediumMessage message)
+    {
+        if (_circuitBreaker is null || message.ProbeEpoch <= 0 || !message.TryClaimProbeRelease(out var epoch))
+        {
+            return;
+        }
+
+        _circuitBreaker.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), epoch);
+    }
+
+    private async ValueTask<bool> _WriteToChannelAsync<T>(
         Channel<T> channel,
         T item,
         CancellationToken cancellationToken = default
@@ -1958,39 +2010,39 @@ internal sealed class Dispatcher
             );
         }
 
-        if (!channel.Writer.TryWrite(item))
+        if (channel.Writer.TryWrite(item))
         {
-            // A concurrent DisposeAsync between the guard above and CreateLinkedTokenSource below
-            // can still race ObjectDisposedException out of the access to _tasksCts.Token.
-            // Convert any such race to OCE so the catch contract holds end-to-end.
-            CancellationTokenSource linkedCts;
-            try
-            {
-                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_tasksCts.Token, cancellationToken);
-            }
-            catch (ObjectDisposedException ex)
-            {
-                throw new OperationCanceledException(
-                    "Dispatcher was disposed during write.",
-                    ex,
-                    _DispatcherStoppedToken
-                );
-            }
+            return true;
+        }
 
-            try
+        // A concurrent DisposeAsync between the guard above and CreateLinkedTokenSource below
+        // can still race ObjectDisposedException out of the access to _tasksCts.Token.
+        // Convert any such race to OCE so the catch contract holds end-to-end.
+        CancellationTokenSource linkedCts;
+        try
+        {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_tasksCts.Token, cancellationToken);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            throw new OperationCanceledException("Dispatcher was disposed during write.", ex, _DispatcherStoppedToken);
+        }
+
+        try
+        {
+            while (await channel.Writer.WaitToWriteAsync(linkedCts.Token).ConfigureAwait(false))
             {
-                while (await channel.Writer.WaitToWriteAsync(linkedCts.Token).ConfigureAwait(false))
+                if (channel.Writer.TryWrite(item))
                 {
-                    if (channel.Writer.TryWrite(item))
-                    {
-                        break;
-                    }
+                    return true;
                 }
             }
-            finally
-            {
-                linkedCts.Dispose();
-            }
+
+            return false;
+        }
+        finally
+        {
+            linkedCts.Dispose();
         }
     }
 

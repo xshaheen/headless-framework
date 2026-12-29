@@ -12,7 +12,6 @@ namespace Headless.NetTopologySuite;
 /// NG overlay/relate). Kept separate from <see cref="GeoConstants"/> so that referencing a plain
 /// constant does not trigger initialization of these heavier singletons.
 /// </summary>
-[PublicAPI]
 public static class GeoServices
 {
     /// <summary>

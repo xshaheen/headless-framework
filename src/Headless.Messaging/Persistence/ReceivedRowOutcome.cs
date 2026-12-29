@@ -4,7 +4,6 @@ namespace Headless.Messaging.Persistence;
 
 /// <summary>What one write of a bulk received-row operation did to its row.</summary>
 /// <remarks>Only <see cref="Applied"/> means the write won; every other value means the row was left as it was.</remarks>
-[PublicAPI]
 public enum ReceivedRowOutcome
 {
     /// <summary>The write applied: the row now holds what the caller asked for.</summary>

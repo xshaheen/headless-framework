@@ -241,4 +241,73 @@ public sealed class TryReplaceTests(RedisCacheFixture fixture) : RedisCacheTestB
         var cached = await cache.GetAsync<string>(key, AbortToken);
         cached.Value.Should().Be("value");
     }
+
+    [Fact]
+    public async Task should_return_false_instead_of_throwing_when_replace_if_equal_encounters_non_v4_or_malformed_0xff_bytes()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var db = Fixture.ConnectionMultiplexer.GetDatabase();
+        var nonV4Key = Faker.Random.AlphaNumeric(10);
+        var malformedV4Key = Faker.Random.AlphaNumeric(11);
+
+        var nonV4Payload = new byte[40];
+        nonV4Payload[0] = 0xFF;
+        nonV4Payload[1] = 0x05;
+        await db.StringSetAsync(nonV4Key, nonV4Payload);
+
+        var malformedV4 = new byte[RedisCacheEntryFrame.HeaderLength];
+        malformedV4[0] = 0xFF;
+        malformedV4[1] = 0x04;
+        malformedV4[2] = 0x20;
+        await db.StringSetAsync(malformedV4Key, malformedV4);
+
+        // when
+        var replacedNonV4 = await cache.TryReplaceIfEqualAsync(
+            nonV4Key,
+            "expected",
+            "new",
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        var replacedMalformed = await cache.TryReplaceIfEqualAsync(
+            malformedV4Key,
+            "expected",
+            "new",
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+
+        // then
+        replacedNonV4.Should().BeFalse();
+        replacedMalformed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_return_false_instead_of_throwing_when_concurrent_set_replaces_key_before_replace_if_equal_script()
+    {
+        // given - live string key replaced by a sorted set right before the CAS Lua script runs
+        await FlushAsync();
+        using var writer = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await writer.UpsertAsync(key, "v1", TimeSpan.FromMinutes(5), AbortToken);
+
+        var interleaving = InterleavingDatabase.CreateBeforeScripts(
+            Fixture.ConnectionMultiplexer.GetDatabase(),
+            async () =>
+            {
+                await writer.RemoveAsync(key, AbortToken);
+                await writer.SetAddAsync(key, ["member"], TimeSpan.FromMinutes(5), AbortToken);
+            }
+        );
+        using var caller = CreateCache(interleaving);
+
+        // when
+        var replaced = await caller.TryReplaceIfEqualAsync(key, "v1", "v2", TimeSpan.FromMinutes(5), AbortToken);
+
+        // then - concurrent type change is a CAS mismatch, not WRONGTYPE
+        replaced.Should().BeFalse();
+        (await writer.GetSetAsync<string>(key, cancellationToken: AbortToken)).Value.Should().Equal("member");
+    }
 }

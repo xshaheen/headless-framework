@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Logging;
 
 /// <summary>Limits which log entries a text pattern scans, so a pattern only pays its cost where the value can appear.</summary>
-[PublicAPI]
 public sealed class LogTextRedactionScope
 {
     /// <summary>The lowest level scanned. Defaults to <see cref="LogLevel.Trace"/>, every level.</summary>

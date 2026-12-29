@@ -152,7 +152,7 @@ public sealed class FcmTypedApiTests : TestBase
         };
 
         // when
-        await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
 
         // then
         var body = _rig.Http.Requests.Should().ContainSingle().Subject.Body;
@@ -247,6 +247,7 @@ public sealed class FcmTypedApiTests : TestBase
     [InlineData("/topics/news")]
     [InlineData("news!")]
     [InlineData("news sports")]
+    [InlineData("news\n")]
     public async Task should_reject_an_invalid_topic_before_sending(string topic)
     {
         // when
@@ -262,6 +263,7 @@ public sealed class FcmTypedApiTests : TestBase
     [InlineData("news && sports")]
     [InlineData("'a' in topics || 'b' in topics || 'c' in topics || 'd' in topics || 'e' in topics || 'f' in topics")]
     [InlineData("'bad topic!' in topics")]
+    [InlineData("'news\n' in topics")]
     public async Task should_reject_an_invalid_condition_before_sending(string condition)
     {
         // when
@@ -277,7 +279,9 @@ public sealed class FcmTypedApiTests : TestBase
     [InlineData("reserved_data_namespace")]
     [InlineData("analytics_label_too_long")]
     [InlineData("analytics_label_bad_character")]
+    [InlineData("analytics_label_trailing_newline")]
     [InlineData("android_color")]
+    [InlineData("android_color_trailing_newline")]
     [InlineData("android_ttl_over_28_days")]
     [InlineData("android_negative_ttl")]
     [InlineData("android_negative_count")]
@@ -416,7 +420,7 @@ public sealed class FcmTypedApiTests : TestBase
 
         // when
         IPushNotificationService service = _rig.CreateService();
-        await service.SendToDeviceAsync("fid-1", request, AbortToken);
+        _ = await service.SendToDeviceAsync("fid-1", request, AbortToken);
 
         // then
         var sent = _rig.Http.Requests.Should().ContainSingle().Subject.Body["message"]!.AsObject();
@@ -439,7 +443,12 @@ public sealed class FcmTypedApiTests : TestBase
             },
             "analytics_label_too_long" => _Message with { AnalyticsLabel = new string('a', 51) },
             "analytics_label_bad_character" => _Message with { AnalyticsLabel = "campaign 1" },
+            "analytics_label_trailing_newline" => _Message with { AnalyticsLabel = "campaign_1\n" },
             "android_color" => _Message with { Android = new FcmAndroidOptions { Color = "red" } },
+            "android_color_trailing_newline" => _Message with
+            {
+                Android = new FcmAndroidOptions { Color = "#FF00AA\n" },
+            },
             "android_ttl_over_28_days" => _Message with
             {
                 Android = new FcmAndroidOptions { TimeToLive = TimeSpan.FromDays(28) + TimeSpan.FromSeconds(1) },

@@ -12,6 +12,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Sql;
 using Headless.Testing;
 using Headless.UnitOfWork;
@@ -358,7 +359,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 options.DisableBackgroundServices();
             }
 
-            options.AddModule<CoordinatedJobsModule>();
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             configureJobs?.Invoke(options);
             options.ConfigureStorage(storage => storage.Schema = schema);
             if (leaseDuration is not null)
@@ -454,14 +455,16 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         string nodeId,
         bool includeMessaging = false,
-        JobsSideEffectsProbe? sideEffectsProbe = null
+        JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         return _BuildCoordinatedEnqueueHost<JobsDbContext>(
             fixture,
             nodeId,
             includeMessaging: includeMessaging,
-            sideEffectsProbe: sideEffectsProbe
+            sideEffectsProbe: sideEffectsProbe,
+            configureServices: configureServices
         );
     }
 
@@ -706,11 +709,12 @@ public static partial class JobsCoordinationFixtureExtensions
         bool createProbeTable = false,
         bool includeMessaging = false,
         JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null,
         CancellationToken cancellationToken = default
     ) =>
         _BootstrapHostAsync<JobsDbContext>(
             fixture,
-            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
+            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe, configureServices),
             resetDatabase: true,
             createSchema: true,
             start: true,
@@ -1823,7 +1827,7 @@ public sealed record CoordinatedFacadeRequest(Guid Id, string Value);
 /// The class the plain coordinated registration names, so scheduling code can address that job without arguments by
 /// its type.
 /// </summary>
-internal sealed class CoordinatedJob : IJob
+public sealed class CoordinatedJob : IJob
 {
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 }
@@ -1838,7 +1842,7 @@ internal static class CoordinatedEnqueueJobs
 #pragma warning restore IDE0060
 }
 
-internal sealed class JobsScheduleMiddlewareProbe
+public sealed class JobsScheduleMiddlewareProbe
 {
     public int Calls { get; private set; }
 
@@ -1846,8 +1850,9 @@ internal sealed class JobsScheduleMiddlewareProbe
 }
 
 /// <summary>
-/// The hand-written equivalent of a generated <c>JobsModule</c> for the relational conformance suite. Every harness host
-/// adds it, because each host builds its own job catalog.
+/// The hand-written equivalent of the jobs in a generated <c>AppModule</c> for the relational conformance suite. Every harness host
+/// adds it, because each host builds its own job catalog, and sets a host default failure policy, because these jobs state
+/// none so that the policy suites can exercise the default.
 /// </summary>
 public sealed class CoordinatedJobsModule : IJobsModule
 {

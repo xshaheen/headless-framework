@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Builder;
 
 namespace Headless.Idempotency;
 
-[PublicAPI]
 public static class HttpIdempotencyEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

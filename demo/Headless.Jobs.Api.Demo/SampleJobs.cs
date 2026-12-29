@@ -1,8 +1,10 @@
+using Headless.Reliability;
+
 namespace Headless.Jobs.Api.Demo;
 
 public sealed record WebApiHelloRequest(string Message);
 
-[Job("webapi-demo.hello-world")]
+[Job("webapi-demo.hello-world", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class HelloWorldJob : IJob<WebApiHelloRequest>
 {
     public ValueTask ExecuteAsync(JobContext<WebApiHelloRequest> context, CancellationToken cancellationToken)

@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Reason a session refresh attempt failed.</summary>
-[PublicAPI]
 public enum SessionRefreshFailureReason
 {
     /// <summary>No failure.</summary>

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.OpenApi;
 
 namespace Headless.OpenApi;
@@ -52,8 +53,15 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
             || !content.TryGetValue(_MultipartFormData, out var declared)
             // A media type that is a component reference is shared, so only an inline one is edited here.
             || declared is not OpenApiMediaType mediaType
-            || _Resolve(context.Document, mediaType.Schema) is not { Properties: { Count: > 0 } properties }
         )
+        {
+            return Task.CompletedTask;
+        }
+
+        // Several [FromForm] parameters publish one schema per parameter inside allOf.
+        var schemas = _CollectFormSchemas(context.Document, mediaType.Schema);
+
+        if (schemas.Count == 0)
         {
             return Task.CompletedTask;
         }
@@ -65,35 +73,70 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
             return Task.CompletedTask;
         }
 
-        foreach (var key in properties.Keys.ToArray())
+        foreach (var schema in schemas)
         {
-            if (!rules.TryGetValue(key, out var rule))
+            var properties = schema.Properties!;
+
+            foreach (var key in properties.Keys.ToArray())
             {
-                continue;
-            }
-
-            _Describe(properties, key, rule.Describe());
-
-            if (rule.ContentTypes is { Count: > 0 } contentTypes)
-            {
-                var encodings = mediaType.Encoding ??= new Dictionary<string, OpenApiEncoding>(StringComparer.Ordinal);
-
-                if (!encodings.TryGetValue(key, out var encoding))
+                if (!rules.TryGetValue(key, out var rule))
                 {
-                    encodings[key] = encoding = new OpenApiEncoding();
+                    continue;
                 }
 
-                // OpenAPI reads a comma-separated list of media types here.
-                encoding.ContentType = string.Join(", ", contentTypes);
+                _Describe(properties, key, rule.Describe());
+
+                if (rule.ContentTypes is { Count: > 0 } contentTypes)
+                {
+                    var encodings = mediaType.Encoding ??= new Dictionary<string, OpenApiEncoding>(
+                        StringComparer.Ordinal
+                    );
+
+                    if (!encodings.TryGetValue(key, out var encoding))
+                    {
+                        encodings[key] = encoding = new OpenApiEncoding();
+                    }
+
+                    // OpenAPI reads a comma-separated list of media types here.
+                    encoding.ContentType = string.Join(", ", contentTypes);
+                }
             }
         }
 
         return Task.CompletedTask;
     }
 
+    private static HashSet<OpenApiSchema> _CollectFormSchemas(OpenApiDocument? document, IOpenApiSchema? root)
+    {
+        var schemas = new HashSet<OpenApiSchema>(ReferenceEqualityComparer.Instance);
+
+        if (_Resolve(document, root) is not { } resolved)
+        {
+            return schemas;
+        }
+
+        if (resolved.Properties is { Count: > 0 })
+        {
+            schemas.Add(resolved);
+        }
+
+        foreach (var entry in resolved.AllOf ?? [])
+        {
+            if (_Resolve(document, entry) is { Properties.Count: > 0 } member)
+            {
+                schemas.Add(member);
+            }
+        }
+
+        return schemas;
+    }
+
     private Dictionary<string, FileRule> _GetFileRules(OpenApiOperationTransformerContext context)
     {
         var services = context.ApplicationServices;
+        var logger = _GetLogger(services);
+        var throwOnError =
+            services.GetService<IOptions<HeadlessOpenApiOptions>>()?.Value.ThrowOnSchemaProcessingError == true;
         var rules = new Dictionary<string, FileRule>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var parameter in context.Description.ParameterDescriptions)
@@ -106,7 +149,7 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
             // MVC describes each form property of a model as its own parameter, named after its path.
             if (parameter.ModelMetadata is { MetadataKind: ModelMetadataKind.Property })
             {
-                if (FormPart.Resolve(parameter, services, _GetLogger(services)) is { } part)
+                if (FormPart.Resolve(parameter, services, logger) is { } part)
                 {
                     _Collect(rules, parameter.Name, part.Validators);
                 }
@@ -115,17 +158,20 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
             }
 
             // A Minimal API [FromForm] model is one parameter whose properties are the parts.
-            if (parameter.Type is { } type && services.GetFluentValidator(type, _GetLogger(services)) is { } validator)
+            if (parameter.Type is { } type && services.GetFluentValidator(type, logger) is { } validator)
             {
-                var names = (validator as IEnumerable<IValidationRule>)
-                    .EmptyIfNull()
-                    .Select(rule => rule.PropertyName)
-                    .OfType<string>()
-                    .Distinct(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var memberName in names)
+                foreach (var included in validator.GetValidatorsIncludingIncludes(logger, throwOnError))
                 {
-                    _Collect(rules, memberName, validator.GetValidatorsByPropertyNameIgnoreCase(memberName));
+                    var names = (included as IEnumerable<IValidationRule>)
+                        .EmptyIfNull()
+                        .Select(rule => rule.PropertyName)
+                        .OfType<string>()
+                        .Distinct(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var memberName in names)
+                    {
+                        _Collect(rules, memberName, included.GetValidatorsByPropertyNameIgnoreCase(memberName));
+                    }
                 }
             }
         }

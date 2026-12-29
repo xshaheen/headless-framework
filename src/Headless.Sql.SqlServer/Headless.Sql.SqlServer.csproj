@@ -13,4 +13,18 @@
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Idempotency.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Fencing.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Fencing.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Idempotency.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sequences.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sql.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Authentication.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Features.Storage.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Permissions.Storage.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Settings.Storage.SqlServer.Tests.Integration" />
+  </ItemGroup>
 </Project>

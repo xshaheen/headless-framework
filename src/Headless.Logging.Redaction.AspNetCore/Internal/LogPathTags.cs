@@ -26,14 +26,19 @@ internal static class LogPathTags
         }
     }
 
-    /// <summary>Replaces <paramref name="raw"/> with <paramref name="redacted"/> wherever a path tag contains it.</summary>
+    /// <summary>
+    /// Replaces <paramref name="raw"/> with <paramref name="redacted"/> wherever a path tag contains it. The query and
+    /// fragment of a matching value are dropped, as in <see cref="TryRedact"/>.
+    /// </summary>
     public static void Replace(Activity activity, string raw, string redacted)
     {
         foreach (var tag in _Tags)
         {
             if (activity.GetTagItem(tag) is string value && value.Contains(raw, StringComparison.Ordinal))
             {
-                activity.SetTag(tag, value.Replace(raw, redacted, StringComparison.Ordinal));
+                var queryStart = value.AsSpan().IndexOfAny('?', '#');
+                var path = queryStart < 0 ? value : value[..queryStart];
+                activity.SetTag(tag, path.Replace(raw, redacted, StringComparison.Ordinal));
             }
         }
     }

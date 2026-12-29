@@ -2,10 +2,10 @@
 
 using ConformanceHost;
 using Headless.Api;
+using Headless.Api.Conformance.Host;
 using Headless.Api.ServiceDefaults;
-using Headless.Http;
+using Headless.Hosting;
 using Headless.Idempotency;
-using Mediator;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -24,21 +24,17 @@ builder
 
 builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
 
-// The framework's exposed headers omit WWW-Authenticate, and a browser hides any header CORS does not expose, so the
-// client could not see the expired-token challenge without it.
 builder.Services.AddHeadlessCors(options =>
 {
     options.AllowedOrigins = [settings.AllowedOrigin];
     options.AllowCredentials = true;
-    options.ExposedHeaders = [HttpHeaderNames.WwwAuthenticate];
 });
 
+builder.Services.AddModule<AppModule>();
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<NoteStore>();
 builder.Services.AddSingleton<CustomerStore>();
-builder.Services.AddScoped<ISender, CustomerSender>();
-builder.Services.AddSingleton<FluentValidation.IValidator<ValidatedRequest>, ValidatedRequestValidator>();
 
 builder
     .Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -78,6 +74,6 @@ app.UseAuthorization();
 app.UseHeadlessHttpIdempotency();
 app.MapHeadlessEndpoints();
 
-app.MapEndpoints<Headless.Api.Conformance.Host.EndpointsModule>();
+app.MapEndpoints();
 
 await app.RunAsync();

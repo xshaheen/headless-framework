@@ -462,13 +462,12 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
     {
         Argument.IsNotNullOrWhiteSpace(container);
         Argument.IsNotNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (paths.Count == 0)
         {
             return [];
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
 
         var items = paths.AsIReadOnlyList();
         var results = new BlobBulkResult[items.Count];
@@ -629,6 +628,8 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (srcBlobsHash, srcInfoHash, srcKey) = _Resolve(source);
         var (dstBlobsHash, dstInfoHash, dstKey) = _Resolve(destination);
 
@@ -689,6 +690,8 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (srcBlobsHash, srcInfoHash, srcKey) = _Resolve(source);
         var (dstBlobsHash, dstInfoHash, dstKey) = _Resolve(destination);
 
@@ -869,35 +872,34 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (blobsHash, infoHash, key) = _Resolve(location);
 
         _logger.LogGettingFileStream(key);
 
-        // Fetch file content and metadata concurrently to halve download latency (two independent Redis hashes).
-        var fileContentTask = _retryPipeline
+        // Read blob bytes and stored BlobInfo in one atomic Lua snapshot so a concurrent overwrite or delete
+        // cannot pair one version's bytes with another version's (or missing) metadata.
+        var read = await _retryPipeline
             .ExecuteAsync(
-                async _ => await Database.HashGetAsync(blobsHash, key).ConfigureAwait(false),
+                async _ =>
+                    await Database.ScriptEvaluateAsync(_ReadScript, [blobsHash, infoHash], [key]).ConfigureAwait(false),
                 cancellationToken
             )
-            .AsTask();
+            .ConfigureAwait(false);
 
-        var blobInfoTask = _GetBlobInfoResolvedAsync(infoHash, key, cancellationToken);
-
-        await Task.WhenAll(fileContentTask, blobInfoTask).ConfigureAwait(false);
-
-        var fileContent = await fileContentTask.ConfigureAwait(false);
-
-        if (fileContent.IsNull)
+        if (read.IsNull)
         {
             _logger.LogFileNotFound(key);
 
             return null;
         }
 
-        // M4 fold: read the stored BlobInfo from the info hash and surface its metadata on the download result.
-        var blobInfo = await blobInfoTask.ConfigureAwait(false);
+        var parts = (RedisResult[])read!;
+        var fileContent = (byte[])parts[0]!;
+        var blobInfo = parts[1].IsNull ? null : _serializer.Deserialize<BlobInfo>((byte[])parts[1]!);
 
-        var stream = new MemoryStream(fileContent!);
+        var stream = new MemoryStream(fileContent);
 
         return new BlobDownloadResult(
             stream,

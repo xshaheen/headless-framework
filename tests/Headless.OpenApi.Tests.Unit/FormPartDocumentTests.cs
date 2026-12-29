@@ -67,6 +67,16 @@ public sealed class FormPartDocumentTests : TestBase
         ((int)renamed["properties"]!["note"]!["maxLength"]!).Should().Be(10);
     }
 
+    [Fact]
+    public async Task should_not_require_a_renamed_non_nullable_property_under_a_nullable_mvc_form_parent()
+    {
+        var document = await _GetMvcDocumentAsync();
+
+        var schema = _MultipartSchema(document, "/mvc/forms/renamed-nested");
+        schema.Required().Should().NotContain("Address.city_name");
+        ((int)schema["properties"]!["Address.city_name"]!["maxLength"]!).Should().Be(40);
+    }
+
     [Theory]
     [InlineData("prefixed-avatar", "upload.Avatar")]
     [InlineData("type-prefixed-avatar", "typed.Avatar")]
@@ -221,6 +231,7 @@ public sealed class FormPartDocumentTests : TestBase
         builder.Services.AddScoped<IValidator<ProfileUpdate>, ProfileUpdateValidator>();
         builder.Services.AddScoped<IValidator<ProfileName>, ProfileNameValidator>();
         builder.Services.AddScoped<IValidator<RenamedUpload>, RenamedUploadValidator>();
+        builder.Services.AddScoped<IValidator<RenamedNestedForm>, RenamedNestedFormValidator>();
         builder.Services.AddScoped<IValidator<AvatarForm>, AvatarFormValidator>();
         builder
             .Services.AddControllers()
@@ -357,6 +368,9 @@ public sealed class FormsController : ControllerBase
     [HttpPost("renamed")]
     public string PostRenamed([FromForm] RenamedUpload form) => form.Note ?? "";
 
+    [HttpPost("renamed-nested")]
+    public string PostRenamedNested([FromForm] RenamedNestedForm form) => form.Address?.City ?? "";
+
     [HttpPost("profile")]
     public string PostProfile([FromForm] ProfileUpdate form) => form.Bio ?? "";
 
@@ -378,3 +392,24 @@ public sealed class FormsController : ControllerBase
 
 [ModelBinder(Name = "typed")]
 public sealed record TypeNamedUpload(IFormFile Avatar);
+
+public sealed class OptionalCityAddress
+{
+    [FromForm(Name = "city_name")]
+    public string City { get; set; } = "";
+}
+
+public sealed class RenamedNestedForm
+{
+    public IFormFile? Attachment { get; set; }
+
+    public OptionalCityAddress? Address { get; set; }
+}
+
+public sealed class RenamedNestedFormValidator : AbstractValidator<RenamedNestedForm>
+{
+    public RenamedNestedFormValidator()
+    {
+        RuleFor(x => x.Address!.City).MaximumLength(40);
+    }
+}

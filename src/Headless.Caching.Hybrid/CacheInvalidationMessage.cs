@@ -13,7 +13,6 @@ namespace Headless.Caching;
 /// prevent echo invalidation. The <see cref="Timestamp"/> field is load-bearing for tag/clear/flush messages:
 /// receivers seed their L1 marker from it so cross-node clock skew does not reintroduce stale entries.
 /// </remarks>
-[PublicAPI]
 public sealed record CacheInvalidationMessage
 {
     /// <summary>

@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using Headless.Messaging;
@@ -1773,10 +1774,16 @@ public sealed class ConsumerRegisterTests : TestBase
 
     // --- Inbox admission back-off ------------------------------------------------------------------------
 
-    [Fact]
-    public async Task inbox_admission_retries_a_failing_store_write_before_the_delivery_is_settled()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task inbox_admission_retries_a_failing_store_write_before_the_delivery_is_settled(bool storeTimesOut)
     {
-        await using var run = await _RunReceiveDeliveryAsync("admission-blip", admissionFailures: 2);
+        await using var run = await _RunReceiveDeliveryAsync(
+            "admission-blip",
+            admissionFailures: 2,
+            admissionFailure: () => StoreFailures.Create(storeTimesOut)
+        );
 
         run.Storage.Admissions.Should().HaveCount(3);
         run.Client.CommitCount.Should().Be(1);
@@ -1819,12 +1826,15 @@ public sealed class ConsumerRegisterTests : TestBase
         run.Storage.Admissions.Should().ContainSingle().Which.Message.FirstAttemptLease.Should().BeNull();
     }
 
-    [Fact]
-    public async Task inbox_admission_hands_the_delivery_back_with_a_delay_when_the_store_stays_down()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task inbox_admission_hands_the_delivery_back_with_a_delay_when_the_store_stays_down(bool storeTimesOut)
     {
         await using var run = await _RunReceiveDeliveryAsync(
             "admission-outage",
-            admissionFailures: 1 + RedeliveryBackoff.AdmissionRetries
+            admissionFailures: 1 + RedeliveryBackoff.AdmissionRetries,
+            admissionFailure: () => StoreFailures.Create(storeTimesOut)
         );
 
         run.Storage.Admissions.Should().HaveCount(1 + RedeliveryBackoff.AdmissionRetries);
@@ -1859,27 +1869,113 @@ public sealed class ConsumerRegisterTests : TestBase
         run.Client.CommitCount.Should().Be(1);
     }
 
-    [Fact]
-    public async Task failed_inbox_admission_reports_to_the_consumer_circuit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task failed_inbox_admission_reports_to_the_consumer_circuit(bool storeTimesOut)
     {
         var circuitBreaker = _CircuitBreakerWithProbe();
+        var failure = StoreFailures.Create(storeTimesOut);
 
         await using var run = await _RunReceiveDeliveryAsync(
             "admission-circuit",
             circuitBreaker: circuitBreaker,
-            admissionFailures: 1 + RedeliveryBackoff.AdmissionRetries
+            admissionFailures: 1 + RedeliveryBackoff.AdmissionRetries,
+            admissionFailure: () => failure
         );
 
         await circuitBreaker
             .Received(1)
             .ReportPreHandlerFailureAsync(
                 $"{MessageLane.Bus:D}:{BootstrapReadyConsumer.Identity}",
-                Arg.Any<TimeoutException>(),
+                failure,
                 1L,
                 Arg.Any<CancellationToken>()
             );
         circuitBreaker.DidNotReceiveWithAnyArgs().ReleaseHalfOpenProbe(default!, default);
         run.Client.RedeliveryDelays.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task failed_inbox_admission_is_not_hidden_by_the_stop_of_the_host()
+    {
+        var circuitBreaker = _CircuitBreakerWithProbe();
+        var failure = StoreFailures.Create(timesOut: false);
+        using var hostShutdown = new CancellationTokenSource();
+
+        await using var run = await _RunReceiveDeliveryAsync(
+            "admission-host-stop",
+            circuitBreaker: circuitBreaker,
+            admissionFailures: 1,
+            admissionFailure: () =>
+            {
+                hostShutdown.Cancel();
+                return failure;
+            },
+            hostShutdown: hostShutdown
+        );
+
+        run.Storage.Admissions.Should().ContainSingle("a stopping host does not try the write again");
+        await circuitBreaker
+            .Received(1)
+            .ReportPreHandlerFailureAsync(
+                $"{MessageLane.Bus:D}:{BootstrapReadyConsumer.Identity}",
+                failure,
+                1L,
+                Arg.Any<CancellationToken>()
+            );
+        run.Client.CommitCount.Should().Be(0);
+        run.Client.RedeliveryDelays.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task inbox_admission_retry_ended_by_the_host_stop_goes_back_without_counting_as_a_failure()
+    {
+        var circuitBreaker = _CircuitBreakerWithProbe();
+        using var hostShutdown = new CancellationTokenSource();
+        await using var run = await _RunReceiveDeliveryAsync(
+            "admission-before-stop",
+            circuitBreaker: circuitBreaker,
+            hostShutdown: hostShutdown
+        );
+        var retryDelay = run.BackoffClock.WhenTimersCreated(run.BackoffClock.TimersCreated + 1);
+
+        run.Storage.FailNextAdmissions(1);
+        var delivery = run.RedeliverAsync(_ReadyTransport("admission-during-stop"));
+        await retryDelay.Bounded();
+        await hostShutdown.CancelAsync();
+        await delivery.Bounded();
+
+        await circuitBreaker
+            .DidNotReceiveWithAnyArgs()
+            .ReportPreHandlerFailureAsync(default!, default!, default, AbortToken);
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe($"{MessageLane.Bus:D}:{BootstrapReadyConsumer.Identity}", 1L);
+        run.Client.RejectCount.Should().Be(1);
+        run.Client.RedeliveryDelays.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task failed_inbox_admission_marks_the_consume_span_as_failed(bool storeTimesOut)
+    {
+        var messageId = $"admission-span-{storeTimesOut}";
+        using var telemetry = new TelemetryRecorder(MessagingDiagnostics.SourceName, metrics: false);
+
+        await using var run = await _RunReceiveDeliveryAsync(
+            messageId,
+            admissionFailures: 1 + RedeliveryBackoff.AdmissionRetries,
+            admissionFailure: () => StoreFailures.Create(storeTimesOut)
+        );
+
+        telemetry
+            .Activities.Should()
+            .ContainSingle(span =>
+                string.Equals(span.OperationName, "message.consume", StringComparison.Ordinal)
+                && string.Equals(span.GetTagItem("messaging.message.id") as string, messageId, StringComparison.Ordinal)
+            )
+            .Which.Status.Should()
+            .Be(ActivityStatusCode.Error);
     }
 
     [Fact]
@@ -1912,7 +2008,9 @@ public sealed class ConsumerRegisterTests : TestBase
         bool queueResponder = false,
         bool nativeDeadLetter = false,
         int deadLetterFailures = 0,
-        int admissionFailures = 0
+        int admissionFailures = 0,
+        Func<Exception>? admissionFailure = null,
+        CancellationTokenSource? hostShutdown = null
     )
     {
         await using var client = new InboxConsumerClient
@@ -2000,9 +2098,10 @@ public sealed class ConsumerRegisterTests : TestBase
             storage,
             groupKey: lane is MessageLane.Queue
                 ? new ConsumerSubscriptionKey(_ReadyMessageName, MessageLane.Queue)
-                : null
+                : null,
+            hostShutdown: hostShutdown
         );
-        recorder.FailNextAdmissions(admissionFailures);
+        recorder.FailNextAdmissions(admissionFailures, admissionFailure);
 
         var headers = _ReadyHeaders(messageId);
         if (publisherHeaders is not null)
@@ -2099,11 +2198,11 @@ public sealed class ConsumerRegisterTests : TestBase
                 {
                     if (contractVersion is not null)
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both, contractVersion);
+                        messaging.Message(BootstrapReadyMessage.Topic, MessageLanes.Both, contractVersion);
                     }
                     else
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both);
+                        messaging.Message(BootstrapReadyMessage.Topic, MessageLanes.Both);
                     }
                 });
                 services.AddSingleton<BootstrapReadyConsumer>();
@@ -2183,14 +2282,16 @@ public sealed class ConsumerRegisterTests : TestBase
         IMessageSerializer serializer,
         IDataStorage? storage = null,
         SubscriptionHandleProxy? clientHandle = null,
-        ConsumerSubscriptionKey? groupKey = null
+        ConsumerSubscriptionKey? groupKey = null,
+        CancellationTokenSource? hostShutdown = null
     )
     {
         ConsumerRegisterReflection.RegisterMessageProcessor(
             register,
             client,
             groupKey ?? new ConsumerSubscriptionKey(BootstrapReadyConsumer.Identity, MessageLane.Bus),
-            clientHandle ?? SubscriptionHandleProxy.Create()
+            clientHandle ?? SubscriptionHandleProxy.Create(),
+            hostShutdown?.Token ?? CancellationToken.None
         );
         ConsumerRegisterReflection.SetProcessorServices(register, provider, dispatcher, serializer, storage);
     }
@@ -2486,8 +2587,9 @@ public sealed class ConsumerRegisterTests : TestBase
             ConsumerRegister register,
             IConsumerClient client,
             ConsumerSubscriptionKey groupKey,
-            SubscriptionHandleProxy handle
-        ) => _RegisterProcessor.Invoke(register, [client, groupKey, handle.Raw, CancellationToken.None]);
+            SubscriptionHandleProxy handle,
+            CancellationToken hostShutdownToken
+        ) => _RegisterProcessor.Invoke(register, [client, groupKey, handle.Raw, hostShutdownToken]);
     }
 
     private sealed class SubscriptionHandleProxy(object raw)
@@ -2552,7 +2654,8 @@ public sealed class ConsumerRegisterTests : TestBase
             return proxy;
         }
 
-        public ValueTask AddClientAsync(IConsumerClient client) => (ValueTask)_AddClientAsync.Invoke(Raw, [client])!;
+        public ValueTask<bool> AddClientAsync(IConsumerClient client) =>
+            (ValueTask<bool>)_AddClientAsync.Invoke(Raw, [client])!;
 
         public IConsumerClient[] SnapshotClients() => (IConsumerClient[])_SnapshotClients.Invoke(Raw, null)!;
 
@@ -2596,8 +2699,17 @@ public sealed class ConsumerRegisterTests : TestBase
         public List<Message> DispatchedOrigins { get; } = [];
 
         private int _admissionFailuresLeft;
+        private Func<Exception> _admissionFailure = static () => StoreFailures.Create(timesOut: false);
 
-        public void FailNextAdmissions(int count) => Volatile.Write(ref _admissionFailuresLeft, count);
+        public void FailNextAdmissions(int count, Func<Exception>? failure = null)
+        {
+            if (failure is not null)
+            {
+                _admissionFailure = failure;
+            }
+
+            Volatile.Write(ref _admissionFailuresLeft, count);
+        }
 
         public Exception? AdmissionLookupFailure { get; set; }
 
@@ -2625,7 +2737,7 @@ public sealed class ConsumerRegisterTests : TestBase
                     if (Interlocked.Decrement(ref _admissionFailuresLeft) >= 0)
                     {
                         return new ValueTask<InboxAdmissionResult>(
-                            Task.FromException<InboxAdmissionResult>(new TimeoutException("store unavailable"))
+                            Task.FromException<InboxAdmissionResult>(_admissionFailure())
                         );
                     }
 
@@ -2766,7 +2878,10 @@ public sealed class ConsumerRegisterTests : TestBase
         ) => ValueTask.CompletedTask;
     }
 
-    private sealed record BootstrapReadyMessage;
+    private sealed record BootstrapReadyMessage
+    {
+        public static readonly SignalTopic<BootstrapReadyMessage> Topic = new("ready-messageName");
+    }
 
     [QueueConsumer(Identity)]
     private sealed class PlainQueueConsumer : IConsume<BootstrapReadyMessage>
@@ -2793,11 +2908,15 @@ public sealed class ConsumerRegisterTests : TestBase
 
     private sealed class QueueResponderModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(BootstrapReadyMessage.Topic);
+
             catalog.AddQueueResponder<QueueResponder, BootstrapReadyMessage, BootstrapReadyReply>(
                 QueueResponder.Identity,
                 static (_, _, _) => ValueTask.CompletedTask
             );
+        }
     }
 
     private enum StartupBoundary

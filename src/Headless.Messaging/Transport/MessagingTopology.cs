@@ -9,7 +9,6 @@ namespace Headless.Messaging.Transport;
 /// </summary>
 /// <param name="Subscriptions">Every consumer subscription this host starts, competing and every-instance.</param>
 /// <param name="Messages">Every registered message with its lane, consumed on this host or only published.</param>
-[PublicAPI]
 public sealed record MessagingTopology(
     IReadOnlyList<TopologySubscription> Subscriptions,
     IReadOnlyList<TopologyMessage> Messages
@@ -30,7 +29,6 @@ public sealed record MessagingTopology(
 /// to one process, which creates them when it subscribes.
 /// </param>
 /// <param name="MessageNames">The message names the subscription binds, ordered ordinally.</param>
-[PublicAPI]
 public sealed record TopologySubscription(
     string SubscriptionName,
     MessageLane Lane,
@@ -50,5 +48,4 @@ public sealed record TopologySubscription(
 /// <summary>One registered message on one lane.</summary>
 /// <param name="MessageName">The message name the transport routes by.</param>
 /// <param name="Lane">The lane it is published on.</param>
-[PublicAPI]
 public sealed record TopologyMessage(string MessageName, MessageLane Lane);

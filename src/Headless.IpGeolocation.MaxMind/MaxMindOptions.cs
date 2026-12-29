@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.IpGeolocation;
 
 /// <summary>Configures the MaxMind IP geolocation provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class MaxMindOptions
 {

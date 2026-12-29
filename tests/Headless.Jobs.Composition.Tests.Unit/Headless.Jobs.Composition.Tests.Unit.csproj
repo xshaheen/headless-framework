@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+    <Compile Include="..\SqliteFileBeingRead.cs" Link="SqliteFileBeingRead.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />

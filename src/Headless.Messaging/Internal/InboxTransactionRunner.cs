@@ -69,6 +69,24 @@ internal abstract class InboxTransactionRunner(
         }
     }
 
+    public async Task RehearseAsync(
+        Guid storageId,
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureNoAmbientTransaction();
+
+        var attemptError = await _ExecuteMarkingPreEntryFaultsAsync(
+                storageId,
+                ct => _RunAttemptAsync(storageId, handler, settle: null, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        attemptError?.Throw();
+    }
+
     public async Task ExecuteBatchAsync(
         IReadOnlyList<MediumMessage> messages,
         Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
@@ -207,6 +225,16 @@ internal abstract class InboxTransactionRunner(
     /// <summary>Begins the attempt's transaction and enlists an observed-mode unit of work over it.</summary>
     protected abstract ValueTask<InboxAttemptTransaction> BeginAttemptAsync(CancellationToken cancellationToken);
 
+    /// <summary>Runs the handler inside the attempt's open transaction, once per attempt.</summary>
+    protected virtual Task InvokeHandlerAsync(
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        IUnitOfWork unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        return handler(unitOfWork, cancellationToken);
+    }
+
     /// <summary>Throws when the attempt would nest inside a transaction its resources already carry.</summary>
     protected virtual void EnsureNoAmbientTransaction() { }
 
@@ -225,12 +253,13 @@ internal abstract class InboxTransactionRunner(
 
     /// <summary>
     /// One attempt: begin, enlist, run the handler, write the rows inside the transaction, commit, and settle an
-    /// ambiguous commit with the probe the row writes return.
+    /// ambiguous commit with the probe the row writes return. A unit marked rollback-only faults the attempt instead.
+    /// Without <paramref name="settle" /> the attempt is a rehearsal: it stops before the row writes and rolls back.
     /// </summary>
     private async Task<ExceptionDispatchInfo?> _RunAttemptAsync(
         Guid storageId,
         Func<IUnitOfWork, CancellationToken, Task> handler,
-        Func<DbTransaction, Task<Func<ValueTask<InboxCommitProbe>>>> settle,
+        Func<DbTransaction, Task<Func<ValueTask<InboxCommitProbe>>>>? settle,
         CancellationToken cancellationToken
     )
     {
@@ -247,14 +276,42 @@ internal abstract class InboxTransactionRunner(
                 );
             }
 
+            if (settle is null && unitOfWork is UnitOfWorkHandle rehearsed)
+            {
+                rehearsed.IsRehearsal = true;
+            }
+
             handlerEntered = true;
-            await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
+            await InvokeHandlerAsync(handler, unitOfWork, cancellationToken).ConfigureAwait(false);
+
+            // The runner commits the transaction itself, so it checks the mark that a failed joined block (a command the
+            // consumer called) left on the unit. It checks before the flush: the block's entities are still tracked, and
+            // a constraint they break would turn a business answer into a fault that is retried. Nothing is written for
+            // the rows yet, so the failure transition that follows finds them as the reservation left them.
+            _ThrowIfRollbackOnly(unitOfWork);
 
             // Once the handler returned, its work must commit: shutdown cancels the consume token when it starts, so
             // a commit bound to it would roll back a finished handler and the next host would run it again. The
             // completion stays fenced on the attempt's lease, so a lost lease still refuses it, and the
             // non-transactional tier's success write is uncancellable for the same reason.
-            await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception flushException) when (unitOfWork.RollbackOnlyError is not null)
+            {
+                logger.InboxFlushFaultedAfterRollbackOnly(flushException, storageId);
+            }
+
+            // The flush raises domain events, and a handler can run a command that fails too.
+            _ThrowIfRollbackOnly(unitOfWork);
+
+            if (settle is null)
+            {
+                await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
+                return null;
+            }
+
             var probe = await settle(attempt.Transaction).ConfigureAwait(false);
 
             try
@@ -303,6 +360,21 @@ internal abstract class InboxTransactionRunner(
         }
     }
 
+    // The transaction first, as for a failed commit: a failure callback must find the rows and locks gone.
+    private static async Task _RollBackRehearsalAsync(InboxAttemptTransaction attempt)
+    {
+        await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+
+        if (attempt.UnitOfWork is UnitOfWorkHandle handle)
+        {
+            await handle.RollBackRehearsalAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            await attempt.UnitOfWork.RollbackAsync().ConfigureAwait(false);
+        }
+    }
+
     // The row is durable once the commit (or its probe) says so; the unit's drain only accelerates the dispatch of
     // the enlisted callbacks. A drain fault must not turn a committed attempt into a retry that re-invokes the
     // consumer, so it is logged and the attempt reports success — the same policy as the unit-of-work runners; the
@@ -316,6 +388,14 @@ internal abstract class InboxTransactionRunner(
         catch (Exception ex) when (unitOfWork.State == UnitOfWorkState.Completed)
         {
             logger.InboxPostCommitDrainFaulted(ex, storageId);
+        }
+    }
+
+    private static void _ThrowIfRollbackOnly(IUnitOfWork unitOfWork)
+    {
+        if (unitOfWork.RollbackOnlyError is { } joinedError)
+        {
+            throw new UnitOfWorkRollbackOnlyException(joinedError);
         }
     }
 

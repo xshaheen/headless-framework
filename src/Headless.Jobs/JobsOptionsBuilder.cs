@@ -12,7 +12,7 @@ namespace Headless.Jobs;
 /// <summary>
 /// Fluent builder for configuring the Jobs subsystem, returned by the operational-store registration
 /// extension (e.g., <c>UseEntityFramework</c>) and passed to optional add-ons such as <c>AddDashboard</c>.
-/// Generated job modules are added with <see cref="AddModule{TModule}"/>.
+/// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>, not here.
 /// </summary>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
@@ -29,16 +29,15 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     private TimeSpan? _defaultTimeout;
 
     /// <summary>
-    /// Adds one assembly's generated job functions and middleware, for example
-    /// <c>AddModule&lt;Billing.JobsModule&gt;()</c>. Add every assembly the host runs jobs or middleware from, including
-    /// the host's own assembly. Adding a module more than once is harmless.
+    /// Adds one hand-written <see cref="IJobsModule"/>. A project with <c>[Job]</c> classes needs no call here: its
+    /// generated <c>AppModule</c> adds them. Adding a module more than once is harmless.
     /// </summary>
     /// <remarks>
     /// Modules register into this host's catalog when its job registry is built, so a module can also arrive through
     /// <c>services.ConfigureJobs(...)</c> before or after this call. Each host builds its own catalog, so hosts in one
     /// process may add different modules.
     /// </remarks>
-    /// <typeparam name="TModule">The generated <see cref="IJobsModule"/> of the assembly.</typeparam>
+    /// <typeparam name="TModule">The module to add.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     public JobsOptionsBuilder<TTimeJob, TCronJob> AddModule<TModule>()
         where TModule : IJobsModule
@@ -62,10 +61,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> Tune(
-        string identity,
-        [InstantHandle] Action<JobTuningBuilder> configure
-    )
+    public JobsOptionsBuilder<TTimeJob, TCronJob> Tune(string identity, Action<JobTuningBuilder> configure)
     {
         Services.AddJobTuning(identity, configure);
         return this;
@@ -97,7 +93,8 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     /// <summary>
     /// Sets the failure policy of every job on this host that neither declares one on its attribute nor has one tuned.
-    /// Without this call such a job does not retry.
+    /// Without this call such a job fails startup; use <see cref="NoRetryFailurePolicy"/> to state that jobs do not retry
+    /// unless they say so.
     /// </summary>
     /// <remarks>
     /// <c>Headless:Jobs:Jobs:{identity}:FailurePolicy</c> configuration still adjusts the retry counts and delays of a
@@ -123,9 +120,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy(
-        [InstantHandle] Action<FailurePolicyBuilder> configure
-    )
+    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         _defaultFailurePolicy = FailurePolicyDefinition.Create(configure);
         return this;
@@ -163,7 +158,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
     {
-        _jobDefaults = JobSchedulingPolicies.Snapshot(options);
+        _jobDefaults = JobOptionsRules.Snapshot(options);
         return this;
     }
 
@@ -196,7 +191,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
     {
-        _jobOptionsByRequest[typeof(TRequest)] = JobSchedulingPolicies.Snapshot(options);
+        _jobOptionsByRequest[typeof(TRequest)] = JobOptionsRules.Snapshot(options);
         return this;
     }
 
@@ -505,6 +500,8 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     internal JobsRetryOptions RetryOptions { get; } = new();
 
+    internal List<Action<JobsRetryOptions>> RetryOptionConfigurators { get; } = [];
+
     /// <summary>
     /// Configures the notification raised when a job run fails terminally. Retries are declared per job through its
     /// failure policy, not here.
@@ -515,6 +512,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     {
         Argument.IsNotNull(configure);
         configure(RetryOptions);
+        RetryOptionConfigurators.Add(configure);
         return this;
     }
 
@@ -1198,7 +1196,16 @@ public sealed class SchedulerOptionsBuilder
     {
         if (LeaseRenewalInterval is not { } interval)
         {
-            return TimeSpan.FromTicks(LeaseDuration.Ticks / 3);
+            var derived = TimeSpan.FromTicks(LeaseDuration.Ticks / 3);
+            if (derived <= TimeSpan.Zero)
+            {
+                throw new InvalidOperationException(
+                    $"SchedulerOptionsBuilder.LeaseDuration ({LeaseDuration}) is too short to derive a positive "
+                        + "lease renewal interval."
+                );
+            }
+
+            return derived;
         }
 
         if (interval <= TimeSpan.Zero)

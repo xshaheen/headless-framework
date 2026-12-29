@@ -11,7 +11,6 @@ namespace Headless.Sql;
 /// Reads the connection registered by <c>AddSqlServerSql</c>, so a feature's SQL Server provider can reuse it
 /// instead of repeating the connection string.
 /// </summary>
-[PublicAPI]
 public static class HeadlessSqlServerSharedConnectionExtensions
 {
     extension(IServiceProvider services)

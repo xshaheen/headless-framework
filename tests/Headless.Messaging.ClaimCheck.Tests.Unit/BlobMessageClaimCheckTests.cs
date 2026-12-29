@@ -233,6 +233,54 @@ public sealed class BlobMessageClaimCheckTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(int.MaxValue)]
+    public async Task should_read_body_when_download_reports_negative_or_over_array_max_content_length(
+        long reportedLength
+    )
+    {
+        // given
+        var storage = Substitute.For<IBlobStorage>();
+        storage
+            .OpenReadStreamAsync(Arg.Any<BlobLocation>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                ValueTask.FromResult<BlobDownloadResult?>(
+                    new BlobDownloadResult(
+                        new MemoryStream(_Body, writable: false),
+                        "body",
+                        ContentLength: reportedLength
+                    )
+                )
+            );
+        _kit.Services.AddSingleton(storage);
+        var claimCheck = _kit.ClaimCheck(_kit.Provider(registerStorage: false));
+        const string location = "claims/headless-claim-check/orders.created/0190a1b2c3d4e5f60718293a4b5c6d7e";
+
+        // when
+        var read = await claimCheck.ReadAsync("orders.created", location, AbortToken);
+
+        // then
+        read.Should().Equal(_Body);
+    }
+
+    [Fact]
+    public async Task should_refuse_delayed_publish_with_invalid_operation_instead_of_overflow_when_window_is_near_max_value()
+    {
+        // given
+        _kit.Messaging.FailedMessageRetention = TimeSpan.MaxValue - TimeSpan.FromDays(1);
+        _kit.Options.Retention = TimeSpan.MaxValue;
+        var claimCheck = _kit.ClaimCheck();
+        var context = ClaimCheckTestKit.StoreContext(notBefore: _kit.Clock.GetUtcNow().AddDays(2));
+
+        // when
+        var store = async () => await claimCheck.StoreAsync(context, _Body, AbortToken);
+
+        // then
+        (await store.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("Retention");
+        _kit.Storage.Keys.Should().BeEmpty();
+    }
+
     private static BlobLocation _Locate(string location)
     {
         var slash = location.IndexOf('/', StringComparison.Ordinal);

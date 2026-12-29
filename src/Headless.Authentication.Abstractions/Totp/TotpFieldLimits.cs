@@ -6,7 +6,6 @@ namespace Headless.Authentication;
 /// Shared length limits for persisted TOTP authenticator and recovery-code columns, ensuring portable behavior across
 /// PostgreSQL and SQL Server providers.
 /// </summary>
-[PublicAPI]
 public static class TotpFieldLimits
 {
     public const int SubjectIdMaxLength = 256;

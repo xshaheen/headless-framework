@@ -8,7 +8,6 @@ namespace Headless.HtmlRendering.Testing;
 /// <summary>
 /// The result of running <see cref="EmailCompatibilityValidator.Validate"/> over rendered email HTML.
 /// </summary>
-[PublicAPI]
 public sealed record EmailCompatibilityReport
 {
     /// <summary>Gets the UTF-8 byte length of the validated HTML document.</summary>
@@ -80,7 +79,6 @@ public sealed record EmailCompatibilityReport
 /// Exception thrown by <see cref="EmailCompatibilityReport.AssertCompatible"/> or
 /// <see cref="EmailCompatibilityValidator.AssertCompatible"/> when rendered email HTML fails compatibility checks.
 /// </summary>
-[PublicAPI]
 public sealed class EmailCompatibilityException : Exception
 {
     /// <summary>Creates a new <see cref="EmailCompatibilityException"/> with the failing compatibility report.</summary>

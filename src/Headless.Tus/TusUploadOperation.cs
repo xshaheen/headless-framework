@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>The tus operation a request asks an upload endpoint to perform.</summary>
-[PublicAPI]
 public enum TusUploadOperation
 {
     /// <summary>Creates a new upload (<c>POST</c>).</summary>

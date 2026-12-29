@@ -19,7 +19,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardPayloadFormatter
 {
     /// <summary>Gets the object kinds of this module whose payloads the formatter handles, such as <c>message</c>.</summary>
@@ -34,7 +33,6 @@ public interface IDashboardPayloadFormatter
 
 /// <summary>A request to format one object's payload.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardPayloadFormatRequest
 {
     /// <summary>Gets the object the payload belongs to.</summary>
@@ -49,7 +47,6 @@ public sealed record DashboardPayloadFormatRequest
 
 /// <summary>An object's payload: its body, the body's media type, and its headers.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardPayload
 {
     /// <summary>Gets the payload's body as text.</summary>

@@ -13,7 +13,6 @@ namespace Headless.Emails;
 /// register this interface; callers that need to send many emails over such a provider should loop
 /// <see cref="IEmailSender.SendAsync"/>.
 /// </remarks>
-[PublicAPI]
 public interface IBatchEmailSender
 {
     /// <summary>Sends every email message in <paramref name="request"/> and returns per-email outcomes in request order.</summary>

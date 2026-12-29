@@ -3469,6 +3469,119 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
             .Be(stalePhysicalExpiry, "ceiling must cancel the restamp before it can mutate the store's physical TTL");
     }
 
+    [Fact]
+    public async Task should_propagate_tier_write_skip_flags_on_fail_safe_restamp_and_eager_refresh_gate()
+    {
+        // given - fail-safe restamp path with SkipDistributedCacheWrite
+        var coordinator = _CreateCoordinator();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        _store.SetEntry("failsafe-key", "stale", now.AddSeconds(-1), now.AddMinutes(5));
+
+        var failSafeOptions = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(5),
+            FailSafeThrottleDuration = TimeSpan.FromSeconds(30),
+            SkipDistributedCacheWrite = true,
+        };
+
+        // when - factory fails and triggers fail-safe restamp
+        var failSafeResult = await coordinator.GetOrAddAsync<string>(
+            _store,
+            "failsafe-key",
+            _ => ValueTask.FromException<string?>(new InvalidOperationException("boom")),
+            failSafeOptions,
+            AbortToken
+        );
+
+        // then
+        failSafeResult.IsStale.Should().BeTrue();
+        var restamped = _store.GetEntry("failsafe-key");
+        restamped.Should().NotBeNull();
+        restamped!.SkipDistributedCacheWrite.Should().BeTrue();
+        restamped.SkipMemoryCacheWrite.Should().BeFalse();
+
+        // given - eager-refresh gate write path with SkipMemoryCacheWrite
+        _store.SetEntry(
+            "eager-key",
+            "fresh",
+            logicalExpiresAt: now.AddMinutes(1),
+            physicalExpiresAt: now.AddMinutes(1),
+            eagerRefreshAt: now.AddSeconds(-1)
+        );
+        var gateObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFactory = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bgDone = _WaitForBackgroundFinished(coordinator);
+
+        var eagerOptions = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            EagerRefreshThreshold = 0.5f,
+            SkipMemoryCacheWrite = true,
+        };
+
+        // when - read past eager threshold triggers gate write before factory completes
+        var eagerResult = await coordinator.GetOrAddAsync<string>(
+            _store,
+            "eager-key",
+            async _ =>
+            {
+                gateObserved.TrySetResult();
+                await releaseFactory.Task.Bounded();
+                return "refreshed";
+            },
+            eagerOptions,
+            AbortToken
+        );
+
+        await gateObserved.Task.Bounded();
+        var gateEntry = _store.GetEntry("eager-key");
+        releaseFactory.SetResult();
+        await bgDone.Bounded();
+
+        // then - gate write carried SkipMemoryCacheWrite = true
+        eagerResult.Value.Should().Be("fresh");
+        gateEntry.Should().NotBeNull();
+        gateEntry!.SkipMemoryCacheWrite.Should().BeTrue();
+        gateEntry.SkipDistributedCacheWrite.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_clamp_fail_safe_throttle_duration_when_adding_to_now_would_overflow()
+    {
+        // given
+        var coordinator = _CreateCoordinator();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var physicalExpiry = now.AddMinutes(10);
+        _store.SetEntry("overflow-throttle-key", "stale", now.AddSeconds(-1), physicalExpiry);
+
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+            FailSafeThrottleDuration = TimeSpan.MaxValue,
+        };
+
+        // when
+        var result = await coordinator.GetOrAddAsync<string>(
+            _store,
+            "overflow-throttle-key",
+            _ => ValueTask.FromException<string?>(new InvalidOperationException("origin down")),
+            options,
+            AbortToken
+        );
+
+        // then
+        result.HasValue.Should().BeTrue();
+        result.IsStale.Should().BeTrue();
+        result.Value.Should().Be("stale");
+        var entry = _store.GetEntry("overflow-throttle-key");
+        entry.Should().NotBeNull();
+        entry!.LogicalExpiresAt.Should().Be(physicalExpiry);
+    }
+
     // Models an actor that bypasses the coordinator (e.g. a direct RemoveAsync on the provider) while a factory
     // is in flight. Kept here (not on the fake) because only these interleaving tests need it.
     private static void _RemoveEntryDirectly(FakeFactoryCacheStore store, string key)

@@ -20,7 +20,7 @@ public sealed class MessagePublishRequestFactoryTests
         var factory = _CreateFactory();
 
         // when
-        var prepared = factory.Create(new CallbackResponse("accepted"), lane: lane);
+        var prepared = factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), lane: lane);
 
         // then
         Headers.Intent.Should().Be("headless-intent");
@@ -32,16 +32,12 @@ public sealed class MessagePublishRequestFactoryTests
     {
         // given
         var factory = _CreateFactory();
-        object response = new CallbackResponse("accepted");
 
         // when
         var prepared = factory.Create(
-            response,
-            new PublishOptions
-            {
-                MessageName = "callbacks.messageName",
-                MessageType = MessageTypeHandle.For<CallbackResponse>(),
-            }
+            SignalTopic.FromRuntimeName<string>("orders"),
+            "accepted",
+            new PublishOptions { MessageType = MessageTypeHandle.For<CallbackResponse>() }
         );
 
         // then
@@ -60,7 +56,7 @@ public sealed class MessagePublishRequestFactoryTests
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { [header] = "Durable" },
         };
 
-        var act = () => factory.Create(new CallbackResponse("accepted"), options);
+        var act = () => factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options);
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*{header}*reserved*");
     }
@@ -80,7 +76,8 @@ public sealed class MessagePublishRequestFactoryTests
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { [header] = "forged" },
         };
 
-        var act = () => factory.Create(new CallbackResponse("accepted"), options, lane: MessageLane.Queue);
+        var act = () =>
+            factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options, lane: MessageLane.Queue);
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*{header}*reserved*");
     }
@@ -97,7 +94,7 @@ public sealed class MessagePublishRequestFactoryTests
             },
         };
 
-        var act = () => factory.Create(new CallbackResponse("accepted"), options);
+        var act = () => factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*headless-routing-affinity-key*reserved*");
     }
@@ -110,14 +107,13 @@ public sealed class MessagePublishRequestFactoryTests
         var factory = _CreateAffinityFactory();
         var options = new PublishOptions
         {
-            MessageName = "orders",
             RoutingAffinityKey = "order-42",
             Headers = raw is null
                 ? null
                 : new Dictionary<string, string?>(StringComparer.Ordinal) { ["native-key"] = raw },
         };
 
-        var prepared = factory.Create(new CallbackResponse("accepted"), options);
+        var prepared = factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options);
 
         prepared.Message.Headers[Headers.RoutingAffinityKey].Should().Be("order-42");
     }
@@ -131,12 +127,11 @@ public sealed class MessagePublishRequestFactoryTests
         var factory = _CreateAffinityFactory();
         var options = new PublishOptions
         {
-            MessageName = "orders",
             RoutingAffinityKey = "order-42",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["native-key"] = raw },
         };
 
-        var act = () => factory.Create(new CallbackResponse("accepted"), options);
+        var act = () => factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*affinity*conflicts*native-key*");
     }
@@ -147,12 +142,11 @@ public sealed class MessagePublishRequestFactoryTests
         var factory = _CreateAffinityFactory(withContributor: true);
         var options = new PublishOptions
         {
-            MessageName = "orders",
             RoutingAffinityKey = "order-42",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["native-key"] = "other" },
         };
 
-        var act = () => factory.Create(new CallbackResponse("accepted"), options);
+        var act = () => factory.Create(CallbackResponse.Topic, new CallbackResponse("accepted"), options);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*affinity*conflicts*native-key*");
     }
@@ -214,5 +208,8 @@ public sealed class MessagePublishRequestFactoryTests
         );
     }
 
-    private sealed record CallbackResponse(string Status);
+    private sealed record CallbackResponse(string Status)
+    {
+        public static readonly SignalTopic<CallbackResponse> Topic = new("orders");
+    }
 }

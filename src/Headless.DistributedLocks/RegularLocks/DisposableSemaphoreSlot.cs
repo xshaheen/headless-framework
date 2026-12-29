@@ -11,6 +11,7 @@ namespace Headless.DistributedLocks;
 internal sealed class DisposableSemaphoreSlot : DistributedLockHandleBase
 {
     private readonly DistributedSemaphoreProvider _provider;
+    private readonly bool _notifyWaitersOnRelease;
 
     /// <summary>
     /// Creates a new semaphore slot handle. Ownership must have already been acquired in storage
@@ -29,6 +30,7 @@ internal sealed class DisposableSemaphoreSlot : DistributedLockHandleBase
     /// <param name="timeProvider">Time provider for elapsed-time and timestamp measurements.</param>
     /// <param name="deregisterMonitor">Callback invoked after the monitor is disposed to remove it from the provider registry.</param>
     /// <param name="logger">Logger for dispose, renew, and monitor lifecycle events.</param>
+    /// <param name="notifyWaitersOnRelease">When <see langword="false"/>, release skips the wake-up signal.</param>
     internal DisposableSemaphoreSlot(
         string resource,
         string leaseId,
@@ -42,7 +44,8 @@ internal sealed class DisposableSemaphoreSlot : DistributedLockHandleBase
         DistributedLockOptions options,
         TimeProvider timeProvider,
         Action<string, string>? deregisterMonitor,
-        ILogger logger
+        ILogger logger,
+        bool notifyWaitersOnRelease = true
     )
         : base(
             resource,
@@ -60,6 +63,7 @@ internal sealed class DisposableSemaphoreSlot : DistributedLockHandleBase
         )
     {
         _provider = provider;
+        _notifyWaitersOnRelease = notifyWaitersOnRelease;
     }
 
     /// <summary>
@@ -89,7 +93,7 @@ internal sealed class DisposableSemaphoreSlot : DistributedLockHandleBase
 
     protected override Task ReleaseCoreAsync()
     {
-        return _provider.ReleaseAsync(Resource, LeaseId);
+        return _provider.ReleaseAsync(Resource, LeaseId, _notifyWaitersOnRelease);
     }
 
     protected override void OnMonitorDisposeFailed(Exception exception)

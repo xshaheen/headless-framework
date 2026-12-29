@@ -2,6 +2,7 @@
 
 using Microsoft.Extensions.Compliance.Redaction;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Buffering;
 using Microsoft.Extensions.Diagnostics.Enrichment;
 using Microsoft.Extensions.Logging;
 
@@ -47,6 +48,7 @@ internal static class RedactingLoggerFactoryRegistration
     {
         var redactorProvider = provider.GetService<IRedactorProvider>();
         var propertyRedactors = provider.GetService<LogPropertyRedactors>() ?? LogPropertyRedactors.Empty;
+        var hasLogBuffer = services.Any(static d => !d.IsKeyedService && d.ServiceType == typeof(LogBuffer));
         var inner = _CreateInner(provider, services, propertyRedactors);
 
         return new RedactingLoggerFactory(
@@ -54,7 +56,8 @@ internal static class RedactingLoggerFactoryRegistration
             redactorProvider,
             [.. provider.GetServices<ILogPathRedactor>()],
             LogTextRedactorRegistration.All(provider),
-            propertyRedactors.Redactors
+            propertyRedactors.Redactors,
+            hasLogBuffer
         );
     }
 

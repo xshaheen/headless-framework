@@ -69,6 +69,55 @@ public sealed class OutboxInitializationProcessorTests : TestBase
         await _StopAsync(run);
     }
 
+    [Fact]
+    public async Task should_keep_retrying_and_initialize_sibling_when_one_outbox_throws_non_stopping_task_canceled_exception()
+    {
+        // given: broken times out with TaskCanceledException on its first attempt while the host keeps running
+        var secondAttemptStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var broken = AdditionalOutboxDoubles.CreateOutbox("broken", initialized: false);
+        broken
+            .Initializer.InitializeAsync(Arg.Any<CancellationToken>())
+            .Returns(
+                _ => Task.FromException(new TaskCanceledException("init timed out")),
+                _ =>
+                {
+                    secondAttemptStarted.TrySetResult();
+                    return Task.CompletedTask;
+                }
+            );
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing", initialized: false);
+        await using var context = _CreateContext(broken, billing);
+
+        // when: the first retry pass runs
+        var run = _sut.ProcessAsync(context);
+        await _timeProvider.WaitForTimerAsync(AbortToken);
+        _timeProvider.Advance(OutboxInitializationProcessor.MaxRetryDelay * 2);
+
+        // wait for the second pass timer to arm (proving pass 1 finished without aborting and without spinning)
+        var secondWait = _timeProvider.WaitForTimerAsync(AbortToken);
+        if (await Task.WhenAny(run, secondWait) == run)
+        {
+            await run;
+        }
+
+        await secondWait;
+
+        // then: billing initialized on pass 1, broken failed once and waits for pass 2
+        billing.IsInitialized.Should().BeTrue();
+        broken.IsInitialized.Should().BeFalse();
+        await billing.Initializer.Received(1).InitializeAsync(Arg.Any<CancellationToken>());
+        await broken.Initializer.Received(1).InitializeAsync(Arg.Any<CancellationToken>());
+
+        // when: pass 2 runs
+        _timeProvider.Advance(OutboxInitializationProcessor.MaxRetryDelay * 2);
+        await secondAttemptStarted.Task.Bounded();
+        await _StopAsync(run);
+
+        // then: broken initialized on its second pass
+        broken.IsInitialized.Should().BeTrue();
+        await broken.Initializer.Received(2).InitializeAsync(Arg.Any<CancellationToken>());
+    }
+
     private ProcessingContext _CreateContext(params MessagingOutbox[] secondaries)
     {
         var primary = AdditionalOutboxDoubles.CreateRelationalStorage("orders");

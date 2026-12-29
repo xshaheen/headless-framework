@@ -10,7 +10,6 @@ namespace Headless.Cloudflare;
 /// Sets the <c>Cloudflare-CDN-Cache-Control</c> and <c>Cache-Tag</c> headers on an endpoint or every endpoint of a
 /// group.
 /// </summary>
-[PublicAPI]
 public static class CloudflareEdgeCacheEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

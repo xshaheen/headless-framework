@@ -10,7 +10,6 @@ namespace Tests;
 /// A conformance session on a broker the test may restart, with the means to restart it at the address the session
 /// already uses.
 /// </summary>
-[PublicAPI]
 public sealed class InterruptibleTransportSession(
     TransportConsumerConformanceSession session,
     Func<CancellationToken, Task> restartBroker,
@@ -35,7 +34,6 @@ public sealed class InterruptibleTransportSession(
 }
 
 /// <summary>Shared optional recovery scenarios for broker-backed transport leaves.</summary>
-[PublicAPI]
 public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSessionTestsBase
 {
     /// <summary>

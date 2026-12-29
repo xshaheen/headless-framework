@@ -10,7 +10,6 @@ namespace Headless.Authentication;
 /// It carries no access token. After the commit, mint one with <see cref="IAccessTokenIssuer.IssueAsync" />, passing
 /// <see cref="Session" />, its <see cref="SessionRecord.Realm" />, and the verified subject.
 /// </remarks>
-[PublicAPI]
 public sealed record UnitOfWorkSessionIssued
 {
     /// <summary>The created session.</summary>

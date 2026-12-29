@@ -38,6 +38,51 @@ public sealed class OperationTransformerTests : TestBase
     }
 
     [Fact]
+    public async Task should_match_model_metadata_description_by_location_when_parameters_share_a_name()
+    {
+        var routeMetadata = Substitute.For<Microsoft.AspNetCore.Mvc.ModelBinding.ModelMetadata>(
+            Microsoft.AspNetCore.Mvc.ModelBinding.Metadata.ModelMetadataIdentity.ForType(typeof(string))
+        );
+        routeMetadata.Description.Returns("Route identifier.");
+
+        var queryMetadata = Substitute.For<Microsoft.AspNetCore.Mvc.ModelBinding.ModelMetadata>(
+            Microsoft.AspNetCore.Mvc.ModelBinding.Metadata.ModelMetadataIdentity.ForType(typeof(string))
+        );
+        queryMetadata.Description.Returns("Query filter identifier.");
+
+        var routeParam = new OpenApiParameter { Name = "id", In = ParameterLocation.Path };
+        var queryParam = new OpenApiParameter { Name = "Id", In = ParameterLocation.Query };
+        var operation = new OpenApiOperation { Parameters = [routeParam, queryParam] };
+        var description = TransformerContexts.Description("GET", "items/{id}");
+
+        description.ParameterDescriptions.Add(
+            new ApiParameterDescription
+            {
+                Name = "id",
+                Source = Microsoft.AspNetCore.Mvc.ModelBinding.BindingSource.Path,
+                ModelMetadata = routeMetadata,
+            }
+        );
+        description.ParameterDescriptions.Add(
+            new ApiParameterDescription
+            {
+                Name = "Id",
+                Source = Microsoft.AspNetCore.Mvc.ModelBinding.BindingSource.Query,
+                ModelMetadata = queryMetadata,
+            }
+        );
+
+        await new ApiExtraInformationTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(description),
+            AbortToken
+        );
+
+        routeParam.Description.Should().Be("Route identifier.");
+        queryParam.Description.Should().Be("Query filter identifier.");
+    }
+
+    [Fact]
     public async Task should_add_the_if_match_header_beside_a_query_parameter_of_the_same_name()
     {
         var query = new OpenApiParameter { Name = "If-Match", In = ParameterLocation.Query };

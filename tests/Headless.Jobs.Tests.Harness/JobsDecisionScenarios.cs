@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -944,6 +945,7 @@ public sealed class DecisionTestModule : IJobsModule
                 [FunctionName] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(DecisionStepJob),

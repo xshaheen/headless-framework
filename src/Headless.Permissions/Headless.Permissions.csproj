@@ -3,8 +3,10 @@
     <Description>Core services, options, and setup primitives for Headless permissions packages.</Description>
     <PackageTags>headless;permissions;dotnet</PackageTags>
     <RootNamespace>Headless.Permissions</RootNamespace>
+    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.SqlServer" />

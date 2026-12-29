@@ -4,9 +4,15 @@ using Headless.Messaging;
 
 namespace Demo;
 
-public record ShowTimeEvent(DateTime Date);
+public record ShowTimeEvent(DateTime Date)
+{
+    public static readonly SignalTopic<ShowTimeEvent> Topic = new("sample.console.showtime");
+}
 
-public sealed record ShowTimeResponse(DateTime Date, string Display);
+public sealed record ShowTimeResponse(DateTime Date, string Display)
+{
+    public static readonly SignalTopic<ShowTimeResponse> Topic = new("sample.console.showtime.response");
+}
 
 [BusConsumer("console.showtime")]
 public sealed class EventConsumer : IConsume<ShowTimeEvent>

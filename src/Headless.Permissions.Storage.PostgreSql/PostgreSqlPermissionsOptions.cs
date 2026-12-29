@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Permissions.PostgreSql;
 
 /// <summary>Connection and command options for the PostgreSQL permissions storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlPermissionsOptions : RelationalPermissionsOptions
 {

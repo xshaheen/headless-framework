@@ -15,7 +15,6 @@ namespace Headless.Hosting.Schema;
 internal sealed partial class SchemaProvisionerSource(
     IEnumerable<SchemaContribution> contributions,
     IOptions<SchemaRunnerOptions> options,
-    SchemaRunner hostRunner,
     ILogger<SchemaRunner>? logger = null,
     TimeProvider? timeProvider = null
 ) : IResourceProvisionerSource
@@ -23,18 +22,25 @@ internal sealed partial class SchemaProvisionerSource(
     public async Task<IReadOnlyList<IResourceProvisioner>> GetProvisionersAsync(CancellationToken cancellationToken)
     {
         // The runner applies a feature registered twice for one schema of one database once; so does the provisioner list.
-        var seen = new HashSet<(string Dialect, string Database, string Schema, string Feature)>();
+        var seen =
+            new Dictionary<(string Dialect, string Database, string Schema, string Feature), SchemaContribution>();
         var distinct = new List<(SchemaContribution Contribution, string Database)>();
 
         foreach (var contribution in contributions)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var identity = await contribution.GetDatabaseIdentityAsync().ConfigureAwait(false);
+            var key = (contribution.Dialect.Name, identity, contribution.Schema, contribution.Feature);
 
-            if (seen.Add((contribution.Dialect.Name, identity, contribution.Schema, contribution.Feature)))
+            if (seen.TryGetValue(key, out var existing))
             {
-                distinct.Add((contribution, identity));
+                SchemaRunner.EnsureSameDefinition(existing, contribution);
+
+                continue;
             }
+
+            seen.Add(key, contribution);
+            distinct.Add((contribution, identity));
         }
 
         // The same feature in the same schema of two databases (an additional outbox on its own database, say) would
@@ -45,24 +51,44 @@ internal sealed partial class SchemaProvisionerSource(
             .Select(g => g.Key)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        // One verify pass of the host's own runner answers every provisioner of this lookup, so a host start reads each
-        // schema's history once, not once per feature.
-        var hostVerification = new HostVerification(hostRunner, logger);
+        // One verify pass per (dialect, database) group answers every non-export-only provisioner on that database:
+        // a host start still reads each schema's history once per database while keeping dialects and filtered
+        // 'resources verify --name' calls isolated from other databases.
+        var runnerOptions = options.Value;
+        var verifications = distinct
+            .Where(static x => !x.Contribution.ExportOnly)
+            .GroupBy(static x => (x.Contribution.Dialect.Name, x.Database))
+            .ToDictionary(
+                static g => g.Key,
+                g => new HostVerification(
+                    new SchemaRunner(
+                        g.Select(static x => x.Contribution),
+                        logger,
+                        timeProvider,
+                        runnerOptions.LockTimeout,
+                        runnerOptions.CommandTimeout
+                    ),
+                    logger
+                )
+            );
 
         return
         [
             .. distinct.Select(x => new SchemaContributionProvisioner(
                 x.Contribution,
-                options.Value,
+                runnerOptions,
                 logger,
                 timeProvider,
                 shared.Contains(SchemaContributionProvisioner.BaseName(x.Contribution)) ? x.Database : null,
-                hostVerification
+                !x.Contribution.ExportOnly
+                && verifications.TryGetValue((x.Contribution.Dialect.Name, x.Database), out var verification)
+                    ? verification
+                    : null
             )),
         ];
     }
 
-    /// <summary>The host runner's verify pass, run at most once and shared by the provisioners of one lookup.</summary>
+    /// <summary>One database group's verify pass, run at most once and shared by the provisioners of one lookup.</summary>
     internal sealed partial class HostVerification(SchemaRunner runner, ILogger? logger)
     {
         private readonly Lock _gate = new();
@@ -84,7 +110,17 @@ internal sealed partial class SchemaProvisionerSource(
 
         private async Task<IReadOnlyList<SchemaMismatch>> _RunAsync(CancellationToken cancellationToken)
         {
-            var mismatches = await runner.VerifyAsync(cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<SchemaMismatch> mismatches;
+
+            try
+            {
+                // RunAsync(Verify) records fatal mismatches as a failed pass in OpenTelemetry traces and metrics.
+                mismatches = await runner.RunAsync(SchemaRunnerMode.Verify, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SchemaRunnerException ex) when (ex.Mismatches.Count > 0)
+            {
+                mismatches = ex.AllMismatches ?? ex.Mismatches;
+            }
 
             if (logger is not null)
             {
@@ -125,9 +161,9 @@ internal sealed class SchemaContributionProvisioner : IResourceProvisioner
     {
         _contribution = contribution;
 
-        // The host's pass reports by schema and feature only, so a feature that lives in two databases, and an
-        // export-only one the host's runner skips, verifies with a runner of its own.
-        _hostVerification = database is null && !contribution.ExportOnly ? hostVerification : null;
+        // Each (dialect, database) group owns its own HostVerification; export-only contributions verify through
+        // their dedicated runner.
+        _hostVerification = !contribution.ExportOnly ? hostVerification : null;
 
         // The deploy step applies what the deploy script holds: export-only marks what the host's own runner skips,
         // not what the deployment provisions.
@@ -175,15 +211,29 @@ internal sealed class SchemaContributionProvisioner : IResourceProvisioner
 
     public async Task VerifyAsync(CancellationToken cancellationToken)
     {
-        var mismatches = _hostVerification is null
-            ? await _runner.VerifyAsync(cancellationToken).ConfigureAwait(false)
-            :
+        IReadOnlyList<SchemaMismatch> mismatches;
+
+        if (_hostVerification is null)
+        {
+            try
+            {
+                mismatches = await _runner.RunAsync(SchemaRunnerMode.Verify, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SchemaRunnerException ex) when (ex.Mismatches.Count > 0)
+            {
+                mismatches = ex.AllMismatches ?? ex.Mismatches;
+            }
+        }
+        else
+        {
+            mismatches =
             [
                 .. (await _hostVerification.GetAsync(cancellationToken).ConfigureAwait(false)).Where(m =>
                     string.Equals(m.Schema, _contribution.Schema, StringComparison.Ordinal)
                     && string.Equals(m.Feature, _contribution.Feature, StringComparison.Ordinal)
                 ),
             ];
+        }
         var missing = mismatches.Where(static m => m.Kind == SchemaMismatchKind.Missing).ToList();
         var changed = mismatches.Where(static m => m.Kind == SchemaMismatchKind.Checksum).ToList();
 

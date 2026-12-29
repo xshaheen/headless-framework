@@ -24,18 +24,38 @@ public sealed class DefaultDeliveryModeTests : TestBase
         if (lane == MessageLane.Bus)
         {
             var bus = scope.ServiceProvider.GetRequiredService<IBus>();
-            await bus.PublishAsync(message, AbortToken);
-            await bus.PublishAsync(message, options: null, AbortToken);
-            await bus.PublishAsync(message, new PublishOptions { CorrelationId = "record" }, AbortToken);
-            await bus.PublishAsync(message, static options => options.WithCorrelationId("fluent"), AbortToken);
+            await bus.PublishAsync(TestMessage.Topic, message, AbortToken);
+            await bus.PublishAsync(TestMessage.Topic, message, options: null, AbortToken);
+            await bus.PublishAsync(
+                TestMessage.Topic,
+                message,
+                new PublishOptions { CorrelationId = "record" },
+                AbortToken
+            );
+            await bus.PublishAsync(
+                TestMessage.Topic,
+                message,
+                static options => options.WithCorrelationId("fluent"),
+                AbortToken
+            );
         }
         else
         {
             var queue = scope.ServiceProvider.GetRequiredService<IQueue>();
-            await queue.EnqueueAsync(message, AbortToken);
-            await queue.EnqueueAsync(message, options: null, AbortToken);
-            await queue.EnqueueAsync(message, new QueueOptions { CorrelationId = "record" }, AbortToken);
-            await queue.EnqueueAsync(message, static options => options.WithCorrelationId("fluent"), AbortToken);
+            await queue.EnqueueAsync(TestMessage.Topic, message, AbortToken);
+            await queue.EnqueueAsync(TestMessage.Topic, message, options: null, AbortToken);
+            await queue.EnqueueAsync(
+                TestMessage.Topic,
+                message,
+                new QueueOptions { CorrelationId = "record" },
+                AbortToken
+            );
+            await queue.EnqueueAsync(
+                TestMessage.Topic,
+                message,
+                static options => options.WithCorrelationId("fluent"),
+                AbortToken
+            );
         }
 
         await _AssertStoredCountAsync(provider, lane, mode == DeliveryMode.Durable ? 4 : 0);
@@ -59,13 +79,18 @@ public sealed class DefaultDeliveryModeTests : TestBase
         {
             await scope
                 .ServiceProvider.GetRequiredService<IBus>()
-                .PublishAsync(message, new PublishOptions { DeliveryMode = explicitMode }, AbortToken);
+                .PublishAsync(
+                    TestMessage.Topic,
+                    message,
+                    new PublishOptions { DeliveryMode = explicitMode },
+                    AbortToken
+                );
         }
         else
         {
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(message, new QueueOptions { DeliveryMode = explicitMode }, AbortToken);
+                .EnqueueAsync(TestMessage.Topic, message, new QueueOptions { DeliveryMode = explicitMode }, AbortToken);
         }
 
         await _AssertStoredCountAsync(provider, lane, explicitMode == DeliveryMode.Durable ? 1 : 0);
@@ -156,10 +181,10 @@ public sealed class DefaultDeliveryModeTests : TestBase
             lane == MessageLane.Bus
                 ? scope
                     .ServiceProvider.GetRequiredService<IBus>()
-                    .PublishAsync(message, new PublishOptions { Delay = delay }, AbortToken)
+                    .PublishAsync(TestMessage.Topic, message, new PublishOptions { Delay = delay }, AbortToken)
                 : scope
                     .ServiceProvider.GetRequiredService<IQueue>()
-                    .EnqueueAsync(message, new QueueOptions { Delay = delay }, AbortToken);
+                    .EnqueueAsync(TestMessage.Topic, message, new QueueOptions { Delay = delay }, AbortToken);
 
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
@@ -175,7 +200,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var act = () =>
             new ServiceCollection().ConfigureMessaging(messaging =>
                 messaging
-                    .Message<TestMessage>("test.default-mode", MessageLanes.Bus)
+                    .Message(TestMessage.Topic, MessageLanes.Bus)
                     .OnBus(route => route.WithDeliveryMode((DeliveryMode)mode))
             );
 
@@ -195,13 +220,18 @@ public sealed class DefaultDeliveryModeTests : TestBase
         {
             await scope
                 .ServiceProvider.GetRequiredService<IBus>()
-                .PublishAsync(message, new PublishOptions { DeliveryMode = explicitMode }, AbortToken);
+                .PublishAsync(
+                    TestMessage.Topic,
+                    message,
+                    new PublishOptions { DeliveryMode = explicitMode },
+                    AbortToken
+                );
         }
         else
         {
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(message, new QueueOptions { DeliveryMode = explicitMode }, AbortToken);
+                .EnqueueAsync(TestMessage.Topic, message, new QueueOptions { DeliveryMode = explicitMode }, AbortToken);
         }
     }
 
@@ -213,7 +243,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            var declared = messaging.Message<TestMessage>("test.default-mode", MessageLanes.Both);
+            var declared = messaging.Message(TestMessage.Topic, MessageLanes.Both);
             contract?.Invoke(declared);
         });
 
@@ -255,5 +285,8 @@ public sealed class DefaultDeliveryModeTests : TestBase
         messages.TotalItems.Should().Be(expected);
     }
 
-    private sealed record TestMessage(string Value);
+    private sealed record TestMessage(string Value)
+    {
+        public static readonly SignalTopic<TestMessage> Topic = new("test.default-mode");
+    }
 }

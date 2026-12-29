@@ -11,7 +11,6 @@ namespace Headless.Captcha;
 /// check the provider is configured with, such as a reCAPTCHA v3 minimum score. Remote transport failures or malformed
 /// responses throw exceptions rather than returning failed results.
 /// </remarks>
-[PublicAPI]
 public interface ICaptchaVerifier
 {
     /// <summary>Verifies the response token and returns the normalized outcome.</summary>

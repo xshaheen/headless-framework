@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Caching;
 
 /// <summary>Options for the distributed factory-lock adapter bridging caching to <c>IDistributedLock</c>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CacheFactoryLockOptions
 {
@@ -19,10 +18,10 @@ public sealed class CacheFactoryLockOptions
     /// <summary>
     /// The prefix prepended to the cache key to form the distributed lock resource name. Defaults to
     /// <c>"cache:factory:"</c>; override it to namespace the cache locks away from other lock consumers
-    /// sharing the same lock backend. The resource is <c>{ResourcePrefix}{cacheName}:{key}</c>; when that exceeds
-    /// 255 characters it becomes <c>{ResourcePrefix}sha256:{digest}</c>, the SHA-256 of <c>{cacheName}:{key}</c>, so a
-    /// long cache key never exceeds a lock provider's resource name limit. At most 184 characters, so the digest
-    /// form fits the 255-character bound.
+    /// sharing the same lock backend. The resource is <c>{ResourcePrefix}{cacheName.Length}:{cacheName}:{key}</c>;
+    /// when that exceeds 255 characters it becomes <c>{ResourcePrefix}sha256:{digest}</c>, the SHA-256 of
+    /// <c>{cacheName.Length}:{cacheName}:{key}</c>, so a long cache key never exceeds a lock provider's resource
+    /// name limit. At most 184 characters, so the digest form fits the 255-character bound.
     /// </summary>
     public string ResourcePrefix { get; set; } = "cache:factory:";
 

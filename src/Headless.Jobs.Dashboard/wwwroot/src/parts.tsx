@@ -533,7 +533,7 @@ function TraceLink({ traceId }: { traceId: string }) {
   const { traceLinkTemplate } = useDashboard()
 
   return traceLinkTemplate ? (
-    <a href={traceLinkTemplate.replace('{traceId}', encodeURIComponent(traceId))} target="_blank" rel="noreferrer">
+    <a href={traceLinkTemplate.replaceAll('{traceId}', encodeURIComponent(traceId))} target="_blank" rel="noreferrer">
       Open in tracing tool
     </a>
   ) : null

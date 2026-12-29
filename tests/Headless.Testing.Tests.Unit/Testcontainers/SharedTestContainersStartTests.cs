@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Net;
 using Docker.DotNet;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Volumes;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 
@@ -120,6 +122,180 @@ public sealed class SharedTestContainersStartTests : TestBase
         // then
         await act.Should().ThrowExactlyAsync<DockerImageNotFoundException>();
         await container.Received(3).StartAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_dispose_private_container_when_start_fails()
+    {
+        // given
+        var container = Substitute.For<IContainer>();
+        container
+            .StartAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new TimeoutException("wait strategy timed out")));
+
+        // when
+        var act = () => SharedTestContainers.StartAsync(sharedName: null, () => container, AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        await container.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_not_dispose_shared_container_when_start_fails()
+    {
+        // given
+        var container = Substitute.For<IContainer>();
+        container
+            .StartAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(new TimeoutException("wait strategy timed out")));
+
+        // when
+        var act = () =>
+            SharedTestContainers.StartSharedAsync($"shared-{Guid.NewGuid():N}", () => container, AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        await container.DidNotReceive().DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_dispose_private_container_when_post_start_initialization_fails_and_preserve_primary_error()
+    {
+        // given
+        var container = Substitute.For<IContainer>();
+        container.StartAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        container.DisposeAsync().Returns(ValueTask.FromException(new InvalidOperationException("cleanup failure")));
+
+        // when
+        var act = () =>
+            SharedTestContainers.StartAsync(
+                sharedName: null,
+                () => container,
+                static (_, _) => Task.FromException(new TimeoutException("port check failed")),
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        await container.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_refuse_relative_lease_directory_before_creating_lease_volume()
+    {
+        // given
+        var leases = new ConcurrentDictionary<string, IVolume>(StringComparer.Ordinal);
+        using var gate = new SemaphoreSlim(1, 1);
+        var buildCalled = false;
+        var volume = Substitute.For<IVolume>();
+
+        // when
+        var act = async () =>
+            await SharedTestContainers.AcquireLeaseAsync(
+                "shared-test",
+                leases,
+                leaseDirectory: "relative/leases",
+                gate,
+                static _ => Task.FromResult(false),
+                _ =>
+                {
+                    buildCalled = true;
+                    return volume;
+                },
+                static (_, _, _) => Task.CompletedTask,
+                static () => { },
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*absolute path*");
+        buildCalled.Should().BeFalse();
+        await volume.DidNotReceive().CreateAsync(Arg.Any<CancellationToken>());
+        leases.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_delete_lease_volume_when_activity_registration_fails_and_preserve_primary_error()
+    {
+        // given
+        var leases = new ConcurrentDictionary<string, IVolume>(StringComparer.Ordinal);
+        using var gate = new SemaphoreSlim(1, 1);
+        var volume = Substitute.For<IVolume>();
+        volume.CreateAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        volume
+            .DeleteAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("rm")));
+        var exitRegistered = false;
+
+        // when
+        var act = async () =>
+            await SharedTestContainers.AcquireLeaseAsync(
+                "shared-test",
+                leases,
+                leaseDirectory: Path.GetTempPath(),
+                gate,
+                static _ => Task.FromResult(false),
+                _ => volume,
+                static (_, _, _) => Task.FromException(new IOException("gate locked")),
+                () => exitRegistered = true,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<IOException>().WithMessage("*gate locked*");
+        await volume.Received(1).CreateAsync(Arg.Any<CancellationToken>());
+        await volume.Received(1).DeleteAsync(Arg.Any<CancellationToken>());
+        leases.Should().BeEmpty();
+        exitRegistered.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_release_leases_concurrently_while_dictionary_is_mutated()
+    {
+        // given — lease1 waits until lease2 starts deleting; sequential deletion would deadlock until timeout
+        var leases = new ConcurrentDictionary<string, IVolume>(StringComparer.Ordinal);
+        var lease2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lease1 = Substitute.For<IVolume>();
+        lease1.Name.Returns("lease-1");
+        lease1
+            .DeleteAsync(Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                // Mutate leases concurrently while release is running.
+                leases["added-during-release"] = Substitute.For<IVolume>();
+                await lease2Entered.Task.WaitAsync(call.Arg<CancellationToken>());
+            });
+
+        var lease2 = Substitute.For<IVolume>();
+        lease2.Name.Returns("lease-2");
+        lease2
+            .DeleteAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                lease2Entered.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+        leases["c1"] = lease1;
+        leases["c2"] = lease2;
+
+        using var errors = new StringWriter();
+
+        // when
+        SharedTestContainers.ReleaseLeases(
+            leases,
+            leaseDirectory: null,
+            timeout: TimeSpan.FromSeconds(5),
+            sessionId: "session",
+            errorWriter: errors
+        );
+
+        // then
+        lease2Entered.Task.IsCompletedSuccessfully.Should().BeTrue();
+        errors.ToString().Should().BeEmpty();
+        _ = lease1.Received(1).DeleteAsync(Arg.Any<CancellationToken>());
+        _ = lease2.Received(1).DeleteAsync(Arg.Any<CancellationToken>());
     }
 
     private static DockerImageNotFoundException _MissingImage()

@@ -25,11 +25,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     // Three parameters per row plus the shared key stay under SQL Server's 2,100-parameter limit.
     private const int _MaxRowResultsPerCommand = 500;
 
+    // Keeps each child-table delete safely below SQL Server's ~5,000-row lock escalation threshold.
+    private const int _MaxRetentionChildRowsPerDelete = 4_000;
+
+    private static readonly IReadOnlyList<SqlColumnType> _RunKeyTypes =
+    [
+        SqlColumnType.KeyText(TabularImportFieldLimits.TenantIdMaxLength),
+        SqlColumnType.KeyText(TabularImportFieldLimits.ImportIdMaxLength),
+    ];
+
     private readonly RelationalTabularStorage _storage;
     private readonly ISqlDialect _dialect;
     private readonly TabularImportRunTable _t;
     private readonly FencedRowTable<TabularImportRunKey> _leases;
-    private readonly TimeProvider _timeProvider;
     private readonly string _selectColumns;
     private readonly string _insertSql;
     private readonly string _lockSql;
@@ -38,24 +46,40 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     private readonly string _beginConfirmSql;
     private readonly string _cancelSql;
     private readonly string _markBlobDeletedSql;
+    private readonly string _markBlobsDeletedSql;
+    private readonly string _recordBlobDeleteFailureSql;
+    private readonly string _recordBlobDeleteFailuresSql;
     private readonly string _expireDueSql;
     private readonly string _selectUnclaimedBlobsSql;
+    private readonly string _selectUnclaimedBlobsWithCompletedSql;
 
-    public RelationalTabularImportStore(RelationalTabularStorage storage, TimeProvider timeProvider)
+    internal string FindRetentionCandidatesSql { get; }
+
+    internal string FindRetentionCandidatesAfterCursorSql { get; }
+
+    internal string LockPurgeableRunsSql { get; }
+
+    internal string DeleteRowResultsBatchSql { get; }
+
+    internal string DeleteLockedRunsSql { get; }
+
+    public RelationalTabularImportStore(RelationalTabularStorage storage)
     {
         _storage = storage;
         _dialect = storage.Dialect;
         _t = storage.Table;
         _leases = storage.Table.CreateLeaseTable(storage.Dialect, storage.CommandTimeoutSeconds);
-        _timeProvider = timeProvider;
 
         var t = _t;
         const string now = SqlDialectTokens.Now;
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
         var previewed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Previewed);
         var confirming = TabularImportRunTable.StatusLiteral(TabularImportStatus.Confirming);
+        var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
+        var failed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Failed);
         var expired = TabularImportRunTable.StatusLiteral(TabularImportStatus.Expired);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
+        var activeLease = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Active);
         var boolTrue = _dialect.BooleanLiteral(value: true);
         var boolFalse = _dialect.BooleanLiteral(value: false);
 
@@ -149,7 +173,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
 
         _getSql =
-            $"SELECT {_selectColumns} FROM {_dialect.ReadWithoutWaiting(t.Table)} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;";
+            $"SELECT {_selectColumns} FROM {t.Table} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;";
 
         _recordPreviewSql = _dialect.Render(
             new SqlClockedStatement(
@@ -206,7 +230,10 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 $"""
                 UPDATE {t.Table}
                 SET {t.BlobDeleted} = {boolTrue},
-                    {t.UpdatedAt} = {now}
+                    {t.UpdatedAt} = CASE
+                        WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt}
+                        ELSE {now}
+                    END
                 WHERE {t.TenantId} = @TenantId
                   AND {t.ImportId} = @ImportId;
                 """
@@ -234,11 +261,116 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 FROM {t.Table}
                 WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
                    OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})
-                ORDER BY {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
                 {_dialect.Limit("BatchSize")};
                 """
             )
         );
+
+        _selectUnclaimedBlobsWithCompletedSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.Status}
+                FROM {t.Table}
+                WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
+                   OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})
+                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                {_dialect.Limit("BatchSize")};
+                """
+            )
+        );
+
+        var isSqlServer = string.Equals(_dialect.DisplayName, "SQL Server", StringComparison.OrdinalIgnoreCase);
+        // Under SQL Server RCSI = OFF, READPAST + ROWLOCK + READCOMMITTED + FORCESEEK seeks the filtered retention
+        // index without page-lock waits and allows snapshot reads under RCSI = ON without forcing shared locks.
+        var retentionSeekTable = isSqlServer
+            ? $"{t.Table} WITH (READPAST, ROWLOCK, READCOMMITTED, FORCESEEK)"
+            : t.Table;
+        var retentionCutoff = _dialect.ShiftByDuration(now, "Retention", subtract: true);
+        var retentionFilter =
+            $"{t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) "
+            + $"AND {t.LeaseState} <> {activeLease} "
+            + $"AND {t.UpdatedAt} <= {retentionCutoff}";
+
+        FindRetentionCandidatesSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted}, {t.UpdatedAt}
+                FROM {retentionSeekTable}
+                WHERE {retentionFilter}
+                ORDER BY {t.UpdatedAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                {_dialect.Limit("BatchSize")};
+                """
+            )
+        );
+
+        FindRetentionCandidatesAfterCursorSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted}, {t.UpdatedAt}
+                FROM {retentionSeekTable}
+                WHERE {retentionFilter}
+                  AND {t.UpdatedAt} >= @AfterUpdatedAt
+                  AND (
+                      {t.UpdatedAt} > @AfterUpdatedAt
+                      OR ({t.UpdatedAt} = @AfterUpdatedAt AND {t.TenantId} > @AfterTenantId)
+                      OR ({t.UpdatedAt} = @AfterUpdatedAt AND {t.TenantId} = @AfterTenantId AND {t.ImportId} > @AfterImportId)
+                  )
+                ORDER BY {t.UpdatedAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                {_dialect.Limit("BatchSize")};
+                """
+            )
+        );
+
+        var keysInTuples = _dialect.InTuples([t.TenantId, t.ImportId], "Keys", _RunKeyTypes);
+
+        _markBlobsDeletedSql = _dialect.Render(
+            new SqlClockedStatement(
+                isSqlServer
+                    ? $"UPDATE run SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples};"
+                    : $"UPDATE {t.Table} SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END WHERE {keysInTuples};"
+            )
+        );
+
+        var nextDeleteAttempts =
+            $"CASE WHEN {t.BlobDeleteAttempts} < 2147483647 THEN {t.BlobDeleteAttempts} + 1 ELSE {t.BlobDeleteAttempts} END";
+
+        _recordBlobDeleteFailureSql =
+            $"UPDATE {t.Table} SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId AND {t.BlobDeleted} = {boolFalse};";
+
+        _recordBlobDeleteFailuresSql = isSqlServer
+            ? $"UPDATE run SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples} AND {t.BlobDeleted} = {boolFalse};"
+            : $"UPDATE {t.Table} SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} WHERE {keysInTuples} AND {t.BlobDeleted} = {boolFalse};";
+
+        LockPurgeableRunsSql = _dialect.Render(
+            new SqlLockBatch(
+                t.Table,
+                [t.TenantId, t.ImportId],
+                $"{retentionFilter} AND {t.BlobDeleted} = {boolTrue} AND {keysInTuples}",
+                [t.TenantId, t.ImportId],
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+
+        DeleteRowResultsBatchSql = _dialect.Render(
+            new SqlDeleteBatch(t.RowResultsTable, [t.TenantId, t.ImportId, t.RowNumber], keysInTuples, "ChildBatchSize")
+            {
+                Seek = true,
+            }
+        );
+
+        // Guard parent deletion so a concurrent pass that exited Step 2 early (SKIP LOCKED / READPAST) never triggers
+        // ON DELETE CASCADE over rows locked by another runner's Step 2 transaction.
+        var noRemainingChildren = isSqlServer
+            ? $"NOT EXISTS (SELECT 1 FROM {t.RowResultsTable} AS r WITH (FORCESEEK) WHERE r.{t.TenantId} = run.{t.TenantId} AND r.{t.ImportId} = run.{t.ImportId})"
+            : $"NOT EXISTS (SELECT 1 FROM {t.RowResultsTable} AS r WHERE r.{t.TenantId} = run.{t.TenantId} AND r.{t.ImportId} = run.{t.ImportId})";
+
+        DeleteLockedRunsSql = isSqlServer
+            ? $"DELETE run FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples} AND {noRemainingChildren};"
+            : $"DELETE FROM {t.Table} AS run WHERE {keysInTuples} AND {noRemainingChildren};";
     }
 
     public void ValidateEnlistment(IUnitOfWork unitOfWork)
@@ -302,7 +434,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 _dialect.AddParameter(
                     command,
                     "OwnerId",
-                    SqlColumnType.Text(TabularImportFieldLimits.OwnerIdMaxLength),
+                    SqlColumnType.KeyText(TabularImportFieldLimits.OwnerIdMaxLength),
                     insert.OwnerId
                 );
                 _dialect.AddParameter(
@@ -314,13 +446,23 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 _dialect.AddParameter(command, "OptionsJson", SqlColumnType.Text(-1), optionsJson);
                 _dialect.AddDuration(command, "PreviewTtl", insert.PreviewTtl);
 
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                try
                 {
-                    throw new InvalidOperationException("Failed to insert staged tabular import run.");
-                }
+                    await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException("Failed to insert staged tabular import run.");
+                    }
 
-                return _ReadStoredRun(reader).Run;
+                    return _ReadStoredRun(reader).Run;
+                }
+                catch (DbException ex) when (RelationalFaults.IsUniqueViolation(ex))
+                {
+                    throw new TabularException(
+                        TabularImportsErrors.TabularImportInvalidState(insert.Key.ImportId, "Duplicate"),
+                        ex
+                    );
+                }
             },
             cancellationToken
         );
@@ -421,7 +563,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     _dialect.AddParameter(
                         command,
                         "OwnerId",
-                        SqlColumnType.Text(TabularImportFieldLimits.OwnerIdMaxLength),
+                        SqlColumnType.KeyText(TabularImportFieldLimits.OwnerIdMaxLength),
                         query.OwnerId
                     );
                 }
@@ -610,7 +752,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             async (connection, transaction, ct) =>
             {
                 var locked = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 var (stored, dbNow) = locked;
                 var run = stored.Run;
@@ -663,13 +805,16 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             ValidateEnlistment(unitOfWork);
             var (connection, transaction) = _RequireLive(unitOfWork);
             return new ValueTask<TabularConfirmTransitionResult>(
-                _TryBeginConfirmCoreAsync(
-                    connection,
-                    transaction,
-                    key,
-                    expectedContentSha256,
-                    mode,
-                    allowInvalidRows,
+                SqlCancellation.ObserveAsync(
+                    _TryBeginConfirmCoreAsync(
+                        connection,
+                        transaction,
+                        key,
+                        expectedContentSha256,
+                        mode,
+                        allowInvalidRows,
+                        cancellationToken
+                    ),
                     cancellationToken
                 )
             );
@@ -702,7 +847,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     )
     {
         var locked = await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var (stored, dbNow) = locked;
         var run = stored.Run;
@@ -765,7 +910,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             async (connection, transaction, ct) =>
             {
                 var (stored, _) = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 var run = stored.Run;
 
@@ -803,7 +948,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         ct
                     )
                     .ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 if (grant.Status is LeaseGrantStatus.Granted or LeaseGrantStatus.Takeover)
                 {
@@ -826,6 +971,27 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         );
     }
 
+    public async ValueTask ReleaseConfirmLeaseAsync(
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _RunAutonomousAsync(
+                "tabular.release-lease",
+                async (connection, transaction, ct) =>
+                {
+                    var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
+                    _ = await FencedRows
+                        .ReleaseAsync(_leases, connection, transaction, fencedRow, write: null, ct)
+                        .ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public async ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork? unitOfWork,
         TabularImportCheckpoint checkpoint,
@@ -837,7 +1003,17 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         {
             ValidateEnlistment(unitOfWork);
             var (connection, transaction) = _RequireLive(unitOfWork);
-            await _RecordChunkCheckpointCoreAsync(connection, transaction, checkpoint, leaseDuration, cancellationToken)
+            await SqlCancellation
+                .ObserveAsync(
+                    _RecordChunkCheckpointCoreAsync(
+                        connection,
+                        transaction,
+                        checkpoint,
+                        leaseDuration,
+                        cancellationToken
+                    ),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -956,7 +1132,6 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -966,12 +1141,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             {
                 var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
                 var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
-                var blobDeletedSql = markBlobDeleted
-                    ? $", {_t.BlobDeleted} = {_dialect.BooleanLiteral(value: true)}"
-                    : string.Empty;
 
                 var write = new FencedRowWrite(
-                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}{blobDeletedSql}"
+                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}"
                 );
 
                 var status = await FencedRows
@@ -998,14 +1170,14 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         CancellationToken cancellationToken = default
     )
     {
-        var truncatedCode =
-            failureCode.Length <= TabularImportFieldLimits.FailureCodeMaxLength
-                ? failureCode
-                : failureCode[..TabularImportFieldLimits.FailureCodeMaxLength];
-        var truncatedMessage =
-            failureMessage.Length <= TabularImportFieldLimits.FailureMessageMaxLength
-                ? failureMessage
-                : failureMessage[..TabularImportFieldLimits.FailureMessageMaxLength];
+        var truncatedCode = TabularRequestResolver.SanitizeAndTruncateText(
+            failureCode,
+            TabularImportFieldLimits.FailureCodeMaxLength
+        );
+        var truncatedMessage = TabularRequestResolver.SanitizeAndTruncateText(
+            failureMessage,
+            TabularImportFieldLimits.FailureMessageMaxLength
+        );
 
         return _RunAutonomousAsync(
             "tabular.fail",
@@ -1064,16 +1236,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
 
     public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
         int batchSize,
+        bool includeCompleted,
         CancellationToken cancellationToken = default
     )
     {
+        var selectSql = includeCompleted ? _selectUnclaimedBlobsWithCompletedSql : _selectUnclaimedBlobsSql;
+
         return _RunAutonomousAsync(
             "tabular.sweep",
             async (connection, transaction, ct) =>
             {
                 var raw = new List<(TabularImportRunKey Key, BlobLocation Blob, TabularImportStatus Status)>();
 
-                await using (var select = _Command(_selectUnclaimedBlobsSql, connection, transaction))
+                await using (var select = _Command(selectSql, connection, transaction))
                 {
                     _dialect.AddParameter(select, "BatchSize", SqlColumnType.Int32, batchSize);
                     await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -1123,6 +1298,290 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    public async ValueTask MarkBlobsDeletedAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        if (keys.Count == 1)
+        {
+            await MarkBlobDeletedAsync(keys.First(), cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var rows = _ToTupleRows(keys);
+
+        await _RunAutonomousAsync(
+                "tabular.mark-blobs-deleted",
+                async (connection, transaction, ct) =>
+                {
+                    await using var cmd = _Command(_markBlobsDeletedSql, connection, transaction);
+                    _AddTupleParameters(cmd, "Keys", rows);
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask RecordBlobDeleteFailuresAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        if (keys.Count == 1)
+        {
+            var key = keys.First();
+            await _RunAutonomousAsync(
+                    "tabular.record-blob-delete-failure",
+                    async (connection, transaction, ct) =>
+                    {
+                        await using var cmd = _Command(_recordBlobDeleteFailureSql, connection, transaction, key);
+                        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        return true;
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var rows = _ToTupleRows(keys);
+
+        await _RunAutonomousAsync(
+                "tabular.record-blob-delete-failures",
+                async (connection, transaction, ct) =>
+                {
+                    await using var cmd = _Command(_recordBlobDeleteFailuresSql, connection, transaction);
+                    _AddTupleParameters(cmd, "Keys", rows);
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
+        TimeSpan retentionWindow,
+        TabularRetentionCursor? afterCursor,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _RunReadOnlyAsync(
+            "tabular.retention-candidates",
+            async (connection, ct) =>
+            {
+                var sql = afterCursor is null ? FindRetentionCandidatesSql : FindRetentionCandidatesAfterCursorSql;
+                await using var cmd = _Command(sql, connection, transaction: null);
+                _dialect.AddDuration(cmd, "Retention", retentionWindow);
+                _dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, batchSize);
+
+                if (afterCursor is { } cursor)
+                {
+                    _dialect.AddParameter(cmd, "AfterUpdatedAt", SqlColumnType.Timestamp, cursor.UpdatedAt);
+                    _dialect.AddParameter(
+                        cmd,
+                        "AfterTenantId",
+                        SqlColumnType.KeyText(TabularImportFieldLimits.TenantIdMaxLength),
+                        cursor.TenantId
+                    );
+                    _dialect.AddParameter(
+                        cmd,
+                        "AfterImportId",
+                        SqlColumnType.KeyText(TabularImportFieldLimits.ImportIdMaxLength),
+                        cursor.ImportId
+                    );
+                }
+
+                var candidates = new List<TabularRetentionCandidate>();
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    var key = new TabularImportRunKey(reader.GetString(0), reader.GetString(1));
+                    var blob = new BlobLocation(reader.GetString(2), reader.GetString(3));
+                    var blobDeleted = reader.GetBoolean(4);
+                    var updatedAt = _ReadDateTimeOffset(reader, 5);
+                    candidates.Add(new TabularRetentionCandidate(key, blob, blobDeleted, updatedAt));
+                }
+
+                return (IReadOnlyList<TabularRetentionCandidate>)candidates;
+            },
+            cancellationToken
+        );
+    }
+
+    public async ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        TimeSpan retentionWindow,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (keys.Count == 0)
+        {
+            return new TabularRetentionDeleteResult(0, 0);
+        }
+
+        var inputRows = _ToTupleRows(keys);
+
+        // Step 1: verify which candidate keys are terminal, unleased, blob-deleted, and past the DB-clock window.
+        // Terminal status is irreversible, so verified runs can never receive new row results while children drain.
+        var verifiedKeys = await _RunAutonomousAsync(
+                "tabular.retention-verify",
+                async (connection, transaction, ct) =>
+                {
+                    var locked = new List<TabularImportRunKey>(keys.Count);
+                    await using var lockCmd = _Command(LockPurgeableRunsSql, connection, transaction);
+                    _dialect.AddDuration(lockCmd, "Retention", retentionWindow);
+                    _dialect.AddParameter(lockCmd, "BatchSize", SqlColumnType.Int32, keys.Count);
+                    _AddTupleParameters(lockCmd, "Keys", inputRows);
+
+                    await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        locked.Add(new TabularImportRunKey(reader.GetString(0), reader.GetString(1)));
+                    }
+
+                    return locked;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (verifiedKeys.Count == 0)
+        {
+            return new TabularRetentionDeleteResult(0, 0);
+        }
+
+        var verifiedRows = _ToTupleRows(verifiedKeys);
+        var totalDeletedRowResults = 0;
+
+        // Step 2: commit each child delete chunk in its own short autonomous transaction (<= 4,000 rows) so SQL Server
+        // never accumulates locks past its ~5,000-row per-transaction table lock escalation threshold.
+        while (true)
+        {
+            var deletedChunk = await _RunAutonomousAsync(
+                    "tabular.retention-delete-children",
+                    async (connection, transaction, ct) =>
+                    {
+                        await using var deleteChildrenCmd = _Command(DeleteRowResultsBatchSql, connection, transaction);
+                        _dialect.AddParameter(
+                            deleteChildrenCmd,
+                            "ChildBatchSize",
+                            SqlColumnType.Int32,
+                            _MaxRetentionChildRowsPerDelete
+                        );
+                        _AddTupleParameters(deleteChildrenCmd, "Keys", verifiedRows);
+
+                        return await deleteChildrenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            totalDeletedRowResults += deletedChunk;
+
+            if (deletedChunk < _MaxRetentionChildRowsPerDelete)
+            {
+                break;
+            }
+        }
+
+        // Step 3: re-lock verified parent runs, remove any straggler children, and delete parent runs atomically.
+        var parentResult = await _RunAutonomousAsync(
+                "tabular.retention-delete",
+                async (connection, transaction, ct) =>
+                {
+                    var lockedKeys = new List<TabularImportRunKey>(verifiedKeys.Count);
+
+                    await using (var lockCmd = _Command(LockPurgeableRunsSql, connection, transaction))
+                    {
+                        _dialect.AddDuration(lockCmd, "Retention", retentionWindow);
+                        _dialect.AddParameter(lockCmd, "BatchSize", SqlColumnType.Int32, verifiedKeys.Count);
+                        _AddTupleParameters(lockCmd, "Keys", verifiedRows);
+
+                        await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            lockedKeys.Add(new TabularImportRunKey(reader.GetString(0), reader.GetString(1)));
+                        }
+                    }
+
+                    if (lockedKeys.Count == 0)
+                    {
+                        return new TabularRetentionDeleteResult(0, 0);
+                    }
+
+                    var lockedRows = _ToTupleRows(lockedKeys);
+                    int remainingChildren;
+
+                    await using (var stragglerCmd = _Command(DeleteRowResultsBatchSql, connection, transaction))
+                    {
+                        _dialect.AddParameter(
+                            stragglerCmd,
+                            "ChildBatchSize",
+                            SqlColumnType.Int32,
+                            _MaxRetentionChildRowsPerDelete
+                        );
+                        _AddTupleParameters(stragglerCmd, "Keys", lockedRows);
+                        remainingChildren = await stragglerCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    int deletedRuns;
+                    await using (var deleteParentsCmd = _Command(DeleteLockedRunsSql, connection, transaction))
+                    {
+                        _AddTupleParameters(deleteParentsCmd, "Keys", lockedRows);
+                        deletedRuns = await deleteParentsCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    return new TabularRetentionDeleteResult(deletedRuns, remainingChildren);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return new TabularRetentionDeleteResult(
+            parentResult.DeletedRuns,
+            totalDeletedRowResults + parentResult.DeletedRowResults
+        );
+    }
+
+    private static IReadOnlyList<object>[] _ToTupleRows(IReadOnlyCollection<TabularImportRunKey> keys)
+    {
+        var rows = new IReadOnlyList<object>[keys.Count];
+        var index = 0;
+        foreach (var key in keys)
+        {
+            rows[index++] = [key.TenantId, key.ImportId];
+        }
+
+        return rows;
+    }
+
+    private void _AddTupleParameters(
+        DbCommand command,
+        string parameterName,
+        IReadOnlyCollection<IReadOnlyList<object>> rows
+    )
+    {
+        foreach (var param in _dialect.CreateTupleListParameters(parameterName, _RunKeyTypes, rows))
+        {
+            command.Parameters.Add(param);
+        }
     }
 
     private async Task<(TabularImportStoredRun Stored, DateTimeOffset DbNow)?> _LockAsync(
@@ -1253,13 +1712,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         Func<DbConnection, DbTransaction, CancellationToken, Task<T>> body,
         CancellationToken cancellationToken
     ) =>
-        SqlAutonomousTransaction.RunAsync(operation, _storage.CreateConnection, body, _timeProvider, cancellationToken);
+        SqlAutonomousTransaction.RunAsync(
+            operation,
+            _storage.CreateConnection,
+            body,
+            TimeProvider.System,
+            cancellationToken
+        );
 
     private ValueTask<T> _RunReadOnlyAsync<T>(
         string operation,
         Func<DbConnection, CancellationToken, Task<T>> body,
         CancellationToken cancellationToken
-    ) => SqlAutonomousRead.RunAsync(operation, _storage.CreateConnection, body, _timeProvider, cancellationToken);
+    ) => SqlAutonomousRead.RunAsync(operation, _storage.CreateConnection, body, TimeProvider.System, cancellationToken);
 
     private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
     {

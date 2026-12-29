@@ -4,6 +4,7 @@ using System.Net;
 using Headless.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Authentication;
 using static Tests.Commands.CommandTestHost;
@@ -131,6 +132,105 @@ public sealed class PeerAccessTests : TestBase
 
         run.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         Module(app).Executed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_allow_payload_read_for_an_admitted_non_forwarding_peer_without_reading_session_cookie()
+    {
+        await using var app = await CommandTestHost.StartAsync(
+            new CommandTestHostOptions
+            {
+                Store = _store,
+                Time = _time,
+                ConfigureServices = services =>
+                {
+                    services
+                        .AddAuthorizationBuilder()
+                        .AddPolicy("PayloadOnly", policy => policy.RequireRole("payload-reader"));
+                    services.Configure<FakeCommandModuleOptions>(options => options.PayloadPolicy = "PayloadOnly");
+                },
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        // 1. Admitted custom peer with no session cookie must get CanReadPayload == true.
+        using var confirmNoSession = await _SendAsync(
+            client,
+            HttpMethod.Post,
+            $"{Base}/{FakeCommandModule.Requeue}/confirm",
+            TrustedPeer,
+            new { filter = new { queue = "default" }, reason = "peer-check" }
+        );
+        confirmNoSession.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 2. Admitted custom peer alongside a viewer cookie that fails PayloadPolicy must still get CanReadPayload == true.
+        var viewerCookie = await ShellTestHost.SignInAsync(client, "Bearer diag-viewer", AbortToken);
+        using var requestWithCookie = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{Base}/{FakeCommandModule.Requeue}/confirm", UriKind.Relative)
+        )
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(
+                new { filter = new { queue = "default" }, reason = "peer-check-with-cookie" }
+            ),
+        };
+        requestWithCookie.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        requestWithCookie.Headers.TryAddWithoutValidation(PeerKeyHandler.Header, TrustedPeer);
+        requestWithCookie.Headers.TryAddWithoutValidation("Cookie", viewerCookie);
+        using var confirmWithCookie = await client.SendAsync(requestWithCookie, AbortToken);
+        confirmWithCookie.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var scopes = Module(app).PreparedScopes;
+        scopes.Should().HaveCount(2);
+        scopes[0].CanReadPayload.Should().BeTrue();
+        scopes[1].CanReadPayload.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_a_peer_access_module_names_an_unregistered_peer_policy()
+    {
+        var act = () =>
+            ShellTestHost.StartAsync(
+                dashboard =>
+                    dashboard
+                        .WithHostAuthentication()
+                        .AddModule<MissingPeerPolicyModule, DashboardModuleOptions>("missing-peer"),
+                new ShellTestHostOptions
+                {
+                    Time = _time,
+                    ConfigureServices = services =>
+                    {
+                        services
+                            .AddAuthentication()
+                            .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, PeerKeyHandler>(
+                                PeerKeyHandler.SchemeName,
+                                _ => { }
+                            );
+                    },
+                },
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*MissingPeerPolicy*");
+    }
+
+    private sealed class MissingPeerPolicyModule : IDashboardModule, IDashboardPeerAccess
+    {
+        public string Id => "missing-peer";
+        public string DisplayName => "Missing Peer";
+        public string PeerAuthenticationScheme => PeerKeyHandler.SchemeName;
+        public string PeerPolicy => "MissingPeerPolicy";
+        public DashboardModuleAssets Assets { get; } =
+            new()
+            {
+                Files = new Tests.Aggregation.SingleFileProvider(
+                    "manifest.json",
+                    """{"id":"missing-peer","sdkVersion":"1.0.0","entry":"e.js","product":"platform"}"""
+                ),
+            };
+
+        public void MapEndpoints(DashboardModuleEndpoints endpoints) { }
     }
 
     private Task<WebApplication> _StartAsync()

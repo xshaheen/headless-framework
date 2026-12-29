@@ -12,7 +12,6 @@ namespace Tests;
 /// Applies the messaging schema for tests that build a bare service provider instead of starting a host, so no
 /// hosted schema runner ever runs for them.
 /// </summary>
-[PublicAPI]
 public static class MessagingSchemaTestExtensions
 {
     /// <summary>

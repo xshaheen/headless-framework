@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Http.Resilience;
+using Headless.Payments.Paymob.CashIn.Internal;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -9,7 +10,6 @@ using Microsoft.Extensions.Http.Resilience;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public static class SetupPaymobCashIn
 {
     internal const string HttpClientName = "Headless:PaymobCashIn";
@@ -22,7 +22,7 @@ public static class SetupPaymobCashIn
     /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
     /// <remarks>
     /// Registers <c>IPaymobCashInAuthenticator</c> as a singleton (token cache is process-scoped) and
-    /// <c>IPaymobCashInBroker</c> as scoped. Options are validated on startup.
+    /// <c>IPaymobCashInBroker</c> as a transient typed HTTP client. Options are validated on startup.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddPaymobCashIn(this IServiceCollection services)
@@ -44,7 +44,7 @@ public static class SetupPaymobCashIn
     /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
     /// <remarks>
     /// Registers <c>IPaymobCashInAuthenticator</c> as a singleton (token cache is process-scoped) and
-    /// <c>IPaymobCashInBroker</c> as scoped. Options are validated on startup.
+    /// <c>IPaymobCashInBroker</c> as a transient typed HTTP client. Options are validated on startup.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="setupAction"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddPaymobCashIn(
@@ -73,7 +73,7 @@ public static class SetupPaymobCashIn
     /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
     /// <remarks>
     /// Registers <c>IPaymobCashInAuthenticator</c> as a singleton (token cache is process-scoped) and
-    /// <c>IPaymobCashInBroker</c> as scoped. Options are validated on startup.
+    /// <c>IPaymobCashInBroker</c> as a transient typed HTTP client. Options are validated on startup.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="setupAction"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddPaymobCashIn(
@@ -101,7 +101,7 @@ public static class SetupPaymobCashIn
     /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
     /// <remarks>
     /// Registers <c>IPaymobCashInAuthenticator</c> as a singleton (token cache is process-scoped) and
-    /// <c>IPaymobCashInBroker</c> as scoped. Options are validated on startup.
+    /// <c>IPaymobCashInBroker</c> as a transient typed HTTP client. Options are validated on startup.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="config"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddPaymobCashIn(
@@ -136,13 +136,15 @@ public static class SetupPaymobCashIn
         // create a duplicate order or refund twice. The derived pipeline never retries POSTs, keeps retry for
         // order and transaction inquiry (GET), and removes host-wide handlers that would otherwise retry anyway.
         // configureResilience runs after these defaults; setting Retry.ShouldHandle there opts back in.
-        httpClientBuilder.AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: configureResilience);
+        httpClientBuilder.AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: options =>
+        {
+            PaymobCashInResilience.Configure(options);
+            configureResilience?.Invoke(options);
+        });
 
         services.AddSingleton<IPaymobCashInAuthenticator, PaymobCashInAuthenticator>();
 
-        services
-            .AddScoped<IPaymobCashInBroker, PaymobCashInBroker>()
-            .AddHttpClient<IPaymobCashInBroker, PaymobCashInBroker>(HttpClientName);
+        services.AddHttpClient<IPaymobCashInBroker, PaymobCashInBroker>(HttpClientName);
 
         return services;
     }

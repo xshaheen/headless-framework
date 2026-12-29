@@ -5,7 +5,6 @@ namespace Headless.Idempotency;
 /// <summary>
 /// A cheap, lock-free read of an idempotency record's status for the current tenant, without touching its lease.
 /// </summary>
-[PublicAPI]
 public enum IdempotencyPeekStatus
 {
     /// <summary>No record exists for the key, or its retention already elapsed.</summary>

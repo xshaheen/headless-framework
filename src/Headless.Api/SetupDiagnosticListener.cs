@@ -11,7 +11,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="WebApplication"/> for subscribing Headless diagnostic adapters
 /// to the process-wide <see cref="DiagnosticListener"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDiagnosticListener
 {
     extension(WebApplication app)
@@ -24,7 +23,6 @@ public static class SetupDiagnosticListener
         /// A disposable subscription. Dispose it when the application shuts down to stop receiving events.
         /// </returns>
         /// <exception cref="InvalidOperationException"><see cref="DiagnosticListener"/> is not registered in the service container.</exception>
-        [MustDisposeResource]
         public IDisposable AddApiBadRequestDiagnosticListeners()
         {
             var diagnosticListener = app.Services.GetRequiredService<DiagnosticListener>();
@@ -46,7 +44,6 @@ public static class SetupDiagnosticListener
         /// A disposable subscription. Dispose it when the application shuts down to stop receiving events.
         /// </returns>
         /// <exception cref="InvalidOperationException"><see cref="DiagnosticListener"/> is not registered in the service container.</exception>
-        [MustDisposeResource]
         public IDisposable AddMiddlewareAnalysisDiagnosticListeners()
         {
             var diagnosticListener = app.Services.GetRequiredService<DiagnosticListener>();
@@ -72,7 +69,6 @@ public static class SetupDiagnosticListener
         /// Dispose it when the application shuts down.
         /// </returns>
         /// <exception cref="InvalidOperationException"><see cref="DiagnosticListener"/> is not registered in the service container.</exception>
-        [MustDisposeResource]
         public IDisposable AddHeadlessApiDiagnosticListeners()
         {
             // Delegate to the per-listener registrations to keep one source of truth for each

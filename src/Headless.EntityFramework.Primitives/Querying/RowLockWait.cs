@@ -3,7 +3,6 @@
 namespace Headless.EntityFramework;
 
 /// <summary>What a row-lock query does when another transaction already holds a conflicting lock on a row.</summary>
-[PublicAPI]
 public enum RowLockWait
 {
     /// <summary>Waits until the other transaction ends, or until the engine's own lock or command timeout.</summary>

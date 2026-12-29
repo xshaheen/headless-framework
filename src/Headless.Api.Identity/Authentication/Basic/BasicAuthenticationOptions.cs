@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api.Identity;
 
 /// <summary>Options for the HTTP Basic authentication scheme.</summary>
-[PublicAPI]
 public sealed class BasicAuthenticationOptions
     : AuthenticationSchemeOptions,
         IHttpCredentialSchemeOptions,

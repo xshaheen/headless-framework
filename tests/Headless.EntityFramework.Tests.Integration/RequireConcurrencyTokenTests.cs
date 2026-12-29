@@ -131,7 +131,6 @@ public sealed class VersionedNoteDbContext<TEntity>(DbContextOptions<VersionedNo
     }
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlVersionedNoteFixture : HeadlessPostgreSqlFixture, IVersionedNoteFixture<XminNote>
 {
     public VersionedNoteDbContext<XminNote> CreateContext()
@@ -147,7 +146,6 @@ public sealed class PostgreSqlVersionedNoteFixture : HeadlessPostgreSqlFixture, 
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerVersionedNoteFixture : HeadlessSqlServerFixture, IVersionedNoteFixture<RowVersionNote>
 {
     public VersionedNoteDbContext<RowVersionNote> CreateContext()

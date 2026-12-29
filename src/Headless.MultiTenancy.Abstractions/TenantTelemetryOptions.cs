@@ -12,7 +12,6 @@ namespace Headless.MultiTenancy;
 /// <see cref="ICurrentTenant"/> at that moment. The request, consume, and job spans start before their tenant is
 /// ambient, so the framework tags those directly.
 /// </remarks>
-[PublicAPI]
 public sealed class TenantTelemetryOptions
 {
     /// <summary>

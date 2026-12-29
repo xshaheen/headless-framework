@@ -412,14 +412,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var provider = dbContext.Database.ProviderName;
         var connection = JobsLeaseRows.Connection(dbContext);
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere)
-        {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var openedHere = false;
 
         try
         {
+            if (connection.State != ConnectionState.Open)
+            {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+            }
+
             var hint = string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
                 ? "WITH (NOLOCK)"
                 : string.Empty;
@@ -450,6 +452,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 ? new DateTimeOffset(reader.GetInt64(0), TimeSpan.Zero)
                 : await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+        }
         finally
         {
             if (openedHere)
@@ -467,14 +473,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
         var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
         var connection = JobsLeaseRows.Connection(dbContext);
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere)
-        {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var openedHere = false;
 
         try
         {
+            if (connection.State != ConnectionState.Open)
+            {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+            }
+
             await using var command = connection.CreateCommand();
             command.Transaction = JobsLeaseRows.Transaction(dbContext);
             var scanLimit = _MaxBackedOffDeadlinePeekScan.ToString(CultureInfo.InvariantCulture);
@@ -542,6 +550,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             return _BuildDeadlinePeek(now, readyDue, backedOffDue);
         }
+        catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+        }
         finally
         {
             if (openedHere)
@@ -564,14 +576,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var skipLocked = JobsSqlDialects.SqlServerSkipLockedHint();
         var byWorkflow = JobsSqlDialects.SqlServerSkipLockedHint(tj.WorkflowIdIndex);
         var connection = JobsLeaseRows.Connection(dbContext);
-        var openedHere = connection.State != ConnectionState.Open;
-        if (openedHere)
-        {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var openedHere = false;
 
         try
         {
+            if (connection.State != ConnectionState.Open)
+            {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+            }
+
             await using var command = connection.CreateCommand();
             command.Transaction = JobsLeaseRows.Transaction(dbContext);
             var scanLimit = _MaxBackedOffDeadlinePeekScan.ToString(CultureInfo.InvariantCulture);
@@ -643,6 +657,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false);
 
             return _BuildDeadlinePeek(now, readyDue, backedOffDue);
+        }
+        catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
         }
         finally
         {

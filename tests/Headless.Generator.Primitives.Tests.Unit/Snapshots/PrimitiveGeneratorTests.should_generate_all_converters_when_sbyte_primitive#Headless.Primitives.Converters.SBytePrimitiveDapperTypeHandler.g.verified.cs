@@ -10,24 +10,28 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "SBytePrimitive"/></summary>
-public sealed class SBytePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<SBytePrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.SBytePrimitive"/></summary>
+public sealed class SBytePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.SBytePrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, SBytePrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.SBytePrimitive value)
     {
         parameter.Value = (sbyte)value;
     }
 
-    public override SBytePrimitive Parse(object value)
+    public override global::Headless.Primitives.SBytePrimitive Parse(object value)
     {
         return value switch
         {
-            sbyte primitiveValue => new SBytePrimitive(primitiveValue),
+            sbyte sbyteValue => new global::Headless.Primitives.SBytePrimitive(sbyteValue),
+            short shortValue and <= sbyte.MaxValue and >= sbyte.MinValue => new global::Headless.Primitives.SBytePrimitive((sbyte)shortValue),
+            int intValue and <= sbyte.MaxValue and >= sbyte.MinValue => new global::Headless.Primitives.SBytePrimitive((sbyte)intValue),
+            long longValue and <= sbyte.MaxValue and >= sbyte.MinValue => new global::Headless.Primitives.SBytePrimitive((sbyte)longValue),
+            decimal decimalValue and <= sbyte.MaxValue and >= sbyte.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.SBytePrimitive((sbyte)decimalValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && sbyte.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.SBytePrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to SBytePrimitive"),
         };
     }

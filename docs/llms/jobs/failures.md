@@ -9,7 +9,7 @@ packages:
 
 ## Failure policy
 
-A job's failure policy decides how many times a failed run retries, how long each retry waits, and which exceptions fail the run at once. Without a policy a job does not retry. The policy model, its delay math, and how it compares with Messaging are in [reliability.md](../reliability.md).
+A job's failure policy decides how many times a failed run retries, how long each retry waits, and which exceptions fail the run at once. Every job needs one: a host that registers a job with no policy does not start. The policy model, its delay math, and how it compares with Messaging are in [reliability.md](../reliability.md).
 
 Name the policy type on the attribute:
 
@@ -66,8 +66,24 @@ Configuration adjusts the numbers without a redeploy and keeps the fail rules:
 **Resolution.**
 
 1. `Tune(...).FailurePolicy(...)` replaces the declared policy.
-2. A job with neither gets `DefaultFailurePolicy`. A later `DefaultFailurePolicy` call replaces an earlier one. Without one, the job does not retry.
+2. A job with neither gets `DefaultFailurePolicy`. A later `DefaultFailurePolicy` call replaces an earlier one.
 3. `Headless:Jobs:Jobs:{identity}:FailurePolicy` then overrides `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, or `DelayedMaxDelay` of the winner.
+
+**A job with no policy stops the start.** When a job has no policy from its attribute, `Tune`, or `DefaultFailurePolicy`, the host throws `InvalidOperationException` at startup. One message names every such job and the ways to give it a policy. The rule covers each job of the modules the host adds, so a host that only schedules (`DisableBackgroundServices()`) or leaves the job out of `RunOnly` is checked too. A configured `FailurePolicy` section does not count, because it only adjusts a policy.
+
+**State "never retry" with `NoRetryFailurePolicy`.** It ends a run at its first failure. Use it when the next occurrence repeats the work, or when a second attempt is unsafe. It does not cover a node crash: an unsafe job also sets [`OnNodeDeath`](#node-death-policy-onnodedeath):
+
+```csharp
+using Headless.Reliability;
+
+[Job("maintenance.purge-drafts", Cron = "0 0 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
+public sealed class PurgeDraftsJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+To keep a whole host's undeclared jobs from retrying, call `options.DefaultFailurePolicy<NoRetryFailurePolicy>()`.
 
 An unknown key, an invalid value, or a declared policy whose `Configure` throws fails startup. `ConfigureDefaults`, `ConfigureJob<TRequest>`, and `Tune(...).Options(...)` reject `Retries` and `RetryDelays` with an `ArgumentException`, because the policy owns them. Only a scheduling call's `Retries`, `RetryDelays`, `WithRetries`, or `WithRetryDelays` overrides the stored count for one run.
 
@@ -95,7 +111,7 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 - **The budget survives crashes.** `RetryCount` is persisted before each wait, so a run resumed after a crash continues from the spent budget. `JobContext.RetryCount` reports it.
 - **Each attempt has its own DI scope.** An attempt ends only when its scope disposes. A scoped service whose `DisposeAsync` throws, such as a unit of work that flushes on dispose, fails the attempt, and the policy retries it, so the handler can run again after it returned.
 - **Fail rules end the run.** A failure a fail rule matches ends the run `Failed` without its remaining retries. A `FailWhen` predicate that throws counts as a match and is logged.
-- **An unreadable stored argument ends the run.** When the stored argument cannot be deserialized (malformed or incompatible JSON, a missing or corrupt GZip payload), the run ends `Failed` without its remaining retries, because every attempt would read the same bytes. Fix the contract or the stored argument, then requeue the run. An exception that carries the deserialization failure as a cause counts too. A `JsonException` your handler throws on its own data, and a failure to read the row, are ordinary failures and keep their retries.
+- **An unreadable stored argument ends the run.** When the stored argument cannot be deserialized (malformed or incompatible JSON, a missing or corrupt GZip payload, or a compressed payload that exceeds the configured decompression limit), the run ends `Failed` without its remaining retries, because every attempt would read the same bytes. Fix the contract or the stored argument, then requeue the run. An exception that carries the deserialization failure as a cause counts too. A `JsonException` your handler throws on its own data, and a failure to read the row, are ordinary failures and keep their retries.
 - **A failed retry write is lease loss.** If the write that charges a failed attempt matches no row, the run stops as lease loss and the row is left for reclaim.
 
 ## Cancellation and exceptions
@@ -251,6 +267,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 - `SetExceptionHandler<THandler>()` registers the handler as a singleton.
 - `HandleExceptionAsync` runs after each attempt's retry state is persisted, and once more at final failure.
+- `HandleCanceledExceptionAsync` runs after a running attempt's `Cancelled` status is persisted: when the handler exits with `OperationCanceledException` on durable cancellation or an in-attempt workflow deadline, or when a fatal failure, timeout, or deferred retry write settles as `Cancelled` because cancellation was already requested. It runs after lease renewal stops and the execution registration is removed, and does not run for lease loss, a workflow deadline settled before the step starts, or an attempt that finishes or fails without throwing `OperationCanceledException` after a workflow deadline already settled it.
 - Each call is bounded by `OnExhaustedTimeout` on the system clock. A hanging handler is logged and abandoned, so it cannot stall retries.
 - An exception the handler throws is caught and logged. It cannot replace the job's failure or change its stored status.
 - Handlers run only after the attempt's write applied. A run whose terminal write lost to a reclaim calls none.

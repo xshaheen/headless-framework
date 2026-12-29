@@ -2,13 +2,13 @@
 
 using FluentValidation;
 using Headless.Checks;
+using Headless.Hosting;
 
 namespace Headless.Authentication;
 
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures purpose-bound verification challenges (OTPs, magic links, invitations, and contact verification).</summary>
-[PublicAPI]
 public sealed class ChallengeOptions
 {
     /// <summary>Default lifetime of newly issued challenges. Defaults to 10 minutes.</summary>
@@ -29,6 +29,13 @@ public sealed class ChallengeOptions
     /// </summary>
     public TimeSpan ConsumedRetention { get; set; } = TimeSpan.Zero;
 
+    /// <summary>
+    /// Gets the bounded-batch draining limits applied by
+    /// <see cref="IAuthenticationRetentionPurger.PurgeChallengesAsync"/> and the <c>authentication.challenges</c>
+    /// retention target.
+    /// </summary>
+    public RetentionBatchOptions Retention { get; } = new();
+
     /// <summary>Identifier of the active HMAC pepper key. Defaults to <c>"v1"</c>.</summary>
     public string ActiveKeyId { get; set; } = "v1";
 
@@ -48,11 +55,16 @@ internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOpt
 {
     public ChallengeOptionsValidator()
     {
-        RuleFor(x => x.DefaultTimeToLive).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.DefaultTimeToLive)
+            .GreaterThanOrEqualTo(TimeSpan.FromMicroseconds(1))
+            .LessThanOrEqualTo(TimeSpan.FromDays(30));
         RuleFor(x => x.DefaultMaxAttempts).InclusiveBetween(1, 100);
         RuleFor(x => x.DefaultNumericCodeLength).InclusiveBetween(4, 12);
         RuleFor(x => x.DefaultOpaqueTokenByteLength).InclusiveBetween(16, 64);
-        RuleFor(x => x.ConsumedRetention).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.ConsumedRetention)
+            .GreaterThanOrEqualTo(TimeSpan.Zero)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionBatchOptionsValidator());
         RuleFor(x => x.ActiveKeyId)
             .NotEmpty()
             .MaximumLength(ChallengeFieldLimits.KeyIdMaxLength)
@@ -62,6 +74,7 @@ internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOpt
             .NotEmpty()
             .MinimumLength(32)
             .WithMessage("ChallengeOptions.Pepper must be at least 32 characters.");
+        RuleFor(x => x.PreviousPeppers).NotNull();
         RuleForEach(x => x.PreviousPeppers)
             .Must(
                 (options, kvp) =>

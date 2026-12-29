@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore.Migrations.Operations.Builders;
 namespace Microsoft.EntityFrameworkCore.Migrations;
 
 /// <summary>Moves stored Arabic search keys to another rule version in an EF Core migration.</summary>
-[PublicAPI]
 public static class HeadlessArabicSearchMigrationBuilderExtensions
 {
     /// <summary>
@@ -50,6 +49,11 @@ public static class HeadlessArabicSearchMigrationBuilderExtensions
         Argument.IsNotNullOrWhiteSpace(column);
         Argument.IsNotNullOrWhiteSpace(sourceColumn);
         Argument.IsNotNullOrWhiteSpace(functionSchema);
+
+        if (schema is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(schema);
+        }
 
         var dialect = PostgreSqlDialect.Instance;
         var qualifiedTable = schema is null ? dialect.Quote(table) : dialect.Qualify(schema, table);

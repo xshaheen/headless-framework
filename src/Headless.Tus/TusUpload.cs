@@ -13,7 +13,6 @@ namespace Headless.Tus;
 /// Thrown when <paramref name="openContent"/>, <paramref name="delete"/>, or <paramref name="keep"/> is
 /// <see langword="null"/>.
 /// </exception>
-[PublicAPI]
 public sealed class TusUpload(
     Func<CancellationToken, Task<Stream>> openContent,
     Func<CancellationToken, Task> delete,

@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Tus;
 
 /// <summary>The upload a client asks an upload endpoint to create, as an <see cref="ITusUploadValidator"/> sees it.</summary>
-[PublicAPI]
 public sealed class TusUploadValidationRequest
 {
     /// <summary>

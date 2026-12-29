@@ -241,6 +241,79 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
         (await _cache.GetAsync("b", AbortToken)).Value!.Value.Should().Be("fresh-b");
     }
 
+    [Fact]
+    public async Task should_not_start_swaps_when_remove_all_throws()
+    {
+        // given a batch with a present key and an omitted key where RemoveAllAsync throws
+        var cache = Substitute.For<ICache<string>>();
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), AbortToken)
+            .Returns(
+                new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal)
+                {
+                    ["present"] = new("old", hasValue: true),
+                    ["omitted"] = new("gone", hasValue: true),
+                }
+            );
+        cache
+            .RemoveAllAsync(Arg.Any<IEnumerable<string>>(), AbortToken)
+            .Returns<ValueTask<int>>(_ => ValueTask.FromException<int>(new InvalidOperationException("cache down")));
+
+        // when
+        var act = async () =>
+            await cache.SyncWithSourceAsync(
+                ["present", "omitted"],
+                (_, _) =>
+                    ValueTask.FromResult<IReadOnlyDictionary<string, string>>(
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["present"] = "new" }
+                    ),
+                _Expiration,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await cache.DidNotReceiveWithAnyArgs().TryReplaceIfEqualAsync(default!, default, default, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_start_swaps_when_try_insert_all_throws()
+    {
+        // given a batch with a present key and an absent key where TryInsertAllAsync throws
+        var cache = Substitute.For<ICache<string>>();
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), AbortToken)
+            .Returns(
+                new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal)
+                {
+                    ["present"] = new("old", hasValue: true),
+                }
+            );
+        cache
+            .TryInsertAllAsync(Arg.Any<IDictionary<string, string>>(), _Expiration, AbortToken)
+            .Returns<ValueTask<int>>(_ => ValueTask.FromException<int>(new InvalidOperationException("cache down")));
+
+        // when
+        var act = async () =>
+            await cache.SyncWithSourceAsync(
+                ["present", "absent"],
+                (_, _) =>
+                    ValueTask.FromResult<IReadOnlyDictionary<string, string>>(
+                        new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["present"] = "new",
+                            ["absent"] = "inserted",
+                        }
+                    ),
+                _Expiration,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await cache.DidNotReceiveWithAnyArgs().TryReplaceIfEqualAsync(default!, default, default, default, AbortToken);
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         _memoryCache.Dispose();

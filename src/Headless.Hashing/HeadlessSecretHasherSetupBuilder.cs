@@ -11,7 +11,6 @@ namespace Headless.Hashing;
 /// exactly one algorithm for new hashes through a <c>Use*</c> extension, such as <c>UsePbkdf2Sha256</c> or
 /// <c>UseArgon2id</c> from <c>Headless.Hashing.Argon2</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessSecretHasherSetupBuilder
 {
     internal HeadlessSecretHasherSetupBuilder(IServiceCollection services)

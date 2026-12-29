@@ -78,7 +78,7 @@ app.MapScalarOpenApi();
 | Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
 | Operation | `deprecated` from `[Obsolete]`. Parameter descriptions from model metadata |
 | Operation | Query parameter names in camelCase, except names that start with `$` |
-| Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
+| Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required permission, required tenant, or applied policy requirements can refuse an authenticated user |
 | Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
 | Operation | The rate limiter's rejection status (429 under `UseHeadlessProblemDetails()`, else 503) on endpoints a limiter applies to |
 | Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
@@ -277,7 +277,7 @@ route.WithMetadata(attachment);
 **Authorization responses follow the policies the middleware applies.**
 
 - Headless adds 401 and selects security schemes for `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC `AuthorizeFilter`, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` suppresses both additions.
-- 403 also needs a named policy, roles, an effective `RequireTenant`, or a claims, name, operation, roles, assertion, or `TenantRequirement` requirement in an applied policy or requirement data.
+- 403 also needs a named policy, roles, an effective `RequireTenant`, or any authorization requirement in an applied policy or requirement data beyond authentication alone (such as claims, roles, `PermissionRequirement`, `PermissionsRequirement`, feature, step-up, impersonation, or custom requirements; `DisableFeatureCheck` suppresses `FeatureRequirement`). `RequirePermission` adds a `PermissionRequirement`. MVC's `[Authorize("<permission>")]` is a named policy.
 - A bare `[Authorize]` or `RequireAuthorization()` applies `DefaultPolicy`. With the default `DefaultPolicy` it only authenticates, so it produces 401 but not 403. A `DefaultPolicy` or `FallbackPolicy` that holds `TenantRequirement` adds 403 and the `tenantRequired` example, unless the endpoint's later tenancy metadata is `AllowMissingTenant`.
 - A named policy always counts as able to refuse. Its requirements also contribute to the tenant header and the `tenantRequired` example.
 - The roles of `[Authorize(Roles = ...)]` become the requirement's scopes, which OpenAPI 3.1 and later allow for any scheme type.
@@ -287,7 +287,7 @@ route.WithMetadata(attachment);
 
 - 400 goes on every operation that binds a body, route, query, header, form, or model-bound value. A value that fails to bind raises `BadHttpRequestException`, which the Headless exception handler writes as a 400 problem.
 - 413 goes on every operation with a request body, because the server's body size limit applies to it. An endpoint whose `IRequestSizeLimitMetadata` (`[RequestSizeLimit]`) sets a limit names it. An endpoint that lifts the limit (`[DisableRequestSizeLimit]`) gets no 413.
-- An endpoint whose last `IAntiforgeryMetadata` requires validation, in an app that registers antiforgery, gets an optional `AntiforgeryOptions.HeaderName` header parameter and the token reason in its 400. The token may come in the `FormFieldName` form field instead. An invalid token ends the request with 400, which the status-codes rewriter writes as a problem.
+- An endpoint whose last `IAntiforgeryMetadata` requires validation, or an MVC action guarded by `[ValidateAntiForgeryToken]` or `[AutoValidateAntiforgeryToken]` (on unsafe HTTP methods) without `[IgnoreAntiforgeryToken]`, in an app that registers antiforgery, gets an optional `AntiforgeryOptions.HeaderName` header parameter and the token reason in its 400. The token may come in the `FormFieldName` form field instead. An invalid token ends the request with 400, which the status-codes rewriter writes as a problem.
 - The same endpoint in an app that registers no antiforgery gets the reason "a browser sent it from another site" in its 400, because `WebApplication` refuses a cross-site form by itself. Setting `DisableCsrfProtection` to `true` in the host configuration turns that check off, and the reason goes with it.
 
 A status the operation already documents keeps its description. Every operation also documents the standard problem responses and the range responses below. Any other status, such as 500, is covered by the `5XX` range and appears as an exact status only when declared.
@@ -345,7 +345,7 @@ Their error responses come from the transformers like any other operation's, so 
 - A use with no annotation reads as non-nullable, as the native generator reads an oblivious type. This covers `[ProducesResponseType(typeof(DataEnvelope<User>), 200)]` on an `IActionResult` action, and a Minimal API lambda whose return type is inferred, because the compiler emits no nullable annotations for an inferred lambda return type. To publish a nullable argument, declare the return type (`DataEnvelope<User?> () => ...`) or use a method.
 - The element of a collection (`IReadOnlyList<T>` items) is always published non-nullable by the native generator, whatever the argument.
 
-**Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?`, and it gets no component. A string primitive with `[PrimitiveLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[PrimitiveLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
+**Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?` in JSON bodies (and non-nullable on header, query, path, and form parameters), and it gets no component. Collections and dictionaries of primitives publish typed `items` and `additionalProperties` schemas. A string primitive with `[PrimitiveLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[PrimitiveLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
 
 **`LocalizedText` publishes as a string-map component.** `LocalizedText` (`Headless.Primitives`) serializes through `LocalizedTextJsonConverter` as a flat JSON object mapping BCP-47 culture tags to strings (`{"ar":"...","en":"..."}`) and does not implement `IPrimitive<T>`. Headless publishes its `LocalizedText` component with `"type": "object"` and `"additionalProperties": { "type": "string" }` (no `properties`), preserving its XML summary, nullable `oneOf: [$ref, null]` properties, and typed `items` / `additionalProperties` on collections and dictionaries of `LocalizedText`. When a custom `CreateSchemaReferenceId` returns `null` for `LocalizedText`, the object map is inlined instead (with `"type": ["object", "null"]` on nullable properties).
 
@@ -354,7 +354,7 @@ Their error responses come from the transformers like any other operation's, so 
 | Rule | Schema effect |
 |---|---|
 | `NotNull`, `NotEmpty` | Adds the property to `required` and removes nullability (a nullable reference collapses from `oneOf: [null, $ref]` to the reference) |
-| `NotEmpty` | Also sets `minLength: 1`, or `minItems: 1` on an array |
+| `NotEmpty` | Also sets `minLength: 1` on strings, `minItems: 1` on arrays, or `minProperties: 1` on objects (keeping the tightest bound when combined with `Length` or `MinimumLength`) |
 | `Length`, `MinimumLength`, `MaximumLength`, `ExactLength` | `minLength`, `maxLength` |
 | `Matches` | `pattern` |
 | Comparisons, `InclusiveBetween` | `minimum`, `maximum` |
@@ -382,9 +382,9 @@ Their error responses come from the transformers like any other operation's, so 
 - A nested `RuleForEach` constrains the items of the overlay's array. `RuleForEach(x => x.Address.Lines).MaximumLength(50)` gives the overlay's `properties.lines` `type: array` and `items` with `type: string` and `maxLength: 50`, while the shared `Address` component keeps its plain items. A `RuleForEach` `NotNull` or `NotEmpty` constrains the items and never lists the collection in the overlay's `required`.
 - A `RuleForEach` over a collection published without `items`, such as a dictionary, is skipped.
 
-**Problem-details schemas describe what the response carries.** Each known status gets its typed schema as a shared component, referenced from every operation, with a nested `ErrorDescriptor` component. The `4XX` and `5XX` ranges reference `HeadlessProblemDetails`, which carries only the members every problem shares.
+**Problem-details schemas describe what the response carries.** Each known status gets its typed schema as a shared component, referenced from every operation, with a nested `ProblemDetailsError` component (`code`, `message`, and an optional `params`). The `4XX` and `5XX` ranges reference `HeadlessProblemDetails`, which carries only the members every problem shares.
 
-- The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 412 and 428 carry a required `error`. 413 and 500 carry no `error`.
+- `error` is required on 400, 401, 403, 404, 409, 412, 428, 429, and 503, and optional and nullable on 408 and 501. 413 and 500 publish no `error`, although the 413 of an idempotent endpoint whose body is too large to hash sends one (`g:idempotency_body_too_large`). 422 carries `errors` by field instead.
 - `retryAfter` is required on 429 and optional on 503, matching the `Retry-After` header (required on 429, optional on 503).
 - `limit` and `windowSeconds` on 429 (`TooManyRequestsProblemDetails`) are optional and nullable. They appear only when the rejecting limiter publishes `HeadlessRateLimitMetadata.Limit` or `HeadlessRateLimitMetadata.Window` (such as `PartitionedAttemptRateLimiter`).
 - A 400 declared as `HttpValidationProblemDetails` (`ProducesValidationProblem()`, or the .NET `AddValidation()` filter) gets `BadRequestValidationProblemDetails` instead: the native title, no `detail`, and `errors` as member names mapped to plain message arrays, plus the Headless diagnostics members.
@@ -461,7 +461,7 @@ public IActionResult Create(CreateOrderRequest request) => Ok();
 
 `ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentOutOfRangeException` when `statusCode` is outside 400 to 599 and `ArgumentException` when `code` is empty or whitespace.
 
-The declarations are endpoint metadata, so a test can check that a handler answers only codes its operation declares without generating a document: read `endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>()` from `EndpointDataSource.Endpoints`, and compare each attribute's `StatusCode` and `Code` with the responses the handler can return.
+To fail a test when an endpoint answers a code it does not declare, call `EndpointAssertions.ShouldBeValid` with `RequireErrorCodes`. See [Undeclared error codes](testing.md#undeclared-error-codes).
 
 A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
 
@@ -489,7 +489,7 @@ OpenAPI resolves a controller-and-action reference against the document's `GET` 
 
 An endpoint's or action's own declaration takes precedence over its route group's or controller's. The declaration changes OpenAPI only. The read must emit the tag at runtime, even when its successful response metadata omits the header. If the target does not match a GET in a particular document, such as a surface or version that excludes it, that document omits the extension for the write.
 
-When there is no declaration, OpenAPI infers a source only from a GET that documents an `ETag` response header on a `2xx` response and shares the write's path template. Parameter names are ignored, so `/orders/{id}` matches `/orders/{orderId}`. If the runtime already sends the tag from an untyped GET, declare that source explicitly or return a typed result that documents the tag.
+When there is no declaration, OpenAPI infers a source from a GET on the write's own path that documents an `ETag` response header on a `2xx` response, or else from the unique GET sharing the write's normalized path template (parameter names ignored, so `/orders/{id}` matches `/orders/{orderId}`). When multiple distinct GET paths share one template without an exact-path match, inference omits the extension rather than guessing. If the runtime already sends the tag from an untyped GET, declare that source explicitly or return a typed result that documents the tag.
 
 ### Runtime behavior
 

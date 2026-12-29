@@ -5,7 +5,10 @@ using Headless;
 using Headless.Caching;
 using Headless.MultiTenancy;
 using Headless.Permissions;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -958,6 +961,661 @@ public sealed class PermissionGrantStoreTests : TestBase
 
         deleted.Should().Equal(name);
         _rows.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_repair_stale_cache_when_unset_is_retried_after_cache_outage(bool enlisted)
+    {
+        // given a granted permission cached as Granted, and a cache outage during the first unset
+        const string name = "Users.Delete";
+        var key = _CacheKey(name);
+        _SeedRows(_Record(name, true));
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [key] = new(isGranted: true),
+        };
+        var outage = true;
+        _WireRetryableCache(entries, () => outage);
+        _WireEnlistedRepository();
+
+        // when first unset deletes the row while the cache is down, leaving the stale Granted entry
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            (await _sut.UnsetEnlistedAsync(unit, [name], _ProviderName, _ProviderKey, AbortToken)).Should().Equal(name);
+            await complete();
+        }
+        else
+        {
+            (await _sut.UnsetAsync([name], _ProviderName, _ProviderKey, AbortToken)).Should().Equal(name);
+        }
+
+        _rows.Should().BeEmpty();
+        entries[key].IsGranted.Should().BeTrue();
+
+        // and the cache recovers before the caller retries the same unset
+        outage = false;
+
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            (await _sut.UnsetEnlistedAsync(unit, [name], _ProviderName, _ProviderKey, AbortToken)).Should().BeEmpty();
+            await complete();
+        }
+        else
+        {
+            (await _sut.UnsetAsync([name], _ProviderName, _ProviderKey, AbortToken)).Should().BeEmpty();
+        }
+
+        // then the retry clears the stale cached status to Undefined
+        (await _sut.IsGrantedAsync(name, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_repair_stale_cache_when_single_scope_delete_is_retried_after_cache_outage(bool enlisted)
+    {
+        // given a granted permission cached as Granted and defined in the catalog
+        const string name = "Users.Delete";
+        var key = _CacheKey(name);
+        _SeedRows(_Record(name, true));
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([new PermissionGroupDefinition("Users").AddChild(Permission.FromRuntimeName(name))]);
+        _repository
+            .GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
+            .Returns(_ => [.. _rows.Values]);
+        _WireEnlistedRepository();
+
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [key] = new(isGranted: true),
+        };
+        var outage = true;
+        _WireRetryableCache(entries, () => outage);
+
+        // when first delete removes the row while the cache is down
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            (await _sut.DeleteEnlistedAsync(unit, _ProviderName, _ProviderKey, AbortToken)).Should().Equal(name);
+            await complete();
+        }
+        else
+        {
+            (await _sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken)).Should().Equal(name);
+        }
+
+        _rows.Should().BeEmpty();
+        entries[key].IsGranted.Should().BeTrue();
+
+        // and after recovery the caller retries DeleteAsync
+        outage = false;
+
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            (await _sut.DeleteEnlistedAsync(unit, _ProviderName, _ProviderKey, AbortToken)).Should().BeEmpty();
+            await complete();
+        }
+        else
+        {
+            (await _sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken)).Should().BeEmpty();
+        }
+
+        // then the stale entry is repaired to Undefined while returned names stay empty
+        (await _sut.IsGrantedAsync(name, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_repair_stale_cache_when_multi_key_delete_is_retried_after_cache_outage(bool enlisted)
+    {
+        // given two keys where one held a grant that was deleted during a cache outage
+        const string name = "Users.Delete";
+        const string otherKey = "editor";
+        var adminCacheKey = PermissionGrantCacheItem.CalculateCacheKey(name, _ProviderName, _ProviderKey);
+        var editorCacheKey = PermissionGrantCacheItem.CalculateCacheKey(name, _ProviderName, otherKey);
+        _SeedRows(_Record(name, true));
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([new PermissionGroupDefinition("Users").AddChild(Permission.FromRuntimeName(name))]);
+        _repository
+            .GetListAsync(_ProviderName, Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => [.. _rows.Values]);
+        _WireEnlistedRepository();
+
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [adminCacheKey] = new(isGranted: true),
+            [editorCacheKey] = new(isGranted: true),
+        };
+        var outage = true;
+        _WireRetryableCache(entries, () => outage);
+
+        // when first delete runs during the outage
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            var first = await _sut.DeleteEnlistedAsync(unit, _ProviderName, [_ProviderKey, otherKey], AbortToken);
+            first.Should().ContainKey(_ProviderKey);
+            await complete();
+        }
+        else
+        {
+            var first = await _sut.DeleteAsync(_ProviderName, [_ProviderKey, otherKey], AbortToken);
+            first.Should().ContainKey(_ProviderKey);
+        }
+
+        _rows.Should().BeEmpty();
+
+        // and retry runs after recovery
+        outage = false;
+
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            (await _sut.DeleteEnlistedAsync(unit, _ProviderName, [_ProviderKey, otherKey], AbortToken))
+                .Should()
+                .BeEmpty();
+            await complete();
+        }
+        else
+        {
+            (await _sut.DeleteAsync(_ProviderName, [_ProviderKey, otherKey], AbortToken)).Should().BeEmpty();
+        }
+
+        // then both requested keys are repaired to Undefined
+        (await _sut.IsGrantedAsync(name, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await _sut.IsGrantedAsync(name, _ProviderName, otherKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_settle_other_defined_names_on_found_keys_during_prefix_delete(bool enlisted)
+    {
+        // given one key matched by prefix that holds one remaining row and one stale cached entry with no row
+        const string remaining = "Users.View";
+        const string stale = "Users.Delete";
+        var group = new PermissionGroupDefinition("Users");
+        var remainingDef = group.AddChild(Permission.FromRuntimeName(remaining));
+        var staleDef = group.AddChild(Permission.FromRuntimeName(stale));
+        _definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([remainingDef, staleDef]);
+        _SeedRows(_Record(remaining, true));
+        _repository
+            .GetListByProviderKeyPrefixAsync(_ProviderName, "adm", Arg.Any<CancellationToken>())
+            .Returns(_ => [.. _rows.Values]);
+        _WireEnlistedRepository();
+
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [_CacheKey(remaining)] = new(isGranted: true),
+            [_CacheKey(stale)] = new(isGranted: true),
+        };
+        _WireRetryableCache(entries, () => false);
+
+        // when
+        if (enlisted)
+        {
+            var (unit, complete) = _FakeUnit();
+            var removed = await _sut.DeleteByProviderKeyPrefixEnlistedAsync(unit, _ProviderName, "adm", AbortToken);
+            removed[_ProviderKey].Should().Equal(remaining);
+            await complete();
+        }
+        else
+        {
+            var removed = await _sut.DeleteByProviderKeyPrefixAsync(_ProviderName, "adm", AbortToken);
+            removed[_ProviderKey].Should().Equal(remaining);
+        }
+
+        // then both the deleted row and the stale entry on that found key are now Undefined
+        (await _sut.IsGrantedAsync(remaining, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await _sut.IsGrantedAsync(stale, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Fact]
+    public async Task should_cost_at_most_one_bulk_read_and_one_bulk_write_for_an_empty_scope_delete()
+    {
+        // given three defined permissions and an empty scope in both DB and cache
+        var group = new PermissionGroupDefinition("Users");
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName("Users.View")),
+                group.AddChild(Permission.FromRuntimeName("Users.Edit")),
+                group.AddChild(Permission.FromRuntimeName("Users.Delete")),
+            ]);
+        _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
+        _cache.ClearReceivedCalls();
+
+        // when
+        var deleted = await _sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then
+        deleted.Should().BeEmpty();
+        await _cache.Received(1).GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>());
+        await _cache
+            .Received(1)
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, PermissionGrantCacheItem>>(d => d.Count == 3),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_not_fail_retried_delete_when_cache_stays_down_and_should_remove_entries()
+    {
+        // given an empty DB scope whose cache stays unavailable on GetAllAsync
+        var group = new PermissionGroupDefinition("Users");
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([group.AddChild(Permission.FromRuntimeName("Users.Delete"))]);
+        _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
+        _cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<IDictionary<string, CacheValue<PermissionGrantCacheItem>>>>(_ =>
+                throw new IOException("cache still down")
+            );
+        var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.AddProvider(logs)
+        );
+        var sut = new PermissionGrantStore(
+            _definitionManager,
+            _repository,
+            _guidGenerator,
+            _cache,
+            _currentTenant,
+            Options.Create(new PermissionManagementOptions()),
+            loggerFactory.CreateLogger<PermissionGrantStore>()
+        );
+
+        // when
+        var act = () => sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then it does not throw, logs the fault, and removes the entries
+        (await act.Should().NotThrowAsync()).Subject.Should().BeEmpty();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { _CacheKey("Users.Delete") })),
+                CancellationToken.None
+            );
+        logs.Entries.Should().Contain(entry => entry.EventId.Name == "FailedToInvalidateGrantCacheAfterCommit");
+    }
+
+    [Fact]
+    public async Task should_delete_and_sync_removed_rows_and_log_check_warning_when_definitions_cannot_be_read()
+    {
+        // given one stored grant cached as Granted, and a definition manager that throws
+        const string name = "Users.Delete";
+        _SeedRows(_Record(name, true));
+        _repository
+            .GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
+            .Returns(_ => [.. _rows.Values]);
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns<Task<IReadOnlyList<PermissionDefinition>>>(_ =>
+                throw new InvalidOperationException("catalog down")
+            );
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [_CacheKey(name)] = new(isGranted: true),
+        };
+        _WireRetryableCache(entries, () => false);
+        var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.AddProvider(logs)
+        );
+        var sut = new PermissionGrantStore(
+            _definitionManager,
+            _repository,
+            _guidGenerator,
+            _cache,
+            _currentTenant,
+            Options.Create(new PermissionManagementOptions()),
+            loggerFactory.CreateLogger<PermissionGrantStore>()
+        );
+
+        // when
+        var deleted = await sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then the row is removed, its cache entry is Undefined, no exception is thrown, and EventId 3 is logged
+        deleted.Should().Equal(name);
+        _rows.Should().BeEmpty();
+        (await sut.IsGrantedAsync(name, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        logs.Entries.Should()
+            .Contain(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.EventId.Id == 3
+                && entry.EventId.Name == "FailedToCheckGrantCacheAfterDelete"
+            );
+    }
+
+    [Fact]
+    public async Task should_remove_entries_without_throwing_when_bulk_fill_throws_on_empty_scope()
+    {
+        // given an empty scope whose bulk read misses and whose bulk fill throws
+        var group = new PermissionGroupDefinition("Users");
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName("Users.View")),
+                group.AddChild(Permission.FromRuntimeName("Users.Delete")),
+            ]);
+        _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<ValueTask<int>>(_ => throw new IOException("cache fill failed"));
+
+        // when
+        var act = () => _sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then it does not throw and removes the entries it tried to fill
+        (await act.Should().NotThrowAsync()).Subject.Should().BeEmpty();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.Order(StringComparer.Ordinal)
+                        .SequenceEqual(
+                            new[] { _CacheKey("Users.Delete"), _CacheKey("Users.View") }.Order(StringComparer.Ordinal)
+                        )
+                ),
+                CancellationToken.None
+            );
+    }
+
+    [Fact]
+    public async Task should_repair_stale_shared_entry_missed_by_bulk_read_when_bulk_fill_returns_fewer_entries()
+    {
+        // given a stale Granted entry in the shared tier that the initial bulk read misses
+        const string name = "Users.Delete";
+        var key = _CacheKey(name);
+        var group = new PermissionGroupDefinition("Users");
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([group.AddChild(Permission.FromRuntimeName(name))]);
+        _repository.GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>()).Returns([]);
+
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [key] = new(isGranted: true),
+        };
+        _WireRetryableCache(entries, () => false);
+
+        var firstBulkRead = true;
+        _cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var result = new Dictionary<string, CacheValue<PermissionGrantCacheItem>>(StringComparer.Ordinal);
+                foreach (var cacheKey in call.Arg<IEnumerable<string>>())
+                {
+                    result[cacheKey] =
+                        !firstBulkRead && entries.TryGetValue(cacheKey, out var item)
+                            ? new CacheValue<PermissionGrantCacheItem>(item, hasValue: true)
+                            : CacheValue<PermissionGrantCacheItem>.NoValue;
+                }
+
+                firstBulkRead = false;
+
+                return ValueTask.FromResult<IDictionary<string, CacheValue<PermissionGrantCacheItem>>>(result);
+            });
+
+        // when
+        var deleted = await _sut.DeleteAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then the partial fill triggers a source sync that repairs the stale Granted entry to Undefined
+        deleted.Should().BeEmpty();
+        (await _sut.IsGrantedAsync(name, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Fact]
+    public async Task should_repair_stale_entry_of_other_defined_name_when_caller_cancels_during_delete()
+    {
+        // given one stored row and one stale cached entry for another defined permission
+        const string storedName = "Users.View";
+        const string staleName = "Users.Delete";
+        var group = new PermissionGroupDefinition("Users");
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName(storedName)),
+                group.AddChild(Permission.FromRuntimeName(staleName)),
+            ]);
+        _SeedRows(_Record(storedName, true));
+        _repository
+            .GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
+            .Returns(_ => [.. _rows.Values]);
+
+        using var cts = new CancellationTokenSource();
+        _repository
+            .WhenForAnyArgs(x => x.DeleteManyAsync(default!, default))
+            .Do(call =>
+            {
+                foreach (var record in call.ArgAt<IReadOnlyCollection<PermissionGrantRecord>>(0))
+                {
+                    _rows.Remove(record.Name);
+                }
+
+                cts.Cancel();
+            });
+
+        var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
+        {
+            [_CacheKey(storedName)] = new(isGranted: true),
+            [_CacheKey(staleName)] = new(isGranted: true),
+        };
+        _WireRetryableCache(entries, () => false);
+
+        // when the caller's token cancels once the rows are deleted
+        var deleted = await _sut.DeleteAsync(_ProviderName, _ProviderKey, cts.Token);
+
+        // then both the deleted row and the other stale defined entry are still repaired
+        deleted.Should().Equal(storedName);
+        (await _sut.IsGrantedAsync(storedName, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await _sut.IsGrantedAsync(staleName, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+    }
+
+    private void _WireRetryableCache(Dictionary<string, PermissionGrantCacheItem> entries, Func<bool> isOutage)
+    {
+        _cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var result = new Dictionary<string, CacheValue<PermissionGrantCacheItem>>(StringComparer.Ordinal);
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    result[key] = entries.TryGetValue(key, out var item)
+                        ? new CacheValue<PermissionGrantCacheItem>(item, hasValue: true)
+                        : CacheValue<PermissionGrantCacheItem>.NoValue;
+                }
+
+                return ValueTask.FromResult<IDictionary<string, CacheValue<PermissionGrantCacheItem>>>(result);
+            });
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var inserted = 0;
+                foreach (var (key, item) in call.Arg<IDictionary<string, PermissionGrantCacheItem>>())
+                {
+                    if (entries.TryAdd(key, item))
+                    {
+                        inserted++;
+                    }
+                }
+
+                return ValueTask.FromResult(inserted);
+            });
+        _cache
+            .TryReplaceIfEqualAsync(
+                Arg.Any<string>(),
+                Arg.Any<PermissionGrantCacheItem>(),
+                Arg.Any<PermissionGrantCacheItem>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var key = call.ArgAt<string>(0);
+                var expected = call.ArgAt<PermissionGrantCacheItem>(1);
+                var replacement = call.ArgAt<PermissionGrantCacheItem>(2);
+                if (!entries.TryGetValue(key, out var current) || !Equals(current, expected))
+                {
+                    return ValueTask.FromResult(false);
+                }
+
+                entries[key] = replacement;
+                return ValueTask.FromResult(true);
+            });
+        _cache
+            .RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var removed = 0;
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    if (entries.Remove(key))
+                    {
+                        removed++;
+                    }
+                }
+
+                return ValueTask.FromResult(removed);
+            });
+        _cache
+            .GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var key = call.ArgAt<string>(0);
+                return ValueTask.FromResult(
+                    entries.TryGetValue(key, out var item)
+                        ? new CacheValue<PermissionGrantCacheItem>(item, hasValue: true)
+                        : CacheValue<PermissionGrantCacheItem>.NoValue
+                );
+            });
+    }
+
+    private void _WireEnlistedRepository()
+    {
+        _repository
+            .GetListEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => [.. _rows.Values.Where(x => call.ArgAt<IReadOnlyCollection<string>>(1).Contains(x.Name))]);
+        _repository
+            .GetListEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => [.. _rows.Values]);
+        _repository
+            .GetListEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<string>(),
+                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => [.. _rows.Values]);
+        _repository
+            .GetListByProviderKeyPrefixEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => [.. _rows.Values]);
+        _repository
+            .WhenForAnyArgs(x => x.DeleteManyEnlistedAsync(default!, default!, AbortToken))
+            .Do(call =>
+            {
+                foreach (var record in call.ArgAt<IReadOnlyCollection<PermissionGrantRecord>>(1))
+                {
+                    _rows.Remove(record.Name);
+                }
+            });
+    }
+
+    private static (IUnitOfWork Unit, Func<Task> Complete) _FakeUnit()
+    {
+        var callbacks = new List<Func<ValueTask>>();
+        var unit = Substitute.For<IUnitOfWork>();
+        unit.OnCompleted(Arg.Any<Func<ValueTask>>())
+            .Returns(call =>
+            {
+                callbacks.Add(call.Arg<Func<ValueTask>>());
+                return DisposableFactory.Empty;
+            });
+
+        return (unit, async () =>
+        {
+            foreach (var callback in callbacks)
+            {
+                await callback();
+            }
+        });
     }
 
     #endregion GetAllGrantsAsync & Cache refresh resilience

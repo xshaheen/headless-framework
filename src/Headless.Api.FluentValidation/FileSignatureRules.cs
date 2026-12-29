@@ -41,6 +41,6 @@ internal static class FileSignatureRules
                     return predicate(format);
                 }
             )
-            .WithErrorDescriptor(() => FluentValidatorErrors.FileUnexpectedSignature());
+            .WithError(() => FluentValidatorErrors.FileUnexpectedSignature());
     }
 }

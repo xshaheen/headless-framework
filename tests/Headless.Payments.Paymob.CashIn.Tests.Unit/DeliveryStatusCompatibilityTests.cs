@@ -28,4 +28,13 @@ public sealed class DeliveryStatusCompatibilityTests
             .Should()
             .Equal(Enumerable.Range(0, 13));
     }
+
+    [Theory]
+    [InlineData("scheduled", DeliveryStatus.Scheduled)]
+    [InlineData("DELIVERED", DeliveryStatus.Delivered)]
+    [InlineData("delivery failed", DeliveryStatus.DeliveryFailed)]
+    public void should_parse_delivery_status_case_insensitively(string raw, DeliveryStatus expected)
+    {
+        raw.ToDeliveryStatus().Should().Be(expected);
+    }
 }

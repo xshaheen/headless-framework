@@ -23,7 +23,10 @@ internal sealed partial class InMemoryDataStorage
         {
             var floor = row.ChangedAt > _lastChangeMarker ? row.ChangedAt : _lastChangeMarker;
             var now = timeProvider.GetUtcNow().ToUniversalTime();
-            _lastChangeMarker = now > floor ? now : floor.AddTicks(1);
+            _lastChangeMarker =
+                now > floor ? now
+                : floor == DateTimeOffset.MaxValue ? DateTimeOffset.MaxValue
+                : floor.AddTicks(1);
             row.ChangedAt = _lastChangeMarker;
         }
     }
@@ -36,9 +39,15 @@ internal sealed partial class InMemoryDataStorage
 
         foreach (var row in PublishedMessages.Values.Concat(ReceivedMessages.Values))
         {
-            if (row.ChangedAt != default && (latest is null || row.ChangedAt > latest))
+            DateTimeOffset changedAt;
+            lock (row)
             {
-                latest = row.ChangedAt;
+                changedAt = row.ChangedAt;
+            }
+
+            if (changedAt != default && (latest is null || changedAt > latest))
+            {
+                latest = changedAt;
             }
         }
 

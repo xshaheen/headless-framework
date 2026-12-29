@@ -7,7 +7,7 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>
-/// Collects one <c>Message&lt;T&gt;</c> declaration until its contribution completes, then freezes it into an immutable
+/// Collects one <c>Message(topic, …)</c> declaration until its contribution completes, then freezes it into an immutable
 /// <see cref="MessageContract"/>.
 /// </summary>
 internal abstract class MessageContractBuilder
@@ -22,7 +22,7 @@ internal abstract class MessageContractBuilder
         return Build();
     }
 
-    // The chained calls land after Message<T> returns, so the declaration is only read once its contribution callback
+    // The chained calls land after Message(topic, …) returns, so the declaration is only read once its contribution callback
     // ends. A builder kept past that point would change nothing, so the late call fails instead of being lost.
     protected void EnsureNotCompleted()
     {
@@ -36,16 +36,15 @@ internal abstract class MessageContractBuilder
 }
 
 /// <summary>
-/// Configures one message contract declared with <c>Message&lt;T&gt;(name, lanes, version)</c>.
+/// Configures one message contract declared with <c>Message(topic, lanes, version)</c>.
 /// </summary>
 /// <remarks>
-/// The contract declares the message's logical name, schema version, and allowed <see cref="MessageLanes"/>. Settings
+/// The topic names the message. The contract declares its schema version and allowed <see cref="MessageLanes"/>. Settings
 /// that only make sense for one lane's route are chained with <see cref="OnBus"/> and <see cref="OnQueue"/>, and they
 /// touch only that route when it is active on the host. The message type itself needs no attribute and no reference to
 /// Headless.
 /// </remarks>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IMessageContractBuilder<TMessage>
     where TMessage : class
 {
@@ -86,17 +85,16 @@ public interface IMessageContractBuilder<TMessage>
     /// <summary>Configures settings of the message's Bus route only.</summary>
     /// <param name="configure">Changes the Bus route settings.</param>
     /// <returns>This builder, for chaining.</returns>
-    IMessageContractBuilder<TMessage> OnBus([InstantHandle] Action<IBusContractBuilder<TMessage>> configure);
+    IMessageContractBuilder<TMessage> OnBus(Action<IBusContractBuilder<TMessage>> configure);
 
     /// <summary>Configures settings of the message's Queue route only.</summary>
     /// <param name="configure">Changes the Queue route settings.</param>
     /// <returns>This builder, for chaining.</returns>
-    IMessageContractBuilder<TMessage> OnQueue([InstantHandle] Action<IQueueContractBuilder<TMessage>> configure);
+    IMessageContractBuilder<TMessage> OnQueue(Action<IQueueContractBuilder<TMessage>> configure);
 }
 
 /// <summary>Configures the Bus route of one message contract.</summary>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IBusContractBuilder<TMessage>
     where TMessage : class
 {
@@ -125,7 +123,6 @@ public interface IBusContractBuilder<TMessage>
 
 /// <summary>Configures the Queue route of one message contract.</summary>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IQueueContractBuilder<TMessage>
     where TMessage : class
 {
@@ -155,7 +152,7 @@ public interface IQueueContractBuilder<TMessage>
 internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder, IMessageContractBuilder<TMessage>
     where TMessage : class
 {
-    private readonly string _name;
+    private readonly Topic<TMessage> _topic;
     private readonly MessageLanes _lanes;
     private readonly string _version;
     private readonly bool _isOptional;
@@ -165,11 +162,10 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
     private Func<TMessage, string?>? _routingAffinityKeySelector;
     private TimeSpan? _deliverWithin;
 
-    public MessageContractBuilder(string name, MessageLanes lanes, string version, bool isOptional = false)
+    public MessageContractBuilder(Topic<TMessage> topic, MessageLanes lanes, string version, bool isOptional = false)
     {
-        MessageContractRules.ValidateMessageName(name);
+        _topic = Argument.IsNotNull(topic);
         Argument.IsInEnum(lanes);
-        _name = name;
         _lanes = lanes;
         _version = MessageContractRules.ValidateContractVersion(version);
         _isOptional = isOptional;
@@ -227,7 +223,8 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
 
         return new MessageContract(
             typeof(TMessage),
-            _name,
+            _topic.Name,
+            _topic.Capture,
             _lanes,
             _version,
             correlationSelector,
@@ -377,12 +374,13 @@ internal sealed record MessageContractLaneSettings(
 }
 
 /// <summary>
-/// One frozen <c>Message&lt;T&gt;(name, lanes, version)</c> declaration, recorded in the service collection as each
+/// One frozen <c>Message(topic, lanes, version)</c> declaration, recorded in the service collection as each
 /// contribution completes. Two declarations for one type merge only when they are identical, including their declared
 /// <see cref="MessageLanes"/>.
 /// </summary>
 /// <param name="MessageType">The message type.</param>
 /// <param name="Name">The logical message name the allowed lanes resolve the type to.</param>
+/// <param name="Capture">Whether the topic's message commits with the caller's transaction.</param>
 /// <param name="Lanes">The lane or lanes the contract allows.</param>
 /// <param name="Version">The contract schema version.</param>
 /// <param name="DeclaredCorrelationSelector">
@@ -400,6 +398,7 @@ internal sealed record MessageContractLaneSettings(
 internal sealed record MessageContract(
     Type MessageType,
     string Name,
+    TopicCapture Capture,
     MessageLanes Lanes,
     string Version,
     Delegate? DeclaredCorrelationSelector,
@@ -417,6 +416,7 @@ internal sealed record MessageContract(
     {
         return MessageType == other.MessageType
             && string.Equals(Name, other.Name, StringComparison.Ordinal)
+            && Capture == other.Capture
             && Lanes == other.Lanes
             && string.Equals(Version, other.Version, StringComparison.Ordinal)
             && Equals(DeclaredCorrelationSelector, other.DeclaredCorrelationSelector)
@@ -429,7 +429,7 @@ internal sealed record MessageContract(
     /// <summary>Renders the declaration the way it was written, so a conflict message shows both sides.</summary>
     public string Describe()
     {
-        return $"Message<{MessageType.Name}>(\"{Name}\", MessageLanes.{Lanes}, \"{Version}\") "
+        return $"Message({MessageTopicDeclaration.Describe(MessageType, Name, Capture)}, MessageLanes.{Lanes}, \"{Version}\") "
             + $"[correlation {(DeclaredCorrelationSelector is null ? "none" : "set")}; "
             + $"route {(DeclaredRoutingAffinityKeySelector is null ? "none" : "set")}; "
             + $"deliver within {(DeliverWithin is { } deliverWithin ? deliverWithin.ToString("c", CultureInfo.InvariantCulture) : "none")}; "

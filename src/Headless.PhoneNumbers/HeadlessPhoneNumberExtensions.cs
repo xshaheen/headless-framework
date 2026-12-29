@@ -18,7 +18,6 @@ namespace Headless.PhoneNumbers;
 /// foundation packages that hold it do not depend on libphonenumber. Every member here parses the number on each
 /// call; cache the result when a hot path formats the same number repeatedly.
 /// </remarks>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",
@@ -58,9 +57,9 @@ public static class HeadlessPhoneNumberExtensions
         /// <returns>The normalized phone number string.</returns>
         public string Normalize()
         {
-            var formatted = phoneNumber.GetInternationalFormat() ?? phoneNumber.ToString();
-
-            return LookupNormalizer.NormalizePhoneNumber(formatted) ?? formatted;
+            return LookupNormalizer.NormalizePhoneNumber(
+                phoneNumber.GetInternationalFormat() ?? phoneNumber.ToString()
+            );
         }
 
         /// <summary>Converts this instance to libphonenumber's <see cref="UtilsPhoneNumber"/> by parsing its concatenated form.</summary>
@@ -126,9 +125,10 @@ public static class HeadlessPhoneNumberExtensions
         public static string Normalize(int code, string number)
         {
             var concatenated = $"+{code.ToString(CultureInfo.InvariantCulture)}{number}";
-            var formatted = PhoneNumber.GetInternationalFormat(concatenated) ?? concatenated;
 
-            return LookupNormalizer.NormalizePhoneNumber(formatted) ?? formatted;
+            return LookupNormalizer.NormalizePhoneNumber(
+                PhoneNumber.GetInternationalFormat(concatenated) ?? concatenated
+            );
         }
 
         /// <summary>Formats the given phone number string in its national format.</summary>

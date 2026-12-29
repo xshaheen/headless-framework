@@ -17,7 +17,6 @@ using Extension = Headless.Fencing.RelationalFencingProviderExtension<
 namespace Headless.Fencing;
 
 /// <summary>Chooses PostgreSQL as the fencing provider.</summary>
-[PublicAPI]
 public static class SetupFencingPostgreSql
 {
     extension(HeadlessFencingSetupBuilder setup)

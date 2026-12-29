@@ -16,7 +16,6 @@ namespace Headless.Coordination;
 /// participant may complete inside its own service's stop, whatever the registration order or
 /// <c>HostOptions.ServicesStopConcurrently</c>.
 /// </remarks>
-[PublicAPI]
 public interface INodeDrainParticipant
 {
     /// <summary>Waits until the work this participant owns on this node has drained and written its outcome.</summary>

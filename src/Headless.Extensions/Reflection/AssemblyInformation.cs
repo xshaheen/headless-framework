@@ -14,7 +14,6 @@ namespace Headless.Reflection;
 /// <param name="Company">The assembly company, or <see langword="null"/> when not declared.</param>
 /// <param name="Version">The assembly file version, or <see langword="null"/> when not declared.</param>
 /// <param name="CommitNumber">The commit number parsed from the informational version, or <see langword="null"/> when not available.</param>
-[PublicAPI]
 public sealed record AssemblyInformation(
     string? Title,
     string? Product,
@@ -45,6 +44,23 @@ public sealed record AssemblyInformation(
             Description: assembly.GetAssemblyDescription(),
             Company: assembly.GetAssemblyCompany(),
             Version: assembly.GetAssemblyVersion(),
-            CommitNumber: assembly.GetCommitVersion()?.Split('+', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()
+            CommitNumber: _ExtractCommitNumber(assembly.GetCommitVersion())
         ) { }
+
+    private static string? _ExtractCommitNumber(string? informationalVersion)
+    {
+        if (string.IsNullOrEmpty(informationalVersion))
+        {
+            return null;
+        }
+
+        var plusIndex = informationalVersion.AsSpan().LastIndexOf('+');
+        if (plusIndex < 0 || plusIndex == informationalVersion.Length - 1)
+        {
+            return null;
+        }
+
+        var commitNumber = informationalVersion[(plusIndex + 1)..];
+        return string.IsNullOrWhiteSpace(commitNumber) ? null : commitNumber;
+    }
 }

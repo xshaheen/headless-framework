@@ -60,9 +60,47 @@ internal static class HeadlessJsonValueEquality
             return false;
         }
 
-        foreach (var (key, value) in left)
+        if (_IsOrdinalComparer(right.Comparer))
         {
-            if (!right.TryGetValue(key, out var other) || !AreEqual(value, other, options))
+            return _AreEqualAgainstOrdinalLookup(left, right, options);
+        }
+
+        if (_IsOrdinalComparer(left.Comparer))
+        {
+            return _AreEqualAgainstOrdinalLookup(right, left, options);
+        }
+
+        // Neither dictionary compares keys ordinally, so build an ordinal lookup to match stored JSON keys.
+        var rightOrdinal = new Dictionary<string, object?>(right.Count, StringComparer.Ordinal);
+
+        foreach (var (key, value) in right)
+        {
+            if (!rightOrdinal.TryAdd(key, value))
+            {
+                return false;
+            }
+        }
+
+        return _AreEqualAgainstOrdinalLookup(left, rightOrdinal, options);
+    }
+
+    private static bool _IsOrdinalComparer(IEqualityComparer<string> comparer)
+    {
+#pragma warning disable MA0024 // False positive: checking whether a caller's dictionary uses the default ordinal comparer
+        return ReferenceEquals(comparer, StringComparer.Ordinal)
+            || ReferenceEquals(comparer, EqualityComparer<string>.Default);
+#pragma warning restore MA0024
+    }
+
+    private static bool _AreEqualAgainstOrdinalLookup(
+        Dictionary<string, object?> source,
+        Dictionary<string, object?> ordinalLookup,
+        JsonSerializerOptions options
+    )
+    {
+        foreach (var (key, value) in source)
+        {
+            if (!ordinalLookup.TryGetValue(key, out var other) || !AreEqual(value, other, options))
             {
                 return false;
             }

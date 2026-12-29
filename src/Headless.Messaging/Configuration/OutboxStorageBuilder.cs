@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// primary storage, which is why this builder accepts nothing but a storage: the storage packages add
 /// <c>UsePostgreSqlEntityFramework&lt;TContext&gt;()</c>, <c>UseSqlServerEntityFramework&lt;TContext&gt;()</c>, <c>UsePostgreSql(…)</c>, and <c>UseSqlServer(…)</c> members to it.
 /// </remarks>
-[PublicAPI]
 public sealed class OutboxStorageBuilder
 {
     internal OutboxStorageBuilder(MessagingSetupBuilder setup, string name, int ordinal)

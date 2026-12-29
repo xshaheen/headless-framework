@@ -10,7 +10,6 @@ namespace Headless.Blobs;
 /// <paramref name="Path"/>. See <see cref="IBlobStorage.UploadAsync"/>.
 /// </param>
 /// <param name="Metadata">Optional key and value metadata to store alongside the blob.</param>
-[PublicAPI]
 public sealed record BlobUploadRequest(
     string Path,
     Stream Stream,

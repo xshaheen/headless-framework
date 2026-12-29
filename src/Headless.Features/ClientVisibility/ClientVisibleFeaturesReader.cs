@@ -28,12 +28,12 @@ internal sealed class ClientVisibleFeaturesReader(
         using var tenantScope = currentTenant.Change(context.TenantId);
 
         var definitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
-        var names = definitions
+        var features = definitions
             .Where(definition => definition.IsVisibleToClients)
-            .Select(definition => definition.Name)
+            .Select(definition => (Feature)Feature.FromRuntimeName<string>(definition.Name))
             .ToArray();
 
-        var values = await featureManager.GetAllAsync(names, cancellationToken).ConfigureAwait(false);
+        var values = await featureManager.GetAllAsync(features, cancellationToken).ConfigureAwait(false);
 
         return values.ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }
@@ -44,7 +44,6 @@ internal sealed class ClientVisibleFeaturesReader(
 /// <see cref="FeatureDefinition.IsVisibleToClients"/>, for example to include in the configuration an
 /// application returns to its front end.
 /// </summary>
-[PublicAPI]
 public interface IClientVisibleFeaturesReader
 {
     /// <summary>Resolves the client-visible feature values for the principal and tenant in <paramref name="context"/>.</summary>

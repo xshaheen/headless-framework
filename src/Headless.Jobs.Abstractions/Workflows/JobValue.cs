@@ -13,7 +13,6 @@ namespace Headless.Jobs;
 /// <see cref="JobValueAvailability.Available"/> with a <see langword="null"/> <see cref="Value"/>, distinguishing it
 /// from <see cref="JobValueAvailability.Missing"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record JobValue<T>
 {
     /// <summary>Whether the value was found, missing, or stored under an incompatible schema version.</summary>

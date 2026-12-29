@@ -316,4 +316,63 @@ public sealed class KafkaProducerProviderTests : TestBase
         producer.Should().NotBeNull();
         provider.GetProducer().Should().BeSameAs(producer);
     }
+
+    [Fact]
+    public void should_strip_consumer_dotnet_keys_and_honor_main_config_bootstrap_servers_in_producer()
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "default-broker:9092",
+            MainConfig =
+            {
+                ["bootstrap.servers"] = "override-broker:9092",
+                ["dotnet.consumer.consume.result.fields"] = "none",
+                ["dotnet.producer.enable.delivery.reports"] = "true",
+                ["socket.timeout.ms"] = "100",
+            },
+        };
+
+        var config = KafkaProducerProvider.BuildConfig(options);
+
+        config.BootstrapServers.Should().Be("override-broker:9092");
+        using var provider = new KafkaProducerProvider(_logger, Options.Create(options));
+        provider.ServersAddress.Should().Be("override-broker:9092");
+        var producer = provider.GetProducer();
+        producer.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_emit_distinct_event_ids_for_producer_provider_and_transport_logs()
+    {
+        using var logs = new Headless.Testing.RecordingLoggerProvider();
+        var providerLogger = logs.CreateLogger<KafkaProducerProvider>();
+        var transportLogger = logs.CreateLogger<KafkaTransport>();
+
+        var producer = Substitute.For<IProducer<string, byte[]>>();
+        producer
+            .ProduceAsync(Arg.Any<string>(), Arg.Any<Message<string, byte[]>>(), Arg.Any<CancellationToken>())
+            .Returns(new DeliveryResult<string, byte[]> { Status = PersistenceStatus.Persisted });
+
+        using var provider = new KafkaProducerProvider(providerLogger, _options, _ => producer);
+        await using var transport = new KafkaTransport(transportLogger, provider);
+        var message = new Headless.Messaging.TransportMessage(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headless.Messaging.Headers.MessageId] = "msg-1",
+                [Headless.Messaging.Headers.MessageName] = "orders.placed",
+            },
+            "payload"u8.ToArray()
+        );
+
+        var result = await transport.SendAsync(message, AbortToken);
+
+        result.Succeeded.Should().BeTrue();
+        var configured = logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "KafkaServersConfigured", StringComparison.Ordinal)
+        );
+        var published = logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "KafkaTopicMessagePublished", StringComparison.Ordinal)
+        );
+        configured.EventId.Id.Should().NotBe(published.EventId.Id);
+    }
 }

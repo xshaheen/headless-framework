@@ -12,7 +12,6 @@ namespace Headless.Blobs;
 /// The signed-URL endpoint and the data-protection key ring do this. Application code rarely should: blobs shared
 /// by every scope belong in a store that is not scoped.
 /// </remarks>
-[PublicAPI]
 public interface IScopedBlobStorage : IBlobStorage
 {
     /// <summary>Gets the wrapped store, which receives locations unchanged.</summary>

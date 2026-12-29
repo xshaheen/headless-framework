@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: flow policy request, decision, and result envelopes.
 
 /// <summary>Assurance, factor, and freshness criteria demanded by an operation or endpoint.</summary>
-[PublicAPI]
 public sealed record StepUpRequirement
 {
     /// <summary>Minimum authenticator assurance level required.</summary>
@@ -25,7 +24,6 @@ public sealed record StepUpRequirement
 }
 
 /// <summary>Outcome of evaluating a sign-in or step-up flow policy.</summary>
-[PublicAPI]
 public enum FlowDecision
 {
     /// <summary>The subject or session satisfies the policy.</summary>
@@ -42,7 +40,6 @@ public enum FlowDecision
 }
 
 /// <summary>Context evaluated by <see cref="ISignInFlowPolicy"/> and <see cref="IAuthenticationFlowEvaluator"/>.</summary>
-[PublicAPI]
 public sealed record FlowEvaluationContext
 {
     public VerifiedSubject? Subject { get; init; }
@@ -54,7 +51,6 @@ public sealed record FlowEvaluationContext
 }
 
 /// <summary>Typed decision returned by <see cref="IAuthenticationFlowEvaluator"/>.</summary>
-[PublicAPI]
 public sealed record FlowEvaluationResult
 {
     public required FlowDecision Decision { get; init; }
@@ -102,7 +98,6 @@ public sealed record FlowEvaluationResult
 /// Application-pluggable flow policy evaluated after credential verification or before sensitive operations (e.g.,
 /// role-based MFA rules, tenant-specific assurance rules, or account-switch checks).
 /// </summary>
-[PublicAPI]
 public interface ISignInFlowPolicy
 {
     /// <summary>Evaluates <paramref name="context"/> and returns a flow decision.</summary>
@@ -110,7 +105,6 @@ public interface ISignInFlowPolicy
 }
 
 /// <summary>Application-facing evaluator combining built-in step-up and role-MFA rules with custom policies.</summary>
-[PublicAPI]
 public interface IAuthenticationFlowEvaluator
 {
     /// <summary>Evaluates whether <paramref name="context"/> satisfies all configured flow and step-up policies.</summary>

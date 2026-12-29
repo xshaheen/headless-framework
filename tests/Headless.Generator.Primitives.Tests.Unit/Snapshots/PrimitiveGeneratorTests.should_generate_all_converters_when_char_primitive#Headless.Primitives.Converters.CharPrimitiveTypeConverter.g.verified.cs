@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "CharPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.CharPrimitive"/></summary>
 public sealed class CharPrimitiveTypeConverter : CharConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class CharPrimitiveTypeConverter : CharConverter
             return null;
         }
 
+        if (result is global::Headless.Primitives.CharPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new CharPrimitive((char)result);
+            return new global::Headless.Primitives.CharPrimitive((char)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse CharPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse CharPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.CharPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (char)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

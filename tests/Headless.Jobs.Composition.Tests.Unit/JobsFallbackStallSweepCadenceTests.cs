@@ -212,13 +212,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
 
             await manager
                 .DidNotReceiveWithAnyArgs()
-                .PurgeFinishedJobsAsync(
-                    succeededRetention: null,
-                    failedRetention: null,
-                    cronOccurrenceSucceededRetention: null,
-                    cronOccurrenceFailedRetention: null,
-                    AbortToken
-                );
+                .PurgeFinishedJobsAsync(Arg.Any<FinishedJobPurgeRequest>(), AbortToken);
         }
         finally
         {
@@ -232,10 +226,14 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         var manager = _Manager(drainingPasses: 1);
         manager
             .PurgeFinishedJobsAsync(
-                _retention.Succeeded,
-                _retention.Failed,
-                _retention.CronOccurrenceSucceeded,
-                _retention.CronOccurrenceFailed,
+                Arg.Is<FinishedJobPurgeRequest>(r =>
+                    r.SucceededRetention == _retention.Succeeded
+                    && r.FailedRetention == _retention.Failed
+                    && r.CronOccurrenceSucceededRetention == _retention.CronOccurrenceSucceeded
+                    && r.CronOccurrenceFailedRetention == _retention.CronOccurrenceFailed
+                    && r.MaxBatchSize == _retention.BatchSize
+                    && r.MaxBatches == _retention.MaxBatchesPerRun
+                ),
                 Arg.Any<CancellationToken>()
             )
             .Returns(new FinishedJobPurgeResult { PurgedTimeJobs = 500, PurgedCronJobOccurrences = 3 });
@@ -252,10 +250,14 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             await manager
                 .Received(1)
                 .PurgeFinishedJobsAsync(
-                    _retention.Succeeded,
-                    _retention.Failed,
-                    _retention.CronOccurrenceSucceeded,
-                    _retention.CronOccurrenceFailed,
+                    Arg.Is<FinishedJobPurgeRequest>(r =>
+                        r.SucceededRetention == _retention.Succeeded
+                        && r.FailedRetention == _retention.Failed
+                        && r.CronOccurrenceSucceededRetention == _retention.CronOccurrenceSucceeded
+                        && r.CronOccurrenceFailedRetention == _retention.CronOccurrenceFailed
+                        && r.MaxBatchSize == _retention.BatchSize
+                        && r.MaxBatches == _retention.MaxBatchesPerRun
+                    ),
                     Arg.Any<CancellationToken>()
                 );
 
@@ -264,10 +266,14 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             await manager
                 .Received(2)
                 .PurgeFinishedJobsAsync(
-                    _retention.Succeeded,
-                    _retention.Failed,
-                    _retention.CronOccurrenceSucceeded,
-                    _retention.CronOccurrenceFailed,
+                    Arg.Is<FinishedJobPurgeRequest>(r =>
+                        r.SucceededRetention == _retention.Succeeded
+                        && r.FailedRetention == _retention.Failed
+                        && r.CronOccurrenceSucceededRetention == _retention.CronOccurrenceSucceeded
+                        && r.CronOccurrenceFailedRetention == _retention.CronOccurrenceFailed
+                        && r.MaxBatchSize == _retention.BatchSize
+                        && r.MaxBatches == _retention.MaxBatchesPerRun
+                    ),
                     Arg.Any<CancellationToken>()
                 );
         }
@@ -282,13 +288,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         var manager = _Manager(drainingPasses: 0);
         manager
-            .PurgeFinishedJobsAsync(
-                _retention.Succeeded,
-                _retention.Failed,
-                _retention.CronOccurrenceSucceeded,
-                _retention.CronOccurrenceFailed,
-                Arg.Any<CancellationToken>()
-            )
+            .PurgeFinishedJobsAsync(Arg.Any<FinishedJobPurgeRequest>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<FinishedJobPurgeResult>(new TimeoutException("store is busy")));
         var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock, _retention);
@@ -300,13 +300,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
 
             await manager
                 .Received(1)
-                .PurgeFinishedJobsAsync(
-                    _retention.Succeeded,
-                    _retention.Failed,
-                    _retention.CronOccurrenceSucceeded,
-                    _retention.CronOccurrenceFailed,
-                    Arg.Any<CancellationToken>()
-                );
+                .PurgeFinishedJobsAsync(Arg.Any<FinishedJobPurgeRequest>(), Arg.Any<CancellationToken>());
             await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
             await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
         }
@@ -333,13 +327,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
 
             await manager
                 .Received(1)
-                .PurgeFinishedJobsAsync(
-                    _retention.Succeeded,
-                    _retention.Failed,
-                    _retention.CronOccurrenceSucceeded,
-                    _retention.CronOccurrenceFailed,
-                    Arg.Any<CancellationToken>()
-                );
+                .PurgeFinishedJobsAsync(Arg.Any<FinishedJobPurgeRequest>(), Arg.Any<CancellationToken>());
             await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
             await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
         }

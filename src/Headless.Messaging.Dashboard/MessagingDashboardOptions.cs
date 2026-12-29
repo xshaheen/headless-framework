@@ -12,7 +12,6 @@ namespace Headless.Messaging.Dashboard;
 /// carries, the payload policy that guards stored message headers and bodies, the name this node writes into object
 /// ids, and how the module reads its stores.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class MessagingDashboardOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
 {

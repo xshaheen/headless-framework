@@ -17,7 +17,6 @@ namespace Headless.Messaging;
 /// A consumer declared with <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> has one entry per
 /// message it consumes.
 /// </remarks>
-[PublicAPI]
 public sealed record ConsumerMetadata(
     Type MessageType,
     Type ConsumerType,
@@ -141,6 +140,13 @@ public sealed record ConsumerMetadata(
     /// handle the messages that share a routing affinity key one at a time.
     /// </summary>
     public bool Sequential { get; init; }
+
+    /// <summary>
+    /// Whether this consumer takes part in the <c>Development</c> and <c>Test</c> rehearsal.
+    /// <see langword="false"/> when <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Rehearse</c> configuration
+    /// opted it out.
+    /// </summary>
+    public bool Rehearse { get; init; } = true;
 
     /// <summary>
     /// The named transport <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Transport</c> configuration bound

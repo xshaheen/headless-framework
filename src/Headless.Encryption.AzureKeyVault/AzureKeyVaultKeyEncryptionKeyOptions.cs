@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Encryption.AzureKeyVault;
 
 /// <summary>Chooses the Key Vault RSA key that wraps data keys.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class AzureKeyVaultKeyEncryptionKeyOptions
 {

@@ -13,7 +13,6 @@ namespace Headless.EntityFramework;
 /// path matters most: relational providers return <see cref="DateTimeKind.Unspecified"/>, which this converter
 /// re-stamps as UTC in place (never converts), matching what the write path stored.
 /// </remarks>
-[PublicAPI]
 public sealed class NormalizeDateTimeValueConverter(ConverterMappingHints? mappingHints = null)
     : ValueConverter<DateTime, DateTime>(x => x.NormalizeToUtc(), x => x.NormalizeToUtc(), mappingHints);
 
@@ -21,7 +20,6 @@ public sealed class NormalizeDateTimeValueConverter(ConverterMappingHints? mappi
 /// EF Core value converter that normalizes nullable <see cref="DateTime"/> values to <see cref="DateTimeKind.Utc"/>,
 /// leaving <see langword="null"/> values untouched.
 /// </summary>
-[PublicAPI]
 public sealed class NullableNormalizeDateTimeValueConverter(ConverterMappingHints? mappingHints = null)
     : ValueConverter<DateTime?, DateTime?>(
         x => x.HasValue ? x.Value.NormalizeToUtc() : x,

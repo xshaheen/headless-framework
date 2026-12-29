@@ -21,6 +21,37 @@
               "description": "Gets or sets the shortest duration a grant or renewal accepts. A lease shorter than a database round trip expires before its holder can use it. Default: 1 second.",
               "default": "00:00:01"
             },
+            "Retention": {
+              "type": "object",
+              "description": "Gets the bounded-batch draining limits for PurgeAsync and opt-in per-kind retention windows executed by the fencing.leases retention target.",
+              "properties": {
+                "BatchSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of ended lease rows deleted in a single database batch. Defaults to 500. Range: 1 to 4,000.",
+                  "default": 500
+                },
+                "KindWindows": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$"
+                  },
+                  "description": "Gets the opt-in map of lease kind to retention age for scheduled fencing.leases retention passes. Empty by default (disabled until at least one kind is configured)."
+                },
+                "MaxBatchesPerRun": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of consecutive delete batches executed per purge pass. Defaults to 20. Range: 1 to 1,000.",
+                  "default": 20
+                },
+                "MaxRunDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the soft monotonic time budget for one purge pass before yielding until the next scheduled pass. Defaults to 30 seconds. Range: greater than zero up to 10 minutes.",
+                  "default": "00:00:30"
+                }
+              },
+              "additionalProperties": false
+            },
             "Storage": {
               "type": "object",
               "description": "Storage-layer naming shared by every fencing provider. Fencing owns this setting so the lease table lands in the same schema whichever database backs it; a provider package contributes only the dialect rules used to validate it.",

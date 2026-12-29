@@ -192,7 +192,7 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
     }
 
     [Fact]
-    public void should_let_a_hand_built_rejected_result_throw_too_many_requests()
+    public void should_let_a_hand_built_rejected_result_throw_rate_limited()
     {
         // given - the shape a test stub for IAttemptLimiter returns
         var rejected = new AttemptResult("otp-delivery", count: 6, limit: 5, retryAfter: TimeSpan.FromSeconds(30));
@@ -205,9 +205,9 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
         rejected.Remaining.Should().Be(0);
         rejected.ResetToken.Should().BeNull();
         act.Should()
-            .ThrowExactly<TooManyRequestsException>()
+            .ThrowExactly<RateLimitedException>()
             .Which.Error.Should()
-            .Be(Error.TooManyRequests(TimeSpan.FromSeconds(30)));
+            .Be(Error.RateLimited(TimeSpan.FromSeconds(30)));
     }
 
     [Theory]

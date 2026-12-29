@@ -9,7 +9,6 @@ namespace Headless.Sms.Twilio;
 /// without it Twilio rejects the message with error <c>30030</c>, reported as
 /// <see cref="SmsFailureKind.Configuration"/>.
 /// </remarks>
-[PublicAPI]
 public enum TwilioAddressRetention
 {
     /// <summary>Retain recipient and sender phone numbers according to the account's default retention policy.</summary>

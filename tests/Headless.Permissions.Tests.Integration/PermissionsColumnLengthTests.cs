@@ -90,12 +90,11 @@ public sealed class PermissionsColumnLengthTests(PermissionsTestFixture fixture)
         }
     }
 
-    [UsedImplicitly]
     private sealed class DefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("ColumnLengthGroup").AddChild(_PermissionName);
+            context.AddGroup("ColumnLengthGroup").AddChild(Permission.FromRuntimeName(_PermissionName));
         }
     }
 }

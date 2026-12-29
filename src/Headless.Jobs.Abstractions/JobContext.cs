@@ -19,7 +19,6 @@ namespace Headless.Jobs;
 /// </remarks>
 /// <param name="jobContext">The base context supplied by the scheduler.</param>
 /// <param name="request">The deserialized request payload for this execution.</param>
-[PublicAPI]
 [method: SetsRequiredMembers]
 public class JobContext<TArgs>(JobContext jobContext, TArgs request) : JobContext(jobContext)
 {
@@ -31,7 +30,6 @@ public class JobContext<TArgs>(JobContext jobContext, TArgs request) : JobContex
 /// Runtime context passed to a job by the scheduler. Exposes scheduling metadata and
 /// provides hooks for cooperative cancellation and cron-skip control.
 /// </summary>
-[PublicAPI]
 public class JobContext
 {
     /// <summary>Initializes a new context; the scheduler populates its members via an object initializer.</summary>

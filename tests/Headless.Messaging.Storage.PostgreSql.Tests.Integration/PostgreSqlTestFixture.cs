@@ -11,7 +11,6 @@ namespace Tests;
 /// own instance of this fixture, and so its own database on the shared server, which lets the collections below run
 /// beside each other. This collection holds the outbox, delivery, schema, and monitoring suites.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class PostgreSqlTestFixture : HeadlessPostgreSqlFixture, ICollectionFixture<PostgreSqlTestFixture>
 {

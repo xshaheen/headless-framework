@@ -45,11 +45,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
         body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be((int)retryAfter.TotalSeconds);
         body.RootElement.TryGetProperty("limit", out _).Should().BeFalse();
         body.RootElement.TryGetProperty("windowSeconds", out _).Should().BeFalse();
-        body.RootElement.GetProperty("error")
-            .GetProperty("code")
-            .GetString()
-            .Should()
-            .Be(CommonErrorCodes.RateLimitExceeded);
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.RateLimited);
     }
 
     [Fact]
@@ -78,11 +74,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
         body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be(45);
         body.RootElement.GetProperty("limit").GetInt32().Should().Be(10);
         body.RootElement.GetProperty("windowSeconds").GetInt32().Should().Be(120);
-        body.RootElement.GetProperty("error")
-            .GetProperty("code")
-            .GetString()
-            .Should()
-            .Be(CommonErrorCodes.RateLimitExceeded);
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.RateLimited);
     }
 
     [Fact]

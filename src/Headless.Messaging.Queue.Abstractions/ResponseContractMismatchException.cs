@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// <param name="expectedContractVersion">The response contract version the caller expects.</param>
 /// <param name="actualMessageName">The response contract name the reply carries.</param>
 /// <param name="actualContractVersion">The response contract version the reply carries.</param>
-[PublicAPI]
 public sealed class ResponseContractMismatchException(
     string? requestId,
     string expectedMessageName,

@@ -18,7 +18,6 @@ namespace Headless.Tus;
 /// leaves <see cref="ValidateAsync"/> fails the request with a server error; return a failure to refuse an upload.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadValidator
 {
     /// <summary>Accepts the upload a request is about to create, or refuses it.</summary>

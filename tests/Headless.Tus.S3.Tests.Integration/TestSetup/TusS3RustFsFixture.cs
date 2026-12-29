@@ -8,7 +8,6 @@ using tusdotnet.Interfaces;
 namespace Tests.TestSetup;
 
 /// <summary>RustFS, reached as a self-hosted S3-compatible server.</summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class TusS3RustFsFixture
     : HeadlessRustFsFixture,

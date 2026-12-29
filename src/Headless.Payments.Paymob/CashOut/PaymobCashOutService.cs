@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Checks;
 using Headless.Payments.Paymob.CashOut.Internal;
 using Headless.Primitives;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var disburseRequest = CashOutDisburseRequest.Vodafone(request.Amount, request.PhoneNumber);
         var result = await _CoreDisburseAsync(disburseRequest, cancellationToken).ConfigureAwait(false);
 
@@ -26,6 +29,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var disburseRequest = CashOutDisburseRequest.Etisalat(request.Amount, request.PhoneNumber);
         var result = await _CoreDisburseAsync(disburseRequest, cancellationToken).ConfigureAwait(false);
 
@@ -37,6 +42,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var disburseRequest = CashOutDisburseRequest.Orange(request.Amount, request.PhoneNumber, request.FullName);
         var result = await _CoreDisburseAsync(disburseRequest, cancellationToken).ConfigureAwait(false);
 
@@ -48,6 +55,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var disburseRequest = CashOutDisburseRequest.BankWallet(request.Amount, request.PhoneNumber, request.FullName);
         var result = await _CoreDisburseAsync(disburseRequest, cancellationToken).ConfigureAwait(false);
 
@@ -59,6 +68,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var transactionType = _ConvertToString(request.Type);
 
         var disburseRequest = CashOutDisburseRequest.BankCard(
@@ -79,6 +90,8 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(request);
+
         var disburseRequest = CashOutDisburseRequest.Accept(
             request.Amount,
             request.PhoneNumber,
@@ -94,12 +107,20 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
             return _Forward<CashOutTransaction, KioskCashOutResponse>(result);
         }
 
-        if (result.Data.AmanCashingDetails?.BillingReference is null)
+        if (
+            string.IsNullOrWhiteSpace(result.Data.TransactionId)
+            || result.Data.AmanCashingDetails?.BillingReference is null
+        )
         {
-            logger.LogUnexpectedAcceptCashOutResponse(result.Data);
+            logger.LogUnexpectedAcceptCashOutResponse(
+                result.Data.TransactionId,
+                result.Data.Issuer,
+                result.Data.DisbursementStatus,
+                result.Data.StatusCode
+            );
 
-            // Paymob accepted the payout, so the money is committed even though the recipient has no reference to
-            // collect it with. A second payout would pay twice; the caller must look the first one up instead.
+            // Paymob accepted the payout, so the money is committed even though a required identifier is missing.
+            // A second payout would pay twice; the caller must look the first one up instead.
             return CashOutResult.Unknown<KioskCashOutResponse>(PaymobErrors.CashOut.OutcomeUnknown(), result.Response);
         }
 
@@ -107,7 +128,7 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         var billingReference = result.Data.AmanCashingDetails.BillingReference.Value.ToString(
             CultureInfo.InvariantCulture
         );
-        var data = new KioskCashOutResponse(result.Data.TransactionId!, status, billingReference);
+        var data = new KioskCashOutResponse(result.Data.TransactionId, status, billingReference);
 
         return CashOutResult.Success(data, result.Response);
     }
@@ -148,7 +169,7 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         return CashOutResult.Unknown<CashOutTransaction>(PaymobErrors.CashOut.OutcomeUnknown(), json);
     }
 
-    private ErrorDescriptor _GetError(CashOutTransaction result)
+    private Error _GetError(CashOutTransaction result)
     {
         if (result.IsProviderDownError())
         {
@@ -176,7 +197,12 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
 
             if (_DescribesBudgetExceeded(result.StatusDescription))
             {
-                logger.LogCashOutBudgetExceeded(result);
+                logger.LogCashOutBudgetExceeded(
+                    result.TransactionId,
+                    result.Issuer,
+                    result.DisbursementStatus,
+                    result.StatusCode
+                );
                 return PaymobErrors.CashOut.ProviderConnectionFailed();
             }
 
@@ -216,15 +242,28 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         };
     }
 
-    private static CashOutResult<CashOutResponse> _ToCashOutCashOutResult(CashOutResult<CashOutTransaction> result)
+    private CashOutResult<CashOutResponse> _ToCashOutCashOutResult(CashOutResult<CashOutTransaction> result)
     {
         if (!result.IsSucceeded)
         {
             return _Forward<CashOutTransaction, CashOutResponse>(result);
         }
 
+        if (string.IsNullOrWhiteSpace(result.Data.TransactionId))
+        {
+            logger.LogUnexpectedAcceptCashOutResponse(
+                result.Data.TransactionId,
+                result.Data.Issuer,
+                result.Data.DisbursementStatus,
+                result.Data.StatusCode
+            );
+
+            // Paymob accepted the payout, so the money is committed even though no transaction ID was returned.
+            return CashOutResult.Unknown<CashOutResponse>(PaymobErrors.CashOut.OutcomeUnknown(), result.Response);
+        }
+
         var status = result.Data.IsSuccess() ? CashOutResponseStatus.Success : CashOutResponseStatus.Pending;
-        var response = new CashOutResponse(result.Data.TransactionId!, status);
+        var response = new CashOutResponse(result.Data.TransactionId, status);
 
         return CashOutResult.Success(response, result.Response);
     }
@@ -255,7 +294,6 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
 /// callback or <c>IPaymobCashOutBroker.GetTransactionsAsync</c> before you disburse again, or you can pay twice.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ICashOutService
 {
     /// <summary>Disburses funds to a Vodafone Cash mobile wallet.</summary>
@@ -321,18 +359,26 @@ public interface ICashOutService
 
 internal static partial class PaymobCashOutLoggerExtensions
 {
+    // EventIds start at 101 to stay distinct from PaymobCashInLoggerExtensions (1..7) in the same assembly.
+    // All messages log only non-PII scalar identifiers and provider statuses, never whole CashOutTransaction objects.
     [LoggerMessage(
-        EventId = 1,
+        EventId = 101,
         EventName = "UnexpectedAcceptCashOutResponse",
         Level = LogLevel.Critical,
-        Message = "Unexpected response to Accept CashOut {Response}"
+        Message = "Unexpected CashOut response missing required identifier (transactionId={TransactionId}, issuer={Issuer}, status={DisbursementStatus}, statusCode={StatusCode})"
     )]
-    internal static partial void LogUnexpectedAcceptCashOutResponse(this ILogger logger, CashOutTransaction? response);
+    internal static partial void LogUnexpectedAcceptCashOutResponse(
+        this ILogger logger,
+        string? transactionId,
+        string? issuer,
+        string? disbursementStatus,
+        string? statusCode
+    );
 
     // Logs the provider HTTP status and the result summary (both free of PII) instead of the raw response body,
     // which may carry recipient PII or provider internal detail.
     [LoggerMessage(
-        EventId = 2,
+        EventId = 102,
         EventName = "CashOutRejected",
         Level = LogLevel.Error,
         Message = "Cash out rejected. Provider responded with status {StatusCode}: {Reason}"
@@ -345,15 +391,21 @@ internal static partial class PaymobCashOutLoggerExtensions
     );
 
     [LoggerMessage(
-        EventId = 3,
+        EventId = 103,
         EventName = "CashOutBudgetExceeded",
         Level = LogLevel.Critical,
-        Message = "Cash out budget exceeded {Response}"
+        Message = "Cash out budget exceeded (transactionId={TransactionId}, issuer={Issuer}, status={DisbursementStatus}, statusCode={StatusCode})"
     )]
-    internal static partial void LogCashOutBudgetExceeded(this ILogger logger, CashOutTransaction response);
+    internal static partial void LogCashOutBudgetExceeded(
+        this ILogger logger,
+        string? transactionId,
+        string? issuer,
+        string? disbursementStatus,
+        string? statusCode
+    );
 
     [LoggerMessage(
-        EventId = 4,
+        EventId = 104,
         EventName = "CashOutOutcomeUnknown",
         Level = LogLevel.Critical,
         Message = "Cash out outcome unknown; the payout may have applied. Provider status {StatusCode}: {Reason}"

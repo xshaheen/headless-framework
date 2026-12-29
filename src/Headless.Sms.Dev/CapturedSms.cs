@@ -10,7 +10,6 @@ namespace Headless.Sms;
 /// The capture is a snapshot: the recipients and properties are copied when the send runs, so a caller that changes
 /// its request afterwards does not change what the store shows.
 /// </remarks>
-[PublicAPI]
 public sealed record CapturedSms
 {
     /// <summary>Gets the capture identifier, unique within the process. Order captures by <see cref="Sequence"/>, not by this value.</summary>

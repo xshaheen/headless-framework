@@ -37,6 +37,12 @@ internal sealed class FakeDbConnection : DbConnection
     /// </summary>
     public Func<FakeDbCommand, CancellationToken, Task<int>>? ExecuteNonQueryHandler { get; set; }
 
+    /// <summary>Optional hook invoked for <c>OpenAsync</c>.</summary>
+    public Func<CancellationToken, Task>? OpenAsyncHandler { get; set; }
+
+    /// <summary>Optional hook invoked for <c>Close</c> / <c>CloseAsync</c>.</summary>
+    public Action? CloseHandler { get; set; }
+
     [AllowNull]
     public override string ConnectionString { get; set; } = "fake";
 
@@ -78,17 +84,22 @@ internal sealed class FakeDbConnection : DbConnection
         _state = ConnectionState.Open;
     }
 
-    public override Task OpenAsync(CancellationToken cancellationToken)
+    public override async Task OpenAsync(CancellationToken cancellationToken)
     {
         OpenCount++;
-        _state = ConnectionState.Open;
 
-        return Task.CompletedTask;
+        if (OpenAsyncHandler is not null)
+        {
+            await OpenAsyncHandler(cancellationToken).ConfigureAwait(false);
+        }
+
+        _state = ConnectionState.Open;
     }
 
     public override void Close()
     {
         CloseCount++;
+        CloseHandler?.Invoke();
         SetState(ConnectionState.Closed);
     }
 

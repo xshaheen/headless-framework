@@ -7,7 +7,6 @@ using Headless.Checks;
 namespace FluentValidation;
 
 /// <summary>FluentValidation rules for configurable column lengths that feed an index key.</summary>
-[PublicAPI]
 public static class HeadlessStorageIndexKeyValidators
 {
     /// <summary>The widest key, in bytes, SQL Server accepts in a nonclustered index.</summary>

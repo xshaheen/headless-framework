@@ -7,7 +7,6 @@ using Headless.Notifications.Internal;
 namespace Microsoft.AspNetCore.Mvc;
 
 /// <summary>MVC controller helper for receiving notification delivery-status webhooks.</summary>
-[PublicAPI]
 public static class NotificationCallbackMvcExtensions
 {
     extension(ControllerBase controller)

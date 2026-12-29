@@ -177,4 +177,80 @@ public sealed class RedisCacheConfigurationSchemaTests
                 failure.Contains("Headless:Caching:Redis:sessions:TagMarkerRefreshWindow", StringComparison.Ordinal)
             );
     }
+
+    [Fact]
+    public void should_resolve_parameterless_use_redis_add_redis_tier_and_named_use_redis_without_configuration_in_di()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+
+        // Default UseRedis() + named UseRedis() on a bare ServiceCollection (no IConfiguration)
+        var services = new ServiceCollection();
+        services.AddSingleton(multiplexer);
+        services.AddHeadlessCaching(static setup =>
+        {
+            setup.UseRedis();
+            setup.AddNamed("sessions", static i => i.UseRedis());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var defaultOptions = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        defaultOptions.ConnectionMultiplexer.Should().BeSameAs(multiplexer);
+        defaultOptions.KeyPrefix.Should().BeEmpty();
+
+        var namedOptions = provider.GetRequiredService<IOptionsMonitor<RedisCacheOptions>>().Get("sessions");
+        namedOptions.ConnectionMultiplexer.Should().BeSameAs(multiplexer);
+        namedOptions.KeyPrefix.Should().BeEmpty();
+
+        // AddRedisTier() on a bare ServiceCollection (no IConfiguration)
+        var tierServices = new ServiceCollection();
+        tierServices.AddSingleton(multiplexer);
+        tierServices.AddHeadlessCaching(static setup =>
+        {
+            setup.AddRedisTier();
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, static _ => { });
+        });
+
+        using var tierProvider = tierServices.BuildServiceProvider();
+        var tierOptions = tierProvider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        tierOptions.ConnectionMultiplexer.Should().BeSameAs(multiplexer);
+    }
+
+    [Fact]
+    public void should_isolate_named_redis_cache_serializer_from_application_keyed_serializers()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var globalSerializer = Substitute.For<Headless.Serializer.ISerializer>();
+        var unrelatedAppSerializer = Substitute.For<Headless.Serializer.ISerializer>();
+        var billingCacheSerializer = Substitute.For<Headless.Serializer.ISerializer>();
+
+        var services = new ServiceCollection();
+        services.AddSingleton(multiplexer);
+        services.AddSingleton(globalSerializer);
+        services.AddKeyedSingleton("orders", unrelatedAppSerializer);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.UseRedis(o => o.ConnectionMultiplexer = multiplexer);
+            setup.AddNamed("orders", i => i.UseRedis(o => o.ConnectionMultiplexer = multiplexer));
+            setup.AddNamed("billing", i =>
+            {
+                i.WithSerializer(billingCacheSerializer);
+                i.UseRedis(o => o.ConnectionMultiplexer = multiplexer);
+            });
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        // A named cache with WithSerializer must not pollute the unnamespaced keyed ISerializer space.
+        provider.GetKeyedService<Headless.Serializer.ISerializer>("billing").Should().BeNull();
+
+        // A named cache without WithSerializer must bind the global ISerializer, never an unrelated app keyed serializer.
+        var ordersCache = provider.GetRequiredKeyedService<ICache>("orders");
+        var serializerField = typeof(RedisCache)
+            .GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Single(static f => f.FieldType == typeof(Headless.Serializer.ISerializer));
+        serializerField.GetValue(ordersCache).Should().BeSameAs(globalSerializer);
+
+        var billingCache = provider.GetRequiredKeyedService<ICache>("billing");
+        serializerField.GetValue(billingCache).Should().BeSameAs(billingCacheSerializer);
+    }
 }

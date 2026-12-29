@@ -140,6 +140,42 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public virtual async Task should_advance_change_marker_on_repeated_inbox_orphan_deferral()
+    {
+        // given: an admitted inbox row leased for its first attempt
+        var storage = GetStorage();
+        var start = await _LatestMarkerAsync(storage);
+        var admission = await _AdmitInboxAsync(
+            storage,
+            CreateMessage($"orphan-marker-{Guid.NewGuid():N}", "orders.created")
+        );
+        var row = admission.Message;
+
+        // when: the row is deferred as an orphan once, then leased and deferred a second time
+        (await storage.LeaseReceiveAndReserveAttemptAsync(row, TimeSpan.FromMinutes(1), 0, AbortToken))
+            .Should()
+            .BeTrue();
+        (await storage.DeferReceivedInboxOrphanAsync(row, AbortToken)).Should().BeTrue();
+        var firstDeferral = await _ReadChangeAsync(storage, MessageChangeKind.Received, row.StorageId, start);
+        firstDeferral.Should().NotBeNull();
+
+        (await storage.LeaseReceiveAndReserveAttemptAsync(row, TimeSpan.FromMinutes(1), row.InlineAttempts, AbortToken))
+            .Should()
+            .BeTrue();
+        (await storage.DeferReceivedInboxOrphanAsync(row, AbortToken)).Should().BeTrue();
+        var secondDeferral = await _ReadChangeAsync(
+            storage,
+            MessageChangeKind.Received,
+            row.StorageId,
+            firstDeferral!.ChangedAt
+        );
+
+        // then: the repeated deferral also advances ChangedAt so change readers observe the new NextRetryAt
+        secondDeferral.Should().NotBeNull();
+        secondDeferral!.ChangedAt.Should().BeAfter(firstDeferral.ChangedAt);
+    }
+
+    [Fact]
     public virtual async Task should_read_a_row_again_while_its_marker_lies_inside_the_overlap_window()
     {
         // given: a published and a received row changed after the cursor was taken

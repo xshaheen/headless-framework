@@ -290,6 +290,40 @@ public sealed class RedisStreamWakeTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_unsubscribe_partial_wake_channels_when_cancelled_mid_subscription()
+    {
+        // given - two streams; the first subscribes and the second hangs until cancelled
+        const string stream2 = "headless:messaging:queue:orders.shipped";
+        var wakeChannel2 = RedisChannel.Literal(stream2 + ":wake");
+        var secondSubscribeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _subscriber
+            .SubscribeAsync(wakeChannel2, Arg.Any<Action<RedisChannel, RedisValue>>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                secondSubscribeStarted.TrySetResult();
+                return neverCompletes.Task;
+            });
+
+        await using var wake = new RedisStreamWake(
+            [_Stream, stream2],
+            _connectionPool,
+            _timeProvider,
+            LoggerFactory.CreateLogger<RedisStreamWake>()
+        );
+        using var cts = new CancellationTokenSource();
+
+        // when
+        var subscribeTask = wake.EnsureSubscribedAsync(cts.Token);
+        await secondSubscribeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await cts.CancelAsync();
+        await subscribeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then - the already-registered first channel handler must be unsubscribed instead of leaked
+        await _subscriber.Received(1).UnsubscribeAsync(_WakeChannel, _onWake, Arg.Any<CommandFlags>());
+    }
+
     private sealed class WarningCounter : ILogger
     {
         public int Warnings { get; private set; }

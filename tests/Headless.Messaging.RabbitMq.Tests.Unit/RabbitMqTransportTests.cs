@@ -119,6 +119,8 @@ public sealed class RabbitMqTransportTests : TestBase
     [Theory]
     [InlineData("2026-10-15T12:01:30.0000000+00:00", "90000")] // 90s remaining -> remaining ms
     [InlineData("2026-10-15T12:00:00.0005000+00:00", "1")] // sub-ms remainder rounds up so RabbitMQ does not drop at once
+    [InlineData("2026-12-04T05:02:47.2950000+00:00", "4294967295")] // exact uint.MaxValue ms ceiling
+    [InlineData("2026-12-04T05:02:47.2960000+00:00", null)] // above RabbitMQ's 2^32 - 1 ms cap -> consumer enforces deadline
     [InlineData(null, null)] // absent
     [InlineData("not-a-date", null)] // unreadable
     [InlineData("2026-10-15T11:59:00.0000000+00:00", null)] // already passed

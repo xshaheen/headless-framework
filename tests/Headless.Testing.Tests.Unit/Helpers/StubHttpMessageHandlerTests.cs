@@ -139,4 +139,161 @@ public sealed class StubHttpMessageHandlerTests : TestBase
         nullSeq.Should().Throw<ArgumentNullException>();
         nullSeqItem.Should().Throw<ArgumentNullException>();
     }
+
+    [Fact]
+    public async Task should_capture_unknown_charset_and_binary_body_without_throwing_or_corrupting_bytes()
+    {
+        byte[] payload = [0x80, 0xFF, 0x00, 0xFE, 0x41, 0x42];
+        using var handler = new StubHttpMessageHandler(HttpStatusCode.OK);
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://example.test") };
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/upload")
+        {
+            Content = new ByteArrayContent(payload),
+        };
+        request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream; charset=utf8");
+
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        handler.CallCount.Should().Be(1);
+        var recorded = handler.Requests.Should().ContainSingle().Subject;
+        recorded.Method.Should().Be(HttpMethod.Post);
+        recorded.BodyBytes.Should().NotBeNull();
+        recorded.BodyBytes!.Value.ToArray().Should().Equal(payload);
+    }
+
+    [Fact]
+    public async Task should_not_make_non_seekable_stream_content_replayable_across_retries()
+    {
+        string? delegateBody = null;
+        using var handler = new StubHttpMessageHandler(
+            async (req, ct) =>
+            {
+                await using var contentStream = await req.Content!.ReadAsStreamAsync(ct);
+                using var reader = new StreamReader(contentStream, Encoding.UTF8);
+                delegateBody = await reader.ReadToEndAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+        );
+        using var invoker = new HttpMessageInvoker(handler);
+        await using var stream = new _NonSeekableMemoryStream("hello"u8.ToArray());
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://example.test/stream")
+        {
+            Content = new StreamContent(stream),
+        };
+
+        using var first = await invoker.SendAsync(request, AbortToken);
+        first.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        delegateBody.Should().Be("hello");
+        handler.Requests.Should().ContainSingle().Which.Body.Should().Be("hello");
+
+        var retry = async () => await invoker.SendAsync(request, AbortToken);
+        await retry.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_leave_seekable_stream_content_readable_via_read_as_stream_in_delegate()
+    {
+        string? delegateBody = null;
+        using var handler = new StubHttpMessageHandler(
+            async (req, ct) =>
+            {
+                await using var contentStream = await req.Content!.ReadAsStreamAsync(ct);
+                using var reader = new StreamReader(contentStream, Encoding.UTF8);
+                delegateBody = await reader.ReadToEndAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+        );
+        using var invoker = new HttpMessageInvoker(handler);
+        await using var stream = new MemoryStream("""{"ok":true}"""u8.ToArray());
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://example.test/seekable")
+        {
+            Content = new StreamContent(stream),
+        };
+
+        using var response = await invoker.SendAsync(request, AbortToken);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        delegateBody.Should().Be("""{"ok":true}""");
+        handler.Requests.Should().ContainSingle().Which.Body.Should().Be("""{"ok":true}""");
+    }
+
+    [Fact]
+    public async Task should_set_response_request_message_and_honor_pre_cancelled_token_on_contentless_requests()
+    {
+        using var handler = new StubHttpMessageHandler(HttpStatusCode.OK, "{}");
+        using var invoker = new HttpMessageInvoker(handler);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.test/ok");
+        using var response = await invoker.SendAsync(request, AbortToken);
+        response.RequestMessage.Should().BeSameAs(request);
+
+        using var cancelledRequest = new HttpRequestMessage(HttpMethod.Get, "https://example.test/cancelled");
+        var act = async () => await invoker.SendAsync(cancelledRequest, new CancellationToken(canceled: true));
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        handler.CallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_keep_from_sequence_responses_aligned_with_recorded_request_order()
+    {
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var handler = StubHttpMessageHandler.FromSequence([
+            async (req, ct) =>
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.Created)
+                {
+                    Content = new StringContent(req.RequestUri!.AbsolutePath),
+                };
+            },
+            (req, _) =>
+                Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.Accepted)
+                    {
+                        Content = new StringContent(req.RequestUri!.AbsolutePath),
+                    }
+                ),
+        ]);
+        using var invoker = new HttpMessageInvoker(handler);
+
+        var (res1, res2) = await _SendTwoInOrderAsync(invoker, firstEntered, releaseFirst);
+        using (res1)
+        using (res2)
+        {
+            res1.StatusCode.Should().Be(HttpStatusCode.Created);
+            res2.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        }
+
+        handler.Requests.Select(r => r.RequestUri!.AbsolutePath).Should().Equal("/first", "/second");
+        handler.CallCount.Should().Be(2);
+    }
+
+    private static async Task<(HttpResponseMessage First, HttpResponseMessage Second)> _SendTwoInOrderAsync(
+        HttpMessageInvoker invoker,
+        TaskCompletionSource firstEntered,
+        TaskCompletionSource releaseFirst
+    )
+    {
+        var task1 = sendAndAwaitAsync(invoker, "https://example.test/first");
+        await firstEntered.Task.Bounded();
+        var task2 = sendAndAwaitAsync(invoker, "https://example.test/second");
+        releaseFirst.TrySetResult();
+
+        return (await task1.Bounded(), await task2.Bounded());
+
+        static async Task<HttpResponseMessage> sendAndAwaitAsync(HttpMessageInvoker messageInvoker, string uri)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Get, uri);
+            return await messageInvoker.SendAsync(message, AbortToken);
+        }
+    }
+
+    private sealed class _NonSeekableMemoryStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+    }
 }

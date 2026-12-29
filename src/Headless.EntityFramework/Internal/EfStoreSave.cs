@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
-using System.Transactions;
+using Headless.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,13 +23,29 @@ internal static class EfStoreSave
     /// interceptors again over what they added in the failed attempt. A Headless context is the exception: its own save
     /// pipeline owns the retry and saves again on the same context, as it does for every save it runs in a transaction.
     /// </remarks>
-    public static async Task<int> SaveStoreChangesAsync<TContext>(
+    public static Task<int> SaveStoreChangesAsync<TContext>(
         this IDbContextFactory<TContext> contextFactory,
         Func<TContext, CancellationToken, Task<int>> save,
         CancellationToken cancellationToken
     )
         where TContext : DbContext
     {
+        // The save must not join the caller's TransactionScope: the caller's rollback would undo rows the store already
+        // reported as saved.
+        return AmbientTransaction.RunSuppressedAsync((contextFactory, save, cancellationToken), static state =>
+            _SaveStoreChangesCoreAsync(state.contextFactory, state.save, state.cancellationToken)
+        );
+    }
+
+    private static async Task<int> _SaveStoreChangesCoreAsync<TContext>(
+        IDbContextFactory<TContext> contextFactory,
+        Func<TContext, CancellationToken, Task<int>> save,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        // The store commits alone by contract, so a consumer on a raw-connection inbox may still reach it.
+        using var exemption = RawInboxAttempt.ExemptStoreSave();
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = context.Database.CreateExecutionStrategy();
 
@@ -131,11 +147,6 @@ internal static class EfStoreSave
             return await save(context, cancellationToken).ConfigureAwait(false);
         }
 
-        // EF Core opens no transaction inside a TransactionScope, and SQLite cannot join the scope's own.
-        using var scope = new TransactionScope(
-            TransactionScopeOption.Suppress,
-            TransactionScopeAsyncFlowOption.Enabled
-        );
         var behavior = database.AutoTransactionBehavior;
         database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
 

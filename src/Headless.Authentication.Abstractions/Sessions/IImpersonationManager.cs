@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: impersonation start failure reason, result, and manager contract.
 
 /// <summary>Reason starting an impersonation session failed.</summary>
-[PublicAPI]
 public enum ImpersonationStartFailureReason
 {
     /// <summary>No failure.</summary>
@@ -19,7 +18,6 @@ public enum ImpersonationStartFailureReason
 }
 
 /// <summary>Typed outcome of starting an administrator impersonation session.</summary>
-[PublicAPI]
 public sealed record ImpersonationStartResult
 {
     public required bool Succeeded { get; init; }
@@ -37,7 +35,6 @@ public sealed record ImpersonationStartResult
 /// Manages administrator impersonation sessions bound to the administrator's session chain and emitting RFC 8693
 /// <c>act</c> claims.
 /// </summary>
-[PublicAPI]
 public interface IImpersonationManager
 {
     /// <summary>

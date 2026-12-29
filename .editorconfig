@@ -316,3 +316,10 @@ MA0048.exclude_file_local_types = true
 # Random.Shared is used for fake-data generation and timing jitter in demos,
 # benchmarks, and tests — not for anything security-sensitive.
 dotnet_diagnostic.CA5394.severity = none
+
+[{benchmarks,tests}/**/*.cs]
+
+# HF3004: Literal cache key or lock resource. Tests and benchmarks prove the string members themselves,
+# which every provider implements and the typed keys call. Packages, demos, and sandboxes stay checked:
+# a package passes a computed name, and a sample shows the typed form.
+dotnet_diagnostic.HF3004.severity = none

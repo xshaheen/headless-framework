@@ -14,7 +14,6 @@ namespace Headless.Permissions;
 /// <summary>
 /// Registers the SQL Server raw-DDL storage provider for Headless Permissions.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissionsSqlServer
 {
     extension(HeadlessPermissionsSetupBuilder setup)

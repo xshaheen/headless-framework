@@ -9,7 +9,6 @@ namespace Headless.PushNotifications.WebPush;
 /// A NIST P-256 VAPID application-server key pair encoded as unpadded base64url strings ready for
 /// <see cref="WebPushOptions"/> and browser <c>PushManager.subscribe({ applicationServerKey })</c>.
 /// </summary>
-[PublicAPI]
 public sealed record WebPushVapidKeyPair
 {
     private const int _CoordinateLength = 32;

@@ -14,11 +14,17 @@ export const sdkPackage = '@headless/dashboard-sdk'
 
 /** Whether a module build leaves `specifier` to the import map instead of bundling it. */
 export function isSharedSpecifier(specifier: string) {
-  return (
-    (reactSpecifiers as readonly string[]).includes(specifier) ||
-    specifier === sdkPackage ||
-    specifier.startsWith(`${sdkPackage}/`)
-  )
+  if ((reactSpecifiers as readonly string[]).includes(specifier) || specifier === sdkPackage) {
+    return true
+  }
+
+  if (!specifier.startsWith(`${sdkPackage}/`)) {
+    return false
+  }
+
+  const subpath = specifier.slice(sdkPackage.length + 1)
+
+  return subpath !== 'testing' && !subpath.startsWith('testing/')
 }
 
 /**

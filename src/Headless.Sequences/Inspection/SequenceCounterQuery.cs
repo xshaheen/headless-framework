@@ -3,7 +3,6 @@
 namespace Headless.Sequences;
 
 /// <summary>The filters and page of an <see cref="ISequenceInspector.ListCountersAsync" /> call.</summary>
-[PublicAPI]
 public sealed record SequenceCounterQuery
 {
     /// <summary>
@@ -48,7 +47,6 @@ public sealed record SequenceCounterQuery
 }
 
 /// <summary>The counter and page of an <see cref="ISequenceInspector.ListPartitionsAsync" /> call.</summary>
-[PublicAPI]
 public sealed record SequencePartitionQuery
 {
     /// <summary>Gets the owning tenant id, or the empty string (the default) for the host scope.</summary>
@@ -68,7 +66,6 @@ public sealed record SequencePartitionQuery
 }
 
 /// <summary>The filters of an <see cref="ISequenceInspector.GetSummaryAsync" /> call.</summary>
-[PublicAPI]
 public sealed record SequenceSummaryQuery
 {
     /// <summary>

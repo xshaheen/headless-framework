@@ -114,7 +114,7 @@ public sealed class RetryTestCaseRunner
         {
             // This is really the only tricky bit: we need to capture and delay messages (since those will
             // contain run status) until we know we've decided to accept the final result.
-            var delayedMessageBus = new DelayedMessageBus(ctx.MessageBus);
+            var delayedMessageBus = new DelayedMessageBus(ctx.MessageBus, ctx.CancellationTokenSource);
             var aggregator = ctx.Aggregator.Clone();
 
             var result = await XunitTestRunner
@@ -132,7 +132,11 @@ public sealed class RetryTestCaseRunner
                 )
                 .ConfigureAwait(false);
 
-            if (!(aggregator.HasExceptions || result.Failed != 0) || ++runCount >= maxRetries)
+            if (
+                !(aggregator.HasExceptions || result.Failed != 0)
+                || ctx.CancellationTokenSource.IsCancellationRequested
+                || ++runCount >= maxRetries
+            )
             {
                 delayedMessageBus.Dispose(); // Sends all the delayed messages
                 return result;
@@ -143,8 +147,6 @@ public sealed class RetryTestCaseRunner
                 test.TestDisplayName,
                 runCount
             );
-
-            ctx.Aggregator.Clear();
         }
     }
 }

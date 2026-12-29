@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// it into the <c>FactoryCacheCoordinator</c> and their own span emission. Must-be-public plumbing (DI
 /// resolves it into provider constructors); not intended for direct use.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CacheInstrumentationConfig
 {

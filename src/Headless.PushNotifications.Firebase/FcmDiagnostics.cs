@@ -23,7 +23,6 @@ namespace Headless.PushNotifications.Firebase;
 /// message content are never tags: a token is a stable device identifier and the rest is caller data.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class FcmDiagnostics
 {
     /// <summary>The activity-source and meter name (<c>Headless.PushNotifications.Firebase</c>).</summary>
@@ -42,7 +41,6 @@ public static class FcmDiagnostics
 }
 
 /// <summary>Attribute names the Firebase provider puts on its metrics and spans.</summary>
-[PublicAPI]
 public static class FcmTags
 {
     /// <summary>

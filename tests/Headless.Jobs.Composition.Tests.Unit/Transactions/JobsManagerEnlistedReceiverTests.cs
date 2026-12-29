@@ -31,7 +31,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         var batch = () => sut.Time.AddBatchAsync([root], AbortToken);
         await batch.Should().ThrowAsync<InvalidOperationException>().WithMessage(_NoRelationalResourceRefusal);
         middlewareCalls.Should().Be(0);
-        sut.Writer.DidNotReceive().ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<bool>());
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
         await sut
             .Persistence.DidNotReceive()
             .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
@@ -51,7 +52,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
             }
         );
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        sut.Writer.When(writer => writer.ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), keyed))
+        var validation = keyed ? CoordinatedContextValidation.Keyed : CoordinatedContextValidation.None;
+        sut.Writer.When(writer => writer.ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), validation))
             .Do(_ => throw new NotSupportedException("configured capability rejected"));
         var candidate = _FutureTimeJob();
         Func<Task> write = keyed
@@ -103,11 +105,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
                 Arg.Any<IRelationalUnitOfWorkResource>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(call => new JobScheduleResult(
-                JobScheduleDisposition.Created,
-                call.Arg<TimeJobEntity>().Id,
-                1,
-                JobStatus.Idle
+            .Returns(call => new KeyedJobWriteResult(
+                new JobScheduleResult(JobScheduleDisposition.Created, call.Arg<TimeJobEntity>().Id, 1, JobStatus.Idle)
             ));
         var result = await sut.Time.ScheduleKeyedAsync(
             new JobKey("provisional"),
@@ -125,6 +124,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         await _StartWorkerAsync(sut);
         await restarted.Task.WaitAsync(_WaitTimeout, AbortToken);
         sut.Scheduler.Received(1).Restart();
+        await sut
+            .Writer.Received(1)
+            .RestampChangesAsync(
+                JobChangeKind.TimeJob,
+                Arg.Is<Guid[]>(ids => ids.Length == 1 && ids[0] == result.RunId),
+                Arg.Any<CancellationToken>()
+            );
         await sut
             .Persistence.DidNotReceive()
             .ScheduleKeyedTimeJobAsync(
@@ -178,7 +184,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         var batch = () => sut.Cron.AddBatchAsync([_CronJob(), _CronJob()], AbortToken);
         await batch.Should().ThrowAsync<InvalidOperationException>().WithMessage(_NoRelationalResourceRefusal);
         middlewareCalls.Should().Be(0);
-        sut.Writer.DidNotReceive().ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<bool>());
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
         await sut
             .Persistence.DidNotReceive()
             .InsertCronJobsAsync(
@@ -207,6 +214,69 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
             .InsertCronJobsAsync(
                 Arg.Any<CronJobEntity[]>(),
                 Arg.Any<CronSchedulePositionSeeder>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task enlisted_calls_reject_a_completed_transaction_before_schedule_middleware()
+    {
+        var middlewareCalls = 0;
+        using var dispatch = _ReplaceScheduleDispatch(
+            (_, next, ct) =>
+            {
+                middlewareCalls++;
+                return next(ct);
+            }
+        );
+        var sut = _CreateSut(CoordinatorMode.CompletedTransactionRelational, withWriter: true);
+
+        var viaJobs = () => sut.Jobs.EnqueueAsync<RoutingJob>(AbortToken);
+        var viaTime = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+        var viaCron = () => sut.Cron.AddAsync(_CronJob(), AbortToken);
+
+        await viaJobs.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");
+        await viaTime.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");
+        await viaCron.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");
+
+        middlewareCalls.Should().Be(0);
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
+        sut.Coordinator!.OnCommitCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task enlisted_keyed_replace_restamps_both_superseded_and_new_rows_after_commit()
+    {
+        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
+        var supersededId = Guid.NewGuid();
+        var newId = Guid.NewGuid();
+        sut.Writer.WriteKeyedTimeJobAsync(
+                Arg.Any<JobKey>(),
+                Arg.Any<TimeJobEntity>(),
+                Arg.Any<long?>(),
+                Arg.Any<IRelationalUnitOfWorkResource>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new KeyedJobWriteResult(
+                    new JobScheduleResult(JobScheduleDisposition.Replaced, newId, 2, JobStatus.Idle),
+                    supersededId
+                )
+            );
+
+        await sut.Time.ScheduleKeyedAsync(new JobKey("replace-restamp"), _FutureTimeJob(), 1, AbortToken);
+
+        var restarted = _Restarted(sut);
+        await sut.Coordinator!.CommitAsync();
+        await _StartWorkerAsync(sut);
+        await restarted.Task.WaitAsync(_WaitTimeout, AbortToken);
+
+        await sut
+            .Writer.Received(1)
+            .RestampChangesAsync(
+                JobChangeKind.TimeJob,
+                Arg.Is<Guid[]>(ids => ids.Length == 2 && ids[0] == supersededId && ids[1] == newId),
                 Arg.Any<CancellationToken>()
             );
     }

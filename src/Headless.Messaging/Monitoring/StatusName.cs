@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// Additional members may be added in future versions, so consumers that switch on this enum should
 /// include a default branch to handle values they do not recognize.
 /// </remarks>
-[PublicAPI]
 public enum StatusName
 {
     /// <summary>Processing failed permanently; the message will not be retried.</summary>

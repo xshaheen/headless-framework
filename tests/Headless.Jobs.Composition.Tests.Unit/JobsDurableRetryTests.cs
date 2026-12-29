@@ -6,6 +6,7 @@ using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Primitives;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -65,7 +66,7 @@ public sealed class JobsDurableRetryTests : TestBase
         // given: a job that calls a service returning a result, and lets the retry policy see the failure
         await using var fixture = HandlerFixture.Create(rescheduled: 1);
         var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(60)], run: () =>
-            Result<string>.Failure(Error.NotFound("Invoice", 7)).GetValueOrThrow()
+            Result<string>.Failure(Error.NotFound("invoice:not_found", "The invoice does not exist.")).GetValueOrThrow()
         );
 
         // when
@@ -646,6 +647,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     [_Function] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (services, _, _) => services.GetRequiredService<RetryProbe>().RunAsync(),
                         MaxConcurrency = 0,
@@ -654,6 +656,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     [_OtherFunction] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (services, _, _) =>
                         {

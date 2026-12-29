@@ -62,4 +62,25 @@ public sealed class TusFileSystemStoreOptionsTests : TestBase
         // then
         act.Should().Throw<FluentValidation.ValidationException>().WithMessage("*absolute*");
     }
+
+    [Fact]
+    public void should_report_validation_error_without_throwing_when_base_directory_path_is_null()
+    {
+        // when
+        var result = new TusFileSystemStoreOptionsValidator().Validate(
+            new TusFileSystemStoreOptions { BaseDirectoryPath = null! }
+        );
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .ContainSingle(e =>
+                string.Equals(
+                    e.PropertyName,
+                    nameof(TusFileSystemStoreOptions.BaseDirectoryPath),
+                    StringComparison.Ordinal
+                )
+            );
+    }
 }

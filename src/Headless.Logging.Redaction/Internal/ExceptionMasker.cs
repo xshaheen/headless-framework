@@ -25,12 +25,45 @@ internal static class ExceptionMasker
     /// Returns <paramref name="exception"/> itself when no message or data value in the chain
     /// matched; otherwise a masked copy, or a <see cref="RedactedException"/>.
     /// </summary>
-    public static Exception Mask<TState>(Exception exception, Func<string, TState, string> mask, TState state)
+    public static Exception Mask<TState>(Exception exception, Func<string, TState, string> mask, TState state) =>
+        Mask(
+            exception,
+            static (text, scope) => scope.Mask(text, scope.State),
+            static (_, value, scope) => ValueMasker.Mask(value, scope.Mask, scope.State),
+            (Mask: mask, State: state)
+        );
+
+    /// <summary>
+    /// Walks <paramref name="exception"/> and its inner exceptions, applying <paramref name="maskText"/> (when
+    /// supplied) to messages and stack traces and <paramref name="maskDataValue"/> to each <see cref="Exception.Data"/>
+    /// entry. Returns <paramref name="exception"/> itself when nothing changed.
+    /// </summary>
+    public static Exception Mask<TState>(
+        Exception exception,
+        Func<string, TState, string>? maskText,
+        Func<object, object?, TState, object?> maskDataValue,
+        TState state
+    )
     {
-        var message = exception.Message;
-        var maskedMessage = mask(message, state);
-        var maskedData = _MaskData(exception, mask, state);
-        var changed = maskedData is not null || !string.Equals(maskedMessage, message, StringComparison.Ordinal);
+        try
+        {
+            return _MaskCore(exception, maskText, maskDataValue, state);
+        }
+#pragma warning disable CA1031 // A log call or telemetry mask is the boundary: an unreadable exception node becomes a stand-in rather than failing the caller.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            return RedactedException.Failed(exception, ex);
+        }
+    }
+
+    private static Exception _MaskCore<TState>(
+        Exception exception,
+        Func<string, TState, string>? maskText,
+        Func<object, object?, TState, object?> maskDataValue,
+        TState state
+    )
+    {
         Exception[]? inners = null;
 
         if (exception is AggregateException aggregate)
@@ -39,7 +72,7 @@ internal static class ExceptionMasker
 
             for (var i = 0; i < members.Count; i++)
             {
-                var masked = Mask(members[i], mask, state);
+                var masked = Mask(members[i], maskText, maskDataValue, state);
 
                 if (!ReferenceEquals(masked, members[i]))
                 {
@@ -51,13 +84,28 @@ internal static class ExceptionMasker
         }
         else if (exception.InnerException is { } innerException)
         {
-            var masked = Mask(innerException, mask, state);
+            var masked = Mask(innerException, maskText, maskDataValue, state);
 
             if (!ReferenceEquals(masked, innerException))
             {
                 inners = [masked];
             }
         }
+
+        var maskedData = _MaskData(exception, maskDataValue, state);
+        string? maskedMessage = null;
+        var messageChanged = false;
+
+        // AggregateException.Message reads every member's Message: when a member already changed (for example, a
+        // throwing member replaced by a stand-in), read the message from the copied aggregate below instead.
+        if (maskText is not null && !(exception is AggregateException && inners is not null))
+        {
+            var message = exception.Message;
+            maskedMessage = RedactionFailure.MaskText(message, maskText, state);
+            messageChanged = !string.Equals(maskedMessage, message, StringComparison.Ordinal);
+        }
+
+        var changed = maskedData is not null || messageChanged;
 
         if (!changed && inners is null)
         {
@@ -77,27 +125,43 @@ internal static class ExceptionMasker
             && ExceptionCopier.TryGetOwnMessage(exception, out var ownMessage)
             && ExceptionCopier.TryCopy(
                 exception,
-                ownMessage is null ? null : mask(ownMessage, state),
+                ownMessage is null || maskText is null
+                    ? ownMessage
+                    : RedactionFailure.MaskText(ownMessage, maskText, state),
                 inners,
                 maskedData,
                 out var copy
             )
         )
         {
+            if (maskText is null)
+            {
+                return copy;
+            }
+
             // A subclass can build Message from fields of its own, which the copy does not rewrite, so the copy is
             // used only when its message no longer matches.
             var copiedMessage = copy.Message;
 
             if (
-                string.Equals(mask(copiedMessage, state), copiedMessage, StringComparison.Ordinal)
-                && _TryMaskStackTrace(exception, copy, mask, state)
+                string.Equals(
+                    RedactionFailure.MaskText(copiedMessage, maskText, state),
+                    copiedMessage,
+                    StringComparison.Ordinal
+                ) && _TryMaskStackTrace(exception, copy, maskText, state)
             )
             {
                 return copy;
             }
         }
 
-        return new RedactedException(exception, maskedMessage, inners, maskedData, text => mask(text, state));
+        return new RedactedException(
+            exception,
+            maskedMessage ?? exception.Message,
+            inners,
+            maskedData,
+            maskText is null ? static text => text : text => RedactionFailure.MaskText(text, maskText, state)
+        );
     }
 
     /// <summary>
@@ -121,7 +185,7 @@ internal static class ExceptionMasker
             return true;
         }
 
-        var masked = mask(trace, state);
+        var masked = RedactionFailure.MaskText(trace, mask, state);
 
         if (string.Equals(masked, trace, StringComparison.Ordinal))
         {
@@ -134,12 +198,13 @@ internal static class ExceptionMasker
     }
 
     /// <summary>
-    /// Returns a new dictionary holding every entry of the exception's <see cref="Exception.Data"/> with its value masked the way log property
-    /// values are, or <see langword="null"/> when no value matched. Keys are kept as they are.
+    /// Returns a new dictionary holding every entry of the exception's <see cref="Exception.Data"/> with its value
+    /// transformed by <paramref name="maskDataValue"/>, or <see langword="null"/> when no value changed. Keys are kept
+    /// as they are.
     /// </summary>
     private static ListDictionary? _MaskData<TState>(
         Exception exception,
-        Func<string, TState, string> mask,
+        Func<object, object?, TState, object?> maskDataValue,
         TState state
     )
     {
@@ -161,13 +226,18 @@ internal static class ExceptionMasker
             return null;
         }
 
-        var entries = new DictionaryEntry[data.Count];
-        data.CopyTo(entries, 0);
+        List<DictionaryEntry> entries = [with(data.Count)];
+
+        foreach (DictionaryEntry entry in data)
+        {
+            entries.Add(entry);
+        }
+
         ListDictionary? masked = null;
 
-        for (var i = 0; i < entries.Length; i++)
+        for (var i = 0; i < entries.Count; i++)
         {
-            var value = ValueMasker.Mask(entries[i].Value, mask, state);
+            var value = maskDataValue(entries[i].Key, entries[i].Value, state);
 
             if (masked is null)
             {

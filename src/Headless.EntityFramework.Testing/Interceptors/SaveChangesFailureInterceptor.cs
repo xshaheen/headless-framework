@@ -33,7 +33,6 @@ namespace Headless.EntityFramework.Testing;
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
 /// </exception>
-[PublicAPI]
 public class SaveChangesFailureInterceptor(
     Func<DbContext, Exception> exceptionFactory,
     Func<DbContext, bool>? shouldFire = null,
@@ -181,7 +180,6 @@ public class SaveChangesFailureInterceptor(
 /// setup and call <see cref="SaveChangesFailureInterceptor.Arm"/> right before the save under test. Defaults to
 /// <see langword="true"/>.
 /// </param>
-[PublicAPI]
 public sealed class SaveChangesFailureInterceptor<TEntity>(
     Func<DbContext, Exception> exceptionFactory,
     Func<EntityEntry<TEntity>, bool>? entryFilter = null,

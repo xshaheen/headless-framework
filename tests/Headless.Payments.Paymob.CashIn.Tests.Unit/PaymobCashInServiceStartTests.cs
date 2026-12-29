@@ -298,6 +298,91 @@ public sealed class PaymobCashInServiceStartTests : TestBase
         result.Error!.Code.Should().Be("cash_in:outcome_unknown");
     }
 
+    [Fact]
+    public async Task should_not_throw_when_saved_token_response_has_null_is_3d_secure()
+    {
+        // given
+        var orderId = _SetupOrder();
+        _SetupPaymentKey();
+        var pay = _With(CashInTestData.SavedTokenPayResponse(Faker), "is_3d_secure", value: null);
+        _broker
+            .CreateSavedTokenPayAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(PaymobCashInResult.Succeeded(pay));
+
+        // when
+        await using var provider = _Provider();
+        var result = await provider
+            .GetRequiredService<IPaymobCashInService>()
+            .StartAsync(_SavedTokenRequest(), AbortToken);
+
+        // then
+        result.IsSucceeded.Should().BeTrue();
+        result.Data!.OrderId.Should().Be(orderId);
+        result.Data.TransactionId.Should().Be(pay.Id);
+        result.Data.Is3DSecure.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_preserve_order_id_when_payment_key_fails_or_is_blank()
+    {
+        // given
+        var orderId = _SetupOrder();
+        _broker
+            .RequestPaymentKeyAsync(Arg.Any<CashInPaymentKeyRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                PaymobCashInResult.Rejected<CashInPaymentKeyResponse>(
+                    new PaymobCashInResultError("key failed", HttpStatusCode.BadRequest)
+                )
+            );
+
+        // when
+        await using var provider = _Provider();
+        var service = provider.GetRequiredService<IPaymobCashInService>();
+        var failedKey = await service.StartAsync(
+            new PaymobCardCashInRequest(100, _Customer(), 1, "iframe-1"),
+            AbortToken
+        );
+
+        _broker
+            .RequestPaymentKeyAsync(Arg.Any<CashInPaymentKeyRequest>(), Arg.Any<CancellationToken>())
+            .Returns(PaymobCashInResult.Succeeded(new CashInPaymentKeyResponse { PaymentKey = " " }));
+        var blankKey = await service.StartAsync(
+            new PaymobCardCashInRequest(100, _Customer(), 1, "iframe-1"),
+            AbortToken
+        );
+
+        // then
+        failedKey.IsRejected.Should().BeTrue();
+        failedKey.OrderId.Should().Be(orderId);
+        blankKey.IsRejected.Should().BeTrue();
+        blankKey.OrderId.Should().Be(orderId);
+    }
+
+    [Fact]
+    public async Task should_validate_customer_and_channel_fields_before_creating_an_order()
+    {
+        // given
+        await using var provider = _Provider();
+        var service = provider.GetRequiredService<IPaymobCashInService>();
+
+        // when
+        var nullCustomer = () => service.StartAsync(new PaymobCardCashInRequest(100, null!, 1, "iframe-1"), AbortToken);
+        var blankIframe = () => service.StartAsync(new PaymobCardCashInRequest(100, _Customer(), 1, " "), AbortToken);
+        var blankWallet = () => service.StartAsync(new PaymobWalletCashInRequest(100, "", _Customer(), 1), AbortToken);
+        var blankCardToken = () =>
+            service.StartAsync(new PaymobCardSavedTokenCashInRequest(100, _Customer(), 1, " "), AbortToken);
+        var extremeAmount = () =>
+            service.StartAsync(new PaymobCardCashInRequest(decimal.MaxValue, _Customer(), 1, "iframe-1"), AbortToken);
+
+        // then
+        await nullCustomer.Should().ThrowAsync<ArgumentNullException>();
+        await blankIframe.Should().ThrowAsync<ArgumentException>();
+        await blankWallet.Should().ThrowAsync<ArgumentException>();
+        await blankCardToken.Should().ThrowAsync<ArgumentException>();
+        await extremeAmount.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await _broker.DidNotReceiveWithAnyArgs().CreateOrderAsync(default!, Arg.Any<CancellationToken>());
+    }
+
     private string _SetupOrder()
     {
         var order = CashInTestData.CreateOrderResponse(Faker);

@@ -20,10 +20,17 @@ internal static class PostgreSqlLocalizedTextSearchSchemaContribution
             schema: options.Schema,
             steps:
             [
+                // Shipped step 1 stays frozen so upgraded databases verify its recorded checksum; step 2 ensures
+                // localized_text_v1(jsonb) is created even when an overload with different argument types already exists.
                 new SchemaStep(
                     "1",
                     "Create localized_text_v1.",
-                    PostgreSqlLocalizedTextSearchFunction.CreateSql(options.Schema)
+                    PostgreSqlLocalizedTextSearchFunction.CreateSql(options.Schema, checkArgTypes: false)
+                ),
+                new SchemaStep(
+                    "2",
+                    "Ensure localized_text_v1(jsonb) exists regardless of same-named overloads.",
+                    PostgreSqlLocalizedTextSearchFunction.CreateSql(options.Schema, checkArgTypes: true)
                 ),
             ]
         );

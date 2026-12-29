@@ -12,59 +12,26 @@ namespace Headless.Messaging;
 /// generated <see cref="IMessagingModule"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IMessagingBuilder
 {
     /// <summary>
-    /// Registers a message-name mapping for a message type to enable type-safe publishing.
-    /// </summary>
-    /// <typeparam name="TMessage">The message type.</typeparam>
-    /// <param name="messageName">The message name to publish to.</param>
-    /// <returns>The current <see cref="IMessagingBuilder"/> instance for method chaining.</returns>
-    /// <exception cref="ArgumentException">Thrown if <paramref name="messageName"/> is not a valid message name.</exception>
-    /// <remarks>
-    /// <para>
-    /// Message-name mappings enable type-safe publishing by associating message types with their destination message names.
-    /// This eliminates magic strings and enables compile-time verification of message routing.
-    /// </para>
-    /// <para>
-    /// The mapping is folded with the host's other message declarations when messaging builds its consumer registry, at
-    /// startup or at an earlier publish; a second mapping of <typeparamref name="TMessage"/> to a different name fails
-    /// there.
-    /// </para>
-    /// <para>
-    /// <strong>Example:</strong>
-    /// <code>
-    /// options.WithMessageNameMapping&lt;OrderPlaced&gt;("orders.placed");
-    /// options.WithMessageNameMapping&lt;OrderCancelled&gt;("orders.cancelled");
-    ///
-    /// // Later in code:
-    /// await publisher.PublishAsync(new OrderPlaced { OrderId = 123 });
-    /// // ^ automatically publishes to "orders.placed"
-    /// </code>
-    /// </para>
-    /// </remarks>
-    IMessagingBuilder WithMessageNameMapping<TMessage>(string messageName)
-        where TMessage : class;
-
-    /// <summary>
-    /// Configures convention-based message naming.
+    /// Configures how the response type of a request is named when no topic or message contract names it.
     /// </summary>
     /// <param name="configure">A delegate to configure the messaging conventions.</param>
     /// <returns>The current <see cref="IMessagingBuilder"/> instance for method chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="configure"/> is null.</exception>
     /// <remarks>
     /// <para>
-    /// Conventions allow automatic message-name generation from message types, reducing boilerplate
-    /// and ensuring consistent naming across your messaging infrastructure.
+    /// Published, enqueued, and consumed messages take their name from their topic, never from a convention. Both sides of
+    /// a request must name its response the same way, so use the same conventions in both services.
     /// </para>
     /// <para>
     /// <strong>Example:</strong>
     /// <code>
     /// options.UseConventions(c =>
     /// {
-    ///     c.UseKebabCaseMessageNames(); // OrderCreated → order-created
-    ///     c.WithMessageNameSuffix(".v1"); // → order-created.v1
+    ///     c.UseKebabCaseMessageNames(); // OrderQuote → order-quote
+    ///     c.WithMessageNameSuffix(".v1"); // → order-quote.v1
     /// });
     /// </code>
     /// </para>

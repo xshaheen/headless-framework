@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Logging;
 
 /// <summary>Options for the Headless logging profile and the startup logger.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class HeadlessLoggingOptions
 {

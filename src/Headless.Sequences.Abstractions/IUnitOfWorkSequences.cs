@@ -16,7 +16,6 @@ namespace Headless.Sequences;
 /// resource, carries a completed transaction, or carries a transaction the configured provider cannot write
 /// through. Application code reaches it through <c>unit.Sequences</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkSequences : IUnitOfWorkFeature
 {

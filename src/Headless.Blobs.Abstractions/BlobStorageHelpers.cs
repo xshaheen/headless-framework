@@ -168,10 +168,7 @@ public static class BlobStorageHelpers
     /// <param name="items">The non-empty window.</param>
     /// <param name="keySelector">Selects an item's sort key.</param>
     /// <returns>The index of the max-key item.</returns>
-    public static int IndexOfMaxKey<T>(
-        IReadOnlyList<T> items,
-        [InstantHandle] [RequireStaticDelegate] Func<T, string> keySelector
-    )
+    public static int IndexOfMaxKey<T>(IReadOnlyList<T> items, Func<T, string> keySelector)
     {
         var maxIndex = 0;
 
@@ -217,7 +214,7 @@ public static class BlobStorageHelpers
             .Replace("\\*", ".*", StringComparison.Ordinal)
             .Replace("\\?", ".", StringComparison.Ordinal);
 
-        var regex = new Regex($"^{regexText}$", RegexOptions.ExplicitCapture, RegexPatterns.MatchTimeout);
+        var regex = new Regex($@"^{regexText}\z", RegexOptions.ExplicitCapture, RegexPatterns.MatchTimeout);
 
         // Past the cap the matcher is still returned, just not retained — bypassing beats evicting here because the
         // cache exists for a small, stable pattern set and an unbounded-pattern caller gains nothing from either.
@@ -322,6 +319,8 @@ public static class BlobStorageHelpers
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (items.Count == 0)
         {
             return [];
@@ -410,6 +409,8 @@ public static class BlobStorageHelpers
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (await destinationExistsAsync(cancellationToken).ConfigureAwait(false))
         {
             // Reject an occupied destination: Move never overwrites. This also guarantees the compensating delete

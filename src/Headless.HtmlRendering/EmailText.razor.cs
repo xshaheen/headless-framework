@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe paragraph (<c>&lt;p&gt;</c>) with inline typography, RTL/LTR direction, and cascaded
 /// <see cref="EmailLayoutTheme"/> colors and font stack.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailText : HtmlComponentBase
 {
     [CascadingParameter]

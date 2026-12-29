@@ -47,4 +47,14 @@ public sealed class RandomExtensionsTests
         // then
         act.Should().ThrowExactly<ArgumentException>();
     }
+
+    [Fact]
+    public void should_throw_argument_null_when_random_is_null_for_random_helpers()
+    {
+        Random? random = null;
+
+        FluentActions.Invoking(() => random!.GetRandomOf(1, 2)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => random!.GetRandomOfList([1, 2])).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => random!.GenerateRandomizedList([1, 2])).Should().Throw<ArgumentNullException>();
+    }
 }

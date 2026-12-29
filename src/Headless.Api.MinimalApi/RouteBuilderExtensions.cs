@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Permissions;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -10,7 +11,6 @@ using Microsoft.AspNetCore.Routing;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class RouteBuilderExtensions
 {
     /// <summary>Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint.</summary>
@@ -44,6 +44,33 @@ public static class RouteBuilderExtensions
         return builder
             .WithMetadata(requirement, IfMatchEnforcedMetadata.Instance)
             .AddEndpointFilter(new IfMatchEndpointFilter(requirement));
+    }
+
+    /// <summary>
+    /// Requires the current user to be granted <paramref name="permission"/>. An anonymous caller is challenged (401),
+    /// and a caller without the permission is refused (403). An undefined or disabled permission is never granted.
+    /// </summary>
+    /// <remarks>
+    /// The app must call <c>AddHeadlessPermissions</c>, which registers the handler that reads the grants. The app's
+    /// default authorization policy applies too, unless the endpoint names a policy of its own, which then applies in
+    /// its place. The fallback policy does not apply. A call on a route group and one on an endpoint inside it both
+    /// apply. An MVC action names the same permission with <c>[Authorize("Orders.Edit")]</c>, because an attribute
+    /// cannot take a field.
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="permission">The permission the caller must be granted.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="permission"/> is <see langword="null"/>.</exception>
+    public static TBuilder RequirePermission<TBuilder>(this TBuilder builder, Permission permission)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(permission);
+
+        // Not RequireAuthorization(permission.Name): a policy name carries the app's PolicyNamePrefix, and an undefined
+        // one fails the request with a 500 instead of refusing it.
+        return builder.RequireBesidePolicy(new PermissionRequirement(permission));
     }
 
     /// <summary>
@@ -123,8 +150,9 @@ public static class RouteBuilderExtensions
     /// before the endpoint handler is invoked.
     /// </summary>
     /// <remarks>
-    /// Headless.OpenApi documents the 400 the filter writes for a missing body and the 422 it writes for validation
-    /// errors on every operation, so the filter adds no response metadata.
+    /// A mediator request passes through, because sending it validates it. Headless.OpenApi documents the 400 the filter
+    /// writes for a missing body and the 422 it writes for validation errors on every operation, so the filter adds no
+    /// response metadata.
     /// </remarks>
     /// <typeparam name="TArgument">The request type whose validators should be applied.</typeparam>
     /// <param name="builder">The route handler builder to add the filter to.</param>
@@ -148,6 +176,10 @@ public static class RouteBuilderExtensions
     /// parameter gets no filter. All failures of all validated arguments return together as one 422 response; the
     /// handler does not run. Headless.OpenApi documents that 422 on every operation, so the filter adds no response
     /// metadata.
+    /// </para>
+    /// <para>
+    /// A mediator request is left out, because sending it validates it. An endpoint that takes one and never sends it
+    /// is therefore not validated.
     /// </para>
     /// <para>
     /// Do not also apply <see cref="Validate{TArgument}"/> for the same argument, or its validators run twice.
@@ -249,25 +281,25 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
-    /// Maps every endpoint of <typeparamref name="TGroup"/>, which is one endpoint group or an assembly's generated
-    /// <c>EndpointsModule</c>.
+    /// Maps every endpoint group of the modules added with <c>services.AddModule&lt;AppModule&gt;()</c>. Call it once, on the
+    /// application or on one route group, to put every group under that route group's prefix and conventions.
     /// </summary>
     /// <remarks>
-    /// Call it once per group: a second call on the same route builder maps the same routes again, and a request to one
-    /// of them then fails as ambiguous.
+    /// Modules map in the order they were added, and the groups of one module in the ordinal order of their names. A host
+    /// that adds a module and never calls this method fails at startup. To give some groups another prefix or policy, set
+    /// the policy on the endpoints inside the group's own <c>Map</c>.
     /// </remarks>
-    /// <typeparam name="TGroup">The endpoint group to map.</typeparam>
     /// <param name="endpoints">
-    /// The application or route group to map on. A route group's prefix and conventions apply to every mapped endpoint.
+    /// The application or route group to map on. A route group's prefix and conventions apply to every endpoint this call maps.
     /// </param>
     /// <returns><paramref name="endpoints"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> is <see langword="null"/>.</exception>
-    public static IEndpointRouteBuilder MapEndpoints<TGroup>(this IEndpointRouteBuilder endpoints)
-        where TGroup : IEndpointGroup, allows ref struct
+    /// <exception cref="InvalidOperationException">No added module has an endpoint group, or this method was already called.</exception>
+    public static IEndpointRouteBuilder MapEndpoints(this IEndpointRouteBuilder endpoints)
     {
         Argument.IsNotNull(endpoints);
 
-        TGroup.Map(endpoints);
+        EndpointGroupMappings.Of(endpoints).MapRecorded(endpoints);
 
         return endpoints;
     }

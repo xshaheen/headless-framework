@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// </remarks>
 /// <param name="requestId">The request's identifier.</param>
 /// <param name="timeout">How long the caller waited.</param>
-[PublicAPI]
 public sealed class RequestTimeoutException(string? requestId, TimeSpan timeout)
     : RequestReplyException($"No reply arrived within {timeout} for request '{requestId}'.", requestId)
 {

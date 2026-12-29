@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -39,21 +41,23 @@ public sealed class DomainEventGatingTests : TestBase
         (await harness.CreateContext().Set<Order>().CountAsync(AbortToken)).Should().Be(1);
     }
 
-    [Fact]
-    public async Task should_dispatch_only_handled_lifecycle_event_inside_a_transaction()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispatch_only_handled_lifecycle_event_inside_a_transaction(bool synchronous)
     {
         // given
         var recorder = new Recorder();
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton(recorder);
-            services.AddScoped<IDomainEventHandler<EntityCreatedEventData<Order>>, CreatedHandler>();
+            services.AddDomainEventHandler<EntityCreatedEventData<Order>, CreatedHandler>();
         });
         var db = harness.CreateContext();
 
         // when
         db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then
         recorder.Created.Should().Be(1);
@@ -61,15 +65,17 @@ public sealed class DomainEventGatingTests : TestBase
         harness.Transactions.Should().Be(1);
     }
 
-    [Fact]
-    public async Task should_dispatch_explicit_event_inside_a_transaction_when_it_has_a_handler()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispatch_explicit_event_inside_a_transaction_when_it_has_a_handler(bool synchronous)
     {
         // given
         var recorder = new Recorder();
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton(recorder);
-            services.AddScoped<IDomainEventHandler<OrderPlaced>, PlacedHandler>();
+            services.AddDomainEventHandler<OrderPlaced, PlacedHandler>();
         });
         var db = harness.CreateContext();
         var order = new Order { Id = Guid.CreateVersion7(), Name = "a" };
@@ -77,7 +83,7 @@ public sealed class DomainEventGatingTests : TestBase
 
         // when
         db.Add(order);
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then
         recorder.Placed.Should().Be(1);
@@ -107,23 +113,33 @@ public sealed class DomainEventGatingTests : TestBase
         (await harness.CreateContext().Set<Order>().SingleAsync(AbortToken)).Name.Should().Be("b");
     }
 
-    public static TheoryData<Type, Type> ModifiedHandlers =>
-        new()
-        {
-            { typeof(EntityUpdatedEventData<Order>), typeof(RecordingHandler<EntityUpdatedEventData<Order>>) },
-            { typeof(EntityChangedEventData<Order>), typeof(RecordingHandler<EntityChangedEventData<Order>>) },
-        };
-
     [Theory]
-    [MemberData(nameof(ModifiedHandlers))]
-    public async Task should_dispatch_only_the_handled_update_event_inside_a_transaction(Type payload, Type handler)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_dispatch_only_the_handled_update_event_inside_a_transaction(bool changed, bool synchronous)
     {
         // given
         var recorder = new Recorder();
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton(recorder);
-            services.AddScoped(typeof(IDomainEventHandler<>).MakeGenericType(payload), handler);
+
+            if (changed)
+            {
+                services.AddDomainEventHandler<
+                    EntityChangedEventData<Order>,
+                    RecordingHandler<EntityChangedEventData<Order>>
+                >();
+            }
+            else
+            {
+                services.AddDomainEventHandler<
+                    EntityUpdatedEventData<Order>,
+                    RecordingHandler<EntityUpdatedEventData<Order>>
+                >();
+            }
         });
         var db = harness.CreateContext();
         var order = new Order { Id = Guid.CreateVersion7(), Name = "a" };
@@ -133,23 +149,27 @@ public sealed class DomainEventGatingTests : TestBase
 
         // when
         order.Name = "b";
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then
-        recorder.Payloads.Should().Equal(payload);
+        recorder
+            .Payloads.Should()
+            .Equal(changed ? typeof(EntityChangedEventData<Order>) : typeof(EntityUpdatedEventData<Order>));
         recorder.SawTransaction.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task should_dispatch_a_handled_delete_event_inside_a_transaction()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispatch_a_handled_delete_event_inside_a_transaction(bool synchronous)
     {
         // given
         var recorder = new Recorder();
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton(recorder);
-            services.AddScoped<
-                IDomainEventHandler<EntityDeletedEventData<Order>>,
+            services.AddDomainEventHandler<
+                EntityDeletedEventData<Order>,
                 RecordingHandler<EntityDeletedEventData<Order>>
             >();
         });
@@ -160,36 +180,40 @@ public sealed class DomainEventGatingTests : TestBase
 
         // when
         db.Remove(order);
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then
         recorder.Payloads.Should().Equal(typeof(EntityDeletedEventData<Order>));
         recorder.SawTransaction.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task should_dispatch_lifecycle_events_to_open_generic_handler()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispatch_lifecycle_events_to_open_generic_handler(bool synchronous)
     {
         // given
         var recorder = new Recorder();
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton(recorder);
-            services.AddScoped(typeof(IDomainEventHandler<>), typeof(AnyEventHandler<>));
+            services.AddDomainEventHandler(typeof(AnyEventHandler<>));
         });
         var db = harness.CreateContext();
 
         // when
         db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then: created and changed both reach the open generic handler
         recorder.Any.Should().Be(2);
         harness.Transactions.Should().Be(1);
     }
 
-    [Fact]
-    public async Task should_synthesize_and_dispatch_every_lifecycle_event_to_custom_dispatcher()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_synthesize_and_dispatch_every_lifecycle_event_to_custom_dispatcher(bool synchronous)
     {
         // given
         var dispatcher = new CountingDispatcher();
@@ -201,13 +225,294 @@ public sealed class DomainEventGatingTests : TestBase
 
         // when
         db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
-        await db.SaveChangesAsync(AbortToken);
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
 
         // then
         dispatcher
             .Payloads.Should()
             .ContainSingle(p => p is EntityCreatedEventData<Order>)
             .And.ContainSingle(p => p is EntityChangedEventData<Order>);
+    }
+
+    [Fact]
+    public async Task should_dispatch_update_and_changed_events_when_only_a_complex_property_changes()
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddDomainEventHandler<
+                EntityUpdatedEventData<ComplexOrder>,
+                RecordingHandler<EntityUpdatedEventData<ComplexOrder>>
+            >();
+            services.AddDomainEventHandler<
+                EntityChangedEventData<ComplexOrder>,
+                RecordingHandler<EntityChangedEventData<ComplexOrder>>
+            >();
+        });
+        var db = harness.CreateContext();
+        var order = new ComplexOrder
+        {
+            Id = Guid.CreateVersion7(),
+            Shipping = new ShippingInfo
+            {
+                City = "Cairo",
+                Geo = new GeoPoint { Code = "EG" },
+            },
+            OptionalNote = null,
+        };
+        db.Add(order);
+        await db.SaveChangesAsync(AbortToken);
+        recorder.Payloads.Clear();
+
+        // when — modify only a scalar inside a top-level complex property
+        order.Shipping.City = "Alexandria";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+        recorder.SawTransaction.Should().BeTrue();
+
+        // when — modify only a scalar inside a nested complex property
+        recorder.Payloads.Clear();
+        order.Shipping.Geo.Code = "AE";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — set a nullable complex property from null to a value, then back to null
+        recorder.Payloads.Clear();
+        order.OptionalNote = new OrderNote { Text = "fragile" };
+        await db.SaveChangesAsync(AbortToken);
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        recorder.Payloads.Clear();
+        order.OptionalNote = null;
+        await db.SaveChangesAsync(AbortToken);
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+    }
+
+    [Fact]
+    public async Task should_dispatch_update_and_changed_events_when_only_a_complex_collection_changes()
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddDomainEventHandler<
+                EntityUpdatedEventData<ComplexOrder>,
+                RecordingHandler<EntityUpdatedEventData<ComplexOrder>>
+            >();
+            services.AddDomainEventHandler<
+                EntityChangedEventData<ComplexOrder>,
+                RecordingHandler<EntityChangedEventData<ComplexOrder>>
+            >();
+        });
+        var db = harness.CreateContext();
+        var order = new ComplexOrder
+        {
+            Id = Guid.CreateVersion7(),
+            Shipping = new ShippingInfo
+            {
+                City = "Cairo",
+                Geo = new GeoPoint { Code = "EG" },
+            },
+            Tags = [new OrderTag { Label = "urgent" }],
+            Manifest = new ShippingManifest { Stops = [new OrderTag { Label = "hub-1" }] },
+        };
+        db.Add(order);
+        await db.SaveChangesAsync(AbortToken);
+
+        // when — add an element to a top-level complex collection
+        recorder.Payloads.Clear();
+        order.Tags.Add(new OrderTag { Label = "priority" });
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a property on an existing complex collection element in place
+        recorder.Payloads.Clear();
+        order.Tags[0].Label = "standard";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a nested complex property inside a complex collection element
+        recorder.Payloads.Clear();
+        order.Tags[0].Geo.Code = "SA";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a nested complex collection inside a complex property
+        recorder.Payloads.Clear();
+        order.Manifest.Stops[0].Label = "hub-2";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_allow_run_async_replay_when_save_only_has_unhandled_domain_events(bool synchronous)
+    {
+        // given
+        await using var harness = await Harness.CreateAsync(_ => { });
+        var db = harness.CreateContext();
+        var blockRuns = 0;
+
+        // when
+        await harness.UnitOfWorkFactory.RunAsync(
+            db,
+            async (_, ct) =>
+            {
+                blockRuns++;
+                var order = new Order { Id = Guid.CreateVersion7(), Name = $"attempt-{blockRuns}" };
+                order.Place();
+                db.Add(order);
+
+                if (synchronous)
+                {
+                    db.SaveChanges();
+                }
+                else
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+
+                if (blockRuns == 1)
+                {
+                    throw new DbUpdateConcurrencyException("Simulated retryable conflict.");
+                }
+            },
+            IsolationLevel.ReadCommitted,
+            EntityFrameworkConflictRetry.Create(),
+            AbortToken
+        );
+
+        // then
+        blockRuns.Should().Be(2);
+        var saved = await harness.CreateContext().Set<Order>().SingleAsync(AbortToken);
+        saved.Name.Should().Be("attempt-2");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_prevent_run_async_replay_when_save_dispatches_a_handled_domain_event(bool synchronous)
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddDomainEventHandler<OrderPlaced, PlacedHandler>();
+        });
+        var db = harness.CreateContext();
+        var conflict = new DbUpdateConcurrencyException("Simulated retryable conflict.");
+        var blockRuns = 0;
+
+        // when
+        var act = async () =>
+            await harness.UnitOfWorkFactory.RunAsync(
+                db,
+                async (_, ct) =>
+                {
+                    blockRuns++;
+                    var order = new Order { Id = Guid.CreateVersion7(), Name = $"attempt-{blockRuns}" };
+                    order.Place();
+                    db.Add(order);
+
+                    if (synchronous)
+                    {
+                        db.SaveChanges();
+                    }
+                    else
+                    {
+                        await db.SaveChangesAsync(ct);
+                    }
+
+                    throw conflict;
+                },
+                IsolationLevel.ReadCommitted,
+                EntityFrameworkConflictRetry.Create(),
+                AbortToken
+            );
+
+        // then
+        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>()).Which.Should().BeSameAs(conflict);
+        blockRuns.Should().Be(1);
+        recorder.Placed.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_refuse_a_save_whose_event_has_a_handler_without_a_route(bool synchronous)
+    {
+        // given a handler registered as a plain service
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(new Recorder());
+            services.AddScoped<IDomainEventHandler<EntityCreatedEventData<Order>>, CreatedHandler>();
+        });
+        var db = harness.CreateContext();
+        db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
+
+        // when
+        var act = async () => synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*AddDomainEventHandler<*");
+        harness.Transactions.Should().Be(0);
+        (await harness.CreateContext().Set<Order>().CountAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_run_a_handler_registered_twice_once_in_a_save(bool synchronous)
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddDomainEventHandler<EntityCreatedEventData<Order>, CreatedHandler>();
+            services.AddScoped<IDomainEventHandler<EntityCreatedEventData<Order>>, CreatedHandler>();
+        });
+        var db = harness.CreateContext();
+        db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });
+
+        // when
+        _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder.Created.Should().Be(1);
     }
 
     public sealed record OrderPlaced;
@@ -217,6 +522,46 @@ public sealed class DomainEventGatingTests : TestBase
         public string Name { get; set; } = "";
 
         public void Place() => AddDomainEvent(new OrderPlaced());
+    }
+
+    public sealed class ComplexOrder : AggregateRoot<Guid>
+    {
+        public ShippingInfo Shipping { get; set; } = new();
+
+        public OrderNote? OptionalNote { get; set; }
+
+        public List<OrderTag> Tags { get; set; } = [];
+
+        public ShippingManifest Manifest { get; set; } = new();
+    }
+
+    public sealed class ShippingInfo
+    {
+        public string City { get; set; } = "";
+
+        public GeoPoint Geo { get; set; } = new();
+    }
+
+    public sealed class GeoPoint
+    {
+        public string Code { get; set; } = "";
+    }
+
+    public sealed class OrderNote
+    {
+        public string Text { get; set; } = "";
+    }
+
+    public sealed class OrderTag
+    {
+        public string Label { get; set; } = "";
+
+        public GeoPoint Geo { get; set; } = new();
+    }
+
+    public sealed class ShippingManifest
+    {
+        public List<OrderTag> Stops { get; set; } = [];
     }
 
     private sealed class Recorder
@@ -307,6 +652,8 @@ public sealed class DomainEventGatingTests : TestBase
 
         public int Detections { get; private set; }
 
+        public IUnitOfWorkFactory UnitOfWorkFactory => _provider.GetRequiredService<IUnitOfWorkFactory>();
+
         public static async Task<Harness> CreateAsync(Action<IServiceCollection> configure, bool addDomainEvents = true)
         {
             var harness = new Harness();
@@ -373,6 +720,47 @@ public sealed class DomainEventGatingTests : TestBase
     {
         public DbSet<Order> Orders => Set<Order>();
 
+        public DbSet<ComplexOrder> ComplexOrders => Set<ComplexOrder>();
+
         public override string DefaultSchema => "";
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<ComplexOrder>(b =>
+            {
+                b.ComplexProperty(
+                    x => x.Shipping,
+                    s =>
+                    {
+                        s.ComplexProperty(x => x.Geo);
+                    }
+                );
+                b.ComplexProperty(x => x.OptionalNote);
+                b.ComplexCollection(
+                    x => x.Tags,
+                    t =>
+                    {
+                        t.ToJson();
+                        t.ComplexProperty(x => x.Geo);
+                    }
+                );
+                b.ComplexProperty(
+                    x => x.Manifest,
+                    m =>
+                    {
+                        m.ToJson();
+                        m.ComplexCollection(
+                            x => x.Stops,
+                            s =>
+                            {
+                                s.ComplexProperty(x => x.Geo);
+                            }
+                        );
+                    }
+                );
+            });
+        }
     }
 }

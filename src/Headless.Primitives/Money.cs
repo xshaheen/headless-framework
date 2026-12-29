@@ -19,7 +19,6 @@ namespace Headless.Primitives;
 /// <param name="currencyCode">The currency code (for example <c>"USD"</c>). Must be a non-blank string.</param>
 /// <exception cref="ArgumentNullException">Thrown when <paramref name="currencyCode"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException">Thrown when <paramref name="currencyCode"/> is empty or white space.</exception>
-[PublicAPI]
 [ComplexType]
 [DebuggerDisplay("{" + nameof(Amount) + "}{" + nameof(CurrencyCode) + "}")]
 public sealed class Money(decimal amount, string currencyCode)

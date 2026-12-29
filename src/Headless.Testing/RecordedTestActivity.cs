@@ -10,7 +10,6 @@ namespace Headless.Testing;
 /// without an OpenTelemetry pipeline. The listener only samples this instance's source, so parallel tests never see
 /// each other's spans.
 /// </summary>
-[PublicAPI]
 public sealed class RecordedTestActivity : IDisposable
 {
     private readonly ActivitySource _source;

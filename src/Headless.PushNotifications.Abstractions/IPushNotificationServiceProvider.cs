@@ -7,7 +7,6 @@ namespace Headless.PushNotifications;
 /// example <c>setup.AddNamed("marketing", i =&gt; i.UseFirebase(…))</c>. The default (unkeyed) service is
 /// resolved directly as <see cref="IPushNotificationService"/> and is not exposed through this provider.
 /// </summary>
-[PublicAPI]
 public interface IPushNotificationServiceProvider
 {
     /// <summary>Gets the push notification service registered under <paramref name="name"/>.</summary>

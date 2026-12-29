@@ -16,7 +16,6 @@ namespace Headless.HtmlRendering;
 ///   <item>Both set: applies each independently (for example Arabic RTL UI with <c>en-US</c> number formatting).</item>
 /// </list>
 /// </remarks>
-[PublicAPI]
 public sealed record HtmlRenderOptions
 {
     /// <summary>

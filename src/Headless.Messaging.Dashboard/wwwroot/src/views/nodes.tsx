@@ -17,13 +17,16 @@ import {
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { NodeIcon, PingIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
+import { useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import type { DashboardStateRole } from '@headless/dashboard-sdk'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { nodeMark, useMessagingCommands, viewOnlyReason } from '../messages.ts'
 import {
   CellText,
+  consumerRowId,
+  selectNodeParams,
   StaleNotice,
   useNode,
   useNodeConsumers,
@@ -170,7 +173,16 @@ function instanceText(instance: MessagingNodeInstance) {
 export default function NodesView() {
   const format = useFormat()
   const module = useModule()
+  const client = useQueryClient()
   const { nodes, forwarding } = useNode()
+  useEffect(() => {
+    // Peer states change with every forwarded call; refetch on revisit without doubling the first load or other views' mounts.
+    const state = client.getQueryState(['messaging', 'nodes'])
+
+    if (state && state.dataUpdatedAt > 0 && state.fetchStatus !== 'fetching') {
+      void client.invalidateQueries({ queryKey: ['messaging', 'nodes'] })
+    }
+  }, [client])
   const rows: NodeRow[] = (nodes.data?.items ?? []).map((item) => ({ ...item, id: item.name }))
   const frame = usePageFrame({ viewId: 'messaging.nodes', rows })
   const open = rows.find((row) => row.id === frame.openId)
@@ -355,6 +367,7 @@ function NodePanel({
   const module = useModule()
   const format = useFormat()
   const commands = useMessagingCommands()
+  const client = useQueryClient()
   const [, setParams] = useSearchParams()
   const refusal = useAllowedActions('node', [node])
   const mark = nodeMark(node)
@@ -362,18 +375,7 @@ function NodePanel({
   const ping = result ? pingMark(result, format.duration) : undefined
 
   function readThisNode() {
-    setParams((current) => {
-      const next = new URLSearchParams(current)
-      next.delete('open')
-
-      if (node.isLocal) {
-        next.delete('node')
-      } else {
-        next.set('node', node.name)
-      }
-
-      return next
-    })
+    setParams((current) => selectNodeParams(client, current, node.isLocal ? '' : node.name, undefined))
   }
 
   return (
@@ -487,7 +489,7 @@ function EveryInstanceSubscriptions({ node, forwarding }: { node: NodeRow; forwa
                 <GridField key={`${consumer.lane}~${consumer.identity}`} label={consumer.lane} span={2}>
                   {/* The link names the open node itself, not the node the session reads, so it opens on this one. */}
                   <Link
-                    to={`/messaging/consumers?open=${encodeURIComponent(consumer.identity)}&node=${encodeURIComponent(node.name)}`}
+                    to={`/messaging/consumers?open=${encodeURIComponent(consumerRowId(consumer))}&node=${encodeURIComponent(node.name)}`}
                   >
                     <Mono>{consumer.identity}</Mono>
                   </Link>

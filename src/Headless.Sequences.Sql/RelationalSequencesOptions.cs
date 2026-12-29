@@ -7,7 +7,6 @@ namespace Headless.Sequences;
 
 /// <summary>Configures common relational database settings for sequence providers.</summary>
 /// <param name="defaultTableName">The default table name for the specific database dialect.</param>
-[PublicAPI]
 public abstract class RelationalSequencesOptions(string defaultTableName)
 {
     /// <summary>

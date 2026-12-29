@@ -102,6 +102,34 @@ describe('manifest validator', () => {
       expect.stringMatching(/entry 'main\.js' is not in the build output/),
     ])
   })
+
+  it.each(['AuditLog', 'audit_log', '1jobs', 'jobs-'])('fails an invalid module id %j', (id) => {
+    expect(validateManifest(manifest({ id }), files)).toEqual([expect.stringMatching(/kebab-case/)])
+  })
+
+  it.each(['api', 'auth', 'm', 'needs-you', 'sign-in', 'shell', 'trace'])('fails reserved module id %j', (id) => {
+    expect(validateManifest(manifest({ id }), files)).toEqual([expect.stringMatching(/reserved/)])
+  })
+
+  it('fails an unknown sidebar icon key and empty sidebar or command ids and labels', () => {
+    const errors = validateManifest(
+      manifest({
+        sidebar: [{ entries: [{ id: '', label: '', route: 'runs', icon: 'cron' }] }],
+        commands: [{ id: '', label: '' }],
+      }),
+      files,
+    )
+
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/sidebar\[0\]\.entries\[0\]\.id/),
+        expect.stringMatching(/sidebar\[0\]\.entries\[0\]\.label/),
+        expect.stringMatching(/sidebar\[0\]\.entries\[0\]\.icon 'cron'/),
+        expect.stringMatching(/commands\[0\]\.id/),
+        expect.stringMatching(/commands\[0\]\.label/),
+      ]),
+    )
+  })
 })
 
 describe('bundle check', () => {

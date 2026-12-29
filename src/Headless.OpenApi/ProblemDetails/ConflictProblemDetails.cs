@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -9,9 +9,6 @@ namespace Headless.OpenApi;
 /// </summary>
 public sealed class ConflictProblemDetails : HeadlessProblemDetails
 {
-    /// <summary>
-    /// The list of business-rule violations that caused the conflict, each identified by a
-    /// <c>g:snake_case</c> error code and a human-readable message.
-    /// </summary>
-    public required List<ErrorDescriptor> Errors { get; init; }
+    /// <summary>The broken rule, identified by a stable code and a human-readable message.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

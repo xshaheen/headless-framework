@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// class always names its lane explicitly. The messages a consumer handles are exactly the <see cref="IConsume{TMessage}"/>
 /// interfaces its class implements.
 /// </remarks>
-[PublicAPI]
 public abstract class MessageConsumerAttribute : Attribute
 {
     private protected MessageConsumerAttribute(string identity)
@@ -35,10 +34,10 @@ public abstract class MessageConsumerAttribute : Attribute
     /// the consumer uses the host's default failure policy.
     /// </summary>
     /// <remarks>
-    /// The Messaging source generator reads this property and validates the type at build time, so the runtime never
-    /// creates the policy by reflection. Host tuning and configuration can still replace or adjust the declared policy.
-    /// An every-instance <see cref="BusConsumerAttribute"/> consumer cannot declare one: its deliveries are at most
-    /// once and never stored, so there is nothing to retry.
+    /// The build reads this property and validates the type, so the runtime never creates the policy by
+    /// reflection. Host tuning and configuration can still replace or adjust the declared policy. An every-instance
+    /// <see cref="BusConsumerAttribute"/> consumer cannot declare one: its deliveries are at most once and never
+    /// stored, so there is nothing to retry.
     /// </remarks>
     public Type? FailurePolicy { get; set; }
 }

@@ -17,7 +17,6 @@ namespace Headless.EntityFramework.Testing;
 /// ambient tenant, user, or request context; open a fresh scope inside the callback. The interceptor disarms
 /// atomically before invoking the callback so the callback's own save never re-triggers it.
 /// </remarks>
-[PublicAPI]
 public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : SaveChangesInterceptor
 {
     private readonly Func<DbContext, bool> _shouldFire = Argument.IsNotNull(shouldFire);
@@ -60,20 +59,27 @@ public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : Save
     {
         if (
             eventData.Context is { } context
+            && Volatile.Read(ref _beforeNextSave) is { } callback
             && _shouldFire(context)
-            && Interlocked.Exchange(ref _beforeNextSave, value: null) is { } callback
         )
         {
-            Volatile.Write(ref _fired, 1);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Task race;
-
-            using (ExecutionContext.SuppressFlow())
+            if (Interlocked.CompareExchange(ref _beforeNextSave, value: null, comparand: callback) == callback)
             {
-                race = Task.Run(() => callback(cancellationToken), cancellationToken);
-            }
+                Volatile.Write(ref _fired, 1);
 
-            await race.ConfigureAwait(false);
+                Task race;
+
+                using (ExecutionContext.SuppressFlow())
+                {
+#pragma warning disable CA2016 // Already checked before disarming; once marked Fired, the callback itself must observe the token instead of Task.Run short-circuiting it.
+                    race = Task.Run(() => callback(cancellationToken));
+#pragma warning restore CA2016
+                }
+
+                await race.ConfigureAwait(false);
+            }
         }
 
         return result;
@@ -90,7 +96,6 @@ public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : Save
 /// Optional filter over tracked <typeparamref name="TEntity"/> entries. Defaults to
 /// <see cref="EntityState.Added"/> or <see cref="EntityState.Modified"/>.
 /// </param>
-[PublicAPI]
 public sealed class SaveChangesRaceInterceptor<TEntity>(Func<EntityEntry<TEntity>, bool>? entryFilter = null)
     : SaveChangesRaceInterceptor(_CreatePredicate(entryFilter))
     where TEntity : class

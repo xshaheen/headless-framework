@@ -1,6 +1,71 @@
 ﻿<Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Argument and state validation helpers for Headless Framework packages and consumers.</Description>
+    <Description>Argument and state validation helpers, the generated application module, and the build rules every Headless Framework consumer gets.</Description>
     <PackageTags>headless;checks;dotnet</PackageTags>
   </PropertyGroup>
+  <!--
+    This package carries every framework analyzer, because it is the one package that every package with a rule to
+    enforce already reaches. To ship another analyzer or generator assembly, add its project here with the same
+    metadata; nothing else changes. Its name ends in .Analyzers, .CodeFixes, or .SourceGenerator and it is not packable.
+  -->
+  <ItemGroup Label="Analyzers handed to every project that reaches this package">
+    <ProjectReference
+      Include="..\Headless.Analyzers\Headless.Analyzers.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference
+      Include="..\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference
+      Include="..\Headless.UnitOfWork.Analyzers\Headless.UnitOfWork.Analyzers.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference
+      Include="..\Headless.UnitOfWork.Analyzers.CodeFixes\Headless.UnitOfWork.Analyzers.CodeFixes.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+  <!-- Private="false" keeps the files of the tool out of the output of every project that references this one. -->
+  <ItemGroup Label="The tool that Headless.AppMap.targets runs in the build of a host">
+    <ProjectReference
+      Include="..\Headless.AppMap.Generator\Headless.AppMap.Generator.csproj"
+      HeadlessAppMapTool="true"
+      ReferenceOutputAssembly="false"
+      Private="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Handlers of one domain event run in the order their modules were added. -->
+    <InternalsVisibleTo Include="Headless.Domain" />
+    <!-- Each runs every service of one contract, and runs a class that is registered twice once. -->
+    <InternalsVisibleTo Include="Headless.Api" />
+    <InternalsVisibleTo Include="Headless.Checks.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Mediator" />
+    <InternalsVisibleTo Include="Headless.Permissions" />
+    <InternalsVisibleTo Include="Headless.Settings" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+  <Import Project="PackAnalyzers.targets" />
+  <Import Project="PackAppMap.targets" />
+  <!-- The guides travel with the same package. NuGet records no dependency for a ReferenceOutputAssembly="false" reference. -->
+  <ItemGroup Label="The guides, on disk in every application that reaches this package">
+    <ProjectReference Include="..\Headless.Docs\Headless.Docs.csproj" TreatAsUsed="true" />
+  </ItemGroup>
 </Project>

@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted session accessor to <see cref="IUnitOfWork" />, so issuing, revoking, or re-scoping a session commits or rolls back with the
 /// business writes of the unit that makes it.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkSessionsExtensions
 {
     private const string _NotRegisteredMessage =

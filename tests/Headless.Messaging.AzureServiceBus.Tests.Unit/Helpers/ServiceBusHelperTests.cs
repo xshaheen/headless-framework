@@ -327,4 +327,37 @@ public sealed class ServiceBusHelpersTests : TestBase
         result.Name.Should().Be("servicebus");
         result.Endpoint.Should().Be("sb://mynamespace.servicebus.windows.net/");
     }
+
+    [Theory]
+    [InlineData(
+        "SharedAccessKeyName=myPolicy; SharedAccessKey=myKey; Endpoint=sb://mynamespace.servicebus.windows.net/",
+        "sb://mynamespace.servicebus.windows.net/"
+    )]
+    [InlineData(
+        "Endpoint=mynamespace.servicebus.windows.net;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey",
+        "sb://mynamespace.servicebus.windows.net/"
+    )]
+    public void should_extract_endpoint_from_connection_string_with_whitespace_or_without_scheme(
+        string connectionString,
+        string expectedEndpoint
+    )
+    {
+        var result = ServiceBusHelpers.GetBrokerAddress(connectionString, @namespace: null);
+
+        result.Name.Should().Be("servicebus");
+        result.Endpoint.Should().Be(expectedEndpoint);
+    }
+
+    [Fact]
+    public void should_throw_invalid_operation_exception_when_endpoint_uri_is_malformed()
+    {
+        const string connectionString =
+            "Endpoint=://not a valid uri;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey";
+
+        var act = () => ServiceBusHelpers.GetBrokerAddress(connectionString, @namespace: null);
+
+        act.Should()
+            .ThrowExactly<InvalidOperationException>()
+            .WithMessage("Unable to extract namespace from connection string.");
+    }
 }

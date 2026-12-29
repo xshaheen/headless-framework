@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 /// Describes a stored message the framework gave up on, after its terminal state was persisted.
 /// Passed to the <see cref="RetryPolicyOptions.OnTerminal"/> callback.
 /// </summary>
-[PublicAPI]
 public sealed class TerminalMessageInfo
 {
     /// <summary>

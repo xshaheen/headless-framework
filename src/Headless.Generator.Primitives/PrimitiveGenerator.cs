@@ -76,7 +76,8 @@ public sealed class PrimitiveGenerator : IIncrementalGenerator
                 .Select(
                     static (results, _) =>
                         results
-                            .SelectMany(x => x.Diagnostics)
+                            .GroupBy(x => x.TypeKey, StringComparer.Ordinal)
+                            .SelectMany(group => group.First().Diagnostics)
                             .Concat(Parser.FindOverlappingIdPrefixes(results))
                             .ToEquatableArray()
                 )

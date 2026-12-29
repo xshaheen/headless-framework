@@ -61,7 +61,6 @@ public sealed class PermissionGrantRecord : AggregateRoot<Guid>, IMultiTenant, I
     public DateTimeOffset? UpdatedAt { get; private set; }
 
     /// <summary>Parameterless constructor for ORM/serializer use only.</summary>
-    [UsedImplicitly]
     private PermissionGrantRecord()
     {
         Name = null!;

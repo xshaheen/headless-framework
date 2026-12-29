@@ -5,7 +5,6 @@ namespace Headless.Hosting;
 /// <summary>
 /// Thrown when a resource is not provisioned as expected, or when one or more provisioning operations failed.
 /// </summary>
-[PublicAPI]
 public sealed class ResourceProvisioningException(string? message, Exception? innerException = null)
     : InvalidOperationException(message, innerException)
 {

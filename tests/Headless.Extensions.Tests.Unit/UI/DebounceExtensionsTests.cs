@@ -3,6 +3,7 @@
 using Headless.Testing.Tests;
 using Headless.UI;
 using Microsoft.Extensions.Time.Testing;
+using Tests.Threading;
 
 namespace Tests.UI;
 
@@ -265,5 +266,39 @@ public sealed class DebounceExtensionsTests : TestBase
 
         // then
         calls.Should().BeEquivalentTo("12", "123", "1234");
+    }
+
+    [Fact]
+    public void debounce_disposes_final_timer_after_callback_fires()
+    {
+        // given
+        var clock = new LiveTimerCountingTimeProvider();
+        var count = 0;
+        Action action = () => count++;
+        var debounced = action.Debounce(TimeSpan.FromMilliseconds(100), clock);
+
+        // when
+        debounced();
+        clock.LiveTimers.Should().Be(1);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+
+        // then
+        count.Should().Be(1);
+        clock.LiveTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public void debounce_throws_upfront_when_interval_exceeds_timer_maximum()
+    {
+        // given
+        Action action = () => { };
+        Action<int> actionWithArg = _ => { };
+
+        // when / then
+        FluentActions.Invoking(() => action.Debounce(TimeSpan.MaxValue)).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions
+            .Invoking(() => actionWithArg.Debounce(TimeSpan.FromMilliseconds((double)uint.MaxValue)))
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
     }
 }

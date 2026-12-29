@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 /// They apply globally to all consumers unless overridden per consumer via
 /// <c>ConsumerCircuitBreakerOptions</c>.
 /// </remarks>
-[PublicAPI]
 public sealed class CircuitBreakerOptions
 {
     /// <summary>

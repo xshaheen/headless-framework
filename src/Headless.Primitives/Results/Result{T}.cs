@@ -15,7 +15,7 @@ namespace Headless.Primitives;
 /// <remarks>
 /// <para>
 /// The type is a C# union of <typeparamref name="T"/> and <see cref="Error"/>, so a method returns either one directly:
-/// <c>return order;</c> or <c>return Error.NotFound("Order", id);</c>.
+/// <c>return order;</c> or <c>return OrderErrors.NotFound();</c>.
 /// </para>
 /// <para>
 /// Read it with a <see langword="switch"/> over the value and the error kinds, or with
@@ -32,7 +32,7 @@ namespace Headless.Primitives;
 /// response, or serialize the value.
 /// </para>
 /// </remarks>
-[PublicAPI]
+[MustUse("return it, check TryGetError, or call GetValueOrThrow()")]
 [Union]
 [JsonConverter(typeof(ResultJsonConverter))]
 [StructLayout(LayoutKind.Auto)]
@@ -209,7 +209,6 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
 /// <remarks>
 /// It is public because the JSON source generator constructs it from the application's own assembly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResultJsonConverter : JsonConverterFactory
 {

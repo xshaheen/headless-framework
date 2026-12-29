@@ -6,7 +6,6 @@ using MoneyAmount = Headless.Primitives.MoneyAmount;
 namespace Headless.EntityFramework;
 
 /// <summary>EF Core value converter that stores <c>MoneyAmount</c> as its underlying <see cref="decimal"/> value.</summary>
-[PublicAPI]
 public sealed class MoneyAmountValueConverter : ValueConverter<MoneyAmount, decimal>
 {
     /// <summary>Initializes the converter with default mapping hints.</summary>

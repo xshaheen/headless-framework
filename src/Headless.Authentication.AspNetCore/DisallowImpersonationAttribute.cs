@@ -10,7 +10,6 @@ namespace Headless.Authentication;
 /// Declares that an MVC controller/action or Minimal API handler cannot be invoked by an impersonated session
 /// (any principal carrying an RFC 8693 <c>act</c> claim).
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class DisallowImpersonationAttribute : Attribute, IAuthorizationRequirementData
 {
@@ -19,7 +18,6 @@ public sealed class DisallowImpersonationAttribute : Attribute, IAuthorizationRe
 }
 
 /// <summary>Authorization requirement rejecting any caller carrying an RFC 8693 <c>act</c> impersonation claim.</summary>
-[PublicAPI]
 public sealed class DisallowImpersonationRequirement : IAuthorizationRequirement
 {
     public override string ToString() => nameof(DisallowImpersonationRequirement);
@@ -32,7 +30,7 @@ internal sealed class DisallowImpersonationAuthorizationHandler : AuthorizationH
         DisallowImpersonationRequirement requirement
     )
     {
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (!HeadlessAuthenticationPrincipalExtensions.HasAuthenticatedIdentity(context.User))
         {
             // Leave pending so ASP.NET Core challenges with 401 Unauthorized.
             return Task.CompletedTask;
@@ -41,7 +39,7 @@ internal sealed class DisallowImpersonationAuthorizationHandler : AuthorizationH
         if (context.User.IsImpersonating())
         {
             var error = AuthenticationErrors.ImpersonationNotAllowed();
-            context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description));
+            context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message));
             return Task.CompletedTask;
         }
 

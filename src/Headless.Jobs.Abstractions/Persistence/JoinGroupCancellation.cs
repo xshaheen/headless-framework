@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// The result of <see cref="IJobPersistenceProvider{TTimeJob, TCronJob}.RequestJoinGroupCancellationAsync"/>: whether
 /// the cancel recorded anything, and which group rows it ended <c>Cancelled</c>.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JoinGroupCancellation
 {

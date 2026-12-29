@@ -38,6 +38,5 @@ public interface ICurrentTenant
     /// A scope handle that restores the previous tenant context when disposed.
     /// Always dispose this value — prefer a <see langword="using"/> declaration.
     /// </returns>
-    [MustDisposeResource]
     IDisposable Change(string? id, string? name = null);
 }

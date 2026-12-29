@@ -14,7 +14,6 @@ namespace Headless.Idempotency;
 /// expiry when it is <see cref="IdempotentLeaseStatus.Expired" />, and <see langword="null" /> otherwise. Decided by the
 /// database clock.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct IdempotentLeaseRenewal(IdempotentLeaseStatus Status, DateTimeOffset? ExpiresAt)
 {

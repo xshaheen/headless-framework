@@ -3,7 +3,6 @@
 namespace Headless.Coordination;
 
 /// <summary>Serves as the base record for best-effort local membership observations derived from snapshots.</summary>
-[PublicAPI]
 public closed record NodeMembershipEvent
 {
     private protected NodeMembershipEvent(NodeIdentity identity)
@@ -16,7 +15,6 @@ public closed record NodeMembershipEvent
 }
 
 /// <summary>Emitted when a node incarnation registers and is first observed as alive.</summary>
-[PublicAPI]
 public sealed record NodeJoined : NodeMembershipEvent
 {
     public NodeJoined(NodeIdentity identity)
@@ -27,7 +25,6 @@ public sealed record NodeJoined : NodeMembershipEvent
 /// Emitted when the heartbeat age of a node exceeds <see cref="CoordinationOptions.SuspicionThreshold"/>
 /// and the node transitions to <see cref="NodeLivenessState.Suspected"/>.
 /// </summary>
-[PublicAPI]
 public sealed record NodeSuspected : NodeMembershipEvent
 {
     public NodeSuspected(NodeIdentity identity)
@@ -37,7 +34,6 @@ public sealed record NodeSuspected : NodeMembershipEvent
 /// <summary>
 /// Emitted when a suspected node resumes heartbeats and transitions back to <see cref="NodeLivenessState.Alive"/>.
 /// </summary>
-[PublicAPI]
 public sealed record NodeRecovered : NodeMembershipEvent
 {
     public NodeRecovered(NodeIdentity identity)
@@ -48,7 +44,6 @@ public sealed record NodeRecovered : NodeMembershipEvent
 /// Emitted when a node calls <see cref="INodeMembership.LeaveAsync"/> or transitions to
 /// <see cref="NodeLivenessState.Dead"/> and is removed from the store.
 /// </summary>
-[PublicAPI]
 public sealed record NodeLeft : NodeMembershipEvent
 {
     public NodeLeft(NodeIdentity identity)

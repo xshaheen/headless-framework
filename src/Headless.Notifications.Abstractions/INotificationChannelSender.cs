@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Notifications;
 
 /// <summary>Executes delivery for one channel (Email, SMS, Push, or a custom application channel).</summary>
-[PublicAPI]
 public interface INotificationChannelSender
 {
     /// <summary>Gets the channel identifier handled by this sender (for example <see cref="NotificationChannels.Email"/>).</summary>
@@ -24,7 +23,6 @@ public interface INotificationChannelSender
 }
 
 /// <summary>The classified outcome of one provider send attempt.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every send attempt produces one of these outcomes; zero is intentionally invalid so default(T) cannot pass as Sent.
 public enum NotificationChannelSendOutcome
 #pragma warning restore CA1008
@@ -54,7 +52,6 @@ public enum NotificationChannelSendOutcome
 }
 
 /// <summary>The classified result returned by an <see cref="INotificationChannelSender"/>.</summary>
-[PublicAPI]
 public sealed record NotificationChannelSendResult
 {
     private NotificationChannelSendResult() { }

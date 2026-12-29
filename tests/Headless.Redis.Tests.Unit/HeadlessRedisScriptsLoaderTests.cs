@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Headless.Redis;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Time.Testing;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -360,6 +363,290 @@ public sealed class HeadlessRedisScriptsLoaderTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*multiple instances*");
         await server.DidNotReceive().ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task should_not_leave_connection_restored_handler_attached_when_disposed_during_or_before_load()
+    {
+        // given
+        var script = CustomReturnOneScriptDefinition.Instance;
+        var (multiplexer, server) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+        var attachedHandlers = 0;
+
+        multiplexer
+            .When(m => m.ConnectionRestored += Arg.Any<EventHandler<ConnectionFailedEventArgs>>())
+            .Do(_ => Interlocked.Increment(ref attachedHandlers));
+        multiplexer
+            .When(m => m.ConnectionRestored -= Arg.Any<EventHandler<ConnectionFailedEventArgs>>())
+            .Do(_ => Interlocked.Decrement(ref attachedHandlers));
+
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        server
+            .ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>())
+            .Returns(callInfo =>
+            {
+                var source = callInfo.ArgAt<string>(0);
+                loadStarted.TrySetResult();
+
+                return releaseLoad.Task.ContinueWith(
+                    _ => _CreateScriptHash(source),
+                    AbortToken,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            });
+
+        var sut = new HeadlessRedisScriptsLoader(multiplexer);
+
+        // when - dispose while the initial load is still in flight
+        var loadTask = sut.LoadAsync([script], cancellationToken: AbortToken).AsTask();
+        await loadStarted.Task.Bounded();
+
+        sut.Dispose();
+        releaseLoad.SetResult();
+        await loadTask;
+
+        // then
+        Volatile.Read(ref attachedHandlers).Should().Be(0);
+
+        // and - a loader disposed before any load never attaches a handler
+        var preDisposed = new HeadlessRedisScriptsLoader(multiplexer);
+        preDisposed.Dispose();
+        await preDisposed.LoadAsync([script], cancellationToken: AbortToken);
+
+        Volatile.Read(ref attachedHandlers).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_reload_scripts_when_connection_restores_during_initial_load()
+    {
+        // given
+        var script = CustomReturnOneScriptDefinition.Instance;
+        var (multiplexer, server) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loadCount = 0;
+
+        server
+            .ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>())
+            .Returns(callInfo =>
+            {
+                var source = callInfo.ArgAt<string>(0);
+
+                if (Interlocked.Increment(ref loadCount) == 1)
+                {
+                    loadStarted.SetResult();
+
+                    return releaseFirstLoad.Task.ContinueWith(
+                        _ => _CreateScriptHash(source),
+                        AbortToken,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                }
+
+                return Task.FromResult(_CreateScriptHash(source));
+            });
+
+        using var sut = new HeadlessRedisScriptsLoader(multiplexer);
+
+        // when - ConnectionRestored fires before the initial SCRIPT LOAD completes
+        var loadTask = sut.LoadAsync([script], cancellationToken: AbortToken).AsTask();
+        await loadStarted.Task.Bounded();
+
+        var restoredArgs = (ConnectionFailedEventArgs)
+            RuntimeHelpers.GetUninitializedObject(typeof(ConnectionFailedEventArgs));
+        multiplexer.ConnectionRestored += Raise.EventWith(multiplexer, restoredArgs);
+        releaseFirstLoad.SetResult();
+        await loadTask;
+
+        // then - the in-flight publish is invalidated and retried
+        Volatile.Read(ref loadCount).Should().Be(2);
+
+        // and - on-demand EvaluateAsync also retries when ConnectionRestored fires mid-load
+        var onDemandStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseOnDemand = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var onDemandLoads = 0;
+        var (multiplexer2, server2) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+        var db2 = Substitute.For<IDatabase>();
+        db2.ScriptEvaluateAsync(Arg.Any<LoadedLuaScript>(), Arg.Any<object>())
+            .Returns(Task.FromResult(RedisResult.Create(1)));
+
+        server2
+            .ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>())
+            .Returns(callInfo =>
+            {
+                var source = callInfo.ArgAt<string>(0);
+
+                if (Interlocked.Increment(ref onDemandLoads) == 1)
+                {
+                    onDemandStarted.SetResult();
+
+                    return releaseOnDemand.Task.ContinueWith(
+                        _ => _CreateScriptHash(source),
+                        AbortToken,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                }
+
+                return Task.FromResult(_CreateScriptHash(source));
+            });
+
+        using var sut2 = new HeadlessRedisScriptsLoader(multiplexer2);
+        var evalTask = sut2.EvaluateAsync(db2, script, parameters: null, cancellationToken: AbortToken);
+        await onDemandStarted.Task.Bounded();
+
+        multiplexer2.ConnectionRestored += Raise.EventWith(multiplexer2, restoredArgs);
+        releaseOnDemand.SetResult();
+        _ = await evalTask;
+
+        Volatile.Read(ref onDemandLoads).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_cancel_script_load_when_app_time_provider_advances_past_timeout()
+    {
+        // given
+        var fakeTime = new FakeTimeProvider();
+        var script = CustomReturnOneScriptDefinition.Instance;
+        var otherScript = CustomReturnTwoScriptDefinition.Instance;
+        var (multiplexer, server) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+        var db = Substitute.For<IDatabase>();
+        db.ScriptEvaluateAsync(Arg.Any<LoadedLuaScript>(), Arg.Any<object>())
+            .Returns(Task.FromResult(RedisResult.Create(1)));
+
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        server
+            .ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>())
+            .Returns(callInfo =>
+            {
+                var source = callInfo.ArgAt<string>(0);
+                loadStarted.TrySetResult();
+
+                return releaseLoad.Task.ContinueWith(
+                    _ => _CreateScriptHash(source),
+                    AbortToken,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            });
+
+        using var sut = new HeadlessRedisScriptsLoader(multiplexer, fakeTime);
+
+        // when - LoadAsync in-flight while the injected app clock jumps past 30s
+        var loadTask = sut.LoadAsync([script], cancellationToken: AbortToken).AsTask();
+        await loadStarted.Task.Bounded();
+        fakeTime.Advance(TimeSpan.FromMinutes(1));
+        releaseLoad.SetResult();
+        await loadTask;
+
+        // and - on-demand EvaluateAsync load while the injected app clock jumps past 30s
+        loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var evalTask = sut.EvaluateAsync(db, otherScript, parameters: null, cancellationToken: AbortToken);
+        await loadStarted.Task.Bounded();
+        fakeTime.Advance(TimeSpan.FromMinutes(1));
+        releaseLoad.SetResult();
+
+        var result = await evalTask;
+
+        // then
+        ((int)result).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_observe_faults_on_abandoned_script_load_tasks_when_canceled()
+    {
+        await _AssertFaultIsObservedAsync(async abandoned =>
+        {
+            var pending = new TaskCompletionSource<byte[]>();
+            var (multiplexer, server) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+            server.ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>()).Returns(_ => pending.Task);
+
+            using var sut = new HeadlessRedisScriptsLoader(multiplexer);
+            using var cts = new CancellationTokenSource();
+
+            var loadTask = sut.LoadAsync([CustomReturnOneScriptDefinition.Instance], cts.Token).AsTask();
+            await cts.CancelAsync();
+
+            try
+            {
+                await loadTask;
+            }
+            catch (OperationCanceledException) { }
+
+            pending.SetException(abandoned);
+            pending = null!;
+        });
+
+        await _AssertFaultIsObservedAsync(async abandoned =>
+        {
+            var pending = new TaskCompletionSource<byte[]>();
+            var (multiplexer, server) = _CreateMultiplexerWithServer(isConnected: true, isReplica: false);
+            var db = Substitute.For<IDatabase>();
+            server.ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>()).Returns(_ => pending.Task);
+
+            using var sut = new HeadlessRedisScriptsLoader(multiplexer);
+            using var cts = new CancellationTokenSource();
+
+            var evalTask = sut.EvaluateAsync(db, CustomReturnOneScriptDefinition.Instance, parameters: null, cts.Token);
+            await cts.CancelAsync();
+
+            try
+            {
+                await evalTask;
+            }
+            catch (OperationCanceledException) { }
+
+            pending.SetException(abandoned);
+            pending = null!;
+        });
+    }
+
+    private static async Task _AssertFaultIsObservedAsync(Func<Exception, Task> abandonTask)
+    {
+        var abandoned = new InvalidOperationException("abandoned");
+        var control = new InvalidOperationException("control");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        void collect(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var exception in e.Exception.InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += collect;
+
+        try
+        {
+            await Task.Run(() => abandonTask(abandoned), AbortToken);
+
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= collect;
+        }
+
+        unobserved.Should().Contain(control).And.NotContain(abandoned);
     }
 
     private static (IConnectionMultiplexer Multiplexer, IServer Server) _CreateMultiplexerWithServer(

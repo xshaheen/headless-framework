@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 namespace Headless.Messaging.Persistence;
 
 /// <summary>One provider-clock snapshot for a history sweep. Creation timestamps equal to a cutoff are expired.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct InboxHistoryRetentionCutoffs(
     DateTimeOffset CleanupAudit,

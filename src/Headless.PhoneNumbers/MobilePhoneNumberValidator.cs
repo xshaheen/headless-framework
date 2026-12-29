@@ -5,7 +5,6 @@ using PhoneNumbers;
 namespace Headless.PhoneNumbers;
 
 /// <summary>Validates mobile phone numbers using Google's libphonenumber.</summary>
-[PublicAPI]
 public static class MobilePhoneNumberValidator
 {
     /// <summary>Determines whether <paramref name="phoneNumber"/> is a possible mobile number for the given <paramref name="countryCode"/>.</summary>

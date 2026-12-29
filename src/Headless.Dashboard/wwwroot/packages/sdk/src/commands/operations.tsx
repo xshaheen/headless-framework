@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button } from '../components/button.tsx'
 import { ProgressBar } from '../components/live.tsx'
 import { useDashboard } from '../context.tsx'
@@ -17,6 +17,7 @@ export interface OperationRequest {
 }
 
 interface ConfirmStep {
+  id: number
   request: OperationRequest
   /** Absent until the operator gave the reason and arguments and the server counted the scope. */
   scope?: { scope: OperationScope; reason?: string }
@@ -41,24 +42,50 @@ export interface OperationHostProps {
   children: ReactNode
   /** How long the tab waits between chunks. */
   chunkDelayMs?: number
+  /** Reports how many Operation panels are mounted and a callback to stop all running ones cleanly. */
+  onActiveChange?: (active: { count: number; stopAll: () => void }) => void
 }
 
 /**
  * Hosts Operations in the shell's layout, outside any route, so an Operation keeps running across in-app navigation
  * and its progress and Stop show on every view.
  */
-export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
+export function OperationHost({ children, chunkDelayMs, onActiveChange }: OperationHostProps) {
   const { api } = useDashboard()
   const [confirm, setConfirm] = useState<ConfirmStep | null>(null)
   const [active, setActive] = useState<ActiveOperation[]>([])
   const [nextKey, setNextKey] = useState(1)
+  const confirmIdRef = useRef(0)
+  const activeRef = useRef(active)
+  activeRef.current = active
+
+  useEffect(() => {
+    onActiveChange?.({
+      count: active.length,
+      stopAll: () => activeRef.current.forEach((item) => item.run.stop({ disarmUnload: true })),
+    })
+  }, [active.length, onActiveChange])
+
+  useEffect(() => {
+    return () => {
+      confirmIdRef.current += 1
+      onActiveChange?.({ count: 0, stopAll: () => undefined })
+    }
+  }, [onActiveChange])
 
   function start(request: OperationRequest) {
-    setConfirm({ request, busy: false })
+    const id = ++confirmIdRef.current
+    setConfirm({ id, request, busy: false })
+  }
+
+  function cancelConfirm() {
+    confirmIdRef.current += 1
+    setConfirm(null)
   }
 
   async function countScope(step: ConfirmStep, action: ConfirmedAction) {
-    setConfirm({ ...step, busy: true, error: undefined })
+    const { id } = step
+    setConfirm((current) => (current?.id === id ? { ...current, busy: true, error: undefined } : current))
 
     try {
       const scope = await createCommandsApi(api, step.request.module).confirm(step.request.command.id, {
@@ -66,8 +93,17 @@ export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
         arguments: action.arguments,
         reason: action.reason,
       })
+
+      if (confirmIdRef.current !== id) {
+        return
+      }
+
       setConfirm({ ...step, busy: false, scope: { scope, reason: action.reason } })
     } catch (error) {
+      if (confirmIdRef.current !== id) {
+        return
+      }
+
       setConfirm({ ...step, busy: false, error: error instanceof DashboardApiError ? error.message : 'Counting the rows failed. Try again.' })
     }
   }
@@ -82,7 +118,7 @@ export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
 
     setActive((current) => [...current, { key: nextKey, request: step.request, run: operation }])
     setNextKey((key) => key + 1)
-    setConfirm(null)
+    cancelConfirm()
   }
 
   const { command, noun } = confirm?.request ?? { command: undefined, noun: '' }
@@ -111,6 +147,7 @@ export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
       {confirm && command ? (
         scope ? (
           <ActionConfirm
+            key={`${confirm.id}:run`}
             isOpen
             title={`${command.label} ${scope.count} ${noun}`}
             reach={`Runs in chunks of ${scope.chunkSize} from this tab. Rows that arrive after now are not touched.`}
@@ -120,11 +157,12 @@ export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
             sample={scope.sample}
             isBusy={confirm.busy}
             error={confirm.error}
-            onCancel={() => setConfirm(null)}
+            onCancel={cancelConfirm}
             onConfirm={() => run({ ...confirm, scope: confirm.scope! })}
           />
         ) : (
           <ActionConfirm
+            key={`${confirm.id}:count`}
             isOpen
             title={`${command.label} ${noun}`}
             reach="The next step counts the rows the filter matches now, and shows a sample, before anything runs."
@@ -134,7 +172,7 @@ export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
             schema={command.arguments}
             isBusy={confirm.busy}
             error={confirm.error}
-            onCancel={() => setConfirm(null)}
+            onCancel={cancelConfirm}
             onConfirm={(action) => void countScope(confirm, action)}
           />
         )
@@ -158,6 +196,7 @@ const endText: Record<Exclude<OperationState['status'], 'running'>, string> = {
   completed: 'Completed',
   stopped: 'Stopped',
   failed: 'Failed',
+  unknown: 'Outcome unknown',
 }
 
 export interface OperationPanelProps {
@@ -187,7 +226,7 @@ export function OperationPanel({ label, run, onDismiss, onRunAgain }: OperationP
             Failed is announced once; the chunks between change only the progress bar, which answers anyone who asks. */}
         <strong aria-live="polite">{state.status === 'running' ? label : `${label}: ${endText[state.status]}`}</strong>
         <ProgressBar label={`${label} progress`} value={processed} max={state.total} valueText={counts} />
-        {state.status === 'failed' ? (
+        {state.status === 'failed' || state.status === 'unknown' ? (
           <p role="alert" className="hd-error">
             {state.error}
           </p>
@@ -200,6 +239,11 @@ export function OperationPanel({ label, run, onDismiss, onRunAgain }: OperationP
           </Button>
         ) : (
           <>
+            {state.status === 'unknown' && run.resume ? (
+              <Button variant="primary" onPress={() => run.resume?.()}>
+                Resume
+              </Button>
+            ) : null}
             <Button onPress={onRunAgain}>Run again</Button>
             <Button variant="ghost" onPress={onDismiss}>
               Dismiss

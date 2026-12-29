@@ -32,7 +32,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             description: "A test setting description",
             isVisibleToClients: true,
             isInherited: false,
-            isEncrypted: true
+            isEncrypted: true,
+            scope: SettingScope.Tenant
         );
 
         // when
@@ -91,7 +92,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             providers: "Provider1,Provider2",
             isVisibleToClients: true,
             isInherited: false,
-            isEncrypted: true
+            isEncrypted: true,
+            scope: SettingScope.Tenant
         );
 
         // when
@@ -105,6 +107,7 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         definition.IsVisibleToClients.Should().BeTrue();
         definition.IsInherited.Should().BeFalse();
         definition.IsEncrypted.Should().BeTrue();
+        definition.Scope.Should().Be(SettingScope.Tenant);
         definition.Providers.Should().BeEquivalentTo(["Provider1", "Provider2"]);
     }
 
@@ -119,7 +122,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             description: "Round trip description",
             isVisibleToClients: true,
             isInherited: true,
-            isEncrypted: false
+            isEncrypted: false,
+            scope: SettingScope.Global
         );
         original.Providers.AddRange(["Provider1", "Provider2", "Provider3"]);
         original["CustomKey"] = "CustomValue";
@@ -136,6 +140,7 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         deserialized.DefaultValue.Should().Be(original.DefaultValue);
         deserialized.IsVisibleToClients.Should().Be(original.IsVisibleToClients);
         deserialized.IsInherited.Should().Be(original.IsInherited);
+        deserialized.Scope.Should().Be(original.Scope);
         deserialized.IsEncrypted.Should().Be(original.IsEncrypted);
         deserialized.Providers.Should().BeEquivalentTo(original.Providers);
         deserialized["CustomKey"].Should().Be("CustomValue");
@@ -199,5 +204,31 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         record.ExtraProperties["IntProp"].Should().Be(123);
         record.ExtraProperties["BoolProp"].Should().Be(true);
         record.ExtraProperties["NullProp"].Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Custom,A")]
+    public void should_refuse_blank_or_separator_provider_name_and_name_the_setting(string? badProvider)
+    {
+        // given
+        var setting = new SettingDefinition("App.Theme");
+        setting.Providers.Add("Global");
+        setting.Providers.Add(badProvider!);
+
+        // when
+        var act = () => _sut.Serialize(setting);
+
+        // then
+        if (badProvider is null)
+        {
+            act.Should().Throw<ArgumentNullException>().WithMessage("*App.Theme*");
+        }
+        else
+        {
+            act.Should().Throw<ArgumentException>().WithMessage("*App.Theme*");
+        }
     }
 }

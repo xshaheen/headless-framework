@@ -9,7 +9,6 @@ using Tests.Simulation;
 namespace Tests;
 
 /// <summary>A conformance session whose client reaches the broker over a link the test can cut.</summary>
-[PublicAPI]
 public sealed class NetworkFaultSession(
     TransportConsumerConformanceSession session,
     INetworkLink link,
@@ -53,7 +52,6 @@ public sealed class NetworkFaultSession(
 /// <param name="overTheLink">Wires the transport of the host that dies.</param>
 /// <param name="pastTheLink">Wires the transport of the hosts that outlive it, with the same settings otherwise.</param>
 /// <param name="disposeResources">Disposes the link and any broker or proxy the leaf started.</param>
-[PublicAPI]
 public sealed class HostRoutes(
     INetworkLink link,
     string destination,
@@ -88,7 +86,6 @@ public sealed class HostRoutes(
 /// <remarks>
 /// Every window and pause runs on the session's clock, so a simulator leaf runs the same body in simulated time.
 /// </remarks>
-[PublicAPI]
 public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessionTestsBase
 {
     // Long enough for a client that routes around the link to fetch and deliver what was published past it.

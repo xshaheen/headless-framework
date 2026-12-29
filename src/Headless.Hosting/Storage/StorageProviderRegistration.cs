@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// sentinel record, and the matching diagnostic exceptions. Centralises the wording so the
 /// 4 domain Setup classes never drift on it.
 /// </summary>
-[PublicAPI]
 public static class StorageProviderRegistration
 {
     extension(IServiceCollection services)

@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Billing.Catalog;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Billing.Catalog.Converters;
 
-/// <summary>JsonConverter for <see cref = "Price"/></summary>
-public sealed class PriceJsonConverter : JsonConverter<Price>
+/// <summary>JsonConverter for <see cref = "global::Billing.Catalog.Price"/></summary>
+public sealed class PriceJsonConverter : JsonConverter<global::Billing.Catalog.Price>
 {
     /// <inheritdoc/>
-    public override Price Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Billing.Catalog.Price Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (Price)JsonInternalConverters.DecimalConverter.Read(ref reader, typeToConvert, options);
+            return (global::Billing.Catalog.Price)JsonInternalConverters.DecimalConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class PriceJsonConverter : JsonConverter<Price>
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, Price value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Billing.Catalog.Price value, JsonSerializerOptions options)
     {
         JsonInternalConverters.DecimalConverter.Write(writer, (decimal)value, options);
     }
 
     /// <inheritdoc/>
-    public override Price ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Billing.Catalog.Price ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (Price)JsonInternalConverters.DecimalConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Billing.Catalog.Price)JsonInternalConverters.DecimalConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class PriceJsonConverter : JsonConverter<Price>
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, Price value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Billing.Catalog.Price value, JsonSerializerOptions options)
     {
         JsonInternalConverters.DecimalConverter.WriteAsPropertyName(writer, (decimal)value, options);
     }

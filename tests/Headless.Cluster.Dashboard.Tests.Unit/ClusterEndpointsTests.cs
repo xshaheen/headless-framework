@@ -143,6 +143,29 @@ public sealed class ClusterEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_dead_node_as_non_unanimous_when_its_metadata_differs_from_unanimous_live_nodes()
+    {
+        // given: all live nodes share app.version = "4.2.1", while a dead node holds "4.1.0"
+        _membership.SetSnapshot(
+            FakeMembership.Node("orders-api-0@14", NodeLivenessState.Alive, metadata: ("app.version", "4.2.1")),
+            FakeMembership.Node("orders-api-1@2", NodeLivenessState.Alive, metadata: ("app.version", "4.2.1")),
+            FakeMembership.Node("orders-worker-2@3", NodeLivenessState.Dead, metadata: ("app.version", "4.1.0"))
+        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+
+        // when
+        var body = await ClusterDashboardHost.GetJsonAsync(app, _Api + "/nodes/orders-worker-2@3", AbortToken);
+
+        // then
+        var version = body.GetProperty("agreement").EnumerateArray().Should().ContainSingle().Subject;
+        version.GetProperty("isUnanimous").GetBoolean().Should().BeFalse();
+        version.GetProperty("value").GetString().Should().Be("4.1.0");
+        version.GetProperty("matches").GetInt32().Should().Be(0);
+        version.GetProperty("compared").GetInt32().Should().Be(2);
+        version.GetProperty("groups").EnumerateArray().Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task should_answer_404_for_an_identity_that_left_the_snapshot_or_does_not_parse()
     {
         // given

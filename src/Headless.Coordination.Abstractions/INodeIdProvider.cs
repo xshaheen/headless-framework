@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// In Kubernetes, pod name and namespace provide stability for Deployments, and pod names provide ordinal identities
 /// for StatefulSets. Generated identifiers are suitable for local development only.
 /// </remarks>
-[PublicAPI]
 public interface INodeIdProvider
 {
     /// <summary>Returns the stable <see cref="NodeId"/> for this process.</summary>

@@ -49,7 +49,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The fully-qualified Service Bus namespace hostname (for example \"mybus.servicebus.windows.net\"). Required when authenticating via TokenCredential; ignored when ConnectionString is set. Defaults to null."
+                  "description": "The fully-qualified Service Bus namespace hostname (for example \"mybus.servicebus.windows.net\"). Required when authenticating via TokenCredential; mutually exclusive with ConnectionString (setting both fails validation). Defaults to null."
                 },
                 "PrefetchCount": {
                   "type": "integer",

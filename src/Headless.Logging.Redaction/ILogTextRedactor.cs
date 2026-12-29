@@ -27,7 +27,6 @@ namespace Headless.Logging;
 /// are not scanned, the members of a destructured <c>{@Value}</c> are not either.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ILogTextRedactor
 {
     /// <summary>Returns <paramref name="text"/> with every sensitive shape masked, or the same instance when none matched.</summary>

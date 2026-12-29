@@ -13,7 +13,6 @@ namespace Headless.Notifications;
 /// <see cref="CultureHelper.Use(string, string?)"/> scope matching the resolved recipient culture, with
 /// <c>ICurrentTenant</c> set to the send's tenant.
 /// </summary>
-[PublicAPI]
 public interface INotificationRenderer
 {
     /// <summary>Renders the channel payload for <paramref name="context"/>.</summary>
@@ -24,7 +23,6 @@ public interface INotificationRenderer
 }
 
 /// <summary>Context handed to <see cref="INotificationRenderer"/> at send time inside the delivery consumer.</summary>
-[PublicAPI]
 public sealed record NotificationRenderContext
 {
     /// <summary>Gets the send-ledger row identifier.</summary>
@@ -71,7 +69,6 @@ public sealed record NotificationRenderContext
 }
 
 /// <summary>Channel-specific payload produced by <see cref="INotificationRenderer"/> at send time.</summary>
-[PublicAPI]
 public sealed record RenderedNotification
 {
     /// <summary>Gets the rendered email request when sending on <see cref="NotificationChannels.Email"/>.</summary>

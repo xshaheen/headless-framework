@@ -3,7 +3,6 @@
 namespace Headless.DistributedLocks;
 
 /// <summary>Controls whether and how a held lease is monitored for liveness.</summary>
-[PublicAPI]
 public enum LockMonitoringMode
 {
     /// <summary>No background monitor. <see cref="IDistributedLease.LostToken"/> is <see cref="CancellationToken.None"/>. Lowest cost; suitable for short-lived locks where lease-loss detection is not needed.</summary>

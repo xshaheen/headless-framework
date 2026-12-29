@@ -147,6 +147,8 @@ internal sealed class RedisConsumerClient(
         _messageNames = arr;
     }
 
+    internal Func<Task>? ListeningTrackedHookForTest { get; set; }
+
     public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default)
     {
         return new ValueTask(_ready.Task.WaitAsync(cancellationToken));
@@ -165,54 +167,80 @@ internal sealed class RedisConsumerClient(
 
         try
         {
+            if (ListeningTrackedHookForTest is { } onTracked)
+            {
+                await onTracked().ConfigureAwait(false);
+            }
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             // A lost consumer name stops the reads at once: from then on another client may read under it.
-            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                _stopReading.Token,
-                _consumerName.Lost
-            );
-
-            // An every-instance client resumes from the last id it read after a lost connection, so it misses nothing
-            // the stream still holds. A stream no group reads holds entries only for EveryInstanceStreamMaxAge, so a
-            // read gap long enough for the trim to reach unread entries is reported through the re-established callback.
-            Volatile.Write(ref _lastEveryInstanceRead, _timeProvider.GetTimestamp());
-            var reads =
-                kind is ConsumerSubscriptionKind.EveryInstance
-                    ? _ConsumeMessages(
-                        _ReportEveryInstanceGapsAsync(
-                            redis.PollStreamsFromAsync(
-                                _everyInstanceStart,
-                                timeout,
-                                _ReportEveryInstanceRead,
-                                readCts.Token
-                            ),
-                            readCts.Token
-                        ),
-                        StreamPosition.NewMessages,
-                        readCts.Token
-                    )
-                    : _ListeningForMessagesAsync(timeout, readCts.Token);
-
-            // Listening lasts as long as the reads. The stream manager retries a failed Redis call on its own, so a
-            // read that ends while nobody stopped it can no longer receive: its fault is rethrown (and a read that
-            // just ended returns), and the consumer register marks the subscription failed and rebuilds it.
+            CancellationTokenSource? readCts = null;
             try
             {
-                await reads.ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!readCts.IsCancellationRequested)
-            {
-                // A read that ended before it ever reached the group, such as on a missing group, fails readiness too.
-                _ready.TrySetException(ex);
-                throw;
-            }
-            catch (Exception ex) when (readCts.IsCancellationRequested)
-            {
-                // Shutdown requested: exit cleanly. A fault a read raised while it stopped is logged, not reported.
-                if (ex is not OperationCanceledException)
+                try
                 {
-                    logger.RedisReadFailed(ex, _groupName);
+                    readCts = CancellationTokenSource.CreateLinkedTokenSource(
+                        cancellationToken,
+                        _stopReading.Token,
+                        _consumerName.Lost
+                    );
                 }
+                catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                // An every-instance client resumes from the last id it read after a lost connection, so it misses nothing
+                // the stream still holds. A stream no group reads holds entries only for EveryInstanceStreamMaxAge, so a
+                // read gap long enough for the trim to reach unread entries is reported through the re-established callback.
+                Volatile.Write(ref _lastEveryInstanceRead, _timeProvider.GetTimestamp());
+                var reads =
+                    kind is ConsumerSubscriptionKind.EveryInstance
+                        ? _ConsumeMessages(
+                            _ReportEveryInstanceGapsAsync(
+                                redis.PollStreamsFromAsync(
+                                    _everyInstanceStart,
+                                    timeout,
+                                    _ReportEveryInstanceRead,
+                                    _pauseGate.WaitIfPausedAsync,
+                                    readCts.Token
+                                ),
+                                readCts.Token
+                            ),
+                            StreamPosition.NewMessages,
+                            readCts.Token
+                        )
+                        : _ListeningForMessagesAsync(timeout, readCts.Token);
+
+                // Listening lasts as long as the reads. The stream manager retries a failed Redis call on its own, so a
+                // read that ends while nobody stopped it can no longer receive: its fault is rethrown (and a read that
+                // just ended returns), and the consumer register marks the subscription failed and rebuilds it.
+                try
+                {
+                    await reads.ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!readCts.IsCancellationRequested)
+                {
+                    // A read that ended before it ever reached the group, such as on a missing group, fails readiness too.
+                    _ready.TrySetException(ex);
+                    throw;
+                }
+                catch (Exception ex) when (readCts.IsCancellationRequested)
+                {
+                    // Shutdown requested: exit cleanly. A fault a read raised while it stopped is logged, not reported.
+                    if (ex is not OperationCanceledException)
+                    {
+                        logger.RedisReadFailed(ex, _groupName);
+                    }
+                }
+            }
+            finally
+            {
+                readCts?.Dispose();
             }
 
             // A lost name stops the reads the way shutdown does, but nobody asked listening to stop, so it fails and
@@ -220,6 +248,7 @@ internal sealed class RedisConsumerClient(
             if (
                 _consumerName.Lost.IsCancellationRequested
                 && !cancellationToken.IsCancellationRequested
+                && Volatile.Read(ref _disposed) == 0
                 && !_stopReading.IsCancellationRequested
             )
             {
@@ -346,16 +375,22 @@ internal sealed class RedisConsumerClient(
     }
 
     // The stream manager retries a failed read on its own and the multiplexer reconnects underneath it, so its read
-    // loops are the only place the host can learn that Redis went away and came back.
+    // loops are the only place the host can learn that Redis went away and came back. A command refusal the server
+    // answered (such as NOPERM, WRONGTYPE, or OOM) proves Redis is reachable, so it does not trip BrokerUnreachable
+    // and clears an earlier outage report.
     private void _ReportRead(Exception? failure)
     {
         if (failure is null)
         {
             _reachability.ReportSuccess(OnLogCallback);
         }
-        else
+        else if (RedisBrokerFailures.IsUnreachable(failure))
         {
             _reachability.ReportFailure(OnLogCallback, failure);
+        }
+        else if (failure is RedisServerException)
+        {
+            _reachability.ReportSuccess(OnLogCallback);
         }
     }
 
@@ -445,6 +480,7 @@ internal sealed class RedisConsumerClient(
             options.Value.PendingClaimMinIdleTime,
             timeout,
             _ReportGroupRead,
+            _pauseGate.WaitIfPausedAsync,
             readsCts.Token
         );
         var stalePendingReads = _ConsumeMessages(stalePendingMsgs, StreamPosition.Beginning, readsCts.Token);
@@ -456,6 +492,7 @@ internal sealed class RedisConsumerClient(
             _consumerName.Name,
             timeout,
             _ReportGroupRead,
+            _pauseGate.WaitIfPausedAsync,
             readsCts.Token
         );
 
@@ -489,6 +526,8 @@ internal sealed class RedisConsumerClient(
             {
                 if (stream.Exhausted is { Length: > 0 } exhausted)
                 {
+                    await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+
                     // Left pending when shutdown interrupts, so the next claim finds the entry past its budget again.
                     if (_stopReading.IsCancellationRequested)
                     {
@@ -503,7 +542,7 @@ internal sealed class RedisConsumerClient(
                     await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
                     if (entry.IsNull)
                     {
-                        return;
+                        continue;
                     }
 
                     // CancelAsync marks the stop at once but cancels the linked read token from a later callback, so
@@ -567,9 +606,23 @@ internal sealed class RedisConsumerClient(
                         // A group-less read keeps no pending entry, so there is nothing to acknowledge.
                         if (kind is ConsumerSubscriptionKind.Competing)
                         {
-                            await redis
-                                .Ack(stream.Key.ToString(), _groupName, entry.Id.ToString(), CancellationToken.None)
-                                .ConfigureAwait(false);
+                            try
+                            {
+                                await redis
+                                    .Ack(stream.Key.ToString(), _groupName, entry.Id.ToString(), CancellationToken.None)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Exception ackEx) when (ackEx is not OperationCanceledException)
+                            {
+                                // Leave the entry pending for the claim pass instead of killing a sequential read loop
+                                // on a transient Redis error.
+                                logger.RedisMalformedEntryAckFailed(
+                                    ackEx,
+                                    stream.Key.ToString(),
+                                    _groupName,
+                                    entry.Id.ToString()
+                                );
+                            }
                         }
                     }
 
@@ -680,22 +733,22 @@ internal sealed class RedisConsumerClient(
         builderFailure = null;
         if (options.Value.CustomHeadersBuilder is { } customHeadersBuilder)
         {
-            List<KeyValuePair<string, string>> customHeaders;
             try
             {
-                customHeaders = customHeadersBuilder(entry, _serviceProvider);
+                var customHeaders = customHeadersBuilder(entry, _serviceProvider);
+
+                foreach (var customHeader in customHeaders)
+                {
+                    message.Headers[customHeader.Key] = customHeader.Value;
+                }
             }
             catch (Exception ex)
             {
-                // A builder is user code that may throw anything; the caller leaves the entry pending for redelivery.
+                // A builder is user code that may throw anything (or return null/invalid keys); the caller leaves the
+                // entry pending for redelivery.
                 logger.RedisCustomHeadersBuilderFailed(ex, entry.Id, streamKey, _groupName);
                 builderFailure = ex.GetType().Name;
                 return null;
-            }
-
-            foreach (var customHeader in customHeaders)
-            {
-                message.Headers[customHeader.Key] = customHeader.Value;
             }
         }
 
@@ -935,4 +988,18 @@ internal static partial class RedisConsumerClientLog
         Message = "A Redis stream read of group {GroupId} failed after listening had already begun to stop"
     )]
     internal static partial void RedisReadFailed(this ILogger logger, Exception exception, string groupId);
+
+    [LoggerMessage(
+        EventId = 3031,
+        EventName = "RedisMalformedEntryAckFailed",
+        Level = LogLevel.Warning,
+        Message = "Acknowledging malformed Redis entry {EntryId} on stream {StreamKey} of group {GroupId} failed; it stays pending for the claim pass"
+    )]
+    internal static partial void RedisMalformedEntryAckFailed(
+        this ILogger logger,
+        Exception exception,
+        string streamKey,
+        string groupId,
+        string entryId
+    );
 }

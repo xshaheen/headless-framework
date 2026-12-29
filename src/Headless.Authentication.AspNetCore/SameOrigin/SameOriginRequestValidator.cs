@@ -16,7 +16,6 @@ namespace Headless.Authentication.AspNetCore;
 /// Shared fail-closed same-origin evaluator used by <see cref="RequireSameOriginAttribute"/> (MVC) and
 /// <c>RequireSameOrigin()</c> (Minimal API) so cookie-bearing endpoints enforce identical CSRF rules everywhere.
 /// </summary>
-[PublicAPI]
 public static class SameOriginRequestValidator
 {
     /// <summary>The browser fetch-metadata header name (<c>Sec-Fetch-Site</c>).</summary>
@@ -44,7 +43,7 @@ public static class SameOriginRequestValidator
 
         if (creator is not null)
         {
-            return creator.Forbidden(error.Description, error);
+            return creator.Forbidden(error: error);
         }
 
         var problem = new ProblemDetails
@@ -52,10 +51,10 @@ public static class SameOriginRequestValidator
             Status = StatusCodes.Status403Forbidden,
             Type = HeadlessProblemDetailsConstants.Types.Forbidden,
             Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-            Detail = error.Description,
+            Detail = error.Message,
             Instance = context.Request.Path.Value,
         };
-        problem.Extensions["error"] = error;
+        problem.Extensions["error"] = ProblemDetailsError.From(error);
         return problem;
     }
 
@@ -142,8 +141,25 @@ public static class SameOriginRequestValidator
             }
         }
 
-        return options.RequiredHeaderName is not { } requiredHeader
-            || !string.IsNullOrWhiteSpace(headers[requiredHeader].ToString());
+        return options.RequiredHeaderName is not { } requiredHeader || _HasNonWhitespaceValue(headers, requiredHeader);
+    }
+
+    private static bool _HasNonWhitespaceValue(IHeaderDictionary headers, string headerName)
+    {
+        if (!headers.TryGetValue(headerName, out var values))
+        {
+            return false;
+        }
+
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool _IsValidHttpOrigin(string origin)

@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInOrdersPage
 {
     [JsonPropertyName("count")]
@@ -27,11 +26,11 @@ public sealed class CashInOrdersPage
 
     public bool HasPrevious()
     {
-        return Previous is not null;
+        return !string.IsNullOrWhiteSpace(Previous);
     }
 
     public bool HasNext()
     {
-        return Next is not null;
+        return !string.IsNullOrWhiteSpace(Next);
     }
 }

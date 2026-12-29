@@ -6,7 +6,6 @@
     "if_match_invalid": "قيمة If-Match غير صالحة. أرسل قيمة ETag واحدة فقط، ولا يمكن أن تكون ضعيفة.",
     "if_none_match_invalid": "لإنشاء المورد فقط عندما لا يكون موجودًا، أرسل If-None-Match بالقيمة * وحدها، من دون If-Match.",
     "unknown_error": "حدث خطأ غير معروف.",
-    "invalid_request_type": "نوع الطلب المحدد لنقطة النهاية هذه غير صالح.",
     "invalid_parameter_value": "تعذّرت قراءة قيمة '{@parameter}': صيغتها غير صحيحة أو ليست من القيم المقبولة."
   }
 }

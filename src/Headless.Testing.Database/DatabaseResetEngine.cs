@@ -5,7 +5,6 @@ namespace Headless.Testing.Database;
 /// <summary>
 /// The relational database engine targeted by <see cref="DatabaseReset"/>.
 /// </summary>
-[PublicAPI]
 public enum DatabaseResetEngine
 {
     /// <summary>Detect the database engine automatically from the <see cref="System.Data.Common.DbConnection"/> type.</summary>

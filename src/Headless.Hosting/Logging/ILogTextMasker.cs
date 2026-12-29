@@ -17,7 +17,6 @@ namespace Headless.Hosting;
 /// event's message and its rendered text, not only the exception it is given.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ILogTextMasker
 {
     /// <summary>Returns <paramref name="text"/> with every sensitive shape masked, or the same instance when none matched.</summary>

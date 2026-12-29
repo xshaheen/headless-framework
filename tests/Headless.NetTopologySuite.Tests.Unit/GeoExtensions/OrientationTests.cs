@@ -68,6 +68,19 @@ public sealed class OrientationTests
         Orientation.IsCCW(result.Holes[0].CoordinateSequence).Should().BeFalse();
     }
 
+    [Fact]
+    public void should_return_empty_polygon_unchanged_when_ensure_is_oriented_counter_clockwise()
+    {
+        // given
+        var empty = Factory.CreatePolygon();
+
+        // when
+        var result = empty.EnsureIsOrientedCounterClockwise();
+
+        // then
+        result.Should().BeSameAs(empty);
+    }
+
     #endregion
 
     #region EnsureIsOrientedCounterClockwise - MultiPolygon
@@ -168,6 +181,27 @@ public sealed class OrientationTests
 
         // then
         result.Should().BeSameAs(point);
+    }
+
+    [Fact]
+    public void should_return_multipoint_and_multilinestring_unchanged_when_ensure_is_oriented_counter_clockwise()
+    {
+        // given
+        Geometry multiPoint = Factory.CreateMultiPoint([
+            Factory.CreatePoint(new Coordinate(0, 0)),
+            Factory.CreatePoint(new Coordinate(1, 1)),
+        ]);
+        Geometry multiLine = Factory.CreateMultiLineString([
+            Factory.CreateLineString([new Coordinate(0, 0), new Coordinate(1, 1)]),
+        ]);
+
+        // when
+        var resultMultiPoint = multiPoint.EnsureIsOrientedCounterClockwise();
+        var resultMultiLine = multiLine.EnsureIsOrientedCounterClockwise();
+
+        // then
+        resultMultiPoint.Should().BeSameAs(multiPoint);
+        resultMultiLine.Should().BeSameAs(multiLine);
     }
 
     #endregion

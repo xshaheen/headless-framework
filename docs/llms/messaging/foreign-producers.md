@@ -13,7 +13,7 @@ A producer that does not use Headless, such as a Python worker publishing JSON w
 
 ```csharp
 services.ConfigureMessaging(m =>
-    m.Message<OrderPlaced>("orders.placed", MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
+    m.Message(OrderTopics.Placed, MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
 );
 ```
 
@@ -44,9 +44,15 @@ using System.Text.Json.Serialization;
 
 // A stream covering the filter is declared in NatsMessagingOptions.Streams, as in External subjects below.
 services.ConfigureMessaging(m =>
-    m.Message<RawJson>("runs.result", MessageLanes.Queue)
+    m.Message(WorkerTopics.RunResult, MessageLanes.Queue)
         .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")))
 );
+
+public static class WorkerTopics
+{
+    // The worker publishes it, so this project only names it.
+    public static readonly SignalTopic<RawJson> RunResult = new("runs.result");
+}
 
 public sealed record RunResult(string RunId, string Status);
 
@@ -69,8 +75,9 @@ public sealed class IngestRunResult : IConsume<RawJson>
 }
 ```
 
+- **One raw feed per host.** `RawJson` is one message type, so it has [one topic](publishing.md#topic-rules). For a second feed, declare a message type of its own for each.
 - **The body must be one JSON value.** A body that is not JSON, or a JSON `null`, takes the poison path without a retry.
-- **Queue-only raw workers.** Declare `Message<RawJson>("runs.result", MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
+- **Queue-only raw workers.** Declare `Message(WorkerTopics.RunResult, MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
 - **Publishing a `RawJson` sends its bytes unchanged.** `new RawJson(utf8Json)` copies the bytes and throws `ArgumentException` unless they hold exactly one complete JSON value.
 - **A replacement `IMessageSerializer`** built on `System.Text.Json` keeps this behavior through `RawJson`'s `[JsonConverter]`. One built on another library handles `RawJson` itself.
 
@@ -112,8 +119,8 @@ These headers are a stable wire contract in both directions. A foreign producer 
 | `headless-msg-id` | Idempotency key; part of the inbox key | Non-blank, at most 200 characters, no control characters | Derived from the broker |
 | `headless-msg-name` | Logical message name | The contract's name, including `MessagingOptions.MessageNamePrefix` | The arrival address's contract |
 | `headless-contract-version` | Contract schema version | At most 100 characters, no whitespace or control characters | The contract's version |
-| `headless-tenant-id` | Tenant | At most 200 characters; a longer value is dropped with a log entry | None |
-| `headless-corr-id` | Root correlation | Non-blank | The message id |
+| `headless-tenant-id` | Tenant | At most 200 characters, no control characters; a longer value or one containing a control character is dropped with a log entry | None |
+| `headless-corr-id` | Root correlation | Non-blank, at most 200 characters, no control characters; the handler still reads an id outside these limits, but nothing it publishes or schedules inherits that id | The message id |
 | `headless-causation-id` | Immediate cause | Non-blank | None |
 | `headless-sent-time` | Send time | ISO 8601 with an offset, such as `2026-10-09T12:00:00.0000000+00:00` | The broker's storage time, else the receive time |
 | `traceparent`, `tracestate`, `baggage` | W3C trace context and baggage | W3C | A new trace |

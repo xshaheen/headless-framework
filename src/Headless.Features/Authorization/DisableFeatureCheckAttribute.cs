@@ -15,7 +15,6 @@ namespace Headless.Features;
 /// <see cref="FeatureRequirement"/> in a policy that carries the marker. It skips feature requirements only; the
 /// endpoint's other policies still apply.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class DisableFeatureCheckAttribute : Attribute, IAuthorizationRequirementData
 {

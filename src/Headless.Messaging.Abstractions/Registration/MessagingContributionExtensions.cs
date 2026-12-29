@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Messaging;
 
 /// <summary>Lets a module contribute Messaging registrations without owning the host's messaging setup.</summary>
-[PublicAPI]
 public static class MessagingContributionExtensions
 {
     /// <summary>
@@ -26,7 +25,7 @@ public static class MessagingContributionExtensions
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     public static IServiceCollection ConfigureMessaging(
         this IServiceCollection services,
-        [InstantHandle] Action<MessagingContributionBuilder> configure
+        Action<MessagingContributionBuilder> configure
     )
     {
         Argument.IsNotNull(services);

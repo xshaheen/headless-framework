@@ -8,7 +8,6 @@ namespace Headless.Messaging.Testing;
 /// A persisted outbox or inbox row status transition captured by the test harness after the storage write
 /// or database transaction committed.
 /// </summary>
-[PublicAPI]
 public sealed record RecordedStorageTransition
 {
     /// <summary>The storage row identifier (<see cref="MediumMessage.StorageId"/>).</summary>

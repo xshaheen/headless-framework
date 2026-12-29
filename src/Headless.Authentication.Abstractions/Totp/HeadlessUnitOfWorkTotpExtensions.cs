@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted TOTP accessor to <see cref="IUnitOfWork" />, so enrolling, disabling, or using an authenticator commits or rolls
 /// back with the business writes of the unit that makes it.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkTotpExtensions
 {
     private const string _NotRegisteredMessage =

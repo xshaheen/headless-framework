@@ -13,7 +13,6 @@ namespace Headless.Hosting.Schema;
 /// <c>AddSchemaRunnerInstrumentation()</c> extensions on the OpenTelemetry provider builders; nothing is recorded
 /// until something subscribes.
 /// </summary>
-[PublicAPI]
 public static class SchemaRunnerDiagnostics
 {
     /// <summary>The full activity-source and meter name used by the schema runner (<c>Headless.SchemaRunner</c>).</summary>

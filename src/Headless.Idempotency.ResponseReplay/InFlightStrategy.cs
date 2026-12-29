@@ -3,7 +3,6 @@
 namespace Headless.Idempotency;
 
 /// <summary>How a request is answered while another attempt with the same idempotency key is still running.</summary>
-[PublicAPI]
 public enum InFlightStrategy
 {
     /// <summary>

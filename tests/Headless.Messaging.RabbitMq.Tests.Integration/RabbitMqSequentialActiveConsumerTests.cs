@@ -40,7 +40,12 @@ public sealed class RabbitMqSequentialActiveConsumerTests(RabbitMqFixture fixtur
             var queue = scope.ServiceProvider.GetRequiredService<IQueue>();
             foreach (var value in values)
             {
-                await queue.EnqueueAsync(new Order(value), new QueueOptions { RoutingAffinityKey = "a" }, AbortToken);
+                await queue.EnqueueAsync(
+                    SignalTopic.FromRuntimeName<Order>(name),
+                    new Order(value),
+                    new QueueOptions { RoutingAffinityKey = "a" },
+                    AbortToken
+                );
             }
         }
 
@@ -79,7 +84,7 @@ public sealed class RabbitMqSequentialActiveConsumerTests(RabbitMqFixture fixtur
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(name, MessageLanes.Queue, "1");
+            messaging.Message(SignalTopic.FromRuntimeName<Order>(name), MessageLanes.Queue, "1");
             messaging.AddModule<OrderModule>();
         });
 

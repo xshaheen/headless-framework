@@ -193,6 +193,11 @@ internal static class CommandEndpoints
         return context.RequestServices.GetRequiredService<OperatorLogWriter>().WriteAsync(entry);
     }
 
+    internal static Task WriteFailureLogAsync(HttpContext context, OperatorLogEntry entry)
+    {
+        return context.RequestServices.GetRequiredService<OperatorLogWriter>().WriteAfterFailureAsync(entry);
+    }
+
     internal static DateTimeOffset Now(HttpContext context)
     {
         return context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
@@ -266,7 +271,9 @@ internal static class CommandEndpoints
                 .ConfigureAwait(false);
         }
 
-        var answers = await _AskModuleAsync(context, module, kind, ids, commands.Length, cancellationToken)
+        // Skip querying the module when every command is already refused by permission.
+        var permittedCount = refusals.Values.Count(static refusal => refusal is null);
+        var answers = await _AskModuleAsync(context, module, kind, ids, permittedCount, cancellationToken)
             .ConfigureAwait(false);
 
         var objects = ids.Select(id => new ObjectAvailabilityResponse(
@@ -439,7 +446,7 @@ internal static class CommandEndpoints
         {
             // The module may have changed some rows before it failed; the attempt is recorded before the error
             // propagates to the host's error handling.
-            await WriteLogAsync(context, entry with { Failed = ids.Count }).ConfigureAwait(false);
+            await WriteFailureLogAsync(context, entry with { Failed = ids.Count }).ConfigureAwait(false);
             throw;
         }
 

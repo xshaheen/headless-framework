@@ -10,6 +10,12 @@ using Testcontainers.PostgreSql;
 
 #pragma warning disable CA1303, MA0076 // Console report of a standalone scenario: not localized, and the invariant-culture numbers are only read by a person.
 
+[assembly: HostCheckExemption(
+    "HA034",
+    typeof(Headless.Messaging.Benchmarks.Scenarios.PostgreSqlRelayScenario.RelayMessage),
+    "The scenario measures the send alone."
+)]
+
 namespace Headless.Messaging.Benchmarks.Scenarios;
 
 /// <summary>
@@ -44,7 +50,10 @@ internal static class PostgreSqlRelayScenario
 
     private static async Task _RelayAsync(string connectionString, int publishConcurrency)
     {
-        var builder = Host.CreateApplicationBuilder();
+        // The scenario measures the relay over the in-memory transport, which only a development or test host accepts.
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessMessaging(setup =>
         {
@@ -67,7 +76,7 @@ internal static class PostgreSqlRelayScenario
             0,
             _Messages,
             new ParallelOptions { MaxDegreeOfParallelism = publishConcurrency },
-            async (_, ct) => await bus.PublishAsync(payload, cancellationToken: ct)
+            async (_, ct) => await bus.PublishAsync(RelayMessage.Topic, payload, cancellationToken: ct)
         );
 
         while (
@@ -153,5 +162,8 @@ internal static class PostgreSqlRelayScenario
     private static Task<long> _CommitsAsync(NpgsqlDataSource data) =>
         _ScalarAsync(data, "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()");
 
-    private sealed record RelayMessage(string Body);
+    internal sealed record RelayMessage(string Body)
+    {
+        public static readonly SignalTopic<RelayMessage> Topic = new("benchmark.relay");
+    }
 }

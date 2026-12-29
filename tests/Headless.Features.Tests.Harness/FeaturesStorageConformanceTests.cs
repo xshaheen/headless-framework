@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Features;
@@ -62,13 +63,17 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
-        var scopesStep = current.Steps[^1];
+        var scopesIndex = current
+            .Steps.Select((step, index) => (step, index))
+            .Single(x => x.step.Description.Contains("scope lock table", StringComparison.Ordinal))
+            .index;
+        var expectedSteps = current.Steps.Skip(scopesIndex).ToList();
         var earlier = new SchemaContribution(
             current.Feature,
             current.Dialect,
             current.CreateConnection,
             current.Schema,
-            [.. current.Steps.Take(current.Steps.Count - 1)],
+            [.. current.Steps.Take(scopesIndex)],
             hostStateTables: current.HostStateTables,
             objects: [.. current.Objects.Take(current.Objects.Count - 1)]
         );
@@ -91,7 +96,9 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
 
         // then the value is still there, and its scope can be written although no lock row existed for it
         provisioned.Mismatches.Should().BeEmpty();
-        provisioned.AppliedSteps.Should().Equal(new SchemaAppliedStep(_Schema, current.Feature, scopesStep.Version));
+        provisioned
+            .AppliedSteps.Should()
+            .Equal(expectedSteps.Select(s => new SchemaAppliedStep(_Schema, current.Feature, s.Version)));
         var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
         await repository.InsertAsync(
             new FeatureValueRecord(Guid.NewGuid(), "Added", "new", "Tenant", "t1"),
@@ -223,6 +230,47 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         stored!.Value.Should().Be("true");
         storedGroups.Should().ContainSingle(x => x.Name == "Checkout");
         storedFeatures.Should().ContainSingle(x => x.Name == "Checkout.Enabled");
+    }
+
+    [Fact]
+    public async Task should_keep_every_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var values = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<IFeatureDefinitionRecordRepository>();
+        var inserted = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "true", "Edition", "pro");
+        var versioned = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Limit", "10", "Edition", "pro");
+        var group = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "Checkout", "Checkout");
+        var feature = new FeatureDefinitionRecord(Guid.NewGuid(), "Checkout", "Checkout.Enabled", null, "Enabled");
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await values.InsertAsync(inserted, AbortToken);
+            var read = await values.GetListAsync(["Checkout.Limit"], "Edition", "pro", AbortToken);
+            var version = FeatureValueVersion.Compute("Edition", "pro", ["Checkout.Limit"], read);
+            await values.SaveIfVersionAsync(
+                ["Checkout.Limit"],
+                "Edition",
+                "pro",
+                version,
+                [versioned],
+                [],
+                [],
+                AbortToken
+            );
+            await definitions.SaveAsync([group], [], [], [feature], [], [], AbortToken);
+            (await definitions.GetGroupsListAsync(AbortToken)).Should().ContainSingle();
+            (await definitions.GetFeaturesListAsync(AbortToken)).Should().ContainSingle();
+        }
+
+        // then
+        var stored = await values.GetListAsync("Edition", "pro", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Checkout.Enabled", "Checkout.Limit");
+        (await definitions.GetFeaturesListAsync(AbortToken)).Should().ContainSingle(x => x.Name == "Checkout.Enabled");
     }
 
     [Fact]
@@ -441,12 +489,14 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         var padded = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "true", "Tenant", "acme ");
 
         var find = () => repository.FindAsync("Checkout.Enabled", "Tenant", "acme ", AbortToken);
+        var findNullProvider = () => repository.FindAsync("Checkout.Enabled", null!, "acme", AbortToken);
         var readEnlisted = async () => await repository.GetListEnlistedAsync(unit, "Tenant", "acme ", AbortToken);
         var save = async () => await repository.SaveEnlistedAsync(unit, [batchRow, padded], [], [], AbortToken);
         var saveVersioned = () =>
             repository.SaveIfVersionAsync(["Checkout.Enabled"], "Tenant", "acme ", "unused", [], [], [], AbortToken);
 
         await find.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("providerKey");
+        await findNullProvider.Should().ThrowExactlyAsync<ArgumentNullException>().WithParameterName("providerName");
         await readEnlisted.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("providerKey");
         await save.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("providerKey");
         await saveVersioned.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("providerKey");
@@ -620,8 +670,13 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         // when
         var act = () => repository.InsertAsync(record, AbortToken);
 
-        // then
-        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
+        // then the refusal names the option, which the database cannot do
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith(
+                "A key of 72 characters does not fit its column, which holds 64. Raise "
+                    + "`FeaturesStorageOptions.FeatureValuesProviderKeyMaxLength`, and widen the column in a database that already has the table."
+            );
     }
 
     [Fact]

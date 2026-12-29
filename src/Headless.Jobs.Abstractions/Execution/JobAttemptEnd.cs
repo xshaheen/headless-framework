@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// when no open one exists.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobAttemptEnd
 {
     /// <summary>How the attempt ended.</summary>

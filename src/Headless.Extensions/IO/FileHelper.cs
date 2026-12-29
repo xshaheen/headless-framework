@@ -6,7 +6,6 @@ using Headless.Threading;
 namespace Headless.IO;
 
 /// <summary>A helper class for reading, writing, and deleting files on the local file system.</summary>
-[PublicAPI]
 public static class FileHelper
 {
     #region Save
@@ -26,7 +25,9 @@ public static class FileHelper
     /// <param name="token">A token to observe while saving.</param>
     /// <returns>
     /// An array with one entry per input blob, in input order: <see langword="null"/> when the blob was saved, or the
-    /// exception that its save raised.
+    /// exception that its save raised. When <paramref name="token"/> is cancelled, the call still returns this array
+    /// rather than throwing, with an <see cref="OperationCanceledException"/> in each unsaved slot and no files or
+    /// subdirectories created for those entries.
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="blobs"/> or <paramref name="directoryPath"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="blobs"/> or <paramref name="directoryPath"/> is empty.</exception>
@@ -47,8 +48,8 @@ public static class FileHelper
         var failures = new Exception?[items.Count];
 
         // Bound concurrency so a large batch does not open unbounded FileStreams at once (amplified by the
-        // per-file retry pipeline). Each blob's failure is captured independently into its slot, preserving the
-        // one-entry-per-input contract and the input ordering.
+        // per-file retry pipeline). Leave CancellationToken off ParallelOptions so cancellation does not throw
+        // and discard the per-blob results; each unsaved entry captures OperationCanceledException instead.
         await Parallel
             .ForAsync(
                 0,
@@ -75,18 +76,30 @@ public static class FileHelper
 
     /// <summary>
     /// Saves <paramref name="blobStream"/> as a file named <paramref name="blobName"/> under
-    /// <paramref name="directoryPath"/>, creating the directory if needed. The write is retried on transient
-    /// <see cref="IOException"/> failures.
+    /// <paramref name="directoryPath"/>, creating the directory and any nested parent directories if needed.
     /// </summary>
+    /// <remarks>
+    /// The stream is staged to a temporary file in the target folder and moved into place only after every byte is
+    /// written. An existing file is replaced as a whole, so a failed or cancelled save leaves it intact. Because the
+    /// replacement is a new file, it receives the default permissions of a new file, and a symbolic link at the target
+    /// path is replaced rather than followed. Transient <see cref="IOException"/> failures are retried during the copy
+    /// only when <paramref name="blobStream"/> can seek; moving the finished file into place is retried for every
+    /// stream on transient <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>.
+    /// </remarks>
     /// <param name="blobStream">The source stream to write.</param>
-    /// <param name="blobName">The relative file name to write under <paramref name="directoryPath"/>; must not contain path traversal sequences or be rooted.</param>
+    /// <param name="blobName">
+    /// The relative file name to write under <paramref name="directoryPath"/>; may include relative subdirectories,
+    /// must not end with a directory separator or a <c>.</c> segment, and must not contain path traversal sequences or
+    /// be rooted.
+    /// </param>
     /// <param name="directoryPath">The target directory; created if it does not already exist.</param>
     /// <param name="token">A token to observe while saving.</param>
     /// <returns>A task that represents the asynchronous save operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="blobStream"/> is <see langword="null"/>, or when <paramref name="directoryPath"/> or <paramref name="blobName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="directoryPath"/> is empty, when <paramref name="blobName"/> is empty or white space,
-    /// or when <paramref name="blobName"/> is not a relative path segment (it contains traversal sequences or is rooted).
+    /// or when <paramref name="blobName"/> is not a valid relative file path (it ends with a directory separator or a
+    /// <c>.</c> segment, contains traversal sequences, or is rooted).
     /// </exception>
     /// <exception cref="IOException">Thrown when the directory or file cannot be created or written after retries are exhausted.</exception>
     /// <exception cref="UnauthorizedAccessException">Thrown when the caller lacks permission to create or write the file.</exception>
@@ -98,39 +111,75 @@ public static class FileHelper
         CancellationToken token = default
     )
     {
-        Argument.IsNotNull(blobStream);
         Argument.IsNotNullOrEmpty(directoryPath);
-        Argument.IsNotNullOrWhiteSpace(blobName);
-        Directory.CreateDirectory(directoryPath);
 
         await _BaseSaveFileAsync(blobStream, blobName, directoryPath, token).ConfigureAwait(false);
     }
 
-    private static async Task _BaseSaveFileAsync(
+    private static async ValueTask _BaseSaveFileAsync(
         Stream blobStream,
-        string uniqueSaveName,
+        string blobName,
         string directoryPath,
         CancellationToken token
     )
     {
-        _EnsureSafePathSegment(uniqueSaveName);
+        Argument.IsNotNull(blobStream);
+        Argument.IsNotNullOrWhiteSpace(blobName);
+        _EnsureSafePathSegment(blobName);
 
-        var filePath = Path.Combine(directoryPath, uniqueSaveName);
+        token.ThrowIfCancellationRequested();
 
-        await TransientRetry
-            .RunAsync(
-                ct => writeFileAsync((filePath, blobStream), ct),
-                static exception => exception is IOException,
-                _IoMaxAttempts,
-                static failedAttempt => _IoRetryBaseDelay * Math.Pow(2, failedAttempt - 1),
-                TimeProvider.System,
-                token
-            )
-            .ConfigureAwait(false);
+        var filePath = Path.Combine(directoryPath, blobName);
+        var targetDirectory = Path.GetDirectoryName(filePath) ?? directoryPath;
+        Directory.CreateDirectory(targetDirectory);
+
+        // Keep the staging name independent of the target name so a long file name plus a suffix cannot exceed the
+        // 255-byte file name limit on common file systems.
+        var temporaryFilePath = Path.Combine(targetDirectory, $".{Guid.NewGuid():N}.tmp");
+
+        try
+        {
+            // Only a seekable stream can be rewound to the start after a partial read; retrying a non-seekable
+            // stream would silently truncate the saved file.
+            var copyMaxAttempts = blobStream.CanSeek ? _IoMaxAttempts : 1;
+
+            await TransientRetry
+                .RunAsync(
+                    ct => writeTemporaryFileAsync((temporaryFilePath, blobStream), ct),
+                    _IsTransientCopyException,
+                    copyMaxAttempts,
+                    _GetRetryDelay,
+                    TimeProvider.System,
+                    token
+                )
+                .ConfigureAwait(false);
+
+            await TransientRetry
+                .RunAsync(
+                    _ =>
+                    {
+                        File.Move(temporaryFilePath, filePath, overwrite: true);
+                        return ValueTask.CompletedTask;
+                    },
+                    _IsTransientMoveException,
+                    _IoMaxAttempts,
+                    _GetRetryDelay,
+                    TimeProvider.System,
+                    token
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _DeleteTemporaryFile(temporaryFilePath);
+        }
 
         return;
 
-        static async ValueTask writeFileAsync((string FilePath, Stream BlobStream) state, CancellationToken token)
+        static async ValueTask writeTemporaryFileAsync(
+            (string TemporaryFilePath, Stream BlobStream) state,
+            CancellationToken ct
+        )
         {
             // Reset position so every retry attempt writes the full stream from the start; the retry
             // can re-invoke this delegate after a partial write that advanced the source position.
@@ -139,41 +188,77 @@ public static class FileHelper
                 state.BlobStream.Seek(0, SeekOrigin.Begin);
             }
 
-            // Use FileShare.Read to allow concurrent read access during write
+            // Stage into a private temporary file with FileShare.None so readers never observe a partial write.
             await using var fileStream = new FileStream(
-                state.FilePath,
+                state.TemporaryFilePath,
                 FileMode.Create,
                 FileAccess.Write,
-                FileShare.Read,
+                FileShare.None,
                 bufferSize: 4096,
                 useAsync: true
             );
-            await state.BlobStream.CopyToAsync(fileStream, token).ConfigureAwait(false);
+            await state.BlobStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
+            await fileStream.FlushAsync(ct).ConfigureAwait(false);
         }
     }
 
-    private static void _EnsureSafePathSegment(string name)
+    private static TimeSpan _GetRetryDelay(int failedAttempt)
+    {
+        return _IoRetryBaseDelay * Math.Pow(2, failedAttempt - 1);
+    }
+
+    private static bool _IsTransientCopyException(Exception exception)
+    {
+        // Derived IOException subtypes (such as DirectoryNotFoundException, PathTooLongException, or
+        // StreamSizeLimitExceededException) report permanent failures that retrying cannot clear.
+        return exception.GetType() == typeof(IOException);
+    }
+
+    private static bool _IsTransientMoveException(Exception exception)
+    {
+        // Windows reports UnauthorizedAccessException when replacing a file briefly held open by another process.
+        return exception.GetType() == typeof(IOException) || exception is UnauthorizedAccessException;
+    }
+
+    private static void _DeleteTemporaryFile(string path)
+    {
+        try
+        {
+            // A no-op after a successful move because the temporary file is no longer at this path.
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort cleanup so a delete failure never hides the primary copy or move exception.
+        }
+    }
+
+    private static void _EnsureSafePathSegment(string blobName)
     {
         // Defense in depth: the name is combined with the target directory via Path.Combine, so a name
         // containing traversal sequences or a rooted/absolute path could escape the directory and write
         // anywhere on disk. Path.IsPathRooted rejects every rooted form for the current platform, including
         // Windows drive-qualified (C:\x, D:/x, C:x) and UNC (\\server\share) names that a bare '/' or '\'
-        // prefix check would miss. Mirrors Headless.Blobs PathValidation semantics, kept local to avoid a
-        // dependency on the Blobs packages.
+        // prefix check would miss. A trailing separator (a backslash on every platform) and a final '.' segment
+        // name a directory rather than a file and must be refused before parent directories are created. Mirrors
+        // Headless.Blobs PathValidation semantics, kept local to avoid a dependency on the Blobs packages.
         var isSafePathSegment = !(
-            name.Contains("../", StringComparison.Ordinal)
-            || name.Contains("..\\", StringComparison.Ordinal)
-            || name.Contains("/..", StringComparison.Ordinal)
-            || name.Contains("\\..", StringComparison.Ordinal)
-            || name.StartsWith("..", StringComparison.Ordinal)
-            || name.EndsWith("..", StringComparison.Ordinal)
-            || Path.IsPathRooted(name)
+            blobName.Contains("../", StringComparison.Ordinal)
+            || blobName.Contains("..\\", StringComparison.Ordinal)
+            || blobName.Contains("/..", StringComparison.Ordinal)
+            || blobName.Contains("\\..", StringComparison.Ordinal)
+            || blobName.StartsWith("..", StringComparison.Ordinal)
+            || blobName.EndsWith("..", StringComparison.Ordinal)
+            || Path.IsPathRooted(blobName)
+            || Path.EndsInDirectorySeparator(blobName)
+            || blobName is "." or [.., '\\'] or [.., '/' or '\\', '.']
         );
 
         Argument.IsTrue(
             isSafePathSegment,
-            "The file name must be a relative path segment without traversal sequences.",
-            nameof(name)
+            "The file name must be a relative path to a file, without traversal sequences and not ending in a "
+                + "directory separator or a '.' segment.",
+            nameof(blobName)
         );
     }
 

@@ -8,7 +8,7 @@ namespace Headless.Api;
 
 internal sealed class HttpCurrentUser(ICurrentPrincipalAccessor accessor) : ICurrentUser
 {
-    public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated == true;
+    public bool IsAuthenticated => ClaimsPrincipalAuthentication.IsAuthenticated(Principal);
 
     public ClaimsPrincipal? Principal => accessor.Principal;
 

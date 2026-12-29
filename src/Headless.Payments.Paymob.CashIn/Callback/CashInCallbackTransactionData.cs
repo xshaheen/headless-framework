@@ -4,7 +4,6 @@ using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInCallbackTransactionData
 {
     [JsonPropertyName("bill_reference")]
@@ -14,9 +13,11 @@ public sealed class CashInCallbackTransactionData
     public long? GatewayIntegrationPk { get; init; }
 
     [JsonPropertyName("captured_amount")]
+    [JsonConverter(typeof(NullableDecimalOrEmptyStringJsonConverter))]
     public decimal? CapturedAmount { get; init; }
 
     [JsonPropertyName("refunded_amount")]
+    [JsonConverter(typeof(NullableDecimalOrEmptyStringJsonConverter))]
     public decimal? RefundedAmount { get; init; }
 
     [JsonPropertyName("transaction_no")]
@@ -29,10 +30,12 @@ public sealed class CashInCallbackTransactionData
     public string? MerchantTxnRef { get; init; }
 
     [JsonPropertyName("authorised_amount")]
-    public decimal AuthorisedAmount { get; init; }
+    [JsonConverter(typeof(NullableDecimalOrEmptyStringJsonConverter))]
+    public decimal? AuthorisedAmount { get; init; }
 
     [JsonPropertyName("amount")]
-    public decimal Amount { get; init; }
+    [JsonConverter(typeof(NullableDecimalOrEmptyStringJsonConverter))]
+    public decimal? Amount { get; init; }
 
     [JsonPropertyName("merchant")]
     public string? Merchant { get; init; }

@@ -509,6 +509,62 @@ describe('virtualized keyset table', () => {
     ])
   })
 
+  it('stops automatic loadMore after page 2 fails and offers an inline Retry that retries page 2 without refetching page 1', async () => {
+    const user = userEvent.setup()
+    let failNext = true
+    const fetchPage = vi.fn(async (cursor: string | undefined): Promise<DashboardListPage<Run>> => {
+      if (cursor === undefined) {
+        return { items: runs(30), nextCursor: 'cursor-of-r30' }
+      }
+
+      if (failNext) {
+        failNext = false
+        throw new Error('Page 2 failed')
+      }
+
+      return { items: runs(10, 31), nextCursor: null }
+    })
+
+    function InlineRetryRuns() {
+      const list = useDashboardKeysetList<Run>({ topic: 'diag.run', params: {}, fetchPage })
+
+      return (
+        <DataTable
+          label="Runs"
+          rows={list.rows}
+          columns={runColumns}
+          hasMore={list.hasMore}
+          isLoadingMore={list.isLoadingMore}
+          onLoadMore={list.loadMore}
+          loadMoreError={list.loadMoreError}
+          onRetryLoadMore={list.retryLoadMore}
+          emptyState="No runs yet."
+        />
+      )
+    }
+
+    render(withDashboard(<InlineRetryRuns />))
+    await screen.findByRole('row', { name: /^r1\b/ })
+
+    scrollTo(30 * rowHeight - 360)
+    sentinelInView()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Page 2 failed')
+    expect(screen.queryByText('Loading more…')).toBeNull()
+
+    // Moving focus near the end must not hammer the failing page 2 endpoint automatically.
+    act(() => row(/^r28\b/).focus())
+    act(() => row(/^r29\b/).focus())
+    expect(fetchPage).toHaveBeenCalledTimes(2)
+
+    // Clicking the inline Retry retries only page 2 (not page 1).
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }))
+
+    await screen.findByRole('row', { name: /^r31\b/ })
+    expect(fetchPage.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, 'cursor-of-r30', 'cursor-of-r30'])
+  })
+
   it('holds the rows in view when three rows arrive above them, and shows 3 new', async () => {
     const user = userEvent.setup()
     // Enough rows to scroll well past the window the table renders; 5,000 made the test slow without proving more.
@@ -532,6 +588,222 @@ describe('virtualized keyset table', () => {
 
     expect(grid().scrollTop).toBe(0)
     expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  })
+
+  it('shows a row that arrives above a list too short to scroll, and counts none as new', () => {
+    // A browser keeps the offset of such a list at zero, whatever the table sets.
+    const offset = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set').mockImplementation(() => undefined)
+
+    try {
+      const view = render(withDashboard(<SelectableRuns rows={runs(3, 2)} />))
+
+      view.rerender(withDashboard(<SelectableRuns rows={runs(4)} />))
+
+      expect(row(/^r1\b/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+    } finally {
+      offset.mockRestore()
+    }
+  })
+
+  it('clears held rows when a filter change yields disjoint or empty rows, and does not hold rows when already at scrollTop 0', () => {
+    const view = render(withDashboard(<SelectableRuns rows={runs(400, 4)} />))
+
+    // Already at scrollTop 0: prepending rows on refresh keeps scrollTop 0 with no N new button.
+    view.rerender(withDashboard(<SelectableRuns rows={[...runs(3, 1), ...runs(400, 4)]} />))
+    expect(grid().scrollTop).toBe(0)
+    expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+
+    // Scroll down, hold 3 new rows, then switch to a disjoint set and to an empty set.
+    scrollTo(200 * rowHeight)
+    view.rerender(withDashboard(<SelectableRuns rows={[...runs(3, 1000), ...runs(3, 1), ...runs(400, 4)]} />))
+    act(() => {
+      fireEvent.scroll(grid())
+    })
+    expect(screen.getByRole('button', { name: '3 new' })).toBeTruthy()
+
+    view.rerender(withDashboard(<SelectableRuns rows={runs(10, 5000)} />))
+    expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+
+    // Hold again, then switch to an empty result where the table unmounts.
+    view.rerender(withDashboard(<SelectableRuns rows={runs(400, 4)} />))
+    scrollTo(200 * rowHeight)
+    view.rerender(withDashboard(<SelectableRuns rows={[...runs(2, 1), ...runs(400, 4)]} />))
+    act(() => {
+      fireEvent.scroll(grid())
+    })
+    expect(screen.getByRole('button', { name: '2 new' })).toBeTruthy()
+
+    view.rerender(withDashboard(<SelectableRuns rows={[]} />))
+    expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+  })
+
+  it('scrolls the virtualizer, focuses offscreen rows, and triggers loadMore when stepping with J', async () => {
+    const user = userEvent.setup()
+    const onLoadMore = vi.fn()
+    const list = runs(50)
+
+    function FramedRuns() {
+      const frame = usePageFrame({ viewId: 'diag.jk', rows: list })
+
+      return (
+        <PageFrame frame={frame}>
+          <DataTable
+            label="Runs"
+            rows={list}
+            columns={runColumns}
+            frame={frame}
+            selectionMode="multiple"
+            hasMore
+            onLoadMore={onLoadMore}
+            emptyState="No runs yet."
+          />
+        </PageFrame>
+      )
+    }
+
+    const router = createMemoryRouter([{ path: '/', element: <FramedRuns /> }])
+    render(withDashboard(<RouterProvider router={router} />))
+
+    act(() => row(/^r1\b/).focus())
+
+    // Step past the initial virtualizer viewport (~10-20 rows) and into the load-ahead window (last 10 of 50).
+    await user.keyboard('j'.repeat(42))
+
+    await waitFor(() => expect(document.activeElement).toBe(row(/^r43\b/)))
+    expect(grid().scrollTop).toBeGreaterThan(0)
+    expect(onLoadMore).toHaveBeenCalled()
+  })
+
+  it('keeps checked rows visible as No longer matches when they leave the filter, prunes deleted rows, and ignores X on a stale cursor', async () => {
+    const user = userEvent.setup()
+    let updateRows!: (next: Run[]) => void
+
+    function FilteredBulk() {
+      const [items, setItems] = useState<Run[]>([
+        { id: 'r1', status: 'Failed', version: '1' },
+        { id: 'r2', status: 'Failed', version: '1' },
+        { id: 'r3', status: 'Failed', version: '1' },
+      ])
+      updateRows = setItems
+      const matches = (item: Run) => item.status === 'Failed'
+      const frame = usePageFrame({ viewId: 'diag.bulk-filter', rows: items, matches })
+
+      return (
+        <PageFrame frame={frame} header={<output aria-label="Checked count">{frame.checked.size}</output>}>
+          <DataTable
+            label="Runs"
+            rows={items}
+            columns={runColumns}
+            frame={frame}
+            selectionMode="multiple"
+            matches={matches}
+            emptyState="No runs yet."
+          />
+        </PageFrame>
+      )
+    }
+
+    const router = createMemoryRouter([{ path: '/', element: <FilteredBulk /> }])
+    render(withDashboard(<RouterProvider router={router} />))
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select r2' }))
+    expect(screen.getByRole('status', { name: 'Checked count' }).textContent).toBe('1')
+
+    // r2 stops matching the filter: because it is checked, it stays visible with No longer matches.
+    act(() =>
+      updateRows([
+        { id: 'r1', status: 'Failed', version: '1' },
+        { id: 'r2', status: 'Succeeded', version: '2' },
+        { id: 'r3', status: 'Failed', version: '1' },
+      ]),
+    )
+    expect(row(/^r2\b/).textContent).toContain('No longer matches')
+
+    // r2 is deleted from rows: frame.checked prunes it, while refusal tags on remaining rows stay intact.
+    act(() =>
+      updateRows([
+        { id: 'r1', status: 'Failed', version: '1' },
+        { id: 'r3', status: 'Failed', version: '1' },
+      ]),
+    )
+    expect(screen.getByRole('status', { name: 'Checked count' }).textContent).toBe('0')
+
+    // Focus r3, then remove all rows and press X: stale cursorId must not add a ghost checked id.
+    act(() => row(/^r3\b/).focus())
+    act(() => updateRows([]))
+    await user.keyboard('x')
+    expect(screen.getByRole('status', { name: 'Checked count' }).textContent).toBe('0')
+  })
+
+  it('keeps refusal tags on surviving rows when deleted checked rows are pruned, and preserves checked ids when preserveChecked is set', async () => {
+    const user = userEvent.setup()
+    let updateRows!: (next: Run[]) => void
+    let markRefused!: (reasons: ReadonlyMap<string, string>) => void
+    let setPreserve!: (value: boolean) => void
+
+    function RefusedAndAllMatching() {
+      const [items, setItems] = useState<Run[]>([
+        { id: 'r1', status: 'Failed', version: '1' },
+        { id: 'r2', status: 'Failed', version: '1' },
+      ])
+      const [preserve, updatePreserve] = useState(false)
+      updateRows = setItems
+      setPreserve = updatePreserve
+      const frame = usePageFrame({ viewId: 'diag.bulk-refused', rows: items, preserveChecked: preserve })
+      markRefused = frame.setRefused
+
+      return (
+        <PageFrame
+          frame={frame}
+          header={
+            <>
+              <output aria-label="Checked ids">{[...frame.checked].join(',')}</output>
+              <output aria-label="Refused ids">{[...frame.refused.keys()].join(',')}</output>
+            </>
+          }
+        >
+          <DataTable
+            label="Runs"
+            rows={items}
+            columns={runColumns}
+            frame={frame}
+            selectionMode="multiple"
+            emptyState="No runs yet."
+          />
+        </PageFrame>
+      )
+    }
+
+    const router = createMemoryRouter([{ path: '/', element: <RefusedAndAllMatching /> }])
+    render(withDashboard(<RouterProvider router={router} />))
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select r1' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select r2' }))
+    act(() => markRefused(new Map([['r2', 'Running']])))
+
+    // Deleting r1 prunes r1 from checked but keeps r2's refusal reason on screen.
+    act(() => updateRows([{ id: 'r2', status: 'Failed', version: '1' }]))
+    expect(screen.getByRole('status', { name: 'Checked ids' }).textContent).toBe('r2')
+    expect(screen.getByRole('status', { name: 'Refused ids' }).textContent).toBe('r2')
+
+    // When preserveChecked is active (e.g. Select all matching), live row removal does not churn checked identity.
+    act(() => setPreserve(true))
+    act(() => updateRows([]))
+    expect(screen.getByRole('status', { name: 'Checked ids' }).textContent).toBe('r2')
+  })
+
+  it('fires single-key shortcuts such as R while a row checkbox has focus', async () => {
+    const user = userEvent.setup()
+    const { requests } = renderBulk(runs(3), {})
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Select r1' })
+    await user.click(checkbox)
+    expect(document.activeElement).toBe(checkbox)
+
+    await user.keyboard('r')
+
+    await waitFor(() => expect(sentIds(requests)).toEqual([['r1']]))
   })
 
   it('keeps a selected failed run that a live change marks succeeded selected, read as no longer matching', async () => {

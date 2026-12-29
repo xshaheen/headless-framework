@@ -82,11 +82,21 @@ internal interface ICircuitBreakerStateManager : ICircuitBreakerMonitor
     long? TryAcquireHalfOpenProbe(string consumerKey);
 
     /// <summary>
-    /// Releases a previously acquired HalfOpen probe slot without changing circuit state.
-    /// Intended for failures that occur before a probe reaches the normal success/failure
-    /// reporting path.
+    /// Returns whether <paramref name="epoch"/> currently holds the single <see cref="CircuitBreakerState.HalfOpen"/>
+    /// probe slot for <paramref name="consumerKey"/>.
     /// </summary>
     /// <param name="consumerKey">The consumer name.</param>
+    /// <param name="epoch">The epoch carried by a message.</param>
+    bool HoldsHalfOpenProbe(string consumerKey, long epoch);
+
+    /// <summary>
+    /// Releases a previously acquired HalfOpen probe slot without changing circuit state.
+    /// Does nothing when the circuit is no longer <see cref="CircuitBreakerState.HalfOpen"/>,
+    /// when an outcome was already reported for <paramref name="epoch"/> (which moves the circuit
+    /// to a new epoch), or when another epoch holds the slot.
+    /// </summary>
+    /// <param name="consumerKey">The consumer name.</param>
+    /// <param name="epoch">The epoch returned when the probe slot was acquired.</param>
     void ReleaseHalfOpenProbe(string consumerKey, long epoch);
 
     /// <summary>

@@ -11,7 +11,7 @@ namespace Headless.UnitOfWork.Internal;
 /// A provider adapts its own loop rather than reimplementing one: EF Core wraps the context's
 /// <c>IExecutionStrategy</c>, because the host may have configured <c>EnableRetryOnFailure</c> with its own
 /// settings. An attempt that must not replay never throws into the strategy; the runner captures the fault and
-/// rethrows it after <see cref="ExecuteAsync{TResult}" /> returns.
+/// rethrows it after <see cref="ExecuteAsync{TState, TResult}" /> returns.
 /// </remarks>
 internal interface IUnitOfWorkExecutionStrategy
 {
@@ -19,10 +19,12 @@ internal interface IUnitOfWorkExecutionStrategy
     /// Runs <paramref name="attempt" />, running it again for each fault the strategy classifies as retryable,
     /// and returns the first successful result or rethrows the last fault.
     /// </summary>
+    /// <param name="state">Handed to every attempt, so <paramref name="attempt" /> can be a static lambda.</param>
     /// <param name="attempt">One whole attempt: begin, block, and complete on a fresh unit of work.</param>
     /// <param name="cancellationToken">Forwarded to every attempt and to the strategy's delays.</param>
-    Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     );
 
@@ -43,12 +45,13 @@ internal sealed class NoReplayUnitOfWorkExecutionStrategy : IUnitOfWorkExecution
 
     private NoReplayUnitOfWorkExecutionStrategy() { }
 
-    public Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    public Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
-        return attempt(cancellationToken);
+        return attempt(state, cancellationToken);
     }
 
     public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)

@@ -6,7 +6,6 @@ namespace Headless.Text;
 /// Normalizes user names, emails, and phone numbers into a canonical form suitable for case-insensitive lookups
 /// and uniqueness checks (for example as normalized index keys).
 /// </summary>
-[PublicAPI]
 public static class LookupNormalizer
 {
     /// <summary>
@@ -16,12 +15,13 @@ public static class LookupNormalizer
     /// </summary>
     /// <param name="name">The user name to normalize.</param>
     /// <returns>
-    /// The normalized user name, or <see langword="null"/> when <paramref name="name"/> is <see langword="null"/> or
-    /// holds only whitespace and invisible marks.
+    /// The normalized user name, <see cref="string.Empty"/> when <paramref name="name"/> holds only whitespace and
+    /// invisible marks, or <see langword="null"/> when <paramref name="name"/> is <see langword="null"/>.
     /// </returns>
+    [return: NotNullIfNotNull(nameof(name))]
     public static string? NormalizeUserName(string? name)
     {
-        return name?.RemoveInvisibleFormattingMarks().NullableTrim()?.Normalize().ToUpperInvariant();
+        return name?.RemoveInvisibleFormattingMarks().Trim().Normalize().ToUpperInvariant();
     }
 
     /// <summary>
@@ -30,9 +30,10 @@ public static class LookupNormalizer
     /// </summary>
     /// <param name="email">The email address to normalize.</param>
     /// <returns>
-    /// The normalized email, or <see langword="null"/> when <paramref name="email"/> is <see langword="null"/> or holds
-    /// only whitespace and invisible marks.
+    /// The normalized email, <see cref="string.Empty"/> when <paramref name="email"/> holds only whitespace and
+    /// invisible marks, or <see langword="null"/> when <paramref name="email"/> is <see langword="null"/>.
     /// </returns>
+    [return: NotNullIfNotNull(nameof(email))]
     public static string? NormalizeEmail(string? email)
     {
         return NormalizeUserName(email);
@@ -46,11 +47,12 @@ public static class LookupNormalizer
     /// </summary>
     /// <param name="number">The phone number to normalize.</param>
     /// <returns>
-    /// The normalized phone number, or <see langword="null"/> when <paramref name="number"/> is <see langword="null"/>
-    /// or holds only whitespace and invisible marks.
+    /// The normalized phone number, <see cref="string.Empty"/> when <paramref name="number"/> holds only whitespace
+    /// and invisible marks, or <see langword="null"/> when <paramref name="number"/> is <see langword="null"/>.
     /// </returns>
+    [return: NotNullIfNotNull(nameof(number))]
     public static string? NormalizePhoneNumber(string? number)
     {
-        return number?.RemoveInvisibleFormattingMarks().NullableTrim()?.RemoveCharacter(' ').ToInvariantDigits();
+        return number?.RemoveInvisibleFormattingMarks().Trim().RemoveCharacter(' ').ToInvariantDigits();
     }
 }

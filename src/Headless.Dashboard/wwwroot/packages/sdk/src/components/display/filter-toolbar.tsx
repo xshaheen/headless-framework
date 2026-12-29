@@ -24,8 +24,10 @@ export interface FilterToolbarProps {
    * 1024 px. On a phone every filter sits behind one `Filters` button.
    */
   more?: ReactNode
-  /** How many filters are set, read on the phone's `Filters` button and the `More filters` button. */
+  /** How many filters are set, read on the phone's `Filters` button (and `More filters` when `moreActive` is omitted). */
   active?: number
+  /** How many filters inside `more` are set, read on desktop's `More filters` button; defaults to `active`. */
+  moreActive?: number
 }
 
 /**
@@ -34,9 +36,10 @@ export interface FilterToolbarProps {
  * width and every filter sits behind `Filters`, with its count, so the header never stacks four rows of controls over
  * the list.
  */
-export function FilterToolbar({ label = 'Filters', chips, search, children, more, active = 0 }: FilterToolbarProps) {
+export function FilterToolbar({ label = 'Filters', chips, search, children, more, active = 0, moreActive = active }: FilterToolbarProps) {
   const phone = useBelow(below.phone)
   const count = active > 0 ? ` ${active}` : ''
+  const moreCount = moreActive > 0 ? ` ${moreActive}` : ''
   const hasFilters = children != null || more != null
 
   return (
@@ -56,7 +59,7 @@ export function FilterToolbar({ label = 'Filters', chips, search, children, more
         <>
           {children}
           {more != null ? (
-            <Popover label="More filters" icon={FilterIcon} trigger={`More filters${count}`}>
+            <Popover label="More filters" icon={FilterIcon} trigger={`More filters${moreCount}`}>
               <div className="flex flex-col items-start gap-2">{more}</div>
             </Popover>
           ) : null}

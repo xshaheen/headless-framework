@@ -9,7 +9,6 @@ namespace Tests.Helpers;
 /// Holds what a conformance session failed to clean up until its test class is disposed. xUnit reports a failure of the
 /// class's disposal beside the test body's own, while one thrown from the session's <c>await using</c> replaces it.
 /// </summary>
-[PublicAPI]
 public sealed class SessionCleanupFailures
 {
     private static readonly ConcurrentDictionary<string, SessionCleanupFailures> _ByTest = new(StringComparer.Ordinal);

@@ -232,4 +232,65 @@ public sealed class DateTimeExtensionsTests
         // then
         result.Should().Be(DateTime.MaxValue);
     }
+
+    [Fact]
+    public void should_clamp_to_min_without_overflowing_for_time_span_min_value_when_safe_add()
+    {
+        // given
+        var dateTime = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // when
+        var result = dateTime.SafeAdd(TimeSpan.MinValue);
+
+        // then
+        result.Should().Be(DateTime.MinValue);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void should_throw_argument_out_of_range_for_non_positive_interval_when_floor_and_ceiling(int minutes)
+    {
+        // given
+        var dateTime = new DateTime(2021, 1, 1, 12, 31, 0, DateTimeKind.Utc);
+        var interval = TimeSpan.FromMinutes(minutes);
+
+        // when / then
+        FluentActions.Invoking(() => dateTime.Floor(interval)).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions.Invoking(() => dateTime.Ceiling(interval)).Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_treat_unspecified_as_utc_without_local_offset_shift_in_utc_and_unix_helpers()
+    {
+        // given - Unspecified values represent UTC instants (matching NormalizeToUtc)
+        var unspecified = new DateTime(2026, 6, 15, 0, 30, 0, DateTimeKind.Unspecified);
+        var expectedUtc = new DateTime(2026, 6, 15, 0, 30, 0, DateTimeKind.Utc);
+        var expectedOffset = new DateTimeOffset(expectedUtc);
+
+        // when / then
+        unspecified.ToUtcDateOnly().Should().Be(new DateOnly(2026, 6, 15));
+        unspecified.ToUtcTimeOnly().Should().Be(new TimeOnly(0, 30, 0));
+        unspecified.ToUnixTimeSeconds().Should().Be(expectedOffset.ToUnixTimeSeconds());
+        unspecified.ToUnixTimeMilliseconds().Should().Be(expectedOffset.ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public void should_throw_argument_exception_on_dst_spring_forward_gap_when_as_timezone()
+    {
+        // given - 2026-03-08 02:30 does not exist in America/New_York (clocks jump 02:00 -> 03:00)
+        var newYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var gapTime = new DateTime(2026, 3, 8, 2, 30, 0, DateTimeKind.Unspecified);
+        newYork.IsInvalidTime(gapTime).Should().BeTrue();
+
+        // when / then
+        FluentActions.Invoking(() => gapTime.AsTimezone(newYork)).Should().Throw<ArgumentException>();
+
+        // valid times before and after the gap still resolve cleanly
+        var beforeGap = new DateTime(2026, 3, 8, 1, 30, 0, DateTimeKind.Unspecified).AsTimezone(newYork);
+        beforeGap.Offset.Should().Be(TimeSpan.FromHours(-5));
+
+        var afterGap = new DateTime(2026, 3, 8, 3, 30, 0, DateTimeKind.Unspecified).AsTimezone(newYork);
+        afterGap.Offset.Should().Be(TimeSpan.FromHours(-4));
+    }
 }

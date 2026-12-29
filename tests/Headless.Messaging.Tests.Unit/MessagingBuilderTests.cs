@@ -69,44 +69,6 @@ public sealed class MessagingBuilderTests
     }
 
     [Fact]
-    public void should_prevent_duplicate_topic_mappings()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddHeadlessMessaging(messaging =>
-        {
-            messaging.WithMessageNameMapping<TestOrderMessage>("orders.placed");
-            messaging.WithMessageNameMapping<TestOrderMessage>("orders.created");
-        });
-        using var provider = services.BuildServiceProvider();
-
-        // when
-        var act = () => provider.GetRequiredService<IConsumerRegistry>();
-
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*already mapped to messageName*");
-    }
-
-    [Fact]
-    public void should_allow_same_topic_mapping_if_identical()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddHeadlessMessaging(messaging =>
-        {
-            messaging.WithMessageNameMapping<TestOrderMessage>("orders.placed");
-            messaging.WithMessageNameMapping<TestOrderMessage>("orders.placed");
-        });
-        using var provider = services.BuildServiceProvider();
-
-        // when
-        var act = () => provider.GetRequiredService<IConsumerRegistry>();
-
-        // then
-        act.Should().NotThrow();
-    }
-
-    [Fact]
     public void should_replace_messaging_lock_provider_when_use_distributed_lock_called_twice()
     {
         // given — last-wins semantics: second registration must supersede the first
@@ -136,7 +98,10 @@ public sealed class MessagingBuilderTests
     }
 }
 
-public sealed record TestOrderMessage(string OrderId, decimal Amount);
+public sealed record TestOrderMessage(string OrderId, decimal Amount)
+{
+    public static readonly SignalTopic<TestOrderMessage> Topic = new("TestOrderMessage");
+}
 
 public sealed record TestPaymentMessage(string PaymentId, decimal Amount);
 

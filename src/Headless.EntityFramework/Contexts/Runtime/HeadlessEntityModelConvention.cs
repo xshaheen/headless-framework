@@ -226,25 +226,26 @@ internal sealed class HeadlessEntityModelConvention(ILogger logger)
     }
 
     // Declared properties only: a DateTime declared on a TPH-derived type is not among the root's properties, and
-    // visiting inherited ones again would configure them twice.
-    private static void _ConfigureDateTimeConverters(IConventionEntityType type)
+    // visiting inherited ones again would configure them twice. Walks declared complex properties (including nested
+    // complex types and complex collections) and checks ClrType so shadow and field-backed properties are covered too.
+    private static void _ConfigureDateTimeConverters(IConventionTypeBase type)
     {
         foreach (var property in type.GetDeclaredProperties())
         {
-            if (property.PropertyInfo is not { CanWrite: true } propertyInfo)
-            {
-                continue;
-            }
-
             ValueConverter? converter =
-                propertyInfo.PropertyType == typeof(DateTime) ? _DateTimeConverter
-                : propertyInfo.PropertyType == typeof(DateTime?) ? _NullableDateTimeConverter
+                property.ClrType == typeof(DateTime) ? _DateTimeConverter
+                : property.ClrType == typeof(DateTime?) ? _NullableDateTimeConverter
                 : null;
 
             if (converter is not null)
             {
                 property.Builder.HasConversion(converter);
             }
+        }
+
+        foreach (var complexProperty in type.GetDeclaredComplexProperties())
+        {
+            _ConfigureDateTimeConverters(complexProperty.ComplexType);
         }
     }
 
@@ -317,7 +318,7 @@ internal sealed class HeadlessEntityModelConvention(ILogger logger)
 internal static partial class HeadlessEntityModelConventionLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 9,
         EventName = "HeadlessDerivedDeleteAuditNotFiltered",
         Level = LogLevel.Warning,
         Message = "Entity type {EntityType} implements IDeleteAudit but its hierarchy root {RootType} does not. EF Core applies query filters only to a hierarchy root, so the soft-delete filter does not cover {EntityType}: queries return its soft-deleted rows, and IgnoreNotDeletedFilter() changes nothing. Implement IDeleteAudit on {RootType}, or filter IsDeleted in each query."

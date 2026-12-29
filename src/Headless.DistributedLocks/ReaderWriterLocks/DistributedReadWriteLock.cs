@@ -357,7 +357,12 @@ internal sealed class DistributedReadWriteLock(
     /// <exception cref="InvalidOperationException">
     /// Thrown when <paramref name="mode"/> is an unrecognized <see cref="ReaderWriterLockMode"/> value.
     /// </exception>
-    internal async Task ReleaseAsync(ReaderWriterLockMode mode, string resource, string leaseId)
+    internal async Task ReleaseAsync(
+        ReaderWriterLockMode mode,
+        string resource,
+        string leaseId,
+        bool notifyWaiters = true
+    )
     {
         _ValidateResource(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
@@ -378,36 +383,38 @@ internal sealed class DistributedReadWriteLock(
         // sustained storage unavailability.
         var releaseTask = mode switch
         {
-            ReaderWriterLockMode.Read => _releasePipeline.ExecuteAsync(
-                static async (state, ct) =>
-                {
-                    var (storage, resource, leaseId) = state;
-                    await storage.ReleaseReadAsync(resource, leaseId, ct).ConfigureAwait(false);
-                },
-                (_storage, resource, leaseId),
-                CancellationToken.None
-            ),
-            ReaderWriterLockMode.Write => _releasePipeline.ExecuteAsync(
-                static async (state, ct) =>
-                {
-                    var (storage, resource, leaseId) = state;
-                    await storage.ReleaseWriteAsync(resource, leaseId, ct).ConfigureAwait(false);
-                },
-                (_storage, resource, leaseId),
-                CancellationToken.None
-            ),
+            ReaderWriterLockMode.Read => _releasePipeline
+                .ExecuteAsync(
+                    static async (state, ct) =>
+                    {
+                        var (storage, resource, leaseId) = state;
+                        await storage.ReleaseReadAsync(resource, leaseId, ct).ConfigureAwait(false);
+                    },
+                    (_storage, resource, leaseId),
+                    CancellationToken.None
+                )
+                .AsTask(),
+            ReaderWriterLockMode.Write => _releasePipeline
+                .ExecuteAsync(
+                    static async (state, ct) =>
+                    {
+                        var (storage, resource, leaseId) = state;
+                        await storage.ReleaseWriteAsync(resource, leaseId, ct).ConfigureAwait(false);
+                    },
+                    (_storage, resource, leaseId),
+                    CancellationToken.None
+                )
+                .AsTask(),
             _ => throw new InvalidOperationException("Unknown reader-writer lock mode."),
         };
 
         try
         {
-            await releaseTask
-                .AsTask()
-                .WaitAsync(_disposeTimeout, timeProvider, CancellationToken.None)
-                .ConfigureAwait(false);
+            await releaseTask.WaitAsync(_disposeTimeout, timeProvider, CancellationToken.None).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
+            DistributedLockCoreHelpers.ObserveAbandonedReleaseTask(releaseTask, logger, resource, leaseId);
             logger.LogLockReleaseTimedOut(resource, leaseId, _disposeTimeout);
         }
 
@@ -425,7 +432,10 @@ internal sealed class DistributedReadWriteLock(
             }
         }
 
-        DistributedLockCoreHelpers.AnnounceRelease(releaseSignal, logger, resource, leaseId);
+        if (notifyWaiters)
+        {
+            DistributedLockCoreHelpers.AnnounceRelease(releaseSignal, logger, resource, leaseId);
+        }
     }
 
     private async Task<IDistributedLease?> _TryAcquireAsync(
@@ -438,6 +448,7 @@ internal sealed class DistributedReadWriteLock(
         _ValidateResource(resource);
         acquireOptions ??= new DistributedLockAcquireOptions();
         DistributedLockCoreHelpers.ValidateAcquireTimeout(acquireOptions.AcquireTimeout);
+        DistributedLockCoreHelpers.ValidateReleaseNotification(acquireOptions);
         cancellationToken.ThrowIfCancellationRequested();
 
         var timeUntilExpires = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(
@@ -466,6 +477,7 @@ internal sealed class DistributedReadWriteLock(
                     monitorLease,
                     autoExtend,
                     leaseDuration,
+                    acquireOptions.NotifyWaitersOnRelease,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -592,7 +604,8 @@ internal sealed class DistributedReadWriteLock(
             acquireTimestamp,
             acquireOptions.ReleaseOnDispose,
             monitorLease,
-            autoExtend
+            autoExtend,
+            acquireOptions.NotifyWaitersOnRelease
         );
     }
 
@@ -606,6 +619,7 @@ internal sealed class DistributedReadWriteLock(
         bool monitorLease,
         bool autoExtend,
         TimeSpan leaseDuration,
+        bool notifyWaitersOnRelease,
         CancellationToken callerToken
     )
     {
@@ -617,6 +631,7 @@ internal sealed class DistributedReadWriteLock(
         var attemptToken = linkedCts?.Token ?? safetyCts.Token;
         bool gotLock;
         var safetyDeadlineFired = false;
+        var orphanReleased = false;
         var acquireTimestamp = timeProvider.GetTimestamp();
 
         try
@@ -630,6 +645,7 @@ internal sealed class DistributedReadWriteLock(
             // writer-waiting marker) before the client observed cancellation. Run the idempotent
             // release BEFORE rethrowing so a caller-cancelled try-once doesn't strand it until TTL expiry.
             await _ReleaseOrphanLeaseAsync(mode, resource, leaseId).ConfigureAwait(false);
+            orphanReleased = true;
 
             if (callerToken.IsCancellationRequested)
             {
@@ -664,9 +680,8 @@ internal sealed class DistributedReadWriteLock(
             // Only writers can plant the waiting marker (the Lua write-acquire script does it
             // after a contended return). Routine read contention leaves nothing behind, so it
             // skips the round trip; a read that was cancelled or faulted was released in its
-            // catch above. This branch handles the non-cancelled return paths (routine contention
-            // and safety-deadline stall, distinguished below by `safetyDeadlineFired`).
-            if (mode == ReaderWriterLockMode.Write)
+            // catch above, and an already-cleaned-up cancellation does not repeat the round trip.
+            if (mode == ReaderWriterLockMode.Write && !orphanReleased)
             {
                 await _ReleaseOrphanLeaseAsync(mode, resource, leaseId).ConfigureAwait(false);
             }
@@ -693,7 +708,8 @@ internal sealed class DistributedReadWriteLock(
             acquireTimestamp,
             releaseOnDispose,
             monitorLease,
-            autoExtend
+            autoExtend,
+            notifyWaitersOnRelease
         );
     }
 
@@ -741,7 +757,8 @@ internal sealed class DistributedReadWriteLock(
         long acquireTimestamp,
         bool releaseOnDispose,
         bool monitorLease,
-        bool autoExtend
+        bool autoExtend,
+        bool notifyWaitersOnRelease
     )
     {
         var handle = new DisposableReaderWriterLock(
@@ -757,7 +774,8 @@ internal sealed class DistributedReadWriteLock(
             lockOptions,
             timeProvider,
             _DeregisterMonitor,
-            logger
+            logger,
+            notifyWaitersOnRelease
         );
 
         if (!monitorLease)
@@ -826,6 +844,7 @@ internal sealed class DistributedReadWriteLock(
     private void _ValidateResource(string resource)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsLessThanOrEqualTo(resource.Length, _maxResourceNameLength, paramName: nameof(resource));
     }
 

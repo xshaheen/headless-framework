@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <see cref="IJobScheduler.SkipCompensationAsync"/>.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> properties.</remarks>
-[PublicAPI]
 public sealed record JobWorkflowWaivedCompensation
 {
     /// <summary>Identifier of the forward workflow step whose compensation was waived.</summary>

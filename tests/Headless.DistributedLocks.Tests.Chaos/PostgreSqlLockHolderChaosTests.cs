@@ -13,7 +13,6 @@ using Tests.Toxiproxy;
 namespace Tests;
 
 /// <summary>A private PostgreSQL server for the lock chaos scenarios, which terminate sessions on it and kill it.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlLockChaosFixture
     : HeadlessPostgreSqlFixture,

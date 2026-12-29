@@ -10,7 +10,6 @@ namespace Tests;
 /// the audit objects, and <see cref="App"/>, which has no DDL rights. Roles belong to the whole server, so this
 /// fixture never attaches to the shared container.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlAuditLogRolesFixture
     : HeadlessPostgreSqlFixture,

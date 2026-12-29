@@ -1,10 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Reliability;
 
 namespace Tests.Registration;
 
-// Hand-written equivalents of generated JobsModule types. They stand in for separate module assemblies, so a test can
+// Hand-written equivalents of the jobs in generated AppModule types. They stand in for separate module assemblies, so a test can
 // put two modules that declare one identity or argument type into a single host.
 
 public sealed record InvoiceArgs(string InvoiceId);
@@ -60,6 +61,7 @@ internal static class TestJobs
                 [identity] = new()
                 {
                     CronExpression = cron,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = priority,
                     Delegate = static (_, _, _) => Task.CompletedTask,
                     MaxConcurrency = maxConcurrency,

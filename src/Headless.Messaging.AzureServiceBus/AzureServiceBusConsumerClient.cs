@@ -81,7 +81,7 @@ internal sealed class AzureServiceBusConsumerClient(
 
     // The entity the recovery probe peeks: the first one a processor reads, which shares the namespace with the rest.
     private (string EntityPath, string? Subscription)? _probeTarget;
-    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly DisposeSignal _disposeSignal = new();
     private int _probing;
 
     public Func<TransportMessage, object?, Task>? OnMessageCallback { get; set; }
@@ -175,7 +175,8 @@ internal sealed class AzureServiceBusConsumerClient(
                             _asbOptions,
                             _asbOptions.TopicPath,
                             subscriptionName,
-                            EveryInstanceAutoDeleteOnIdle
+                            EveryInstanceAutoDeleteOnIdle,
+                            AzureServiceBusTopologyProvisioner.RequiresSessions(_asbOptions, _asbOptions.TopicPath)
                         ),
                         ruleNames.Count == 0 ? null : ruleNames[0],
                         logger,
@@ -242,20 +243,32 @@ internal sealed class AzureServiceBusConsumerClient(
             processor.ProcessErrorAsync += _ServiceBusProcessor_ProcessErrorAsync;
         }
 
-        await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
-
-        foreach (var processor in processors)
+        Task initialStart;
+        bool startedPaused;
+        lock (_transitionLock)
         {
-            await processor.StartProcessingAsync(cancellationToken).ConfigureAwait(false);
+            startedPaused = _pauseGate.IsPaused;
+            Volatile.Write(ref _hasStartedProcessing, 1);
+            initialStart = _AppendTransitionUnderLock(() =>
+                _StartProcessorsIfActiveAsync(processors, cancellationToken)
+            );
         }
 
-        Volatile.Write(ref _hasStartedProcessing, 1);
-        _ready.TrySetResult();
+        if (startedPaused)
+        {
+            // Complete readiness immediately when starting under an open circuit so restart/startup does not block.
+            _ready.TrySetResult();
+        }
 
         // The processors receive on their own threads, so this call is only the loop's lifetime: it ends when the caller
-        // stops listening, which is what tells the core that a returned listener is a dead one.
+        // stops listening, which is what tells the core that a returned listener is a dead one. Keeping startup inside
+        // the same cleanup ensures a cancelled or partially-failed startup stops any started processor and blocks a
+        // later resume from restarting an exited listener.
         try
         {
+            await initialStart.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _ready.TrySetResult();
+
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -268,6 +281,16 @@ internal sealed class AzureServiceBusConsumerClient(
             {
                 _ = _AppendTransition(() => _StopProcessorsAsync([.. processors]));
             }
+        }
+        catch
+        {
+            Volatile.Write(ref _listeningStopped, 1);
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _ = _AppendTransition(() => _StopProcessorsAsync([.. processors]));
+            }
+
+            throw;
         }
     }
 
@@ -352,11 +375,6 @@ internal sealed class AzureServiceBusConsumerClient(
             return;
         }
 
-        if (Volatile.Read(ref _hasStartedProcessing) == 0)
-        {
-            return;
-        }
-
         // A processor still stopping reports IsProcessing and would be skipped, then finish stopping and stay stopped, so
         // the restart runs after the stop. That stop drains every running handler, including a long one of another
         // circuit identity sharing this client, and the circuit's apply gate is held while this call runs: a resume
@@ -367,6 +385,11 @@ internal sealed class AzureServiceBusConsumerClient(
 
         lock (_transitionLock)
         {
+            if (Volatile.Read(ref _hasStartedProcessing) == 0)
+            {
+                return;
+            }
+
             stopPending = !_transitions.IsCompleted;
             restart = _AppendTransitionUnderLock(() =>
                 _RestartProcessorsAsync(stopPending, stopPending ? CancellationToken.None : cancellationToken)
@@ -376,6 +399,32 @@ internal sealed class AzureServiceBusConsumerClient(
         if (!stopPending)
         {
             await restart.ConfigureAwait(false);
+        }
+    }
+
+    private async Task _StartProcessorsIfActiveAsync(
+        IReadOnlyList<ServiceBusProcessorFacade> processors,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var processor in processors)
+        {
+            if (
+                Volatile.Read(ref _disposed) != 0
+                || Volatile.Read(ref _listeningStopped) != 0
+                || _pauseGate.IsPaused
+                || cancellationToken.IsCancellationRequested
+            )
+            {
+                return;
+            }
+
+            if (processor.IsProcessing)
+            {
+                continue;
+            }
+
+            await processor.StartProcessingAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -460,7 +509,7 @@ internal sealed class AzureServiceBusConsumerClient(
 
         _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
-        await _disposeCts.CancelAsync().ConfigureAwait(false);
+        await _disposeSignal.CancelAsync().ConfigureAwait(false);
 
         var closing = _CloseAsync();
 
@@ -520,7 +569,7 @@ internal sealed class AzureServiceBusConsumerClient(
             // transports keep using it after this consumer stops. Only processors are ours.
             _connectionLock.Dispose();
             _semaphore.Dispose();
-            _disposeCts.Dispose();
+            _disposeSignal.Dispose();
         }
     }
 
@@ -533,12 +582,17 @@ internal sealed class AzureServiceBusConsumerClient(
     // peek reaches Service Bus or a delivery reports the recovery first. A healthy client never probes.
     private void _StartRecoveryProbe()
     {
-        if (_probeTarget is null || _serviceBusClient is null || Interlocked.CompareExchange(ref _probing, 1, 0) != 0)
+        if (
+            Volatile.Read(ref _disposed) != 0
+            || _probeTarget is null
+            || _serviceBusClient is null
+            || Interlocked.CompareExchange(ref _probing, 1, 0) != 0
+        )
         {
             return;
         }
 
-        _ = _ProbeUntilReachableAsync(_serviceBusClient, _probeTarget.Value, _disposeCts.Token);
+        _ = _ProbeUntilReachableAsync(_serviceBusClient, _probeTarget.Value, _disposeSignal.Token);
     }
 
     private async Task _ProbeUntilReachableAsync(
@@ -569,6 +623,20 @@ internal sealed class AzureServiceBusConsumerClient(
 
                     return;
                 }
+                catch (Exception ex)
+                    when (!cancellationToken.IsCancellationRequested
+                        && (
+                            (ex is ServiceBusException && !AzureServiceBusFailures.IsUnreachable(ex))
+                            || ex is UnauthorizedAccessException
+                        )
+                    )
+                {
+                    // Service Bus answered the peek with a refusal (for example MessagingEntityNotFound or
+                    // UnauthorizedAccessException), proving the namespace is reachable again.
+                    _reachability.ReportSuccess(OnLogCallback);
+
+                    return;
+                }
 #pragma warning disable CA1031 // False positive: a failed peek is the outage the loop waits out; it tries again after the back-off.
                 catch (Exception) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
@@ -584,6 +652,17 @@ internal sealed class AzureServiceBusConsumerClient(
         finally
         {
             Volatile.Write(ref _probing, 0);
+
+            // Re-check after clearing _probing: a failure reported while the probe was exiting saw _probing == 1 and
+            // skipped starting a new probe.
+            if (
+                Volatile.Read(ref _disposed) == 0
+                && !cancellationToken.IsCancellationRequested
+                && _reachability.HasPendingFailure
+            )
+            {
+                _StartRecoveryProbe();
+            }
         }
     }
 
@@ -625,9 +704,13 @@ internal sealed class AzureServiceBusConsumerClient(
             logger.ProcessorErrorWithoutCallback(args.Exception, args.ErrorSource, args.EntityPath);
         }
 
-        // The processor retries a lost receive on its own. A failed receive or session accept is the broker; a failed
-        // settlement or handler callback is about one message and says nothing about reaching Service Bus.
-        if (args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession)
+        // The processor retries a lost receive on its own. Only a failed receive or session accept that could not reach
+        // Service Bus indicates a broker outage; a refusal the service answered (such as a missing entity, authorization
+        // denial, or quota/throttling) or a settlement/handler callback says nothing about reaching the namespace.
+        if (
+            args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession
+            && AzureServiceBusFailures.IsUnreachable(args.Exception)
+        )
         {
             _reachability.ReportFailure(OnLogCallback, args.Exception);
             _StartRecoveryProbe();
@@ -848,7 +931,7 @@ internal sealed class AzureServiceBusConsumerClient(
         CancellationToken cancellationToken
     )
     {
-        foreach (var (topicPath, subscribe) in AzureServiceBusTopologyProvisioner.Topics(_asbOptions))
+        foreach (var (topicPath, subscribe, enableSessions) in AzureServiceBusTopologyProvisioner.Topics(_asbOptions))
         {
             await AzureServiceBusTopology
                 .EnsureTopicAsync(administrationClient, topicPath, logger, cancellationToken)
@@ -864,7 +947,8 @@ internal sealed class AzureServiceBusConsumerClient(
                             _asbOptions,
                             topicPath,
                             subscriptionName,
-                            _asbOptions.SubscriptionAutoDeleteOnIdle
+                            _asbOptions.SubscriptionAutoDeleteOnIdle,
+                            enableSessions
                         ),
                         firstRule: null,
                         logger,
@@ -900,12 +984,28 @@ internal sealed class AzureServiceBusConsumerClient(
     // processors of one queue-lane client, so a processor capped below it would leave the consumer's concurrency unused.
     // A session processor takes one message at a time per session, which keeps each session in order, and spends the
     // concurrency on sessions instead.
+    private sealed class DisposeSignal : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+
+        public DisposeSignal() => Token = _cts.Token;
+
+        public CancellationToken Token { get; }
+
+        public Task CancelAsync() => _cts.CancelAsync();
+
+        public void Dispose() => _cts.Dispose();
+    }
+
     private ServiceBusProcessorFacade _CreateProcessor(string entityPath, string? topicSubscription)
     {
         _probeTarget ??= (entityPath, topicSubscription);
         var concurrency = Math.Max(1, (int)groupConcurrent);
+        var useSessions = topicSubscription is null
+            ? _asbOptions.EnableSessions
+            : AzureServiceBusTopologyProvisioner.RequiresSessions(_asbOptions, entityPath);
 
-        if (!_asbOptions.EnableSessions)
+        if (!useSessions)
         {
             var processorOptions = new ServiceBusProcessorOptions
             {

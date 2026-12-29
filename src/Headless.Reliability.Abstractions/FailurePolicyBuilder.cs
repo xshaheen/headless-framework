@@ -13,7 +13,6 @@ namespace Headless.Reliability;
 /// <see cref="Immediate"/> or <see cref="Delayed"/> again replaces the earlier tier; fail rules accumulate. A builder
 /// with no calls describes a policy with no retries and no fail rules.
 /// </remarks>
-[PublicAPI]
 public sealed class FailurePolicyBuilder
 {
     private readonly List<Type> _failOnTypes = [];

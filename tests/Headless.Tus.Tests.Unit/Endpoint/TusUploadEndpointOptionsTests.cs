@@ -275,5 +275,38 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
+    [Fact]
+    public void should_reject_excessive_expiration_and_finished_upload_retention()
+    {
+        // given
+        var validator = new TusUploadEndpointOptionsValidator();
+        var options = new TusUploadEndpointOptions
+        {
+            MaxSize = 100,
+            Expiration = TimeSpan.MaxValue,
+            FinishedUploadRetention = TimeSpan.MaxValue,
+        };
+
+        // when
+        var result = validator.Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .Contain(e =>
+                string.Equals(e.PropertyName, nameof(TusUploadEndpointOptions.Expiration), StringComparison.Ordinal)
+            );
+        result
+            .Errors.Should()
+            .Contain(e =>
+                string.Equals(
+                    e.PropertyName,
+                    nameof(TusUploadEndpointOptions.FinishedUploadRetention),
+                    StringComparison.Ordinal
+                )
+            );
+    }
+
     private sealed record UploadLimit(long Bytes);
 }

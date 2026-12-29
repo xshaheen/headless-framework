@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 #pragma warning disable MA0048 // Topic file grouping the immutable SPI transfer records for workflow waits and signals.
 
 /// <summary>Validated signal payload and policy parameters handed to the persistence provider by the scheduler.</summary>
-[PublicAPI]
 public sealed record JobSignalSendRequest
 {
     /// <summary>Resolved target tenant identifier, or <see langword="null"/> for system scope.</summary>
@@ -34,7 +33,6 @@ public sealed record JobSignalSendRequest
 }
 
 /// <summary>Result returned by the persistence provider after handling a workflow signal send.</summary>
-[PublicAPI]
 public sealed record JobSignalSendResult
 {
     /// <summary>Classified outcome of the signal send.</summary>
@@ -60,7 +58,6 @@ public sealed record JobSignalSendResult
 }
 
 /// <summary>Outcome of the wait system handler attempting to time out a claimed wait row.</summary>
-[PublicAPI]
 public enum WorkflowWaitTimeoutOutcome
 {
     /// <summary>The wait was still armed and past its due time; it settled <see cref="JobStatus.Failed"/> with <see cref="JobFailureFingerprints.WaitTimedOut"/>.</summary>
@@ -80,7 +77,6 @@ public enum WorkflowWaitTimeoutOutcome
 }
 
 /// <summary>Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.TimeoutWorkflowWaitAsync"/>.</summary>
-[PublicAPI]
 public sealed record WorkflowWaitTimeoutResult
 {
     /// <summary>What the timeout attempt did.</summary>
@@ -99,7 +95,6 @@ public sealed record WorkflowWaitTimeoutResult
 }
 
 /// <summary>Metadata of one unmatched early signal reply that expired before any wait claimed it.</summary>
-[PublicAPI]
 public sealed record ExpiredUnmatchedSignalReply
 {
     /// <summary>Signal name.</summary>
@@ -119,7 +114,6 @@ public sealed record ExpiredUnmatchedSignalReply
 }
 
 /// <summary>Metadata of an attached early reply discarded at arming because its version did not match the wait's declared version.</summary>
-[PublicAPI]
 public sealed record DiscardedWaitEarlyReply
 {
     /// <summary>Owning workflow identifier.</summary>
@@ -142,7 +136,6 @@ public sealed record DiscardedWaitEarlyReply
 }
 
 /// <summary>Result of one bounded sweep pass over expired unmatched signal replies and expired detached tombstones.</summary>
-[PublicAPI]
 public sealed record JobSignalSweepResult
 {
     /// <summary>Unmatched early replies removed by this sweep pass (metadata only, never payloads).</summary>
@@ -155,13 +148,12 @@ public sealed record JobSignalSweepResult
 }
 
 /// <summary>Keyset cursor for paging active unmatched early signal replies newest-first.</summary>
-[PublicAPI]
 public sealed record JobUnmatchedSignalCursor
 {
     /// <summary>Store-clock UTC instant when the last row on the previous page was received.</summary>
     public required DateTimeOffset ReceivedAt { get; init; }
 
-    /// <summary>Canonical scope key (<c>system</c> or <c>tenant:{id}</c>) tie-breaker.</summary>
+    /// <summary>Canonical scope key (<c>S</c> for system scope, or <c>T:{tenant-id}</c> for tenant scope) tie-breaker.</summary>
     public required string ScopeKey { get; init; }
 
     /// <summary>Ordinal signal name tie-breaker.</summary>
@@ -172,7 +164,6 @@ public sealed record JobUnmatchedSignalCursor
 }
 
 /// <summary>Dashboard projection of one active unmatched early signal reply (payload intentionally excluded).</summary>
-[PublicAPI]
 public sealed record JobUnmatchedSignalReply
 {
     /// <summary>Signal name.</summary>
@@ -195,7 +186,6 @@ public sealed record JobUnmatchedSignalReply
 }
 
 /// <summary>Raw result of reading a workflow wait's consumed signal payload before client-side deserialization.</summary>
-[PublicAPI]
 public sealed record JobStoredSignalValue
 {
     /// <summary><see langword="true"/> when an ancestor wait with the requested signal name exists and the caller is authorized.</summary>

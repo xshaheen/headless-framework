@@ -3,7 +3,6 @@
 namespace Headless.Fencing;
 
 /// <summary>What a grant does when the lease's last attempt expired without ending.</summary>
-[PublicAPI]
 public enum LeaseTakeover
 {
     /// <summary>

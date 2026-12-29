@@ -15,7 +15,6 @@ namespace Headless.Sms;
 /// Provider-specific signals (typed SDK exceptions, documented response contracts) are classified by each
 /// provider from its own contract, never inferred from generic HTTP semantics, which differ per backend.
 /// </summary>
-[PublicAPI]
 public static class SmsFailureKinds
 {
     /// <summary>Classifies an exception caught while dispatching an SMS send.</summary>

@@ -9,7 +9,6 @@ using tusdotnet.Interfaces;
 namespace Tests.TestSetup;
 
 /// <summary>LocalStack, standing in for Amazon S3.</summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class TusS3LocalStackFixture
     : HeadlessLocalStackFixture,

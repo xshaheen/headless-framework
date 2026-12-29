@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// docs. Options contributions accumulate across <c>AddHostSource</c> calls, so the string
 /// convenience overload appends to this list rather than replacing it.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class HostTenantIdentifierSourceOptions
 {
@@ -37,11 +36,11 @@ internal sealed class HostTenantIdentifierSourceOptionsValidator : AbstractValid
 {
     public HostTenantIdentifierSourceOptionsValidator()
     {
-        RuleFor(x => x.Templates).NotEmpty();
-
         // The parser's message names the offending template and the broken rule; surfacing it
         // verbatim gives the operator the exact fix.
         RuleFor(x => x.Templates)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
             .Must(_AllTemplatesParse)
             .WithMessage(x =>
                 string.Join(

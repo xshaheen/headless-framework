@@ -7,6 +7,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Tabular.Imports.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.SqlServer.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

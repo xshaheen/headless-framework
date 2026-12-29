@@ -25,7 +25,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardCountSource
 {
     /// <summary>Returns the module's sidebar counts.</summary>
@@ -40,7 +39,6 @@ public interface IDashboardCountSource
 
 /// <summary>A request for a module's sidebar counts.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCountsRequest
 {
     /// <summary>Gets the signed-in user the counts are for.</summary>
@@ -49,7 +47,6 @@ public sealed record DashboardCountsRequest
 
 /// <summary>One sidebar count, such as the number of failed runs.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCount
 {
     /// <summary>Gets the count, or the cap the module stopped counting at when <see cref="Capped"/> is set.</summary>

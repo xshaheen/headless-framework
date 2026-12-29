@@ -12,7 +12,7 @@ namespace Tests;
 public sealed class NatsHealthCheckTests(NatsFixture fixture) : TestBase
 {
     [Fact]
-    public async Task should_report_nats_healthy_when_the_server_answers_ping()
+    public async Task should_report_nats_healthy_when_jetstream_answers()
     {
         // given
         var services = new ServiceCollection();

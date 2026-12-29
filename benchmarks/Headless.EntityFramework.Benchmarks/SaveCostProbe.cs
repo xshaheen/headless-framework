@@ -376,6 +376,12 @@ internal static class SaveCostProbe
                 c => new Env("headless-events", typeof(EventsDb), c, _EventsOn)
             ),
             (
+                "aggregate,domain-event-raised,one-handler",
+                Kind.OrderDomainEvent,
+                c => new Env("plain", typeof(PlainDb), c),
+                c => new Env("headless-events", typeof(EventsDb), c, _EventsWithHandlerOn)
+            ),
+            (
                 "aggregate,integration-event,stub-outbox",
                 Kind.OrderIntegration,
                 c => new Env("plain", typeof(PlainDb), c),
@@ -495,6 +501,12 @@ internal static class SaveCostProbe
     {
         services.AddHeadlessDomainEventDispatcher();
         services.AddSingleton<IHeadlessOutboxDispatcher, NoopOutbox>();
+    }
+
+    private static void _EventsWithHandlerOn(IServiceCollection services)
+    {
+        _EventsOn(services);
+        services.AddDomainEventHandler<OrderPlaced, NoopHandler<OrderPlaced>>();
     }
 
     [StructLayout(LayoutKind.Auto)]

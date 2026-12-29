@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Encryption;
 
 /// <summary>Registers field-level envelope encryption.</summary>
-[PublicAPI]
 public static class SetupEncryption
 {
     /// <summary>

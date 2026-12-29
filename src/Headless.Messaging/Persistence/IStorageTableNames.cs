@@ -11,7 +11,6 @@ namespace Headless.Messaging.Persistence;
 /// <c>IHostedLifecycleService.StartingAsync</c>, before the messaging bootstrapper starts, and the in-memory provider
 /// has nothing to create.
 /// </remarks>
-[PublicAPI]
 public interface IStorageTableNames
 {
     /// <summary>

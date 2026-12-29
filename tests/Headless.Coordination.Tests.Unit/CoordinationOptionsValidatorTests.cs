@@ -137,6 +137,7 @@ public sealed class CoordinationOptionsValidatorTests : TestBase
     [InlineData("cluster one")]
     [InlineData("cluster/one")]
     [InlineData("cluster{one}")]
+    [InlineData("orders\n")]
     public void should_reject_cluster_name_outside_safe_identifier_set(string clusterName)
     {
         // given
@@ -166,5 +167,44 @@ public sealed class CoordinationOptionsValidatorTests : TestBase
         _sut.Validate(overLimit)
             .Errors.Should()
             .ContainSingle(e => e.PropertyName == nameof(CoordinationOptions.ClusterName));
+    }
+
+    [Fact]
+    public void should_accept_valid_roles_up_to_the_maximum_length()
+    {
+        _sut.Validate(new CoordinationOptions { Role = null }).IsValid.Should().BeTrue();
+        _sut.Validate(new CoordinationOptions { Role = new string('r', 200) }).IsValid.Should().BeTrue();
+        _sut.Validate(new CoordinationOptions { Role = "worker-\U0001F680" }).IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0x0000)]
+    [InlineData(0xD800)]
+    [InlineData(0xDC00)]
+    public void should_reject_role_with_unportable_characters(int invalidCodeUnit)
+    {
+        var role = "worker" + (char)invalidCodeUnit;
+        var result = _sut.Validate(new CoordinationOptions { Role = role });
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(x => x.PropertyName == nameof(CoordinationOptions.Role));
+    }
+
+    [Fact]
+    public void should_reject_role_longer_than_the_maximum()
+    {
+        var result = _sut.Validate(new CoordinationOptions { Role = new string('r', 201) });
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(x => x.PropertyName == nameof(CoordinationOptions.Role));
+    }
+
+    [Fact]
+    public void should_reject_undefined_membership_lost_behavior()
+    {
+        var result = _sut.Validate(new CoordinationOptions { MembershipLostBehavior = (MembershipLostBehavior)99 });
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(x => x.PropertyName == nameof(CoordinationOptions.MembershipLostBehavior));
     }
 }

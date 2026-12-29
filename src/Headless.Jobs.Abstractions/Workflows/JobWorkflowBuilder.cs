@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// <see cref="Build"/> once to freeze it into an immutable <see cref="JobWorkflow"/>. After <see cref="Build"/> the
 /// builder and all of its node handles reject further authoring.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowBuilder
 {
     private readonly string? _name;

@@ -13,7 +13,6 @@ namespace Headless.Messaging;
 /// Headers are the raw wire headers. On the consume side they are untrusted external data;
 /// enrichers that write header values to sensitive sinks must sanitize at their own call site.
 /// </remarks>
-[PublicAPI]
 [SuppressMessage(
     "Performance",
     "CA1815:Override equals and operator equals on value types",

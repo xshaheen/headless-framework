@@ -335,6 +335,78 @@ public sealed class AwsTopologyProvisionerTests : TestBase
     }
 
     [Fact]
+    public async Task should_skip_a_queue_deleted_between_lookup_and_attribute_read_on_delete()
+    {
+        // given
+        _GivenExisting();
+        _sqs.GetQueueAttributesAsync(
+                Arg.Is<GetQueueAttributesRequest>(r => r.QueueUrl == _BusQueueUrl),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new QueueDoesNotExistException("deleted concurrently"));
+
+        // when
+        await _Provisioner().DeleteAsync(_Topology, AbortToken);
+
+        // then
+        await _sqs.DidNotReceive().DeleteQueueAsync(_BusQueueUrl, Arg.Any<CancellationToken>());
+        await _sqs.Received(1).DeleteQueueAsync(_OrdersQueueUrl, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_skip_a_subscription_already_deleted_during_delete()
+    {
+        // given
+        _GivenExisting();
+        _sns.UnsubscribeAsync(_SubscriptionArn, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new Amazon.SimpleNotificationService.Model.NotFoundException("already unsubscribed"));
+
+        // when
+        await _Provisioner().DeleteAsync(_Topology, AbortToken);
+
+        // then
+        await _sqs.Received(1).DeleteQueueAsync(_BusQueueUrl, Arg.Any<CancellationToken>());
+        await _sqs.Received(1).DeleteQueueAsync(_OrdersQueueUrl, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_report_queue_missing_when_queue_is_deleted_between_lookup_and_status_read()
+    {
+        // given
+        _GivenExisting();
+        _sqs.GetQueueAttributesAsync(
+                Arg.Is<GetQueueAttributesRequest>(r =>
+                    r.QueueUrl == _OrdersQueueUrl && r.AttributeNames.Contains("ApproximateNumberOfMessages")
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new QueueDoesNotExistException("deleted concurrently"));
+        _sqs.GetQueueAttributesAsync(
+                Arg.Is<GetQueueAttributesRequest>(r =>
+                    r.QueueUrl != _OrdersQueueUrl && r.AttributeNames.Contains("ApproximateNumberOfMessages")
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new GetQueueAttributesResponse
+                {
+                    Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["ApproximateNumberOfMessages"] = "2",
+                        ["ApproximateNumberOfMessagesNotVisible"] = "0",
+                    },
+                }
+            );
+
+        // when
+        var status = await _Provisioner().GetStatusAsync(_Topology, AbortToken);
+
+        // then
+        status.Should().Contain(new KeyValuePair<string, string>("queue-orders", "queue missing"));
+        status.Should().Contain(new KeyValuePair<string, string>("bus-billing", "2 messages, 0 in flight"));
+    }
+
+    [Fact]
     public async Task should_report_each_object_and_a_missing_one_without_throwing()
     {
         // given

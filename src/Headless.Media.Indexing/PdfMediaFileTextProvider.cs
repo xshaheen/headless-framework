@@ -22,7 +22,6 @@ namespace Headless.Media.Indexing;
 /// refused before it is decoded: a few kilobytes of a crafted PDF can otherwise expand to gigabytes.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PdfMediaFileTextProvider : IMediaFileTextProvider
 {
     /// <summary>

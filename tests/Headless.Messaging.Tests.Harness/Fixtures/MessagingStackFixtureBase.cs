@@ -5,7 +5,6 @@ namespace Tests.Fixtures;
 /// <summary>
 /// Composes reusable transport and storage fixtures into a single test stack fixture.
 /// </summary>
-[PublicAPI]
 public abstract class MessagingStackFixtureBase : IAsyncLifetime
 {
     private IReadOnlyList<IAsyncLifetime> _components = [];

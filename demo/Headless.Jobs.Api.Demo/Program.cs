@@ -17,11 +17,12 @@ var builder = WebApplication.CreateBuilder(args);
 // provider must be registered BEFORE AddHeadlessJobs (the durable path fails fast otherwise).
 builder.Services.AddHeadlessCoordination(setup => setup.UsePostgreSql(connectionString));
 
+// Registers everything this project declares, its [Job] classes included; add one line per project that declares any.
+builder.Services.AddModule<Headless.Jobs.Api.Demo.AppModule>();
+
 // Jobs setup with a PostgreSQL operational store.
 builder.Services.AddHeadlessJobs(options =>
 {
-    // Registers this project's [Job] classes; add one module per assembly that declares jobs.
-    options.AddModule<Headless.Jobs.Api.Demo.JobsModule>();
     options.UseEntityFramework(efOptions =>
     {
         efOptions

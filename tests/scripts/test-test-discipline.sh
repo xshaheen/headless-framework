@@ -156,7 +156,6 @@ public sealed class ClockTests
         }
     }
 
-    [UsedImplicitly]
     internal sealed class LateClock(TimeSpan lag)
         : Microsoft.Extensions.Time.Testing.FakeTimeProvider(Start)
     {
@@ -185,7 +184,7 @@ public sealed class ClockTests
 CS
 mkdir -p "$repo/src/Headless.Testing"
 sed -n '3,10p' "$repo/tests/Foo.Tests.Unit/ClockTests.cs" >"$repo/src/Headless.Testing/TimerSignalingFakeTimeProvider.cs"
-expect "a local CreateTimer clock fails" 3 "ClockTests.cs: 2 create-timer (lines 3, 12)"
+expect "a local CreateTimer clock fails" 3 "ClockTests.cs: 2 create-timer (lines 3, 11)"
 grep -qF 'TimerSignalingFakeTimeProvider from Headless.Testing' "$scratch/out" || fail "the create-timer failure does not name the shared clock"
 ! grep -qF 'src/Headless.Testing' "$scratch/out" || fail "the shared clock's own file was scanned"
 rm -r "$repo/src" "$repo/tests/Foo.Tests.Unit/ClockTests.cs"

@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Microsoft.Extensions.Hosting;
 
 /// <summary>Extension methods for <see cref="IHostEnvironment"/>.</summary>
-[PublicAPI]
 public static class HostEnvironmentExtensions
 {
     extension(IHostEnvironment hostEnvironment)

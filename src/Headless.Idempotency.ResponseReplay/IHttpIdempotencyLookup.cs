@@ -25,7 +25,6 @@ namespace Headless.Idempotency;
 /// same key and body still runs it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHttpIdempotencyLookup
 {
     /// <summary>Reads whether the earlier request is absent, still pending, or completed.</summary>

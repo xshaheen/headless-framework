@@ -10,7 +10,6 @@ namespace Headless.Features;
 /// <c>ConfigureHeadlessFeatures</c> maps it, and the features storage is its only writer. Do not delete its rows: a
 /// transaction that started before the deletion could then save over values it has not read.
 /// </remarks>
-[PublicAPI]
 public sealed class FeatureValueScope
 {
     /// <summary>The name of the provider the scope belongs to.</summary>

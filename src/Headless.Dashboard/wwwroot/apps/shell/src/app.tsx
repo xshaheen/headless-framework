@@ -11,13 +11,15 @@ import { useState } from 'react'
 import type { BootstrapState } from './bootstrap.ts'
 import type { ModuleLoader } from './module-loader.ts'
 import { pausable } from './pause.ts'
+import type { SessionGate } from './session-gate.ts'
 import { ShellProvider } from './shell-context.tsx'
 
 /**
  * Wraps the API client so an answer of `401` ends the page's session: the cookie expired or was revoked, and the
- * operator lands on the sign-in page once instead of seeing each view fail.
+ * operator lands on the sign-in page once instead of seeing each view fail. Returning `false` from `onSessionEnded`
+ * leaves the guard unlatched so a later 401 can still trigger recovery.
  */
-export function withSessionEnd(api: DashboardApi, onSessionEnded: () => void): DashboardApi {
+export function withSessionEnd(api: DashboardApi, onSessionEnded: () => boolean | void): DashboardApi {
   let ended = false
 
   return {
@@ -26,8 +28,9 @@ export function withSessionEnd(api: DashboardApi, onSessionEnded: () => void): D
         return await api.request<T>(request)
       } catch (error) {
         if (error instanceof DashboardApiError && error.status === 401 && !ended) {
-          ended = true
-          onSessionEnded()
+          if (onSessionEnded() !== false) {
+            ended = true
+          }
         }
 
         throw error
@@ -54,13 +57,14 @@ interface ShellAppProps {
   stream: DashboardStream
   loader: ModuleLoader
   signOut: () => Promise<void>
+  sessionGate?: SessionGate
 }
 
 /**
  * The signed-in shell: the dashboard environment every module reads, and the router built from the manifest. Every
  * view reads the stream through this tab's pause, so Pause holds the same changes in each of them.
  */
-export function ShellApp({ state, router, client, api, stream, loader, signOut }: ShellAppProps) {
+export function ShellApp({ state, router, client, api, stream, loader, signOut, sessionGate }: ShellAppProps) {
   const [live] = useState(() => pausable(stream))
 
   return (
@@ -77,7 +81,7 @@ export function ShellApp({ state, router, client, api, stream, loader, signOut }
       }}
     >
       <StaleFeed stream={stream} />
-      <ShellProvider value={{ state, loader, signOut, live }}>
+      <ShellProvider value={{ state, loader, signOut, live, sessionGate }}>
         <RouterProvider router={router} />
       </ShellProvider>
     </DashboardProvider>

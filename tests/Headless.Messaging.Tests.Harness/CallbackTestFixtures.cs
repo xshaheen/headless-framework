@@ -73,7 +73,10 @@ public sealed class MessageCollector<TMessage> : IConsume<TMessage>
     }
 }
 
-public sealed record CallbackRequestMessage(string Id, CallbackRequestMode Mode);
+public sealed record CallbackRequestMessage(string Id, CallbackRequestMode Mode)
+{
+    public static readonly SignalTopic<CallbackRequestMessage> Topic = new("callback-request");
+}
 
 public enum CallbackRequestMode
 {
@@ -84,17 +87,35 @@ public enum CallbackRequestMode
     HeadersOnly,
 }
 
-public sealed record CallbackQueueRequestMessage(string Id, bool ReturnDeclaredContract = false);
+public sealed record CallbackQueueRequestMessage(string Id, bool ReturnDeclaredContract = false)
+{
+    public static readonly SignalTopic<CallbackQueueRequestMessage> Topic = new("callback-queue-request");
+}
 
-public sealed record CallbackFailureRequestMessage(string Id);
+public sealed record CallbackFailureRequestMessage(string Id)
+{
+    public static readonly SignalTopic<CallbackFailureRequestMessage> Topic = new("callback-failure-request");
+}
 
-public sealed record FanOutRequestMessage(string Id);
+public sealed record FanOutRequestMessage(string Id)
+{
+    public static readonly SignalTopic<FanOutRequestMessage> Topic = new("fanout-request");
+}
 
-public sealed record IsolationRequestMessage(string Id);
+public sealed record IsolationRequestMessage(string Id)
+{
+    public static readonly SignalTopic<IsolationRequestMessage> Topic = new("isolation-request");
+}
 
-public sealed record ChainRequestMessage(string Id);
+public sealed record ChainRequestMessage(string Id)
+{
+    public static readonly SignalTopic<ChainRequestMessage> Topic = new("chain-request");
+}
 
-public sealed record CallbackResponse(string RequestId, string SourceIntent);
+public sealed record CallbackResponse(string RequestId, string SourceIntent)
+{
+    public static readonly SignalTopic<CallbackResponse> Topic = new("callback-response");
+}
 
 public interface ICallbackResponseContract
 {
@@ -103,19 +124,40 @@ public interface ICallbackResponseContract
     string SourceIntent { get; }
 }
 
-public sealed record ConcreteCallbackResponse(string RequestId, string SourceIntent) : ICallbackResponseContract;
+public sealed record ConcreteCallbackResponse(string RequestId, string SourceIntent) : ICallbackResponseContract
+{
+    public static readonly SignalTopic<ConcreteCallbackResponse> Topic = new("callback-contract-response");
+}
 
-public sealed record RewrittenCallbackResponse(string RequestId);
+public sealed record RewrittenCallbackResponse(string RequestId)
+{
+    public static readonly SignalTopic<RewrittenCallbackResponse> Topic = new("rewritten-callback-response");
+}
 
-public sealed record FanOutResponse(string RequestId, string Consumer);
+public sealed record FanOutResponse(string RequestId, string Consumer)
+{
+    public static readonly SignalTopic<FanOutResponse> Topic = new("fanout-response");
+}
 
-public sealed record IsolationKeepResponse(string RequestId);
+public sealed record IsolationKeepResponse(string RequestId)
+{
+    public static readonly SignalTopic<IsolationKeepResponse> Topic = new("isolation-callback");
+}
 
-public sealed record IsolationRewriteResponse(string RequestId);
+public sealed record IsolationRewriteResponse(string RequestId)
+{
+    public static readonly SignalTopic<IsolationRewriteResponse> Topic = new("isolation-rewritten-callback");
+}
 
-public sealed record ChainIntermediateResponse(string RequestId);
+public sealed record ChainIntermediateResponse(string RequestId)
+{
+    public static readonly SignalTopic<ChainIntermediateResponse> Topic = new("chain-intermediate-callback");
+}
 
-public sealed record ChainFinalResponse(string RequestId);
+public sealed record ChainFinalResponse(string RequestId)
+{
+    public static readonly SignalTopic<ChainFinalResponse> Topic = new("chain-final-callback");
+}
 
 public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
 {
@@ -225,6 +267,7 @@ public sealed record CallbackPublishSnapshot<TMessage>(
 );
 
 public sealed class CallbackPublishRecorder<TMessage>
+    where TMessage : class
 {
     private readonly ConcurrentQueue<CallbackPublishSnapshot<TMessage>> _snapshots = new();
 
@@ -250,6 +293,7 @@ public sealed class CallbackPublishRecorder<TMessage>
 
 public sealed class CallbackPublishMiddleware<TMessage>(CallbackPublishRecorder<TMessage> recorder)
     : IPublishMiddleware<PublishContext<TMessage>>
+    where TMessage : class
 {
     public ValueTask InvokeAsync(PublishContext<TMessage> context, Func<ValueTask> next)
     {

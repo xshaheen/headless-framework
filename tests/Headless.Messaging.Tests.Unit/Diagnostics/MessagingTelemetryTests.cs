@@ -39,7 +39,12 @@ public sealed class MessagingTelemetryTests : TestBase
         persist!.OperationName.Should().Be("message.persist");
         persist.GetTagItem(MessagingTags.RequestedDeliveryMode).Should().Be("durable");
         persist.GetTagItem(MessagingTags.ResolvedDeliveryMode).Should().Be("durable");
-        telemetry.PersistStop(persist, persistMessage.Name, 100, 150);
+        telemetry.PersistStop(
+            persist,
+            persistMessage.Name,
+            DateTimeOffset.FromUnixTimeMilliseconds(150),
+            elapsedMs: 50
+        );
 
         // publish (with a tenant header so the tenant attribute is emitted)
         var publishMessage = _CreateTransportMessage(
@@ -81,7 +86,13 @@ public sealed class MessagingTelemetryTests : TestBase
         publish.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().Be("tenant-7");
         publish.GetTagItem(MessagingTags.RequestedDeliveryMode).Should().Be("durable");
         publish.GetTagItem(MessagingTags.ResolvedDeliveryMode).Should().Be("direct");
-        telemetry.PublishStop(publish, publishMessage, _Broker, 200, 260);
+        telemetry.PublishStop(
+            publish,
+            publishMessage,
+            _Broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(260),
+            elapsedMs: 60
+        );
 
         // consume
         var consumeMessage = _CreateTransportMessage("orders.placed");
@@ -97,7 +108,13 @@ public sealed class MessagingTelemetryTests : TestBase
         consume.GetTagItem("messaging.consumer.group.name").Should().Be("workers");
         _TagKeys(consume).Should().Contain(["messaging.client.id", "server.address", "server.port"]);
         consume.GetTagItem(MessagingTags.Lane).Should().Be("queue");
-        telemetry.ConsumeStop(consume, consumeMessage, _Broker, 300, 330);
+        telemetry.ConsumeStop(
+            consume,
+            consumeMessage,
+            _Broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(330),
+            elapsedMs: 30
+        );
 
         // subscriber invoke (retryCount>0 so the retry-count enricher tag is emitted)
         var invokeMessage = _CreateMessage("orders.placed");
@@ -121,7 +138,14 @@ public sealed class MessagingTelemetryTests : TestBase
         subscriber.GetTagItem("messaging.consumer.group.name").Should().Be("workers");
         _TagKeys(subscriber).Should().Contain(["code.function.name", MessagingTags.RetryCount]);
         subscriber.GetTagItem(MessagingTags.RetryCount).Should().Be(3);
-        telemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, "TestBroker", 400, 480);
+        telemetry.SubscriberInvokeStop(
+            subscriber,
+            invokeMessage,
+            _Method,
+            "TestBroker",
+            DateTimeOffset.FromUnixTimeMilliseconds(480),
+            elapsedMs: 80
+        );
     }
 
     // Each phase records the semantic-convention instrument with the convention attributes; a failure lands on the
@@ -143,7 +167,13 @@ public sealed class MessagingTelemetryTests : TestBase
             }
         );
         var publish = telemetry.PublishStart(publishMessage, MessageLane.Bus, broker, 200);
-        telemetry.PublishStop(publish, publishMessage, broker, 200, 260);
+        telemetry.PublishStop(
+            publish,
+            publishMessage,
+            broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(260),
+            elapsedMs: 60
+        );
         telemetry.PublishError(
             publish,
             publishMessage,
@@ -155,7 +185,13 @@ public sealed class MessagingTelemetryTests : TestBase
 
         var consumeMessage = _CreateTransportMessage("orders.placed");
         var consume = telemetry.ConsumeStart(consumeMessage, MessageLane.Queue, broker, 300);
-        telemetry.ConsumeStop(consume, consumeMessage, broker, 300, 330);
+        telemetry.ConsumeStop(
+            consume,
+            consumeMessage,
+            broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(330),
+            elapsedMs: 30
+        );
         telemetry.ConsumeError(
             consume,
             consumeMessage,
@@ -175,7 +211,14 @@ public sealed class MessagingTelemetryTests : TestBase
             400,
             broker.Name
         );
-        telemetry.SubscriberInvokeStop(subscriber, invokeMessage, _Method, broker.Name, 400, 480);
+        telemetry.SubscriberInvokeStop(
+            subscriber,
+            invokeMessage,
+            _Method,
+            broker.Name,
+            DateTimeOffset.FromUnixTimeMilliseconds(480),
+            elapsedMs: 80
+        );
         telemetry.SubscriberInvokeError(
             subscriber,
             invokeMessage,
@@ -406,6 +449,14 @@ public sealed class MessagingTelemetryTests : TestBase
     [InlineData("nats://nats-1:4222,nats://nats-2:4222", "nats-1", 4222)]
     [InlineData("https://sqs.eu-west-1.amazonaws.com/123456789012/orders", "sqs.eu-west-1.amazonaws.com", null)]
     [InlineData("amqp://rabbit.local:5673/vhost", "rabbit.local", 5673)]
+    [InlineData("[::1]:9092", "::1", 9092)]
+    [InlineData("[2001:db8::1]:5672,broker-2:5672", "2001:db8::1", 5672)]
+    [InlineData("[::1]", "::1", null)]
+    [InlineData("::1", "::1", null)]
+    [InlineData("2001:db8::1", "2001:db8::1", null)]
+    [InlineData("::1:5672", "::1:5672", null)]
+    [InlineData("amqp://[::1]:5673/vhost", "::1", 5673)]
+    [InlineData("nats://[2001:db8::1]:4222", "2001:db8::1", 4222)]
     [InlineData("", null, null)]
     public void should_derive_server_address_and_port_from_broker_endpoint(
         string endpoint,
@@ -515,7 +566,13 @@ public sealed class MessagingTelemetryTests : TestBase
             message.Headers["traceparent"].Should().Contain(publish!.TraceId.ToHexString());
             message.Headers.Should().ContainKey("baggage");
 
-            telemetry.PublishStop(publish, message, _Broker, 100, 120);
+            telemetry.PublishStop(
+                publish,
+                message,
+                _Broker,
+                DateTimeOffset.FromUnixTimeMilliseconds(120),
+                elapsedMs: 20
+            );
 
             // Simulate the consume side arriving with no ambient baggage of its own.
             Baggage.Current = default;
@@ -587,7 +644,7 @@ public sealed class MessagingTelemetryTests : TestBase
         // The tag must already be attached before the span ends — a fire-and-forget async enricher would drop it.
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().Be("value-1");
-        telemetry.PublishStop(publish, message, _Broker, 100, 110);
+        telemetry.PublishStop(publish, message, _Broker, DateTimeOffset.FromUnixTimeMilliseconds(110), elapsedMs: 10);
     }
 
     [Fact]
@@ -610,7 +667,7 @@ public sealed class MessagingTelemetryTests : TestBase
         publish!.GetTagItem("app.tenant").Should().Be("tenant-7");
         publish.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
         observedByEnricher.Should().Equal("tenant-7");
-        telemetry.PublishStop(publish, message, _Broker, 100, 110);
+        telemetry.PublishStop(publish, message, _Broker, DateTimeOffset.FromUnixTimeMilliseconds(110), elapsedMs: 10);
     }
 
     [Fact]
@@ -629,8 +686,20 @@ public sealed class MessagingTelemetryTests : TestBase
 
         disabledPublish!.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
         noTenantPublish!.GetTagItem(TenantTelemetryOptions.DefaultAttributeName).Should().BeNull();
-        disabled.PublishStop(disabledPublish, tenantMessage, _Broker, 100, 110);
-        MessagingTelemetry.Default.PublishStop(noTenantPublish, noTenantMessage, _Broker, 100, 110);
+        disabled.PublishStop(
+            disabledPublish,
+            tenantMessage,
+            _Broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(110),
+            elapsedMs: 10
+        );
+        MessagingTelemetry.Default.PublishStop(
+            noTenantPublish,
+            noTenantMessage,
+            _Broker,
+            DateTimeOffset.FromUnixTimeMilliseconds(110),
+            elapsedMs: 10
+        );
     }
 
     // A throwing enricher is isolated; the operation and later enrichers are unaffected.
@@ -645,12 +714,97 @@ public sealed class MessagingTelemetryTests : TestBase
         var act = () =>
         {
             publish = telemetry.PublishStart(message, MessageLane.Bus, _Broker, 100);
-            telemetry.PublishStop(publish, message, _Broker, 100, 110);
+            telemetry.PublishStop(
+                publish,
+                message,
+                _Broker,
+                DateTimeOffset.FromUnixTimeMilliseconds(110),
+                elapsedMs: 10
+            );
         };
 
         act.Should().NotThrow();
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.after").Should().Be("still-here");
+    }
+
+    [Fact]
+    public async Task should_measure_publish_duration_monotonically_when_wall_clock_steps_backward()
+    {
+        // given: wall clock steps back 5 seconds while monotonic timestamp advances 75 ms during publish
+        var clock = new SteppingClock(new DateTimeOffset(2026, 6, 1, 12, 0, 10, TimeSpan.Zero));
+        var broker = new BrokerAddress($"mono-{Guid.NewGuid():N}", "broker.local:5672");
+        var message = _CreateMessage("orders.placed");
+        var transportMessage = _CreateTransportMessage("orders.placed");
+        var serializer = Substitute.For<IMessageSerializer>();
+        serializer
+            .SerializeToTransportMessageAsync(message, Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(transportMessage));
+
+        var stopped = new ConcurrentBag<Activity>();
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = source =>
+                string.Equals(source.Name, MessagingDiagnostics.SourceName, StringComparison.Ordinal),
+            Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = stopped.Add,
+        };
+        ActivitySource.AddActivityListener(activityListener);
+
+        var measurements = new ConcurrentBag<(string Name, object Value, KeyValuePair<string, object?>[] Tags)>();
+        using var meterListener = _StartMeterListener(measurements);
+
+        Activity? published = null;
+        await DirectPublisherCore.SendAsync(
+            message,
+            MessageLane.Bus,
+            serializer,
+            broker,
+            (_, _) =>
+            {
+                published = Activity.Current;
+                clock.StepWallClockAndMonotonic(TimeSpan.FromSeconds(-5), TimeSpan.FromMilliseconds(75));
+                return Task.FromResult(OperateResult.Success);
+            },
+            MessagingTelemetry.Default,
+            TimeSpan.FromSeconds(10),
+            clock,
+            backoffClock: TimeProvider.System,
+            prepareTransport: null,
+            AbortToken
+        );
+
+        published.Should().NotBeNull();
+        var successEvent = published!.Events.Should().ContainSingle(e => e.Name == "message.publish.success").Subject;
+        successEvent.Tags.Should().Contain(new KeyValuePair<string, object?>(MessagingTags.SendDurationMs, 75L));
+
+        var (_, durationValue, _) = measurements
+            .Where(m =>
+                string.Equals(m.Name, "messaging.client.operation.duration", StringComparison.Ordinal)
+                && _HasTag(m.Tags, "messaging.system", broker.Name)
+            )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        ((double)durationValue).Should().BeApproximately(0.075, 0.0001);
+    }
+
+    private sealed class SteppingClock(DateTimeOffset initialUtc) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = initialUtc;
+        private long _timestamp = 1_000_000;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void StepWallClockAndMonotonic(TimeSpan wallDelta, TimeSpan monotonicDelta)
+        {
+            _utcNow = _utcNow.Add(wallDelta);
+            _timestamp += monotonicDelta.Ticks;
+        }
     }
 
     // --- Helpers --------------------------------------------------------------------------------------------

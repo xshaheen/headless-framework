@@ -8,7 +8,6 @@ namespace Headless.Http;
 /// <c>X-</c> headers and framework-specific custom headers; the wire name may differ from the
 /// property name, so prefer these constants over hard-coded strings.
 /// </summary>
-[PublicAPI]
 public static class HttpHeaderNames
 {
     /// <summary>Standard HTTP authorization header (<c>Authorization</c>) carrying credentials for the request.</summary>

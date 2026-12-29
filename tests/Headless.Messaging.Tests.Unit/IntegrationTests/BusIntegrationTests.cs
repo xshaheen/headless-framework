@@ -35,7 +35,10 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("direct-test-messageName", MessageLanes.Bus)
+            messaging.Message(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("direct-test-messageName"),
+                MessageLanes.Bus
+            )
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -51,7 +54,11 @@ public sealed class IBusIntegrationTests : TestBase
         var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new DirectTestMessage("test-value-123"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("direct-test-messageName"),
+            new DirectTestMessage("test-value-123"),
+            cancellationToken: AbortToken
+        );
 
         // Wait for the message to be consumed
         var received = await DirectTestConsumer.WaitForMessageAsync(TimeSpan.FromSeconds(5), AbortToken);
@@ -69,7 +76,10 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("custom-messageName-name", MessageLanes.Bus)
+            messaging.Message(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("custom-messageName-name"),
+                MessageLanes.Bus
+            )
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -85,7 +95,11 @@ public sealed class IBusIntegrationTests : TestBase
         var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
         // when - PublishAsync uses the mapped messageName, not the type name
-        await bus.PublishAsync(new DirectTestMessage("mapping-test"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("custom-messageName-name"),
+            new DirectTestMessage("mapping-test"),
+            cancellationToken: AbortToken
+        );
 
         var received = await DirectTestConsumer.WaitForMessageAsync(TimeSpan.FromSeconds(5), AbortToken);
 
@@ -102,7 +116,7 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("multi-group-test", MessageLanes.Bus)
+            messaging.Message(SignalTopic.FromRuntimeName<DirectTestMessage>("multi-group-test"), MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -119,7 +133,11 @@ public sealed class IBusIntegrationTests : TestBase
         var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new DirectTestMessage("fanout"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("multi-group-test"),
+            new DirectTestMessage("fanout"),
+            cancellationToken: AbortToken
+        );
 
         var primaryReceived = await DirectTestConsumer.WaitForMessageAsync(TimeSpan.FromSeconds(5), AbortToken);
         var analyticsReceived = await DirectAnalyticsConsumer.WaitForMessageAsync(TimeSpan.FromSeconds(5), AbortToken);
@@ -138,7 +156,7 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("prefixed-test", MessageLanes.Bus)
+            messaging.Message(SignalTopic.FromRuntimeName<DirectTestMessage>("prefixed-test"), MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -155,54 +173,17 @@ public sealed class IBusIntegrationTests : TestBase
         var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new DirectTestMessage("prefixed-value"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("prefixed-test"),
+            new DirectTestMessage("prefixed-value"),
+            cancellationToken: AbortToken
+        );
 
         var received = await DirectTestConsumer.WaitForMessageAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
         received.Should().BeTrue("prefixed messageName should round-trip between publish and subscribe");
         DirectTestConsumer.ReceivedMessages.Should().ContainSingle(m => m.Value == "prefixed-value");
-    }
-
-    [Theory]
-    [InlineData(false, "prod.DirectTestMessage")]
-    [InlineData(true, "prod.direct-test-message.v1")]
-    public async Task should_prefix_the_name_built_from_the_message_type(bool useConventions, string expectedName)
-    {
-        // given - no declared or mapped name, so the name comes from the type
-        var services = new ServiceCollection();
-        services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.AddHeadlessMessaging(messaging =>
-        {
-            messaging.AddConsumer<DirectTestConsumerWithHeaders>();
-            messaging.Options.MessageNamePrefix = "prod";
-            if (useConventions)
-            {
-                messaging.UseConventions(static conventions =>
-                    conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".v1")
-                );
-            }
-
-            messaging.UseInMemory();
-            messaging.UseProcessLocalInMemoryStorage();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // when
-        await provider
-            .GetRequiredService<IBus>()
-            .PublishAsync(new DirectTestMessage("type-named"), cancellationToken: AbortToken);
-        var received = await DirectTestConsumerWithHeaders.WaitForContextAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-        // then
-        received.Should().BeTrue("the publisher and the consumer must build the same name");
-        DirectTestConsumerWithHeaders
-            .ReceivedContexts.Should()
-            .ContainSingle()
-            .Which.MessageName.Should()
-            .Be(expectedName);
     }
 
     [Fact]
@@ -212,7 +193,10 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("header-test-messageName", MessageLanes.Bus)
+            messaging.Message(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("header-test-messageName"),
+                MessageLanes.Bus
+            )
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -234,6 +218,7 @@ public sealed class IBusIntegrationTests : TestBase
 
         // when
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("header-test-messageName"),
             new DirectTestMessage("header-test"),
             new PublishOptions { Headers = customHeaders, CorrelationId = "correlation-123" },
             AbortToken
@@ -258,7 +243,10 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("tenant-test-messageName", MessageLanes.Bus)
+            messaging.Message(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("tenant-test-messageName"),
+                MessageLanes.Bus
+            )
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -275,6 +263,7 @@ public sealed class IBusIntegrationTests : TestBase
 
         // when
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("tenant-test-messageName"),
             new DirectTestMessage("tenant-set-value"),
             new PublishOptions { TenantId = "acme" },
             AbortToken
@@ -298,7 +287,10 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("tenant-unset-messageName", MessageLanes.Bus)
+            messaging.Message(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("tenant-unset-messageName"),
+                MessageLanes.Bus
+            )
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -314,7 +306,11 @@ public sealed class IBusIntegrationTests : TestBase
         var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new DirectTestMessage("no-tenant-value"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<DirectTestMessage>("tenant-unset-messageName"),
+            new DirectTestMessage("no-tenant-value"),
+            cancellationToken: AbortToken
+        );
 
         var received = await DirectTestConsumerWithHeaders.WaitForContextAsync(TimeSpan.FromSeconds(5), AbortToken);
 
@@ -336,7 +332,7 @@ public sealed class IBusIntegrationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<DirectTestMessage>("sequential-test", MessageLanes.Bus)
+            messaging.Message(SignalTopic.FromRuntimeName<DirectTestMessage>("sequential-test"), MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(messaging =>
         {
@@ -354,7 +350,11 @@ public sealed class IBusIntegrationTests : TestBase
         // when - send multiple messages
         for (var i = 0; i < messageCount; i++)
         {
-            await bus.PublishAsync(new DirectTestMessage($"message-{i}"), cancellationToken: AbortToken);
+            await bus.PublishAsync(
+                SignalTopic.FromRuntimeName<DirectTestMessage>("sequential-test"),
+                new DirectTestMessage($"message-{i}"),
+                cancellationToken: AbortToken
+            );
         }
 
         // Wait for all messages

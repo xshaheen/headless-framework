@@ -159,6 +159,13 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     }
 
     [Fact]
+    public virtual async Task should_reject_a_blank_collapse_key()
+    {
+        await _ShouldReject(PushNotificationRequests.Valid() with { CollapseKey = "" });
+        await _ShouldReject(PushNotificationRequests.Valid() with { CollapseKey = "   " });
+    }
+
+    [Fact]
     public virtual async Task should_reject_a_time_to_live_over_28_days()
     {
         var service = CreateAcceptingService();
@@ -206,6 +213,24 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         var act = async () => await service.SendMulticastAsync([], PushNotificationRequests.Valid(), AbortToken);
 
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public virtual async Task should_reject_a_multicast_containing_a_blank_client_identifier()
+    {
+        var service = CreateAcceptingService();
+        var valid = CreateClientIdentifier("device-1");
+
+        var empty = async () =>
+            await service.SendMulticastAsync([valid, ""], PushNotificationRequests.Valid(), AbortToken);
+        var whitespace = async () =>
+            await service.SendMulticastAsync([valid, "   "], PushNotificationRequests.Valid(), AbortToken);
+        var nullEntry = async () =>
+            await service.SendMulticastAsync([valid, null!], PushNotificationRequests.Valid(), AbortToken);
+
+        await empty.Should().ThrowAsync<ArgumentException>();
+        await whitespace.Should().ThrowAsync<ArgumentException>();
+        await nullEntry.Should().ThrowAsync<ArgumentException>();
     }
 
     [Fact]

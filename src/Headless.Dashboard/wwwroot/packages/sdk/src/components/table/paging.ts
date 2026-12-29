@@ -26,6 +26,15 @@ export function useHeldRows(
     const reveal = revealNext.current
     revealNext.current = false
 
+    if (ids.length === 0) {
+      if (element) {
+        element.scrollTop = 0
+      }
+
+      setHeld(0)
+      return
+    }
+
     if (!element || before === ids || before.length === 0) {
       return
     }
@@ -44,13 +53,15 @@ export function useHeldRows(
     }
 
     if (to === undefined) {
+      element.scrollTop = 0
+      setHeld(0)
       return
     }
 
     const listed = new Set(before)
     const arrived = ids.slice(0, to).filter((id) => !listed.has(id))
 
-    if (reveal || arrived.some(isRevealed)) {
+    if (top === 0 || reveal || arrived.some(isRevealed)) {
       element.scrollTop = 0
       setHeld(0)
 
@@ -62,7 +73,10 @@ export function useHeldRows(
     }
 
     if (arrived.length > 0) {
-      setHeld((count) => count + arrived.length)
+      // The browser caps the offset set above, at zero for a list too short to scroll, so an arrived row may be in view
+      // after all. Only the rows scrolled past are held, as the scroll listener counts them.
+      const above = Math.floor(element.scrollTop / rowHeight)
+      setHeld((count) => Math.min(count + arrived.length, above))
     }
     // Runs when the rows change; the scroll offset and the reveal rule are read as they are then.
   }, [ids])

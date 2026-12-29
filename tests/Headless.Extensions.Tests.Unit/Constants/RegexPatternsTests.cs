@@ -247,18 +247,66 @@ public sealed class RegexPatternsTests
             { nameof(RegexPatterns.EgyptianNationalId), "29001011234567" },
             { nameof(RegexPatterns.Ip4), "192.168.1.1" },
             { nameof(RegexPatterns.Ip6), "2001:db8::1" },
+            { nameof(RegexPatterns.Ip), "192.168.1.1" },
+            { nameof(RegexPatterns.Ip), "2001:db8::1" },
             { nameof(RegexPatterns.Url), "example.com" },
             { nameof(RegexPatterns.HttpUrl), "https://example.com" },
             { nameof(RegexPatterns.YoutubeVideoUrl), "https://youtu.be/abc" },
             { nameof(RegexPatterns.ZipCode), "12345" },
             { nameof(RegexPatterns.Username), "john_doe" },
             { nameof(RegexPatterns.Slug), "hello-world" },
+            { nameof(RegexPatterns.XmlTag), "<div>hello</div>" },
+            { nameof(RegexPatterns.FilePathUrl), "/builder/file.png" },
             { nameof(RegexPatterns.IntegerNumber), "123" },
             { nameof(RegexPatterns.DecimalNumber), "1.5" },
             { nameof(RegexPatterns.HexNumber), "#ffffff" },
             { nameof(RegexPatterns.Date), "01/01/2020" },
             { nameof(RegexPatterns.IpAddressRange), "10.0.0.1-20" },
         };
+
+    [Fact]
+    public void should_reject_unanchored_prefix_when_file_path_url()
+    {
+        _Unbounded(RegexPatterns.FilePathUrl).IsMatch("junk /builder/file.png").Should().BeFalse();
+        _Unbounded(RegexPatterns.FilePathUrl).IsMatch("/builder/file.png").Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(nameof(RegexPatterns.IpAddressRange), "١٩٢.١٦٨.١.١/٢٤")]
+    [InlineData(nameof(RegexPatterns.Date), "2٥/12/20٢٦")]
+    [InlineData(nameof(RegexPatterns.Ip), "::ffff:192.168.1.١")]
+    [InlineData(nameof(RegexPatterns.Url), "١٢٣.com")]
+    public void should_reject_non_ascii_digits_in_ascii_patterns(string patternName, string nonAsciiDigitInput)
+    {
+        // given
+        var regex = _Unbounded((Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!);
+
+        // when / then
+        regex.IsMatch(nonAsciiDigitInput).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("<script>alert(1)</script>", true)]
+    [InlineData("<SCRIPT>alert(1)</SCRIPT>", true)]
+    [InlineData("<Script>alert(1)</Script>", true)]
+    [InlineData("<script>alert(1)</script >", true)]
+    [InlineData("<SCRIPT src='x' />", true)]
+    [InlineData("<scripture>hello</scripture>", false)]
+    public void should_match_html_scripts_case_insensitively_and_with_closing_tag_whitespace(string input, bool isMatch)
+    {
+        _Unbounded(RegexPatterns.HtmlScripts).IsMatch(input).Should().Be(isMatch);
+    }
+
+    [Theory]
+    [InlineData("<style>body{}</style>", true)]
+    [InlineData("<STYLE>body{}</STYLE>", true)]
+    [InlineData("<Style>body{}</Style >", true)]
+    [InlineData("<STYLE />", true)]
+    [InlineData("<stylesheet>x</stylesheet>", false)]
+    public void should_match_html_styles_case_insensitively_and_with_closing_tag_whitespace(string input, bool isMatch)
+    {
+        _Unbounded(RegexPatterns.HtmlStyles).IsMatch(input).Should().Be(isMatch);
+    }
 
     [Theory]
     [MemberData(nameof(FullMatchPatternsWithValidInput))]

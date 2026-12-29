@@ -11,70 +11,48 @@ namespace Tests.Internal;
 public sealed class MessagePublishRequestFactoryMetadataTests
 {
     [Fact]
-    public void should_use_resolved_metadata_type_for_default_message_name_and_type_header()
+    public void should_take_the_name_from_the_topic_and_the_contract_from_its_message_type()
     {
         // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(IOrderEvent), "orders.event");
-        var factory = _CreateFactory(registry, typeof(IOrderEvent));
+        var factory = _CreateFactory();
 
         // when
-        IOrderEvent message = new ConcreteOrderEvent("order-1");
-        var prepared = factory.Create(message);
+        var prepared = factory.Create(OrderPlaced.Topic, new OrderPlaced("order-1"));
 
         // then
-        prepared.MessageName.Should().Be("orders.event");
-        prepared.Message.Headers[Headers.MessageName].Should().Be("orders.event");
+        prepared.MessageName.Should().Be("orders.placed");
+        prepared.Message.Headers[Headers.MessageName].Should().Be("orders.placed");
         prepared.Message.Headers[Headers.ContractVersion].Should().Be("2");
-        prepared.Message.Headers[Headers.Type].Should().Be(nameof(IOrderEvent));
+        prepared.Message.Headers[Headers.Type].Should().Be(nameof(OrderPlaced));
     }
 
     [Fact]
-    public void should_prefer_explicit_message_type_over_resolved_metadata_type()
+    public void should_send_under_a_run_time_name_that_differs_from_the_declared_topic()
     {
         // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(IOrderEvent), "orders.event");
-        registry.RegisterMessageName(typeof(ConcreteOrderEvent), "orders.concrete");
-        var factory = _CreateFactory(registry, typeof(IOrderEvent));
+        var factory = _CreateFactory();
 
         // when
         var prepared = factory.Create(
-            new ConcreteOrderEvent("order-1"),
-            new PublishOptions { MessageType = MessageTypeHandle.For<ConcreteOrderEvent>() }
+            SignalTopic.FromRuntimeName<OrderPlaced>("orders.placed.eu"),
+            new OrderPlaced("order-1")
         );
 
         // then
-        prepared.MessageName.Should().Be("orders.concrete");
-        prepared.Message.Headers[Headers.Type].Should().Be(nameof(ConcreteOrderEvent));
+        prepared.MessageName.Should().Be("orders.placed.eu");
+        prepared.Message.Headers[Headers.MessageName].Should().Be("orders.placed.eu");
+        prepared.Message.Headers[Headers.Type].Should().Be(nameof(OrderPlaced));
     }
 
-    [Fact]
-    public void should_prefer_explicit_message_name_over_resolved_metadata_name()
+    private static MessagePublishRequestFactory _CreateFactory()
     {
-        // given
         var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(IOrderEvent), "orders.event");
-        var factory = _CreateFactory(registry, typeof(IOrderEvent));
-
-        // when
-        IOrderEvent message = new ConcreteOrderEvent("order-1");
-        var prepared = factory.Create(message, new PublishOptions { MessageName = "orders.explicit" });
-
-        // then
-        prepared.MessageName.Should().Be("orders.explicit");
-        prepared.Message.Headers[Headers.MessageName].Should().Be("orders.explicit");
-        prepared.Message.Headers[Headers.Type].Should().Be(nameof(IOrderEvent));
-    }
-
-    private static MessagePublishRequestFactory _CreateFactory(ConsumerRegistry registry, Type metadataType)
-    {
         var registrations = new[]
         {
             new MessageRegistration(
-                metadataType,
+                typeof(OrderPlaced),
                 MessageLane.Bus,
-                MessageName: null,
+                OrderPlaced.Topic.Name,
                 CorrelationSelector: null,
                 ProviderConfigs: new Dictionary<Type, object>(),
                 Consumers: [],
@@ -92,7 +70,8 @@ public sealed class MessagePublishRequestFactoryMetadataTests
         );
     }
 
-    private interface IOrderEvent;
-
-    private sealed record ConcreteOrderEvent(string OrderId) : IOrderEvent;
+    private sealed record OrderPlaced(string OrderId)
+    {
+        public static readonly SignalTopic<OrderPlaced> Topic = new("orders.placed");
+    }
 }

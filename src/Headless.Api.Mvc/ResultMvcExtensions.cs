@@ -11,13 +11,14 @@ namespace Headless.Api;
 /// Extensions to convert a <see cref="Result"/> or a <see cref="Result{T}"/> to an MVC <see cref="ActionResult"/> response. The action picks the
 /// success status: 200 or 204, 201, or 202. Errors are mapped to HTTP status codes as follows:
 /// <list type="bullet">
+///   <item><see cref="InvalidRequestError"/> → 400 Bad Request</item>
 ///   <item><see cref="NotFoundError"/> → 404 Not Found</item>
 ///   <item><see cref="ValidationError"/> → 422 Unprocessable Entity</item>
 ///   <item><see cref="ForbiddenError"/> → 403 Forbidden</item>
-///   <item><see cref="UnauthorizedError"/> → 401 Unauthorized</item>
+///   <item><see cref="UnauthenticatedError"/> → 401 Unauthorized</item>
 ///   <item><see cref="PreconditionFailedError"/> → 412 Precondition Failed</item>
-///   <item><see cref="TooManyRequestsError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
-///   <item><see cref="ServiceUnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
+///   <item><see cref="RateLimitedError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
+///   <item><see cref="UnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
 ///   <item><see cref="ConflictError"/> → 409 Conflict</item>
 ///   <item>
 ///   <see cref="CustomError"/> → the status mapped through
@@ -25,7 +26,6 @@ namespace Headless.Api;
 ///   </item>
 /// </list>
 /// </summary>
-[PublicAPI]
 public static class ResultMvcExtensions
 {
     /// <summary>
@@ -229,6 +229,7 @@ public static class ResultMvcExtensions
         // The controller helpers keep the typed results (ConflictObjectResult, ...) callers and filters may match on.
         return problemDetails.Status switch
         {
+            StatusCodes.Status400BadRequest => controller.BadRequest(problemDetails),
             StatusCodes.Status404NotFound => controller.NotFound(problemDetails),
             StatusCodes.Status422UnprocessableEntity => controller.UnprocessableEntity(problemDetails),
             StatusCodes.Status401Unauthorized => controller.Unauthorized(problemDetails),

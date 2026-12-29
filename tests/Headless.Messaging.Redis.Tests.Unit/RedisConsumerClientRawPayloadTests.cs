@@ -246,6 +246,31 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
         await _streams.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_leave_the_entry_pending_when_the_custom_headers_builder_returns_null_or_null_key(
+        bool returnNullList
+    )
+    {
+        // given
+        var options = new RedisMessagingOptions
+        {
+            CustomHeadersBuilder = returnNullList
+                ? (_, _) => null!
+                : (_, _) => [new KeyValuePair<string, string>(null!, "value")],
+        };
+
+        // when
+        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, _Entry(), options);
+
+        // then: must be treated as a retryable builder failure, never acknowledged and dropped as malformed
+        message.Should().BeNull();
+        error.Should().NotBeNull();
+        error!.Exception.Message.Should().Contain(_EntryId);
+        await _streams.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
+    }
+
     private static StreamEntry _Entry(string? headersJson = null, byte[]? body = null)
     {
         var bodyEntry = new NameValueEntry("body", body ?? "{}"u8.ToArray());
@@ -318,10 +343,19 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
             .PollStreamsPendingMessagesAsync(default!, default!, default!, default, default, AbortToken)
             .ReturnsForAnyArgs(_Messages(pending));
         _streams
-            .PollStreamsStalePendingMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
+            .PollStreamsStalePendingMessagesAsync(
+                default!,
+                default!,
+                default!,
+                default,
+                default,
+                default,
+                default,
+                AbortToken
+            )
             .ReturnsForAnyArgs(_Messages());
         _streams
-            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
             .ReturnsForAnyArgs(_Messages());
     }
 

@@ -18,7 +18,6 @@ namespace Headless.Emails;
 /// </para>
 /// <para>All members are thread-safe.</para>
 /// </remarks>
-[PublicAPI]
 public interface IEmailCaptureStore
 {
     /// <summary>Gets the maximum number of emails the store keeps.</summary>
@@ -63,7 +62,6 @@ public interface IEmailCaptureStore
 }
 
 /// <summary>Filters a <see cref="IEmailCaptureStore.Query"/> call. Every filter left <see langword="null"/> matches all emails.</summary>
-[PublicAPI]
 public sealed record EmailCaptureQuery
 {
     /// <summary>

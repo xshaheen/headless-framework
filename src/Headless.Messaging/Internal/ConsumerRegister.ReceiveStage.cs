@@ -472,10 +472,15 @@ internal sealed partial class ConsumerRegister
             return default;
         }
 
-        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var activity = _telemetry.ConsumeStart(message, lane, broker, now);
+        var startedAt = _timeProvider.GetTimestamp();
+        var activity = _telemetry.ConsumeStart(
+            message,
+            lane,
+            broker,
+            _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
+        );
 
-        return new MessagingTraceHandle(activity, now);
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private void _TracingAfter(MessagingTraceHandle traceHandle, TransportMessage message, BrokerAddress broker)
@@ -487,8 +492,13 @@ internal sealed partial class ConsumerRegister
             return;
         }
 
-        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        _telemetry.ConsumeStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now);
+        _telemetry.ConsumeStop(
+            traceHandle.Activity,
+            message,
+            broker,
+            _timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(_timeProvider)!.Value
+        );
     }
 
     private void _TracingError(
@@ -503,14 +513,13 @@ internal sealed partial class ConsumerRegister
             return;
         }
 
-        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         _telemetry.ConsumeError(
             traceHandle.Activity,
             message,
             broker,
             ex,
             _telemetry.Masker,
-            traceHandle.ElapsedMs(now)
+            traceHandle.ElapsedMs(_timeProvider)
         );
     }
 

@@ -61,7 +61,7 @@ import {
   useMessagingAttention,
   useNode,
   useNodeReset,
-  useNodes,
+  useProviders,
 } from '../parts.tsx'
 import {
   canScope,
@@ -78,6 +78,7 @@ import {
   operationScope,
   parseFailureGroup,
   readFilter,
+  revisionOf,
   rowMark,
   searchKey,
   topicOf,
@@ -173,16 +174,28 @@ export function MessagesView({ kind }: { kind: MessageKind }) {
   const listParams = { ...filter, node }
   // The Failed list's time column shows when a row failed, so an added-time order chosen on another list does not apply.
   const listSort = filter.status === 'Failed' && sort?.key === 'added' ? undefined : sort
+  const pending = usePending()
+  const { settle: settlePending } = pending
   const messages = useDashboardKeysetList<MessageRow>({
     topic,
     params: listParams,
     sort: listSort,
     search: searchKey(search),
     range,
-    fetchPage: (cursor, request) => fetchMessages(api, kind, node, filter, cursor, request),
+    fetchPage: async (cursor, request) => {
+      const started = pending.beginFetch()
+      const page = await fetchMessages(api, kind, node, filter, cursor, request)
+
+      if (!request.signal.aborted) {
+        pending.finishFetch(started, page.items)
+      }
+
+      return page
+    },
   })
   const items = messages.rows
   const list = messages.query
+  useEffect(() => settlePending(items), [items, settlePending])
   const firstPage = pageFacts(list.data?.pages[0])
   // A row carries no content, so the browser cannot tell whether a changed row still matches a search: while one is
   // set, the list keeps to the rows the server matched.
@@ -191,10 +204,9 @@ export function MessagesView({ kind }: { kind: MessageKind }) {
     : undefined
   const matches = (row: MessageRow) => messageMatches(row, filter, range) && (!searched || searched.has(row.id))
   const viewId = `messaging.${kind}`
-  const frame = usePageFrame({ viewId, rows: items, matches })
-  const newRows = useNewRows<MessageRow>(topic, matches)
-  const pending = usePending()
   const [allMatching, setAllMatching] = useState(false)
+  const frame = usePageFrame({ viewId, rows: items, matches, preserveChecked: allMatching })
+  const newRows = useNewRows<MessageRow>(topic, matches)
   // A live change can move a checked row out of the list while the cache still holds it: the bar counts and acts on
   // the checked rows the list shows, never on hidden ones.
   const checkedRows = items.filter((row) => frame.checked.has(row.id) && matches(row))
@@ -570,11 +582,9 @@ function ListFilters({
   filter: MessageFilter
   onPick: (values: Partial<MessageFilter>) => void
 }) {
-  const nodes = useNodes()
-  const { node, local } = useNode()
+  const providers = useProviders(kind === 'published')
   const consumers = useConsumers()
   const contracts = useContracts()
-  const served = nodes.data?.items.find((item) => (node ? item.name === node : item.isLocal)) ?? local
 
   return (
     <>
@@ -584,7 +594,10 @@ function ListFilters({
           emptyLabel="Any store"
           value={filter.store}
           onChange={(value) => onPick({ store: value })}
-          options={optionsOf(served?.stores ?? [], filter.store)}
+          options={optionsOf(
+            (providers.data?.outboxes ?? []).map((outbox) => outbox.name),
+            filter.store,
+          )}
         />
       ) : (
         <FilterCombobox
@@ -699,7 +712,9 @@ function MessagesTable({
       matches={matches}
       hasMore={messages.hasMore}
       isLoadingMore={messages.isLoadingMore}
+      loadMoreError={messages.loadMoreError}
       onLoadMore={messages.loadMore}
+      onRetryLoadMore={messages.retryLoadMore}
       newRows={newRows}
       selectionMode="multiple"
       matchingCount={onSelectAllMatching ? messages.count?.value : undefined}
@@ -919,7 +934,10 @@ function CheckedActions({
 }) {
   const module = useModule()
   const commands = useMessagingCommands()
-  const allowed = useAllowedActions(kind, rows)
+  const allowed = useAllowedActions(
+    kind,
+    rows.map((row) => ({ id: row.id, version: revisionOf(row) })),
+  )
   const ids = rows.map((row) => row.id)
   // Captured at render, so the versions are the ones the operator saw when they ran the command.
   const versions = versionsOf(rows)
@@ -1002,7 +1020,13 @@ function LookedUp({ kind, node, id, pending }: { kind: MessageKind; node: string
   const detail = useDashboardObject({
     topic: topicOf(kind, node),
     id,
-    fetch: async () => (await fetchMessage(api, kind, node, id)).row,
+    fetch: async () => {
+      const started = pending.beginFetch()
+      const row = (await fetchMessage(api, kind, node, id)).row
+      pending.finishFetch(started, [row])
+
+      return row
+    },
   })
 
   // A read that finds the message gone keeps the row it read before, so the 404 wins over that row.

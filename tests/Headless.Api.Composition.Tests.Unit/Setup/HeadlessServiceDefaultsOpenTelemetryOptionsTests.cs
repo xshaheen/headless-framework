@@ -32,6 +32,7 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptionsTests
     [Theory]
     [InlineData("/api/users")]
     [InlineData("/healthz")]
+    [InlineData("/healthcheck")]
     [InlineData("/alive/extra")]
     [InlineData("/")]
     public void should_not_skip_non_operational_paths_when_build_skip_func(string path)
@@ -122,6 +123,31 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptionsTests
             aliveMapped: true
         );
         var context = _CreateContext(path);
+
+        // then
+        func(context).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("healthz", "/healthz")]
+    [InlineData("healthz", "/HEALTHZ")]
+    [InlineData("/health", "/HEALTH")]
+    [InlineData("/health", "/health/")]
+    [InlineData("/health/", "/health")]
+    [InlineData("/", "/")]
+    public void should_skip_operational_paths_case_insensitively_with_normalized_slashes(
+        string configuredPath,
+        string requestPath
+    )
+    {
+        // given
+        var func = HeadlessServiceDefaultsOpenTelemetryOptions.BuildSkipFunc(
+            healthPath: configuredPath,
+            alivePath: "/alive",
+            healthMapped: true,
+            aliveMapped: true
+        );
+        var context = _CreateContext(requestPath);
 
         // then
         func(context).Should().BeTrue();

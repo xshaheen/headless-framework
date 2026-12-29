@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Dashboard;
@@ -73,55 +76,135 @@ internal static class AggregationEndpoints
     private static async Task<IResult> _GetNeedsYouAsync(HttpContext context, CancellationToken cancellationToken)
     {
         var user = context.User;
+        var access = await _AccessAsync(context).ConfigureAwait(false);
+        var mode = context
+            .RequestServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(SetupDashboard.AuthenticationName)
+            .Mode;
+        AuthenticationProperties? session = null;
+        if (mode == DashboardAuthenticationMode.Host)
+        {
+            session = (
+                await DashboardHostSession
+                    .AuthenticateAsync(context, SetupDashboard.AuthenticationName)
+                    .ConfigureAwait(false)
+            ).Properties;
+        }
+
+        // Materialize module data inside the fan-out boundary without touching HttpContext or scoped DI from
+        // background threads; then evaluate recommended-command authorization sequentially on the request thread with
+        // per-module fault isolation so a failing policy degrades only that module to stale.
         var answers = await _FanOut(context)
-            .CallAsync<IDashboardAttentionSource, DashboardAttentionAnswer>(
-                await _AccessAsync(context).ConfigureAwait(false),
+            .CallAsync<IDashboardAttentionSource, MaterializedAttention>(
+                access,
                 "attention",
-                (source, token) => source.GetAttentionAnswerAsync(new DashboardAttentionRequest { User = user }, token),
+                async (source, token) =>
+                {
+                    var result = await source
+                        .GetAttentionAnswerAsync(new DashboardAttentionRequest { User = user }, token)
+                        .ConfigureAwait(false);
+                    var items = _MaterializeRequiredNonNull(result.Items, "attention items");
+                    var unavailable = _Unavailable(result.UnavailableSources);
+
+                    return new MaterializedAttention(items, unavailable);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
+        var logger = context.RequestServices.GetRequiredService<ILogger<ModuleFanOut>>();
         var modules = new List<ModuleSection<AttentionItemResponse>>(answers.Count);
 
         foreach (var answer in answers)
         {
-            var commands = await _RecommendedCommandsAsync(context, answer).ConfigureAwait(false);
-            modules.Add(
-                _Section(
-                    answer,
-                    result => result.Items.Select(item => _ToAttentionResponse(item, commands)).ToArray(),
-                    result => result.UnavailableSources
-                )
-            );
+            if (answer is not { Stale: false, Result: { } attention })
+            {
+                modules.Add(
+                    new ModuleSection<AttentionItemResponse>(
+                        answer.Module.Id,
+                        answer.Module.DisplayName,
+                        answer.Stale,
+                        [],
+                        Unavailable: null
+                    )
+                );
+                continue;
+            }
+
+            try
+            {
+                var commands = await _RecommendedCommandsAsync(
+                        context,
+                        user,
+                        session,
+                        mode,
+                        answer.Module,
+                        attention.Items,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                var projected = attention.Items.Select(item => _ToAttentionResponse(item, commands)).ToArray();
+
+                modules.Add(
+                    new ModuleSection<AttentionItemResponse>(
+                        answer.Module.Id,
+                        answer.Module.DisplayName,
+                        Stale: false,
+                        projected,
+                        attention.Unavailable
+                    )
+                );
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.ModuleFailed(exception, answer.Module.Id, "attention");
+                modules.Add(
+                    new ModuleSection<AttentionItemResponse>(
+                        answer.Module.Id,
+                        answer.Module.DisplayName,
+                        Stale: true,
+                        [],
+                        Unavailable: null
+                    )
+                );
+            }
         }
 
-        return Results.Json(new ModulesResponse<AttentionItemResponse>(modules), ShellJson.Web);
+        return Results.Json(new ModulesResponse<AttentionItemResponse>([.. modules]), ShellJson.Web);
     }
 
     private static async Task<IResult> _GetOverviewAsync(HttpContext context, CancellationToken cancellationToken)
     {
         var request = new DashboardOverviewRequest { User = context.User };
         var answers = await _FanOut(context)
-            .CallAsync<IDashboardOverviewSource, DashboardOverviewAnswer>(
+            .CallAsync<IDashboardOverviewSource, OverviewSection>(
                 await _AccessAsync(context).ConfigureAwait(false),
                 "overview",
-                // One call per module under one timeout, so a module's figures and strip go stale together.
-                (source, token) => source.GetOverviewAnswerAsync(request, token),
+                // One call per module under one timeout, with projection and numeric validation inside the boundary,
+                // so a module's figures and strip fail or go stale together without taking down sibling modules.
+                async (module, source, token) =>
+                {
+                    var overview = await source.GetOverviewAnswerAsync(request, token).ConfigureAwait(false);
+                    var figures = _ProjectFigures(overview.Figures);
+                    var tracks = _ProjectTracks(overview.Tracks);
+                    var unavailable = _Unavailable(overview.UnavailableSources);
+
+                    return new OverviewSection(
+                        module.Id,
+                        module.DisplayName,
+                        Stale: false,
+                        figures,
+                        tracks,
+                        unavailable
+                    );
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        var modules = answers.Select(answer =>
-            answer is { Stale: false, Result: { } overview }
-                ? new OverviewSection(
-                    answer.Module.Id,
-                    answer.Module.DisplayName,
-                    Stale: false,
-                    [.. overview.Figures.Take(_MaxFigures).Select(FigureResponse.From)],
-                    overview.Tracks,
-                    _Unavailable(overview.UnavailableSources)
-                )
+        var modules = answers.Select(static answer =>
+            answer is { Stale: false, Result: { } section }
+                ? section
                 : new OverviewSection(
                     answer.Module.Id,
                     answer.Module.DisplayName,
@@ -148,22 +231,26 @@ internal static class AggregationEndpoints
         var user = context.User;
         var traceTemplate = _TraceTemplate(context);
         var answers = await _FanOut(context)
-            .CallAsync<IDashboardObjectResolver, IReadOnlyList<DashboardObject>>(
+            .CallAsync<IDashboardObjectResolver, ObjectResponse[]>(
                 await _AccessAsync(context).ConfigureAwait(false),
                 "resolve",
-                (source, token) =>
-                    source.ResolveAsync(new DashboardResolveRequest { Query = query, User = user }, token),
+                async (source, token) =>
+                {
+                    var objects = await source
+                        .ResolveAsync(new DashboardResolveRequest { Query = query, User = user }, token)
+                        .ConfigureAwait(false);
+
+                    return
+                    [
+                        .. _MaterializeRequired(objects, "resolved objects")
+                            .Select(o => _ToObjectResponse(o, traceTemplate)),
+                    ];
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        var modules = answers.Select(answer =>
-            _Section(
-                answer,
-                objects => objects.Select(o => _ToObjectResponse(o, traceTemplate)).ToArray(),
-                static _ => []
-            )
-        );
+        var modules = answers.Select(static answer => _Section(answer, static items => items, static _ => []));
 
         return Results.Json(new ModulesResponse<ObjectResponse>([.. modules]), ShellJson.Web);
     }
@@ -189,7 +276,18 @@ internal static class AggregationEndpoints
             .CallAsync<IDashboardTraceSource, DashboardTraceAnswer>(
                 access,
                 "trace",
-                (source, token) => source.GetTraceAsync(request, token),
+                async (source, token) =>
+                {
+                    var result = await source.GetTraceAsync(request, token).ConfigureAwait(false);
+                    var items = _MaterializeRequiredNonNull(result.Items, "trace items");
+                    var unavailable = _Unavailable(result.UnavailableSources) ?? [];
+
+                    return result with
+                    {
+                        Items = items,
+                        UnavailableSources = unavailable,
+                    };
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -334,8 +432,23 @@ internal static class AggregationEndpoints
             .CallAsync<IDashboardRelatedSource, IReadOnlyList<DashboardRelatedGroup>>(
                 access,
                 "related",
-                (source, token) =>
-                    source.GetRelatedAsync(new DashboardRelatedRequest { Target = target, User = user }, token),
+                async (source, token) =>
+                {
+                    var rawGroups = await source
+                        .GetRelatedAsync(new DashboardRelatedRequest { Target = target, User = user }, token)
+                        .ConfigureAwait(false);
+
+                    return _MaterializeRequired(rawGroups, "related groups")
+                        .Select(static group =>
+                            group is null
+                                ? throw new InvalidOperationException("A module returned a null related group.")
+                                : group with
+                                {
+                                    Items = _MaterializeRequiredNonNull(group.Items, "related group items"),
+                                }
+                        )
+                        .ToArray();
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -369,7 +482,7 @@ internal static class AggregationEndpoints
             return Results.NotFound();
         }
 
-        var members = manifest.Modules.Where(module => module.Product == product).ToArray();
+        var members = manifest.Modules.Where(module => !module.IsRefused && module.Product == product).ToArray();
 
         // A product no registered module joins has no tab, so it answers as an unknown one.
         if (members.Length == 0)
@@ -390,7 +503,20 @@ internal static class AggregationEndpoints
                 access,
                 "counts",
                 module => module.Product == product,
-                (source, token) => source.GetCountsAsync(request, token),
+                async (source, token) =>
+                {
+                    var rawCounts = await source.GetCountsAsync(request, token).ConfigureAwait(false);
+                    var materialized = new Dictionary<string, DashboardCount>(StringComparer.Ordinal);
+                    foreach (var (key, value) in _MaterializeRequired(rawCounts, "counts"))
+                    {
+                        materialized[key] = value with
+                        {
+                            UnavailableSources = _Unavailable(value.UnavailableSources) ?? [],
+                        };
+                    }
+
+                    return materialized;
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -505,9 +631,90 @@ internal static class AggregationEndpoints
     }
 
     // Left out of the answer when every source answered, so a module that never reports one answers as it always has.
-    private static IReadOnlyList<string>? _Unavailable(IReadOnlyList<string>? sources)
+    private static string[]? _Unavailable(IReadOnlyList<string>? sources)
     {
-        return sources is null or { Count: 0 } ? null : sources;
+        if (sources is null)
+        {
+            return null;
+        }
+
+        var materialized = sources.ToArray();
+        return materialized.Length == 0 ? null : materialized;
+    }
+
+    private static T[] _MaterializeRequired<T>(IEnumerable<T>? source, string description)
+    {
+        if (source is null)
+        {
+            throw new InvalidOperationException($"A module returned null for {description}.");
+        }
+
+        return [.. source];
+    }
+
+    private static T[] _MaterializeRequiredNonNull<T>(IEnumerable<T>? source, string description)
+        where T : class
+    {
+        var items = _MaterializeRequired(source, description);
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (items[i] is null)
+            {
+                throw new InvalidOperationException($"A module returned a null entry in {description}.");
+            }
+        }
+
+        return items;
+    }
+
+    private static FigureResponse[] _ProjectFigures(IReadOnlyList<DashboardFigure>? figures)
+    {
+        var items = _MaterializeRequired(figures, "overview figures");
+        var limit = Math.Min(items.Length, _MaxFigures);
+        var projected = new FigureResponse[limit];
+
+        for (var i = 0; i < limit; i++)
+        {
+            var figure = items[i] ?? throw new InvalidOperationException("A module returned a null overview figure.");
+            if (!double.IsFinite(figure.Value))
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Overview figure '{figure.Id}' returned a non-finite value ({figure.Value})."
+                    )
+                );
+            }
+
+            if (figure.Comparison?.Value is { } previous && !double.IsFinite(previous))
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Overview figure '{figure.Id}' returned a non-finite comparison value ({previous})."
+                    )
+                );
+            }
+
+            projected[i] = FigureResponse.From(figure);
+        }
+
+        return projected;
+    }
+
+    private static DashboardScheduleTrack[] _ProjectTracks(IReadOnlyList<DashboardScheduleTrack>? tracks)
+    {
+        var items = _MaterializeRequired(tracks, "overview schedule tracks");
+        var projected = new DashboardScheduleTrack[items.Length];
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            var track = items[i] ?? throw new InvalidOperationException("A module returned a null schedule track.");
+            projected[i] = track with { Ticks = _MaterializeRequired(track.Ticks, "schedule track ticks") };
+        }
+
+        return projected;
     }
 
     /// <summary>
@@ -517,15 +724,17 @@ internal static class AggregationEndpoints
     /// </summary>
     private static async Task<Dictionary<string, JsonElement>> _RecommendedCommandsAsync(
         HttpContext context,
-        ModuleAnswer<DashboardAttentionAnswer> answer
+        ClaimsPrincipal user,
+        AuthenticationProperties? session,
+        DashboardAuthenticationMode? mode,
+        MergedModule module,
+        IReadOnlyList<DashboardAttentionItem> items,
+        CancellationToken cancellationToken
     )
     {
         var described = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
 
-        if (
-            answer is not { Stale: false, Result.Items: { } items }
-            || answer.Module.Module is not IDashboardOperationRunner
-        )
+        if (module.Module is not IDashboardOperationRunner)
         {
             return described;
         }
@@ -540,7 +749,9 @@ internal static class AggregationEndpoints
                 continue;
             }
 
-            var command = answer.Module.ServerCommands.FirstOrDefault(c =>
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var command = module.ServerCommands.FirstOrDefault(c =>
                 string.Equals(c.Id, commandId, StringComparison.Ordinal) && c.Visibility.HasFlag(DashboardChannels.Ui)
             );
 
@@ -550,7 +761,7 @@ internal static class AggregationEndpoints
             }
 
             var refusal = await CommandAuthorization
-                .GetRefusalAsync(context, answer.Module.Id, command)
+                .GetRefusalAsync(context, user, session, mode, module.Id, command)
                 .ConfigureAwait(false);
             described[commandId] = JsonSerializer.SerializeToElement(
                 CommandDefinition.Create(command, supportsFilter: true, refusal),
@@ -725,6 +936,11 @@ internal static class AggregationEndpoints
     /// shell words the change and the period in the reader's locale.
     /// </summary>
     private sealed record FigureComparisonResponse(long PeriodMilliseconds, double? Value, bool HigherIsBetter);
+
+    private sealed record MaterializedAttention(
+        IReadOnlyList<DashboardAttentionItem> Items,
+        IReadOnlyList<string>? Unavailable
+    );
 
     private sealed record AttentionItemResponse(
         string Id,

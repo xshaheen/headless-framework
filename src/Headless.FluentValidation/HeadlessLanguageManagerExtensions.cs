@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace FluentValidation.Resources;
 
 /// <summary>Headless translations for FluentValidation's built-in error messages.</summary>
-[PublicAPI]
 public static class HeadlessLanguageManagerExtensions
 {
     private const string _EgyptianArabic = "ar-EG";

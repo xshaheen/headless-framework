@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Search.PostgreSql;
 
 /// <summary>Connection and schema options for the PostgreSQL search provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlSearchOptions
 {

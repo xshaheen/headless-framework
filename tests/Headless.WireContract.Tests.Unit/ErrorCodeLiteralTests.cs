@@ -13,8 +13,7 @@ namespace Tests;
 public sealed partial class ErrorCodeLiteralTests : TestBase
 {
     /// <summary>
-    /// Files that may spell a code out, with the reason. A code they spell must still be one the framework declares, unless it is
-    /// listed in <see cref="_NotOnTheWire"/>.
+    /// Files that may spell a code out, with the reason. A code they spell must still be one the framework declares.
     /// </summary>
     private static readonly Dictionary<string, string> _Allowed = new(StringComparer.Ordinal)
     {
@@ -22,18 +21,13 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
             "the test kit asserts the wire value and references none of the packages that own the tenancy codes",
         ["src/Headless.Api/ApiExplorer/SwaggerInformation.cs"] =
             "a sample problem document inside an OpenAPI description string",
-        ["src/Headless.Api.MinimalApi/Internal/MalformedRequestError.cs"] =
-            "an internal result whose 400 response is written without an error code",
     };
 
-    /// <summary>Codes an allowed file spells that no response carries, so no error-code table lists them.</summary>
-    private static readonly HashSet<string> _NotOnTheWire = [with(StringComparer.Ordinal), "g:bad_request"];
-
     /// <summary>
-    /// Files that construct an <c>ErrorDescriptor</c> from an inline string literal instead of a <c>*ErrorCodes</c>
+    /// Files that construct an <c>Error</c> from an inline string literal instead of a <c>*ErrorCodes</c>
     /// constant, with the reason.
     /// </summary>
-    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = [with(StringComparer.Ordinal)];
+    private static readonly Dictionary<string, string> _AllowedInlineErrors = [with(StringComparer.Ordinal)];
 
     [Fact]
     public void should_keep_g_codes_inside_error_codes_classes()
@@ -56,9 +50,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         var known = FrameworkErrorCodes.Read().Select(code => code.Code).ToHashSet(StringComparer.Ordinal);
 
         var unknown = _Literals()
-            .Where(hit =>
-                _Allowed.ContainsKey(hit.File) && !known.Contains(hit.Code) && !_NotOnTheWire.Contains(hit.Code)
-            )
+            .Where(hit => _Allowed.ContainsKey(hit.File) && !known.Contains(hit.Code))
             .Select(hit => $"{hit.File}:{hit.Line}: {hit.Code}")
             .ToList();
 
@@ -66,17 +58,17 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     }
 
     [Fact]
-    public void should_keep_error_descriptor_codes_in_error_codes_classes()
+    public void should_keep_the_codes_of_created_errors_in_error_codes_classes()
     {
-        var strays = _InlineErrorDescriptors()
-            .Where(hit => !_AllowedInlineDescriptors.ContainsKey(hit.File))
+        var strays = _InlineErrors()
+            .Where(hit => !_AllowedInlineErrors.ContainsKey(hit.File))
             .Select(hit => $"{hit.File}:{hit.Line}: {hit.Code}")
             .ToList();
 
         strays
             .Should()
             .BeEmpty(
-                "every ErrorDescriptor code belongs in a public *ErrorCodes class or generated resource catalog, never as an inline string literal"
+                "every Error code belongs in a public *ErrorCodes class or generated resource catalog, never as an inline string literal"
             );
     }
 
@@ -106,7 +98,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         }
     }
 
-    private static IEnumerable<(string File, int Line, string Code)> _InlineErrorDescriptors()
+    private static IEnumerable<(string File, int Line, string Code)> _InlineErrors()
     {
         foreach (var file in RepositoryFiles.Scan("src/**/*.cs"))
         {
@@ -121,7 +113,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
                 lines.Select(line => line.TrimStart().StartsWith("//", StringComparison.Ordinal) ? string.Empty : line)
             );
 
-            foreach (Match match in _InlineDescriptorLiteral.Matches(codeOnly))
+            foreach (Match match in _InlineErrorLiteral.Matches(codeOnly))
             {
                 var lineNumber = 1 + codeOnly.AsSpan(0, match.Index).Count('\n');
                 yield return (file, lineNumber, match.Groups["code"].Value);
@@ -132,10 +124,11 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     [GeneratedRegex("\"(?<code>g:[a-z0-9_]+)\"", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _CodeLiteral { get; }
 
+    // A bare new("a:b", …) needs its second argument, the description: new("a:b") alone declares a cache or lock key.
     [GeneratedRegex(
-        @"\bnew\s+ErrorDescriptor\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""",
+        @"(?:\bnew\s+(?:InvalidRequest|Validation|Unauthenticated|Forbidden|NotFound|Conflict|PreconditionFailed|RateLimited|Unavailable)Error|:\s*CustomError|\bError\.\w+)\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""\s*,|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""\s*,",
         RegexOptions.None,
         matchTimeoutMilliseconds: 1000
     )]
-    private static partial Regex _InlineDescriptorLiteral { get; }
+    private static partial Regex _InlineErrorLiteral { get; }
 }

@@ -10,7 +10,6 @@ namespace Headless.Sequences;
 /// Settings of the Sequences dashboard module: the view and operate policies every module carries. The module is
 /// read-only, so only <see cref="DashboardModuleOptions.ViewPolicy"/> guards a route.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SequencesDashboardOptions : DashboardModuleOptions
 {

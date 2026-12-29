@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Exposes the enlisted setting writes on <see cref="IUnitOfWork" />, so a setting change commits or rolls back with
 /// the caller's business writes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkSettingsExtensions
 {
     private const string _NotRegisteredMessage =

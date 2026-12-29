@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// call creates the path root (gated by <see cref="RunCondition.OnDecision"/>); subsequent <c>Then</c> calls on this
 /// builder or on the returned <see cref="JobWorkflowNodeBuilder"/> extend that path.
 /// </summary>
-[PublicAPI]
 public sealed class JobDecisionPathBuilder
 {
     private readonly JobWorkflowBuilder _owner;

@@ -51,4 +51,11 @@ public sealed class CacheTierExtensionsTests : TestBase
                     + "single-tier cache*Set Options.CacheName to the remote (Redis) instance*"
             );
     }
+
+    [Fact]
+    public void should_return_false_for_null_reserved_provider_key()
+    {
+        CacheConstants.IsReservedProviderKey(null!).Should().BeFalse();
+        CacheConstants.IsReservedProviderKey(CacheConstants.MemoryCacheProvider).Should().BeTrue();
+    }
 }

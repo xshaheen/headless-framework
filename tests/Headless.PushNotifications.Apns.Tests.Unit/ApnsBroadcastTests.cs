@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
+using Headless.PushNotifications.Apns.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -109,7 +112,7 @@ public sealed class ApnsBroadcastTests : TestBase
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
         // when
-        await service.SendBroadcastAsync(
+        _ = await service.SendBroadcastAsync(
             _ChannelId,
             _Update() with
             {
@@ -305,7 +308,7 @@ public sealed class ApnsBroadcastTests : TestBase
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
         // A first broadcast mints the token; 25 minutes later it is past the 20-minute re-mint limit.
-        await service.SendBroadcastAsync(_ChannelId, _Update(), AbortToken);
+        _ = await service.SendBroadcastAsync(_ChannelId, _Update(), AbortToken);
         clock.Advance(TimeSpan.FromMinutes(25));
         var firstBearer = _server.Requests.Single().Bearer;
 
@@ -469,6 +472,146 @@ public sealed class ApnsBroadcastTests : TestBase
         thrown.StatusCode.Should().Be(HttpStatusCode.NotFound);
         thrown.Reason.Should().Be("ChannelNotFound");
         thrown.RequestId.Should().Be(_server.Requests.Single().Headers["apns-request-id"]);
+    }
+
+    [Fact]
+    public void should_not_reference_reflection_based_json_serialization_in_apns_assembly()
+    {
+        // given
+        using var stream = File.OpenRead(typeof(ApnsBroadcastChannelService).Assembly.Location);
+        using var peReader = new PEReader(stream);
+        var reader = peReader.GetMetadataReader();
+
+        // when - every JsonSerializer.* call in the APNs assembly must pass a source-generated JsonTypeInfo or
+        // JsonSerializerContext (never a reflection-based Serialize/Deserialize/SerializeToUtf8Bytes overload).
+        var reflectionSerializerCalls = reader
+            .MemberReferences.Select(reader.GetMemberReference)
+            .Where(member =>
+                member.Parent.Kind == HandleKind.TypeReference
+                && string.Equals(
+                    reader.GetString(reader.GetTypeReference((TypeReferenceHandle)member.Parent).Name),
+                    nameof(JsonSerializer),
+                    StringComparison.Ordinal
+                )
+                && !_SignatureReferencesType(
+                    reader,
+                    member.Signature,
+                    "JsonTypeInfo",
+                    "JsonTypeInfo`1",
+                    "JsonSerializerContext"
+                )
+            )
+            .Select(member => reader.GetString(member.Name))
+            .ToList();
+
+        // then
+        reflectionSerializerCalls.Should().BeEmpty();
+    }
+
+    private static bool _SignatureReferencesType(
+        MetadataReader reader,
+        BlobHandle signatureHandle,
+        params string[] allowedTypeNames
+    )
+    {
+        var blob = reader.GetBlobReader(signatureHandle);
+
+        while (blob.RemainingBytes > 0)
+        {
+            var code = blob.ReadByte();
+
+            // ELEMENT_TYPE_VALUETYPE (0x11) and ELEMENT_TYPE_CLASS (0x12) are followed by a TypeDefOrRef coded token.
+            if (code is 0x11 or 0x12)
+            {
+                var handle = blob.ReadTypeHandle();
+
+                if (handle.Kind == HandleKind.TypeReference)
+                {
+                    var typeName = reader.GetString(reader.GetTypeReference((TypeReferenceHandle)handle).Name);
+
+                    if (allowedTypeNames.Contains(typeName, StringComparer.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    [Theory]
+    [InlineData("""{"reason":"ServiceUnavailable"}""", "ServiceUnavailable")]
+    [InlineData("{}", null)]
+    [InlineData("""{"channels":null}""", null)]
+    [InlineData("""{"channels":["YQ==",null]}""", null)]
+    [InlineData("""{"channels":[""]}""", null)]
+    [InlineData("not-json", null)]
+    public async Task should_throw_apns_request_exception_on_malformed_or_error_list_response(
+        string body,
+        string? expectedReason
+    )
+    {
+        // given
+        _server.Responder = _ => new FakeApnsReply(200, RawBody: body);
+        await using var provider = _server.CreateProvider();
+        var channels = provider.GetRequiredService<IApnsBroadcastChannelService>();
+
+        // when
+        var act = async () => await channels.ListAsync(AbortToken);
+
+        // then
+        var thrown = (await act.Should().ThrowExactlyAsync<ApnsRequestException>()).Which;
+        thrown.StatusCode.Should().Be(HttpStatusCode.OK);
+        thrown.Reason.Should().Be(expectedReason);
+    }
+
+    [Theory]
+    [InlineData("""{"reason":"ServiceUnavailable"}""", "ServiceUnavailable")]
+    [InlineData("{}", null)]
+    [InlineData("""{"message-storage-policy":null}""", null)]
+    [InlineData("""{"message-storage-policy":"0"}""", null)]
+    [InlineData("""{"message-storage-policy":99}""", null)]
+    [InlineData("not-json", null)]
+    public async Task should_throw_apns_request_exception_on_malformed_or_error_get_response(
+        string body,
+        string? expectedReason
+    )
+    {
+        // given
+        _server.Responder = _ => new FakeApnsReply(200, RawBody: body);
+        await using var provider = _server.CreateProvider();
+        var channels = provider.GetRequiredService<IApnsBroadcastChannelService>();
+
+        // when
+        var act = async () => await channels.GetAsync(_ChannelId, AbortToken);
+
+        // then
+        var thrown = (await act.Should().ThrowExactlyAsync<ApnsRequestException>()).Which;
+        thrown.StatusCode.Should().Be(HttpStatusCode.OK);
+        thrown.Reason.Should().Be(expectedReason);
+    }
+
+    [Fact]
+    public async Task should_preserve_apns_error_reason_on_unexpected_2xx_response()
+    {
+        // given
+        _server.Responder = _ => new FakeApnsReply(200, RawBody: """{"reason":"ServiceUnavailable"}""");
+        await using var provider = _server.CreateProvider();
+        var channels = provider.GetRequiredService<IApnsBroadcastChannelService>();
+
+        // when
+        var create = async () => await channels.CreateAsync(ApnsChannelStoragePolicy.NoMessageStored, AbortToken);
+        var delete = async () => await channels.DeleteAsync(_ChannelId, AbortToken);
+
+        // then
+        var createException = (await create.Should().ThrowExactlyAsync<ApnsRequestException>()).Which;
+        createException.StatusCode.Should().Be(HttpStatusCode.OK);
+        createException.Reason.Should().Be("ServiceUnavailable");
+
+        var deleteException = (await delete.Should().ThrowExactlyAsync<ApnsRequestException>()).Which;
+        deleteException.StatusCode.Should().Be(HttpStatusCode.OK);
+        deleteException.Reason.Should().Be("ServiceUnavailable");
     }
 
     [Fact]

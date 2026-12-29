@@ -153,8 +153,8 @@ public sealed class PermissionsTenantIsolationTests(PermissionsTestFixture fixtu
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Orders");
-            group.AddChild(_Permission);
-            group.AddChild(_OtherPermission);
+            group.AddChild(Permission.FromRuntimeName(_Permission));
+            group.AddChild(Permission.FromRuntimeName(_OtherPermission));
         }
     }
 }

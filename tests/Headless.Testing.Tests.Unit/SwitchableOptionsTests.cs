@@ -144,6 +144,68 @@ public sealed class SwitchableOptionsTests : TestBase
     }
 
     [Fact]
+    public void should_keep_all_listeners_in_sync_when_one_listener_throws_during_use_or_set()
+    {
+        var initial = new SampleOptions { Label = "initial" };
+        var failing = new SampleOptions { Label = "failing" };
+        var updated = new SampleOptions { Label = "updated" };
+        var sut = new SwitchableOptions<SampleOptions>(initial);
+
+        List<string> firstObserved = [];
+        List<string> thirdObserved = [];
+        using var sub1 = sut.OnChange((value, _) => firstObserved.Add(value.Label));
+        using var sub2 = sut.OnChange(
+            (value, _) =>
+            {
+                if (string.Equals(value.Label, "failing", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("listener-2 boom");
+                }
+            }
+        );
+        using var sub3 = sut.OnChange((value, _) => thirdObserved.Add(value.Label));
+
+        var useAct = () => sut.Use(failing);
+        useAct.Should().ThrowExactly<InvalidOperationException>().WithMessage("listener-2 boom");
+
+        // CurrentValue rolled back to initial, and listener 1 must have been re-notified with initial.
+        sut.CurrentValue.Should().BeSameAs(initial);
+        firstObserved.Should().Equal("failing", "initial");
+        thirdObserved.Should().Equal("failing", "initial");
+
+        // During Set, if listener 2 throws, listener 3 must still receive the new value.
+        firstObserved.Clear();
+        thirdObserved.Clear();
+        var setAct = () => sut.Set(failing);
+        setAct.Should().ThrowExactly<InvalidOperationException>().WithMessage("listener-2 boom");
+        firstObserved.Should().Equal("failing");
+        thirdObserved.Should().Equal("failing");
+
+        sut.Set(updated);
+        sut.CurrentValue.Should().BeSameAs(updated);
+    }
+
+    [Fact]
+    public void should_restore_initial_value_when_overlapping_use_scopes_are_disposed_out_of_order()
+    {
+        var initial = new SampleOptions { Label = "initial" };
+        var first = new SampleOptions { Label = "first" };
+        var second = new SampleOptions { Label = "second" };
+        var sut = new SwitchableOptions<SampleOptions>(initial);
+
+        var scope1 = sut.Use(first);
+        var scope2 = sut.Use(second);
+
+        // Disposing outer scope1 first must leave inner scope2 active.
+        scope1.Dispose();
+        sut.CurrentValue.Should().BeSameAs(second);
+
+        // Disposing inner scope2 must restore initial, never resurrect first.
+        scope2.Dispose();
+        sut.CurrentValue.Should().BeSameAs(initial);
+    }
+
+    [Fact]
     public async Task should_be_thread_safe_under_concurrent_reads_and_writes()
     {
         var initial = new SampleOptions { MaxRetries = 0 };
@@ -186,6 +248,7 @@ public sealed class SwitchableOptionsTests : TestBase
         await cts.CancelAsync();
         await reader;
 
+        sut.CurrentValue.Should().BeSameAs(initial);
         sut.Reset();
         sut.CurrentValue.Should().BeSameAs(initial);
     }

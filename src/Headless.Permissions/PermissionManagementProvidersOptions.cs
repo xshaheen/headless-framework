@@ -5,17 +5,11 @@ using Headless.Collections;
 namespace Headless.Permissions;
 
 /// <summary>
-/// Registrar for the provider types that participate in permission definition and grant evaluation, and for
-/// explicit tombstone sets used to clean up stale DB records.
+/// Registrar for the provider types that take part in grant evaluation, and for explicit tombstone sets used to clean
+/// up stale DB records.
 /// </summary>
 public sealed class PermissionManagementProvidersOptions
 {
-    /// <summary>
-    /// Ordered list of <see cref="IPermissionDefinitionProvider"/> types whose <c>Define</c> methods are called
-    /// during static store initialization to build the in-memory permission tree.
-    /// </summary>
-    public TypeList<IPermissionDefinitionProvider> DefinitionProviders { get; } = [];
-
     /// <summary>
     /// Ordered list of <see cref="IPermissionGrantProvider"/> types consulted during grant evaluation.
     /// Every provider is asked. A <see cref="PermissionGrantStatus.Prohibited"/> result from any of them denies, and

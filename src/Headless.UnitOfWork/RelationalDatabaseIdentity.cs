@@ -24,7 +24,6 @@ namespace Headless.UnitOfWork;
 /// file is compared by its real path, with every symbolic link along it resolved, so the same file reached through a
 /// symlinked directory is one database; an in-memory or URI SQLite source names no comparable file and is refused.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class RelationalDatabaseIdentity
 {

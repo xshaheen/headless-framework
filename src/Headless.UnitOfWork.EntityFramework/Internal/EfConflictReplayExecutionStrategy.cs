@@ -27,15 +27,18 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
     // between two writers has nothing to do with the times the application records.
     private readonly ResiliencePipeline _pipeline = new ResiliencePipelineBuilder().AddRetry(retry).Build();
     private int _replays;
+    private bool _replaying;
 
-    public Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    public Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
         return strategy.ExecuteAsync(
-            (Self: this, Attempt: attempt),
-            static (state, ct) => state.Self._ExecutePolicyAsync(state.Attempt, ct),
+            (Self: this, Attempt: attempt, State: state),
+            static (_, call, ct) => call.Self._ExecutePolicyAsync(call.State, call.Attempt, ct),
+            verifySucceeded: null,
             cancellationToken
         );
     }
@@ -51,33 +54,19 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
             );
     }
 
-    private async Task<TResult> _ExecutePolicyAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    private async Task<TResult> _ExecutePolicyAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
-        var replaying = false;
+        // The execution strategy started the policy's loop over, so its next attempt is not one of the policy's replays.
+        _replaying = false;
 
         var (result, pastBudget) = await _pipeline
-            .ExecuteAsync<(TResult Result, ExceptionDispatchInfo? PastBudget)>(
-                async ct =>
-                {
-                    if (replaying)
-                    {
-                        _replays++;
-                    }
-
-                    replaying = true;
-
-                    try
-                    {
-                        return (await attempt(ct).ConfigureAwait(false), null);
-                    }
-                    catch (Exception ex) when (_replays >= retry.MaxRetryAttempts)
-                    {
-                        return (default!, ExceptionDispatchInfo.Capture(ex));
-                    }
-                },
+            .ExecuteAsync(
+                static (call, ct) => call.Self._AttemptAsync(call.State, call.Attempt, ct),
+                (Self: this, State: state, Attempt: attempt),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -85,5 +74,28 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
         pastBudget?.Throw();
 
         return result;
+    }
+
+    private async ValueTask<(TResult Result, ExceptionDispatchInfo? PastBudget)> _AttemptAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_replaying)
+        {
+            _replays++;
+        }
+
+        _replaying = true;
+
+        try
+        {
+            return (await attempt(state, cancellationToken).ConfigureAwait(false), null);
+        }
+        catch (Exception ex) when (_replays >= retry.MaxRetryAttempts)
+        {
+            return (default!, ExceptionDispatchInfo.Capture(ex));
+        }
     }
 }

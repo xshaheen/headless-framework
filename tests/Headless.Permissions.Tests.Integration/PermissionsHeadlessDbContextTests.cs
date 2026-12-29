@@ -100,6 +100,92 @@ public sealed class PermissionsHeadlessDbContextTests(PermissionsTestFixture fix
         await tenantRowFromHost.Should().ThrowAsync<MissingTenantContextException>();
     }
 
+    [Fact]
+    public async Task should_refuse_to_start_when_no_dispatcher_can_take_the_events_of_a_save()
+    {
+        // given
+        await Fixture.ResetAsync();
+        using var host = CreateHost(builder =>
+        {
+            builder.Services.AddPermissionDefinitionProvider<OrderDefinitions>();
+            builder.Services.RemoveAll<IDomainEventDispatcher>();
+        });
+
+        // when
+        var start = async () => await host.StartAsync(AbortToken);
+
+        // then
+        (await start.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .StartWith(
+                $"Headless.Permissions: the rows it saves raise domain events in `{typeof(HeadlessPermissionsDbContext).FullName}`, and no IDomainEventDispatcher is registered"
+            )
+            .And.Contain("`.AddDomainEvents()`")
+            .And.Contain("`services.AddHeadlessDomainEventDispatcher()`");
+    }
+
+    [Theory]
+    [InlineData("the host has a dispatcher")]
+    [InlineData("the host saves no definitions, so it may only read")]
+    [InlineData("the host defines nothing, so it may only read")]
+    [InlineData("the application removed the processor that raises the events")]
+    [InlineData("the application removed the processor that collects the events")]
+    public async Task should_start_when_no_save_is_certain_to_throw(string because)
+    {
+        // given
+        await Fixture.ResetAsync();
+        using var host = CreateHost(builder =>
+        {
+            if (because.StartsWith("the host has", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            builder.Services.RemoveAll<IDomainEventDispatcher>();
+
+            if (because.StartsWith("the host defines", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            builder.Services.AddPermissionDefinitionProvider<OrderDefinitions>();
+
+            if (because.StartsWith("the host saves", StringComparison.Ordinal))
+            {
+                builder.Services.Configure<PermissionManagementOptions>(options =>
+                    options.SaveStaticPermissionsToDatabase = false
+                );
+            }
+            else if (because.EndsWith("collects the events", StringComparison.Ordinal))
+            {
+                builder.Services.AddHeadlessDbContextServices(options =>
+                    options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
+                );
+            }
+            else
+            {
+                builder.Services.AddHeadlessDbContextServices(options =>
+                    options.RemoveSaveEntryProcessor<HeadlessLocalEventSaveEntryProcessor>()
+                );
+            }
+        });
+
+        // when
+        var start = async () => await host.StartAsync(AbortToken);
+
+        // then
+        await start.Should().NotThrowAsync(because);
+        await host.StopAsync(AbortToken);
+    }
+
+    private sealed class OrderDefinitions : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            context.AddGroup("Orders").AddChild(Permission.FromRuntimeName("Orders.Read"));
+        }
+    }
+
     protected override void AddPermissionsDbContextFactory(IServiceCollection services)
     {
         if (_pooled)

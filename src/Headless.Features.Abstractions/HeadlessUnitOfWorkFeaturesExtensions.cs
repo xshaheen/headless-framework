@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Exposes the enlisted feature value writes on <see cref="IUnitOfWork" />, so a feature value change commits or rolls back with
 /// the caller's business writes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkFeaturesExtensions
 {
     private const string _NotRegisteredMessage =

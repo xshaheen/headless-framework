@@ -3,7 +3,6 @@
 namespace Headless.Domain;
 
 /// <summary>Defines soft-delete audit fields for an entity.</summary>
-[PublicAPI]
 public interface IDeleteAudit
 {
     /// <summary>Gets a value indicating whether this entity is soft-deleted.</summary>
@@ -23,7 +22,6 @@ public interface IDeleteAudit
 
 /// <summary>Defines soft-delete audit fields that include identifiers for the accounts that deleted and restored the entity.</summary>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
-[PublicAPI]
 public interface IDeleteAudit<out TAccountId> : IDeleteAudit
 {
     /// <summary>Gets the identifier of the account that most recently soft-deleted this entity.</summary>
@@ -41,7 +39,6 @@ public interface IDeleteAudit<out TAccountId> : IDeleteAudit
 /// </summary>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
 /// <typeparam name="TAccount">The account entity type.</typeparam>
-[PublicAPI]
 public interface IDeleteAudit<TAccountId, TAccount> : IDeleteAudit<TAccountId>
 {
     /// <summary>Gets the navigation reference to the account that most recently soft-deleted this entity.</summary>

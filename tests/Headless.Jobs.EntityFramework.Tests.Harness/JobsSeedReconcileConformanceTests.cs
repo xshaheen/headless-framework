@@ -2,8 +2,11 @@
 
 using System.Security.Cryptography;
 using System.Text;
+using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -471,6 +474,267 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         row.Expression.Should().Be(_SeededExpression);
         row.ScheduleRevision.Should()
             .Be(beforeSeed.ScheduleRevision + 1, "the seed that loses the row lock sees the restored row and skips");
+    }
+
+    [Fact]
+    public virtual async Task seed_conflict_on_new_declaration_still_applies_removals_and_drifts()
+    {
+        var ct = AbortToken;
+        await fixture.ResetDatabaseAsync(ct);
+        var beforeInsert = new DbCommandRaceInterceptor(
+            cmd =>
+                (
+                    cmd.CommandText.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase)
+                    || cmd.CommandText.Contains("MERGE ", StringComparison.OrdinalIgnoreCase)
+                ) && cmd.CommandText.Contains("cron", StringComparison.OrdinalIgnoreCase),
+            DbCommandKinds.All
+        );
+        await using var firstHost = await fixture.StartHostAsync(
+            "seed-conflict-reconcile-a",
+            interceptor: beforeInsert,
+            cancellationToken: ct
+        );
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "seed-conflict-reconcile-b",
+            start: false,
+            cancellationToken: ct
+        );
+        var first = firstHost.Persistence;
+        var second = secondHost.Persistence;
+
+        var removed = _Declaration(_Owner, "daily-removed", request: _UsRequest, requestHash: _UsHash);
+        var drifted = _UsDeclaration();
+        var added = _Declaration(_Owner, "daily-added", request: _UsRequest, requestHash: _UsHash);
+        var addedSecond = _Declaration(_Owner, "daily-added-2", request: _UsRequest, requestHash: _UsHash);
+        var addedOlderVersion = CronSeedDefinition.ForDeclaration(
+            _Owner,
+            "daily-added",
+            "seed.legacy-function",
+            _RuntimeExpression,
+            MissedRunPolicy.Coalesce,
+            JobsRecoveryDefaults.MissedRunGraceSeconds,
+            CronOverlapPolicy.Allow,
+            _UsHash,
+            request: _UsRequest
+        );
+
+        await first.MigrateDefinedCronJobsAsync(_Owner, [removed, drifted], ct);
+        await _EditAndReloadAsync(first, drifted.Id, x => x.Expression = _RuntimeExpression, ct);
+
+        // Right before firstHost inserts [added, addedSecond], secondHost commits an older version of `added` only
+        // (with both an older expression and an older function name, without touching the rows firstHost already
+        // locked). firstHost hits a real unique violation on `added` with partial overlap (`addedSecond` absent) and
+        // must re-run reconciliation so `removed` deletes, `drifted` updates, `added` reconciles both expression and
+        // function, and `addedSecond` inserts.
+        beforeInsert.Arm(async token =>
+            _ = await second.InsertCronJobsAsync(
+                [
+                    new CronJobEntity
+                    {
+                        Id = addedOlderVersion.Id,
+                        Function = addedOlderVersion.Function,
+                        ContractVersion = addedOlderVersion.ContractVersion,
+                        Expression = addedOlderVersion.Expression,
+                        InitIdentifier = addedOlderVersion.Marker,
+                        Request = addedOlderVersion.Request ?? [],
+                        OnMissedRun = addedOlderVersion.OnMissedRun,
+                        MissedRunGraceSeconds = addedOlderVersion.MissedRunGraceSeconds,
+                        OnOverlap = addedOlderVersion.OnOverlap,
+                        OnNodeDeath = addedOlderVersion.OnNodeDeath,
+                    },
+                ],
+                token
+            )
+        );
+
+        await first.MigrateDefinedCronJobsAsync(_Owner, [drifted, added, addedSecond], ct);
+
+        beforeInsert.Fired.Should().BeTrue("the peer seed insert race must fire before the first seed commit");
+        var rows = await first.GetCronJobsAsync(predicate: null, ct);
+        rows.Select(x => x.Id)
+            .Should()
+            .BeEquivalentTo(
+                [drifted.Id, added.Id, addedSecond.Id],
+                "rolling back on a partial-overlap conflicting insert must re-run reconciliation so removals and new declarations apply"
+            );
+        rows.Single(x => x.Id == drifted.Id)
+            .Expression.Should()
+            .Be(_SeededExpression, "drifted definitions must still be restored after a seed insert conflict");
+        var reconciledAdded = rows.Single(x => x.Id == added.Id);
+        reconciledAdded
+            .Expression.Should()
+            .Be(_SeededExpression, "schedule drift against the peer's winning insert must also be reconciled");
+        reconciledAdded
+            .Function.Should()
+            .Be(_Function, "function drift against the peer's winning insert must also be reconciled");
+    }
+
+    [Fact]
+    public virtual async Task seeded_cron_insert_skips_concurrent_duplicate_and_restores_caller_intent_on_retry()
+    {
+        var ct = AbortToken;
+        await fixture.ResetDatabaseAsync(ct);
+        var beforeInsert = new DbCommandRaceInterceptor(
+            cmd =>
+                (
+                    cmd.CommandText.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase)
+                    || cmd.CommandText.Contains("MERGE ", StringComparison.OrdinalIgnoreCase)
+                ) && cmd.CommandText.Contains("cron", StringComparison.OrdinalIgnoreCase),
+            DbCommandKinds.All
+        );
+        await using var firstHost = await fixture.StartHostAsync(
+            "seeded-insert-race-a",
+            interceptor: beforeInsert,
+            cancellationToken: ct
+        );
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "seeded-insert-race-b",
+            start: false,
+            cancellationToken: ct
+        );
+
+        var cronA = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "seeded.race.a",
+            Expression = "0 0 * * * *",
+            Description = "caller-a",
+        };
+        var cronB = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "seeded.race.b",
+            Expression = "0 */5 * * * *",
+            Description = "caller-b",
+        };
+
+        beforeInsert.Arm(async token =>
+            _ = await secondHost.Persistence.InsertCronJobsAsync(
+                [
+                    new CronJobEntity
+                    {
+                        Id = cronA.Id,
+                        Function = cronA.Function,
+                        Expression = cronA.Expression,
+                        Description = "peer-won",
+                        ReconciledThrough = FixedInstants.LongPast,
+                        NextDueAt = FixedInstants.FarFuture,
+                    },
+                ],
+                token
+            )
+        );
+
+        var seeded = await firstHost.Persistence.InsertCronJobsAsync(
+            [cronA, cronB],
+            (_, now) =>
+                new CronSchedulePositionSeed
+                {
+                    ReconciledThrough = now,
+                    NextDueAt = now.AddMinutes(5),
+                    EvaluationFingerprint = "fp-v1",
+                },
+            ct
+        );
+
+        seeded.AffectedRows.Should().Be(1, "the concurrently inserted duplicate must be skipped while cronB inserts");
+        beforeInsert.Fired.Should().BeTrue("the concurrent duplicate insert race must fire before SaveChanges");
+        seeded.StoreNow.Should().NotBeNull();
+        cronA.ReconciledThrough.Should().Be(default, "skipped caller entity must be restored to its pre-call state");
+        cronA.NextDueAt.Should().Be(default);
+        cronA.EvaluationFingerprint.Should().BeNull();
+        cronB.NextDueAt.Should().BeAfter(seeded.StoreNow!.Value);
+        (await firstHost.Persistence.GetCronJobByIdAsync(cronA.Id, ct))!.Description.Should().Be("peer-won");
+        (await firstHost.Persistence.GetCronJobByIdAsync(cronB.Id, ct))!.Description.Should().Be("caller-b");
+    }
+
+    [Fact]
+    public virtual async Task portable_cas_cron_claim_recovers_unique_violation_with_default_auto_savepoints()
+    {
+        var ct = AbortToken;
+        await fixture.ResetDatabaseAsync(ct);
+        // Fire before the definition fence UPDATE acquires an X lock on cronA's CronJobs row; on SQL Server,
+        // validating FK_CronJobOccurrences_CronJobs_CronJobId from a second connection requests an S lock on cronA
+        // and would self-deadlock if fired after the fence. At this point accountedDefinitionIds has already returned
+        // empty, so cronA's subsequent INSERT still hits the unique index violation and exercises the savepoint path.
+        var beforeFence = new DbCommandRaceInterceptor(
+            cmd =>
+                cmd.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && cmd.CommandText.Contains("cron", StringComparison.OrdinalIgnoreCase),
+            DbCommandKinds.NonQuery
+        );
+        await using var firstHost = await fixture.StartHostAsync(
+            "cas-savepoint-default-a",
+            interceptor: beforeFence,
+            cancellationToken: ct
+        );
+
+        var cronA = new CronJobEntity
+        {
+            Id = Guid.Parse("00000000-0000-0000-0000-000000000011"),
+            Function = "cas.sp.a",
+            Expression = "0 * * * * *",
+            ReconciledThrough = FixedInstants.LongPast,
+            NextDueAt = FixedInstants.FarFuture,
+        };
+        var cronB = new CronJobEntity
+        {
+            Id = Guid.Parse("00000000-0000-0000-0000-000000000012"),
+            Function = "cas.sp.b",
+            Expression = "0 * * * * *",
+            ReconciledThrough = FixedInstants.LongPast,
+            NextDueAt = FixedInstants.FarFuture,
+        };
+        await firstHost.Persistence.InsertCronJobsAsync([cronA, cronB], ct);
+
+        var scheduledAt = FixedInstants.LongPast;
+        var contextFactory = firstHost.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var cas = new Headless.Jobs.Infrastructure.EfCoreCasJobsClaimStrategy<
+            JobsDbContext,
+            TimeJobEntity,
+            CronJobEntity
+        >(
+            contextFactory,
+            firstHost.Services.GetRequiredService<TimeProvider>(),
+            firstHost.Services.GetRequiredService<Headless.IGuidGenerator>(),
+            new HarnessFixedOwnerIdentity("cas-savepoint@1"),
+            firstHost.Services.GetRequiredService<SchedulerOptionsBuilder>()
+        );
+
+        beforeFence.Arm(token =>
+            fixture.SeedCronOccurrenceAsync(
+                Guid.NewGuid(),
+                cronA.Id,
+                (int)JobStatus.Idle,
+                ownerId: null,
+                NodeDeathPolicy.Retry,
+                lockedUntil: null,
+                scheduledAt,
+                token
+            )
+        );
+
+        var dispatchA = new JobManagerDispatchContext(cronA.Id)
+        {
+            FunctionName = cronA.Function,
+            Expression = cronA.Expression,
+            ScheduleRevision = cronA.ScheduleRevision,
+        };
+        var dispatchB = new JobManagerDispatchContext(cronB.Id)
+        {
+            FunctionName = cronB.Function,
+            Expression = cronB.Expression,
+            ScheduleRevision = cronB.ScheduleRevision,
+        };
+
+        var claimed = await cas.ClaimCronJobOccurrencesAsync((scheduledAt, [dispatchA, dispatchB]), ct)
+            .ToArrayAsync(ct);
+
+        beforeFence.Fired.Should().BeTrue("the competing occurrence must be seeded before the definition fence runs");
+        claimed
+            .Should()
+            .ContainSingle("on PostgreSQL and SQL Server, cronB must still commit after cronA hits a unique conflict");
+        claimed[0].CronJobId.Should().Be(cronB.Id);
     }
 
     [Fact]

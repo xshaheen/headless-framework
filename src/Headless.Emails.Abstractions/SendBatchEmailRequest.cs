@@ -5,7 +5,6 @@ namespace Headless.Emails;
 /// <summary>
 /// Describes a batch of distinct email messages sent through <see cref="IBatchEmailSender"/>.
 /// </summary>
-[PublicAPI]
 public sealed record SendBatchEmailRequest
 {
     /// <summary>Gets the email messages to send in this batch. Must contain at least one message.</summary>
@@ -89,7 +88,6 @@ public sealed record SendBatchEmailRequest
 /// <summary>
 /// Controls how a batch-capable email provider handles per-item validation failures within a batch.
 /// </summary>
-[PublicAPI]
 public enum EmailBatchValidationMode
 {
     /// <summary>

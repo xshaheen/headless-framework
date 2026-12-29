@@ -5,6 +5,7 @@ using Headless.Messaging.Transport;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NATS.Client.Core;
+using NATS.Client.JetStream;
 
 namespace Headless.Messaging.Nats;
 
@@ -33,6 +34,13 @@ internal interface INatsConnectionPool : IAsyncDisposable
     /// </summary>
     /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
     INatsConnection GetConnection();
+
+    /// <summary>
+    /// Returns a JetStream context over a pooled connection. The context holds no state of its own, so it is created
+    /// per call.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
+    INatsJSContext GetJetStreamContext();
 }
 
 /// <summary>Default implementation of <see cref="INatsConnectionPool"/>.</summary>
@@ -84,7 +92,7 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 
             _ownsConnections = true;
             ConnectionOpts = natsOpts;
-            ServersAddress = BrokerAddressDisplay.FormatMany(opts.Servers);
+            ServersAddress = BrokerAddressDisplay.FormatMany(natsOpts.Url);
         }
 
         if (logger.IsEnabled(LogLevel.Debug))
@@ -122,6 +130,11 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
         return _connections[(index & 0x7FFF_FFFF) % _connections.Length];
     }
 
+    public INatsJSContext GetJetStreamContext()
+    {
+        return new NatsJSContext(GetConnection());
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0 || !_ownsConnections)
@@ -139,7 +152,7 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 internal static partial class NatsConnectionPoolLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 3,
         EventName = "NatsConnectionPoolCreated",
         Level = LogLevel.Debug,
         Message = "NATS connection pool created with {PoolSize} connections to {Servers}."

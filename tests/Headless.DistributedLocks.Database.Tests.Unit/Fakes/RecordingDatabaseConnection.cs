@@ -49,6 +49,18 @@ internal sealed class RecordingDatabaseConnection : DatabaseConnection
 
     public bool IsOpen => _fake.State == ConnectionState.Open;
 
+    public Func<CancellationToken, Task>? OpenAsyncHandler
+    {
+        get => _fake.OpenAsyncHandler;
+        set => _fake.OpenAsyncHandler = value;
+    }
+
+    public Action? CloseHandler
+    {
+        get => _fake.CloseHandler;
+        set => _fake.CloseHandler = value;
+    }
+
     /// <summary>Moves the underlying connection to <see cref="ConnectionState.Broken"/>, as a dropped session does.</summary>
     public void Break()
     {

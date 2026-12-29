@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// </summary>
 /// <param name="JobId">The job the idempotency key currently owns; may outlive the job row.</param>
 /// <param name="Created"><see langword="true"/> when this call inserted the job and opened the reservation.</param>
-[PublicAPI]
 public sealed record JobIdempotencyEnqueueResult(Guid JobId, bool Created)
 {
     /// <summary>

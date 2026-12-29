@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "GuidPrimitive"/></summary>
-public sealed class GuidPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<GuidPrimitive, Guid>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.GuidPrimitive"/></summary>
+public sealed class GuidPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.GuidPrimitive, Guid>
 {
-    public GuidPrimitiveValueConverter() : base(v => (Guid)v, v => (GuidPrimitive)v) { }
+    public GuidPrimitiveValueConverter() : base(v => (Guid)v, v => (global::Headless.Primitives.GuidPrimitive)v) { }
 
-    public GuidPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (Guid)v, v => (GuidPrimitive)v, mappingHints) { }
+    public GuidPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (Guid)v, v => (global::Headless.Primitives.GuidPrimitive)v, mappingHints) { }
 }

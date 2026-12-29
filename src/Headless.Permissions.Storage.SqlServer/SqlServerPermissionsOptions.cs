@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Permissions.SqlServer;
 
 /// <summary>Connection and command options for the SQL Server permissions storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerPermissionsOptions : RelationalPermissionsOptions
 {

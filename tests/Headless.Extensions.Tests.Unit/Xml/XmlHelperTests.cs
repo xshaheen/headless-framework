@@ -61,6 +61,25 @@ public sealed class XmlHelperTests : TestBase
         await checkStream.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_encode_with_custom_writer_settings_without_requiring_async_or_auto_conformance()
+    {
+        // given - caller settings leave Async=false and ConformanceLevel=Document (defaults)
+        var defaultSettings = new System.Xml.XmlWriterSettings { CheckCharacters = false };
+        var asyncDocumentSettings = new System.Xml.XmlWriterSettings { Async = true };
+
+        // when
+        var encoded1 = await XmlHelper.XmlEncodeAsync("hello & <world> 😀", defaultSettings, AbortToken);
+        var encoded2 = await XmlHelper.XmlEncodeAsIsAsync("hello & <world>", asyncDocumentSettings, AbortToken);
+
+        // then - encoding succeeds and caller's settings objects are not mutated
+        encoded1.Should().Be("hello &amp; &lt;world&gt; 😀");
+        encoded2.Should().Be("hello &amp; &lt;world&gt;");
+        defaultSettings.Async.Should().BeFalse();
+        defaultSettings.ConformanceLevel.Should().Be(System.Xml.ConformanceLevel.Document);
+        asyncDocumentSettings.ConformanceLevel.Should().Be(System.Xml.ConformanceLevel.Document);
+    }
+
     private static MemoryStream _Stream(string text)
     {
         return new MemoryStream(Encoding.UTF8.GetBytes(text));

@@ -73,7 +73,7 @@ internal sealed class PermissionDefinitionSerializer(
             Argument.IsLessThanOrEqualTo(parent.Name.Length, _lengths.PermissionDefinitionsNameMaxLength);
         }
 
-        var providers = _SerializeProviders(permission.Providers);
+        var providers = _SerializeProviders(permission.Providers, permission.Name);
 
         if (providers is not null)
         {
@@ -107,9 +107,28 @@ internal sealed class PermissionDefinitionSerializer(
         }
     }
 
-    private static string? _SerializeProviders(List<string> providers)
+    private static string? _SerializeProviders(List<string> providers, string permissionName)
     {
-        return providers.Count != 0 ? providers.JoinAsString(",") : null;
+        if (providers.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (var provider in providers)
+        {
+            Argument.IsNotNullOrWhiteSpace(
+                provider,
+                message: $"Permission '{permissionName}' declares a blank provider name.",
+                paramName: nameof(providers)
+            );
+            Argument.IsTrue(
+                !provider.Contains(',', StringComparison.Ordinal),
+                $"Provider name '{provider}' on permission '{permissionName}' cannot contain ','.",
+                paramName: nameof(providers)
+            );
+        }
+
+        return providers.JoinAsString(',');
     }
 
     internal static string? SerializeDependsOn(IReadOnlyList<string> dependsOn)

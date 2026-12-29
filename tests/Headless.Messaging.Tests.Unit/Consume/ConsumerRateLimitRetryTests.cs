@@ -12,6 +12,8 @@ namespace Tests.Consume;
 public sealed record ThrottledPipelineOrder(string Id)
 {
     public const string Name = "tests.pipeline.throttled-order";
+
+    public static readonly SignalTopic<ThrottledPipelineOrder> Topic = new(Name);
 }
 
 /// <summary>Hands every <see cref="ThrottledPipelineOrder"/> to the test's <see cref="PipelineProbe"/>.</summary>
@@ -68,7 +70,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             },
             configureServices: static services =>
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name, MessageLanes.Both)
+                    messaging.Message(ThrottledPipelineOrder.Topic, MessageLanes.Both)
                 )
         );
 
@@ -263,6 +265,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
                 .EnqueueAsync(
+                    ThrottledPipelineOrder.Topic,
                     new ThrottledPipelineOrder(_FirstThrottled),
                     new QueueOptions { RoutingAffinityKey = "key-a" },
                     AbortToken
@@ -302,9 +305,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
 
     private static void _ConfigureServices(IServiceCollection services)
     {
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(ThrottledPipelineOrder.Topic, MessageLanes.Both));
     }
 
     private static async Task<IReadOnlyList<MessageView>> _ThrottledRowsAsync(SimulationHost host)
@@ -369,6 +370,6 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new ThrottledPipelineOrder(id), AbortToken);
+            .EnqueueAsync(ThrottledPipelineOrder.Topic, new ThrottledPipelineOrder(id), AbortToken);
     }
 }

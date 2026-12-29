@@ -7,7 +7,6 @@ namespace Headless.Authentication.InMemory;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures the in-memory authentication challenge and session stores (for development and testing).</summary>
-[PublicAPI]
 public sealed class InMemoryAuthenticationOptions
 {
     /// <summary>Maximum number of challenge entries kept in memory before expired/oldest entries are pruned. Defaults to 50,000.</summary>

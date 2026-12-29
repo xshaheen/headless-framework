@@ -12,10 +12,9 @@ var builder = WebApplication.CreateBuilder(args);
 // Configure services
 builder.Services.AddDbContext<AppDbContext>(opt => opt.UseNpgsql(AppConstants.DbConnectionString));
 
+builder.Services.AddModule<Headless.Messaging.Kafka.PostgreSql.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.Kafka.PostgreSql.Demo.MessagingModule>();
-
     //setup.UsePostgreSqlEntityFramework<AppDbContext>();
     //docker run --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=mysecretpassword -d postgres
     setup.UsePostgreSql(AppConstants.DbConnectionString);
@@ -46,14 +45,16 @@ builder.Services.AddHeadlessMessaging(setup =>
 builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().AddMessaging());
 
 builder.Services.ConfigureMessaging(messaging =>
-    messaging.Message<KafkaMessage>("sample.kafka.postgrsql", MessageLanes.Queue)
-);
+{
+    messaging.Message(KafkaMessage.Topic, MessageLanes.Queue);
+    messaging.Message(KafkaPing.Topic, MessageLanes.Queue);
+});
 
 // Declares the two unit-of-work providers this demo enlists through: the Npgsql helpers
-// (BeginAsync(connection), Enlist(connection, transaction), RunAsync(connection, …)) for the raw-ADO capability,
+// (RunAsync(connection, …), Enlist(connection, transaction)) for the raw-ADO capability,
 // and the EF Core helpers (RunAsync(db, …)) for the EF capability. Both are idempotent thin wrappers over the
 // scoped IUnitOfWorkFactory that AddHeadlessMessaging already registers — no interceptor or hosted service needed;
-// RunAsync/BeginAsync own the transaction's begin and commit directly.
+// RunAsync owns the transaction's begin and commit directly.
 builder.Services.AddUnitOfWork();
 builder.Services.AddEntityFrameworkUnitOfWork();
 

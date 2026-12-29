@@ -13,7 +13,6 @@ namespace Headless.MultiTenancy;
 /// Provides the <c>UseEntityFramework</c> extension member on <see cref="HeadlessTenancyCatalogSetupBuilder"/>
 /// that wires EF Core as the tenant catalog's storage backend.
 /// </summary>
-[PublicAPI]
 public static class SetupTenantCatalogEntityFramework
 {
     extension(HeadlessTenancyCatalogSetupBuilder setup)

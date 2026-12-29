@@ -11,7 +11,6 @@ namespace Tests.Guarantees;
 /// overrides the method inherits it, and the provider's evidence test fails when the leaf does not run it.
 /// </remarks>
 /// <param name="id">The catalogue ID, such as <c>MSG-INBOX-01</c>.</param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = true, Inherited = true)]
 public sealed class GuaranteeAttribute(string id) : Attribute
 {

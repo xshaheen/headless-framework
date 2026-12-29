@@ -1,10 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Linq.Expressions;
-using System.Reflection;
 using Headless.Checks;
 using Headless.EntityFramework;
-using Headless.Linq;
 
 namespace Microsoft.EntityFrameworkCore;
 
@@ -16,7 +14,8 @@ public static partial class HeadlessQueryableExtensions
     /// </summary>
     /// <remarks>
     /// The day of <paramref name="start"/> and <paramref name="end"/> will be ignored
-    /// and assume that the two is at the same day.
+    /// and assume that the two is at the same day. Rows are filtered and grouped in
+    /// <paramref name="start"/>'s offset.
     /// </remarks>
     public static async Task<IEnumerable<EntityPerDateTimeOffset>> CountPerMonthAsync<T>(
         this IQueryable<T> queryable,
@@ -27,42 +26,59 @@ public static partial class HeadlessQueryableExtensions
     )
     {
         Argument.IsNotNull(queryable);
+        Argument.IsNotNull(propSelector);
         Argument.Range(start, end);
 
-        end = end.ToOffset(start.Offset);
+        end = _ToOffsetClamped(end, start.Offset);
 
         // Assuming the day of the month is irrelevant (i.e. the diff between 2020.1.1 and 2019.12.31 is one month also)
         var months = ((end.Year - start.Year) * 12) + end.Month - start.Month;
 
+        if (months == 0)
+        {
+            return [];
+        }
+
         var last = new DateTimeOffset(end.Year, end.Month, 1, 0, 0, 0, start.Offset);
-        var first = last.AddMonths(-months);
+        var firstBucket = last.AddMonths(-(months - 1));
 
-        var entityType = typeof(T);
-        var typeParameter = Expression.Parameter(entityType, "e");
+        var parameter = propSelector.Parameters[0];
+        var propertyAccessor = propSelector.Body;
 
-        // Property accessor expressions
-        var selectedPropertyInfo = (PropertyInfo)((MemberExpression)propSelector.Body).Member;
-        var propertyAccessor = Expression.Property(typeParameter, selectedPropertyInfo);
+        // The bounds go out in UTC: they are the same instants, and the PostgreSQL driver writes no other offset to a
+        // timestamptz column.
+        var firstInstant = firstBucket.ToUniversalTime();
+        Expression predicateBody;
 
-        // Greater than start Predicate
-        var bounds = Expression.Constant(new DateBounds<DateTimeOffset>(start.AddMonths(-1), last.AddMonths(1)));
-        var startBound = Expression.Property(bounds, nameof(DateBounds<>.After));
-        var greaterThanStartExpression = Expression.GreaterThan(left: propertyAccessor, right: startBound);
-        var greaterThanStartPredicate = Expression.Lambda<Func<T, bool>>(greaterThanStartExpression, typeParameter);
+        if (last is { Year: 9999, Month: 12 })
+        {
+            var bounds = Expression.Constant(new DateLowerBound<DateTimeOffset>(firstInstant));
+            var startBound = Expression.Property(bounds, nameof(DateLowerBound<>.Start));
+            predicateBody = Expression.GreaterThanOrEqual(left: propertyAccessor, right: startBound);
+        }
+        else
+        {
+            var endInstant = last.AddMonths(1).ToUniversalTime();
+            var bounds = Expression.Constant(new DateBounds<DateTimeOffset>(firstInstant, endInstant));
+            var startBound = Expression.Property(bounds, nameof(DateBounds<>.Start));
+            var endBound = Expression.Property(bounds, nameof(DateBounds<>.End));
+            predicateBody = Expression.AndAlso(
+                Expression.GreaterThanOrEqual(left: propertyAccessor, right: startBound),
+                Expression.LessThan(left: propertyAccessor, right: endBound)
+            );
+        }
 
-        // Less than end Predicate
-        var endBound = Expression.Property(bounds, nameof(DateBounds<>.Before));
-        var lessThanEndExpression = Expression.LessThan(left: propertyAccessor, right: endBound);
-        var lessThanEndPredicate = Expression.Lambda<Func<T, bool>>(lessThanEndExpression, typeParameter);
-
-        // Query
-        var predicate = greaterThanStartPredicate.And(lessThanEndPredicate);
+        var predicate = Expression.Lambda<Func<T, bool>>(predicateBody, parameter);
 
         var filteredDates = queryable.Where(predicate).Select(propSelector);
+        var offsetMinutes = start.Offset.TotalMinutes;
 
         try
         {
+            // Shift each UTC instant into start.Offset before extracting Year/Month so grouping matches the
+            // start.Offset range bounds regardless of whether the store reads UTC (PostgreSQL) or the row offset (SQL Server).
             var counts = await filteredDates
+                .Select(date => date.UtcDateTime.AddMinutes(offsetMinutes))
                 .GroupBy(static date => new { date.Year, date.Month })
                 .Select(static group => new
                 {
@@ -77,25 +93,39 @@ public static partial class HeadlessQueryableExtensions
                 )
                 .ConfigureAwait(false);
 
-            return from n in Enumerable.Range(1, months)
-                let month = first.AddMonths(n)
+            return from n in Enumerable.Range(0, months)
+                let month = firstBucket.AddMonths(n)
                 select new EntityPerDateTimeOffset(month, counts.GetValueOrDefault(month));
         }
         catch (InvalidOperationException exception) when (_IsQueryTranslationFailure(exception))
         {
-            var query = filteredDates.Select(date => new
+            var counts = new Dictionary<DateTimeOffset, int>();
+
+            await foreach (var date in filteredDates.AsAsyncEnumerable().WithCancellation(token).ConfigureAwait(false))
             {
-                At = date,
-                Month = new DateTimeOffset(date.Year, date.Month, 1, 0, 0, 0, start.Offset),
-            });
+                var shifted = _ToOffsetClamped(date, start.Offset);
+                var month = new DateTimeOffset(shifted.Year, shifted.Month, 1, 0, 0, 0, start.Offset);
+                counts[month] = counts.GetValueOrDefault(month) + 1;
+            }
 
-            var lookup = await query
-                .ToLookupAsync(x => x.Month, x => x.At, cancellationToken: token)
-                .ConfigureAwait(false);
-
-            return from n in Enumerable.Range(1, months)
-                let month = first.AddMonths(n)
-                select new EntityPerDateTimeOffset(month, lookup[month].Count());
+            return from n in Enumerable.Range(0, months)
+                let month = firstBucket.AddMonths(n)
+                select new EntityPerDateTimeOffset(month, counts.GetValueOrDefault(month));
         }
+    }
+
+    private static DateTimeOffset _ToOffsetClamped(DateTimeOffset value, TimeSpan offset)
+    {
+        if (offset > TimeSpan.Zero && value.UtcTicks > DateTime.MaxValue.Ticks - offset.Ticks)
+        {
+            return new DateTimeOffset(DateTime.MaxValue.Ticks, offset);
+        }
+
+        if (offset < TimeSpan.Zero && value.UtcTicks < DateTime.MinValue.Ticks - offset.Ticks)
+        {
+            return new DateTimeOffset(DateTime.MinValue.Ticks, offset);
+        }
+
+        return value.ToOffset(offset);
     }
 }

@@ -31,7 +31,7 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(Guid);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(Guid);
 
     /// <inheritdoc/>
     public Guid GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -139,7 +139,7 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
         {
             null => 1,
             OrderId c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a OrderId", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a OrderId", nameof(obj)),
         };
     }
 

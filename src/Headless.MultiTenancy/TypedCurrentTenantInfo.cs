@@ -41,7 +41,6 @@ internal sealed class TypedCurrentTenantInfo<T>(
 /// all stay non-generic per this family's extension-tier design.
 /// </summary>
 /// <typeparam name="T">The app-defined <see cref="TenantInfo"/> subclass.</typeparam>
-[PublicAPI]
 public interface ICurrentTenantInfo<T>
     where T : TenantInfo
 {
@@ -55,7 +54,6 @@ public interface ICurrentTenantInfo<T>
 }
 
 /// <summary>Registration entry point for the typed leaf accessor.</summary>
-[PublicAPI]
 public static class SetupTypedCurrentTenantInfo
 {
     extension(IServiceCollection services)

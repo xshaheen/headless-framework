@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// callers to canonicalize them before using composite acquisition. Normalizing only inside
 /// <see cref="TryAcquireAsync"/> or <see cref="AcquireAsync"/> is too late and can make one composite contend with itself.
 /// </remarks>
-[PublicAPI]
 public interface IDistributedLock : IDistributedLockEnvironment
 {
     /// <summary>

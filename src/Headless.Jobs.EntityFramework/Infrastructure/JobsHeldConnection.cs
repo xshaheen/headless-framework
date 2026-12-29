@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Internal;
+using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -14,22 +16,47 @@ namespace Headless.Jobs.Infrastructure;
 /// </remarks>
 internal static class JobsHeldConnection
 {
-    public static async Task<TResult> RunAsync<TResult>(
+    /// <summary>
+    /// Runs the statements of one retry attempt. The open happens here and not in the first statement, so a statement
+    /// that ran past its timeout is told from an open that failed.
+    /// </summary>
+    public static Task<TResult> RunAsync<TResult>(
+        DbContext context,
+        SqlAutonomousAttempt attempt,
+        Func<CancellationToken, Task<TResult>> statements,
+        CancellationToken cancellationToken
+    ) =>
+        RunAsync(
+            context,
+            ct =>
+            {
+                attempt.MarkConnectionOpened();
+
+                return statements(ct);
+            },
+            cancellationToken
+        );
+
+    public static Task<TResult> RunAsync<TResult>(
         DbContext context,
         Func<CancellationToken, Task<TResult>> statements,
         CancellationToken cancellationToken
     )
     {
-        // EF counts opens, so a statement that opens the same context's connection again reuses this one.
-        await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        return AmbientTransaction.RunSuppressedAsync((context, statements, cancellationToken), static async state =>
+        {
+            // EF counts opens, so a statement that opens the same context's connection again reuses this one.
+            await state.context.Database.OpenConnectionAsync(state.cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            return await statements(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            await context.Database.CloseConnectionAsync().ConfigureAwait(false);
-        }
+            try
+            {
+                return await state.statements(state.cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await state.context.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        });
     }
 }

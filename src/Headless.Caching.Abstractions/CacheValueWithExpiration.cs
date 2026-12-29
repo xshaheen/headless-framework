@@ -14,7 +14,6 @@ namespace Headless.Caching;
 /// The remaining logical expiration of the entry at read time, or <see langword="null"/>
 /// when the entry carries no logical expiration metadata.
 /// </param>
-[PublicAPI]
 public readonly struct CacheValueWithExpiration<T>(CacheValue<T> value, TimeSpan? expiration)
 {
     /// <summary>Gets the cache read result.</summary>

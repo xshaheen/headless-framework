@@ -119,6 +119,45 @@ public sealed class NamedInMemoryCacheTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*unknown*");
     }
 
+    [Fact]
+    public async Task should_resolve_named_in_memory_cache_without_explicit_time_provider_registration()
+    {
+        // given — bare ServiceCollection without TimeProvider and a custom default provider
+        var services = new ServiceCollection();
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.AddNamed("orders", static instance => instance.UseInMemory(static _ => { }));
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var cache = provider.GetRequiredService<ICacheProvider>().GetCache("orders");
+
+        // then
+        cache.Should().BeOfType<InMemoryCache>();
+    }
+
+    [Fact]
+    public async Task should_resolve_parameterless_named_in_memory_cache_without_configuration_in_di()
+    {
+        // given — bare ServiceCollection without IConfiguration and parameterless named UseInMemory()
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(_timeProvider);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.AddNamed("orders", static instance => instance.UseInMemory());
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var cache = provider.GetRequiredService<ICacheProvider>().GetCache("orders");
+
+        // then
+        cache.Should().BeOfType<InMemoryCache>();
+    }
+
     // Reserved-name and whitespace-name rejection is owned by AddHeadlessCaching's AddNamed gate and is
     // covered by Headless.Caching.Tests.Unit/CachingSetupBuilderTests.
 }

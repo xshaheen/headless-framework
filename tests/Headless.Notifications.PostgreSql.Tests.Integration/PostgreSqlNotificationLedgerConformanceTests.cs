@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
@@ -41,33 +43,36 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         // 1. Committed unit persists both ledger row and Messaging outbox row and notifies observer after commit.
         var committedEventId = $"evt-atomic-{Guid.NewGuid():N}";
-        Guid committedSendId;
+        Guid committedSendId = default!;
 
         await using (var connection = new NpgsqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = committedEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = committedEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
+                        },
+                        AbortToken
+                    );
+
+                    var entry = dispatched
+                        .Entries.Should()
+                        .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
+                        .Subject;
+                    committedSendId = entry.SendId!.Value;
+                    observer.DispatchedEventIds.Should().NotContain(committedEventId);
                 },
                 AbortToken
             );
-
-            var entry = dispatched
-                .Entries.Should()
-                .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
-                .Subject;
-            committedSendId = entry.SendId!.Value;
-            observer.DispatchedEventIds.Should().NotContain(committedEventId);
-
-            await unit.CompleteAsync(AbortToken);
         }
 
         observer.DispatchedEventIds.Should().Contain(committedEventId);
@@ -87,32 +92,73 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
-        Guid rolledBackSendId;
+        Guid rolledBackSendId = default!;
 
         await using (var connection = new NpgsqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = rolledBackEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = rolledBackEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
+                        },
+                        AbortToken
+                    );
+
+                    rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
+                    await unit.RollbackAsync();
                 },
                 AbortToken
             );
-
-            rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
-            await unit.RollbackAsync();
         }
 
         observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);
         (await inspector.GetByIdAsync(rolledBackSendId, AbortToken)).Should().BeNull();
         (await _CountOutboxMessagesAsync(publishedTable, rolledBackSendId)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_use_filtered_retention_index_in_postgresql_query_plan()
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using var disableSeqScan = new NpgsqlCommand("SET enable_seqscan = off;", connection);
+        await disableSeqScan.ExecuteNonQueryAsync(AbortToken);
+
+        var table = $"\"{HeadlessStorageDefaults.Schema}\".notification_sends";
+        var sent = (short)NotificationSendStatus.Sent;
+        var failed = (short)NotificationSendStatus.Failed;
+        var unknown = (short)NotificationSendStatus.Unknown;
+        var denied = (short)NotificationSendStatus.Denied;
+        var active = (short)RowLeaseState.Active;
+
+        await using var explain = new NpgsqlCommand(
+            $"""
+            EXPLAIN (FORMAT JSON)
+            SELECT id
+            FROM {table}
+            WHERE send_status IN ({sent}, {failed}, {unknown}, {denied})
+              AND lease_state <> {active}
+              AND updated_at <= clock_timestamp() - interval '7 days'
+            LIMIT 500
+            FOR UPDATE SKIP LOCKED;
+            """,
+            connection
+        );
+
+        var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
+        planJson.Should().Contain("ix_notification_sends_retention");
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

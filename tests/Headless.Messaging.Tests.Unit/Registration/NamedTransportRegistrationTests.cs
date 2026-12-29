@@ -221,7 +221,7 @@ public sealed class NamedTransportRegistrationTests : TestBase
         {
             messaging.AddModule<NamedTransportOrdersModule>();
             messaging
-                .Message<NamedTransportOrderShipped>("orders.partner-shipped", MessageLanes.Bus)
+                .Message(NamedTransportOrderShipped.Topic, MessageLanes.Bus)
                 .OnBus(bus => bus.RequireRoutingAffinity());
         });
         services.AddHeadlessMessaging(setup =>
@@ -275,7 +275,7 @@ public sealed class NamedTransportRegistrationTests : TestBase
         {
             messaging.AddModule<NamedTransportOrdersModule>();
             messaging
-                .Message<NamedTransportOrderShipped>("orders.partner-shipped", MessageLanes.Bus)
+                .Message(NamedTransportOrderShipped.Topic, MessageLanes.Bus)
                 .OnBus(bus => bus.RequireRoutingAffinity());
         });
         services.AddHeadlessMessaging(setup =>
@@ -424,9 +424,15 @@ public sealed class NamedTransportRegistrationTests : TestBase
         return services.BuildServiceProvider();
     }
 
-    public sealed record NamedTransportOrderShipped(string OrderId);
+    public sealed record NamedTransportOrderShipped(string OrderId)
+    {
+        public static readonly SignalTopic<NamedTransportOrderShipped> Topic = new("orders.partner-shipped");
+    }
 
-    public sealed record NamedTransportGetQuote(string Sku);
+    public sealed record NamedTransportGetQuote(string Sku)
+    {
+        public static readonly SignalTopic<NamedTransportGetQuote> Topic = new("NamedTransportGetQuote");
+    }
 
     public sealed record NamedTransportQuote(decimal Price);
 
@@ -458,6 +464,9 @@ public sealed class NamedTransportRegistrationTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(NamedTransportOrderShipped.Topic);
+            catalog.AddTopic(NamedTransportGetQuote.Topic);
+
             catalog.AddBusConsumer<NamedTransportInternalProjection, NamedTransportOrderShipped>(
                 "orders.internal-projection",
                 everyInstance: false,

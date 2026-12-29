@@ -9,7 +9,6 @@ namespace Headless.Urls;
 /// The backing values are part of the public contract and must remain stable across versions; assign new members
 /// explicit values rather than reordering existing ones.
 /// </remarks>
-[PublicAPI]
 public enum NullValueHandling
 {
     /// <summary>

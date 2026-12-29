@@ -8,7 +8,6 @@ namespace Headless.Hosting.Schema;
 /// A database object a schema contribution creates and owns: what <c>resources purge</c> empties and
 /// <c>resources delete</c> drops. Indexes, constraints, and triggers belong to their table and go with it.
 /// </summary>
-[PublicAPI]
 public sealed record SchemaObject
 {
     /// <summary>Creates an object declaration.</summary>
@@ -42,7 +41,6 @@ public sealed record SchemaObject
 }
 
 /// <summary>The kind of a <see cref="SchemaObject"/>.</summary>
-[PublicAPI]
 public enum SchemaObjectKind
 {
     /// <summary>A table. Clear deletes its rows; teardown drops it with its indexes, constraints, and triggers.</summary>

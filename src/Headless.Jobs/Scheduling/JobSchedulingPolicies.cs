@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Checks;
+using Headless.Jobs.Internal;
 using Headless.Reliability;
 
 namespace Headless.Jobs;
@@ -20,9 +20,13 @@ internal sealed class JobSchedulingPolicies
         JobFunctionRegistry? registry = null
     )
     {
-        _defaults = Snapshot(defaults);
-        _byRequest = byRequest.ToDictionary(pair => pair.Key, pair => Snapshot(pair.Value));
-        _byFunction = byFunction.ToDictionary(pair => pair.Key, pair => Snapshot(pair.Value), StringComparer.Ordinal);
+        _defaults = JobOptionsRules.Snapshot(defaults);
+        _byRequest = byRequest.ToDictionary(pair => pair.Key, pair => JobOptionsRules.Snapshot(pair.Value));
+        _byFunction = byFunction.ToDictionary(
+            pair => pair.Key,
+            pair => JobOptionsRules.Snapshot(pair.Value),
+            StringComparer.Ordinal
+        );
         _registry = registry;
     }
 
@@ -137,11 +141,11 @@ internal sealed class JobSchedulingPolicies
             RetryDelays = retryDelays,
             OnNodeDeath = call?.OnNodeDeath ?? function?.OnNodeDeath ?? _defaults.OnNodeDeath ?? NodeDeathPolicy.Retry,
             // The idempotency window is per call by contract: it is never inherited from host/function policy
-            // (Snapshot rejects it there), so only the call's own key and TTL survive resolution.
+            // (JobOptionsRules.Snapshot rejects it there), so only the call's own key and TTL survive resolution.
             IdempotencyKey = call?.IdempotencyKey,
             IdempotencyTtl = call?.IdempotencyTtl,
         };
-        _ValidateOptions(result);
+        JobOptionsRules.Validate(result);
 
         // Only after validation: cutting a delay a few ticks below zero makes it a valid zero.
         return result with
@@ -187,80 +191,8 @@ internal sealed class JobSchedulingPolicies
         return delays;
     }
 
-    internal static JobOptions Snapshot(JobOptions options)
-    {
-        Argument.IsNotNull(options);
-        _ValidateOptions(options);
-        if (options.Retries is not null || options.RetryDelays is not null)
-        {
-            throw new ArgumentException(
-                "Startup job policies do not accept retries or retry delays: a job's retries come from its "
-                    + "FailurePolicy. Declare one with [Job(FailurePolicy = typeof(...))], replace it with "
-                    + "Tune(...).FailurePolicy(...), or set the host default with DefaultFailurePolicy(...). A "
-                    + "scheduling call's WithRetries and WithRetryDelays still override the stored retries.",
-                nameof(options)
-            );
-        }
-
-        if (
-            options.CorrelationId is not null
-            || options.CausationId is not null
-            || options.Description is not null
-            || options.TenantId is not null
-            || options.Culture is not null
-            || options.UICulture is not null
-            || options.IsSystemJob
-            || options.IdempotencyKey is not null
-        )
-        {
-            throw new ArgumentException(
-                "Startup job policies accept only node-death settings. Supply invocation metadata on each call.",
-                nameof(options)
-            );
-        }
-
-        return options;
-    }
-
-    // A hand-built scheduler without a registry takes the policy of an undeclared job on a host without a default:
-    // no retries.
+    // Only a hand-built scheduler has no registry. A host's catalog refuses a job that has no policy, so there is
+    // nothing to fall back to here except no retries.
     private (int Retries, TimeSpan[]? RetryDelays) _FlattenedFailurePolicy(string functionName) =>
         _registry?.GetFlattenedFailurePolicy(functionName) ?? Flatten(FailurePolicyDefinition.None);
-
-    private static void _ValidateOptions(JobOptions options)
-    {
-        if (options.Retries < 0 || options.RetryDelays?.Any(static delay => delay < TimeSpan.Zero) == true)
-        {
-            throw new ArgumentException("Job retries and retry delays must be non-negative.", nameof(options));
-        }
-
-        if (options.OnNodeDeath is { } policy && !Enum.IsDefined(policy))
-        {
-            throw new ArgumentException("The node-death policy must be a defined value.", nameof(options));
-        }
-
-        if (options.IdempotencyKey is { } key)
-        {
-            // Same bounded-string rules as every other durable Jobs identity, so one validator and one collation
-            // story cover JobKey, contract names, and idempotency keys. TTL bounds live in JobContract beside the
-            // other identity rules; every public surface that accepts a TTL validates through the same member.
-            JobContract.ValidateName(key);
-            if (options.IdempotencyTtl is not { } ttl)
-            {
-                throw new ArgumentException(
-                    "An idempotency key requires a TTL; supply both or neither.",
-                    nameof(options)
-                );
-            }
-
-            JobContract.ValidateIdempotencyTtl(ttl);
-        }
-        else if (options.IdempotencyTtl is not null)
-        {
-            throw new ArgumentException(
-                "An idempotency TTL requires its idempotency key; supply both or neither.",
-                nameof(options)
-            );
-        }
-    }
 }

@@ -7,7 +7,6 @@ namespace Headless.Encryption;
 /// <see cref="IDataKeyManager.EnsureAsync" /> reopens the scope, with a new key.
 /// </summary>
 /// <param name="scope">The shredded scope.</param>
-[PublicAPI]
 public sealed class DataKeyScopeShreddedException(string scope)
     : InvalidOperationException(
         $"Scope '{scope}' was shredded, so no key is created for it implicitly. Call IDataKeyManager.EnsureAsync to "

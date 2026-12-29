@@ -294,13 +294,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        await dbContext
-            .RunStatementAsync(
-                ct =>
+        _ = await ExecuteWriteWithDeadlockRetryAsync(
+                (dbContext, ct) =>
                     dbContext
                         .Set<JobWorkflowInstanceEntity>()
                         .Where(x => x.Id == workflowId)
@@ -717,6 +712,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var addressed = JobsLeaseRows.On(table, completionRow);
                     var connection = JobsLeaseRows.Connection(dbContext);
                     var transaction = JobsLeaseRows.Transaction(dbContext);
+                    List<Guid>? prunedDeadBranchIds = null;
 
                     if (Array.Exists(members, static m => !ChainRunConditionRules.IsTerminal(m.Status)))
                     {
@@ -812,27 +808,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                             }
                                         }
 
-                                        if (deadIds.Count > 0 && _IsSignalKeysMapped(dbContext))
-                                        {
-                                            var lockedKeys = await _LockSignalKeysByOwnersAsync(
-                                                    dbContext,
-                                                    deadIds,
-                                                    includePendingPayload: false,
-                                                    ct
-                                                )
-                                                .ConfigureAwait(false);
-                                            var openKeys = lockedKeys
-                                                .Where(static k =>
-                                                    k.State is JobSignalKeyState.Reserved or JobSignalKeyState.Armed
-                                                )
-                                                .ToList();
-                                            if (openKeys.Count > 0)
-                                            {
-                                                await _CloseSignalKeysInTxAsync(dbContext, openKeys, now, ct)
-                                                    .ConfigureAwait(false);
-                                            }
-                                        }
-
+                                        // Defer Level 4 signal-key closure until after the Level 3 completion row
+                                        // update/settlement below so lock order stays Level 1 -> Level 2 -> Level 3 -> Level 4.
+                                        prunedDeadBranchIds = deadIds;
                                         prunedDeadBranches = true;
                                     }
                                 }
@@ -922,6 +900,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             if (released != LeaseSettlementStatus.Released)
                             {
                                 return WorkflowCompletionResult.Lost;
+                            }
+
+                            if (prunedDeadBranchIds is { Count: > 0 })
+                            {
+                                await CloseSignalKeysForJobsInTransactionAsync(dbContext, prunedDeadBranchIds, ct)
+                                    .ConfigureAwait(false);
                             }
 
                             markCommitStarted();
@@ -1148,6 +1132,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, ct)
                                     .ConfigureAwait(false);
                             }
+                            else if (prunedDeadBranchIds is { Count: > 0 })
+                            {
+                                await CloseSignalKeysForJobsInTransactionAsync(dbContext, prunedDeadBranchIds, ct)
+                                    .ConfigureAwait(false);
+                            }
 
                             await _AppendWorkflowEventInTxAsync(
                                     dbContext,
@@ -1162,6 +1151,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .ConfigureAwait(false);
 
                             await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                        }
+                        else if (prunedDeadBranchIds is { Count: > 0 })
+                        {
+                            await CloseSignalKeysForJobsInTransactionAsync(dbContext, prunedDeadBranchIds, ct)
+                                .ConfigureAwait(false);
                         }
 
                         markCommitStarted();

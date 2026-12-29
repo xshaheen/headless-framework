@@ -475,9 +475,14 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
               actions: <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`}>Open run</Link>,
             }))}
           />
+          {occurrences.loadMoreError ? (
+            <Text as="p" tone="error">
+              {occurrences.loadMoreError}
+            </Text>
+          ) : null}
           {occurrences.hasMore ? (
-            <Button variant="ghost" isPending={occurrences.isLoadingMore} onPress={occurrences.loadMore}>
-              Load more
+            <Button variant="ghost" isPending={occurrences.isLoadingMore} onPress={occurrences.retryLoadMore}>
+              {occurrences.loadMoreError ? 'Retry loading more' : 'Load more'}
             </Button>
           ) : null}
         </>

@@ -9,7 +9,7 @@ packages:
 
 ## Tenant propagation
 
-Time jobs carry a persisted `TenantId` of at most `JobsTenancyOptions.TenantIdMaxLength` (200) characters. The tenant resolves once, when the job is scheduled, and is restored around every execution attempt, so a job scheduled from tenant `t1` runs its handler, and each retry, under `t1`. Update payloads, such as dashboard edits and seeder refreshes, cannot change or clear a stored tenant.
+Time jobs carry a persisted `TenantId` of 1 to `JobsTenancyOptions.TenantIdMaxLength` (200) characters with no surrounding white space, control characters (including NUL), or unpaired Unicode surrogates. The tenant resolves once, when the job is scheduled, and is restored around every execution attempt, so a job scheduled from tenant `t1` runs its handler, and each retry, under `t1`. Update payloads, such as dashboard edits and seeder refreshes, cannot change or clear a stored tenant.
 
 Enable it through the tenancy seam, the only place Jobs tenancy is configured:
 
@@ -23,7 +23,7 @@ builder.AddHeadlessTenancy(tenancy =>
 - `RequireTenantOnEnqueue()` rejects a tenantless, non-system job.
 - `RejectCrossTenantEnqueue()` rejects an explicit tenant that differs from the ambient one.
 
-`JobsTenancyOptions` exposes the resulting flags read-only. Register a real `ICurrentTenant` source (HTTP claim resolution, `AddHeadlessDbContextServices()`, or your own) before `AddHeadlessJobs`. Without one, propagation reads the `NullCurrentTenant` fallback and captures nothing. [multi-tenancy.md](../multi-tenancy/background-work.md#background-jobs) covers registration and startup diagnostics with the other tenancy seams.
+`JobsTenancyOptions` exposes the resulting flags read-only. Register a real `ICurrentTenant` source (HTTP claim resolution, `ResolveFromCatalog()`, or a custom `ICurrentTenant` implementation) before `AddHeadlessJobs`. Without one, `AddHeadlessJobs` falls back to the accessor-backed `CurrentTenant` whose `Id` stays `null`, and startup validation rejects `PropagateTenant()` with `HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT`. [multi-tenancy.md](../multi-tenancy/background-work.md#background-jobs) covers registration and startup diagnostics with the other tenancy seams.
 
 **Verify:** schedule a job while tenant `t1` is current, and assert inside the handler (or on the stored row's `TenantId`) that the tenant is `t1`. With `RequireTenantOnEnqueue()`, a schedule with no tenant throws `MissingTenantContextException`.
 
@@ -37,7 +37,9 @@ The schedule-time rules apply in this order:
 4. **Ambient capture.** With no explicit tenant and `PropagateTenant()` on, the ambient `ICurrentTenant.Id` is written to the row in the same write.
 5. **Strict rejection.** A job still without a tenant, not a system job, under `RequireTenantOnEnqueue()` is rejected with `Headless.MultiTenancy.MissingTenantContextException`. Without strict mode it stays system scope.
 
-Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A blank or over-length tenant, explicit or ambient, rejects the schedule instead of falling back to system scope. The log records only its length, never the value.
+Rules 1 and 2 and the tenant-format checks always run, even with the seam flags off. A blank, over-length, surrounding-whitespace, control-character, or unpaired-surrogate tenant — explicit, ambient, on a chain descendant, or set by application schedule middleware — rejects the schedule with `JobValidationException` instead of falling back to system scope. The log records only its length, never the value.
+
+Schedule middleware of your own can run after these rules, so every rejection is checked again on the job it leaves behind. A middleware that gives a system job a tenant, sets another tenant under `RejectCrossTenantEnqueue()`, or removes the tenant under `RequireTenantOnEnqueue()` makes the schedule throw that rule's exception.
 
 **Cross-tenant scheduling.** An explicit tenant that differs from the ambient one logs a warning (`JobCrossTenantEnqueue`, or `JobChainDescendantCrossTenant` for a chain step) and is honored by default. Any in-process code can already switch tenants with `ICurrentTenant.Change`, so this guard catches accidents, such as a stale `TenantId` on a reused options object, not attackers. `RejectCrossTenantEnqueue()` turns the mismatch into a `JobValidationException`. An explicit tenant supplied from system scope (no ambient tenant) is always honored, so cron fan-out keeps working.
 

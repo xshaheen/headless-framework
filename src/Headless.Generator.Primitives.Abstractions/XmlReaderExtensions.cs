@@ -25,6 +25,20 @@ public static class XmlReaderExtensions
     public static T ReadElementContentAs<T>(this XmlReader reader)
         where T : IParsable<T>
     {
-        return T.Parse(reader.ReadElementContentAsString(), CultureInfo.InvariantCulture);
+        var text = reader.ReadElementContentAsString();
+
+        if (typeof(T) == typeof(DateTime))
+        {
+            var parsed = DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            return Unsafe.As<DateTime, T>(ref parsed);
+        }
+
+        if (typeof(T) == typeof(TimeSpan))
+        {
+            var parsed = XmlConvert.ToTimeSpan(text);
+            return Unsafe.As<TimeSpan, T>(ref parsed);
+        }
+
+        return T.Parse(text, CultureInfo.InvariantCulture);
     }
 }

@@ -488,6 +488,101 @@ public sealed class RetryHelperTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_treat_nested_linked_token_oce_as_shutdown_when_invoke_on_terminal_host_token_cancelled()
+    {
+        var failed = _TerminalMessageInfo();
+        using var hostCts = new CancellationTokenSource();
+        await hostCts.CancelAsync();
+
+        var logger = Substitute.For<ILogger>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+
+        await RetryHelper.InvokeOnTerminalAsync(
+            (_, ct) =>
+            {
+                using var nestedLinked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                throw new OperationCanceledException(nestedLinked.Token);
+            },
+            failed,
+            timeout: TimeSpan.FromSeconds(30),
+            storageId: _Guid(0x02, 0x03),
+            logger,
+            TimeProvider.System,
+            cancellationToken: hostCts.Token
+        );
+
+        var receivedCalls = logger.ReceivedCalls().ToList();
+        receivedCalls
+            .Should()
+            .Contain(
+                c =>
+                    c.GetMethodInfo().Name == "Log"
+                    && c.GetArguments()
+                        .OfType<EventId>()
+                        .Any(e =>
+                            string.Equals(e.Name, "OnTerminalCallbackCancelledAtShutdown", StringComparison.Ordinal)
+                        ),
+                because: "an OCE carrying a nested linked token during host shutdown is still shutdown cancellation"
+            );
+
+        receivedCalls
+            .Should()
+            .NotContain(
+                c =>
+                    c.GetMethodInfo().Name == "Log"
+                    && c.GetArguments()
+                        .OfType<EventId>()
+                        .Any(e => string.Equals(e.Name, "ExecutedThresholdCallbackFailed", StringComparison.Ordinal)),
+                because: "a nested linked-CTS OCE during shutdown must not log ExecutedThresholdCallbackFailed"
+            );
+    }
+
+    [Fact]
+    public async Task should_defer_callback_cts_disposal_when_shutdown_orphans_running_on_terminal_callback()
+    {
+        var failed = _TerminalMessageInfo();
+        using var hostCts = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var invokeTask = RetryHelper.InvokeOnTerminalAsync(
+            async (info, ct) =>
+            {
+                _ = info;
+                entered.TrySetResult();
+                await proceed.Task.ConfigureAwait(false);
+                try
+                {
+                    // WaitHandle throws ObjectDisposedException if callbackCts was disposed while this orphan ran.
+                    _ = ct.WaitHandle;
+                    done.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    done.TrySetResult(ex);
+                }
+            },
+            failed,
+            timeout: TimeSpan.FromSeconds(30),
+            storageId: _Guid(0x02, 0x04),
+            Substitute.For<ILogger>(),
+            TimeProvider.System,
+            cancellationToken: hostCts.Token
+        );
+
+        await entered.Task.Bounded();
+        await hostCts.CancelAsync();
+        await invokeTask.Bounded();
+
+        proceed.TrySetResult();
+        var observedException = await done.Task.Bounded();
+        observedException
+            .Should()
+            .BeNull("callbackCts disposal must be deferred until the shutdown-orphaned callback completes");
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(" ")]

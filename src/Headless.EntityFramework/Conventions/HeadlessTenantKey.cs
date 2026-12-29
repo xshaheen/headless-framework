@@ -45,6 +45,11 @@ internal sealed class HeadlessTenantKey
         _unsetKey = keyType.IsValueType ? RuntimeHelpers.GetUninitializedObject(keyType) : null;
     }
 
+    /// <summary>
+    /// Treats empty or whitespace tenant identifiers as no tenant while preserving non-blank values verbatim.
+    /// </summary>
+    public static string? NormalizeTenantId(string? tenantId) => string.IsNullOrWhiteSpace(tenantId) ? null : tenantId;
+
     /// <summary>Whether <paramref name="property"/> is a string, or converts to one for storage.</summary>
     public static bool IsSupported(IReadOnlyProperty property)
     {

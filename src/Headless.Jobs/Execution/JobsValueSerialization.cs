@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
-using System.IO.Compression;
 using System.Security.Cryptography;
 using Headless.Checks;
 
@@ -77,38 +76,7 @@ internal static class JobsValueSerialization
             return JsonSerializer.Deserialize(payload, typeInfo);
         }
 
-        var jsonBytes = _DecompressBounded(payload, maxDecompressedBytes);
-        return JsonSerializer.Deserialize(jsonBytes, typeInfo);
-    }
-
-    private static byte[] _DecompressBounded(byte[] payload, int maxDecompressedBytes)
-    {
-        using var input = JobsHelper.OpenCompressedPayload(payload);
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        using var expanded = new MemoryStream();
-        var buffer = new byte[8192];
-
-        while (true)
-        {
-            var read = gzip.Read(buffer);
-            if (read == 0)
-            {
-                break;
-            }
-
-            if (expanded.Length > maxDecompressedBytes - read)
-            {
-                throw new InvalidDataException(
-                    string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"The decompressed job value exceeds the configured {maxDecompressedBytes} byte limit."
-                    )
-                );
-            }
-
-            expanded.Write(buffer, 0, read);
-        }
-
-        return expanded.ToArray();
+        var jsonBytes = JobsHelper.DecompressBounded(payload, maxDecompressedBytes, "job value");
+        return JsonSerializer.Deserialize(jsonBytes.Span, typeInfo);
     }
 }

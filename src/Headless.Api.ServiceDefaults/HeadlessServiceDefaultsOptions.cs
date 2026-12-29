@@ -13,7 +13,6 @@ using OpenTelemetry.Trace;
 namespace Headless.Api.ServiceDefaults;
 
 /// <summary>Options for configuring Headless API service defaults.</summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsOptions
 {
     /// <summary>Startup validation defaults.</summary>
@@ -58,7 +57,6 @@ public sealed class HeadlessServiceDefaultsOptions
 }
 
 /// <summary>Startup validation defaults.</summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsValidationOptions
 {
     /// <summary>Whether to validate the service provider when the host starts.</summary>
@@ -75,7 +73,6 @@ public sealed class HeadlessServiceDefaultsValidationOptions
 }
 
 /// <summary>OpenAPI service-registration defaults.</summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsOpenApiOptions
 {
     /// <summary>Whether to register OpenAPI document generation.</summary>
@@ -100,7 +97,6 @@ public sealed class HeadlessServiceDefaultsOpenApiOptions
 }
 
 /// <summary>Static web asset defaults.</summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsStaticAssetsOptions
 {
     /// <summary>Whether to map static web assets when the generated manifest exists.</summary>
@@ -122,7 +118,6 @@ public sealed class HeadlessServiceDefaultsStaticAssetsOptions
 /// </list>
 /// </para>
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
 {
     /// <summary>Whether to register OpenTelemetry logging, metrics, and tracing defaults.</summary>
@@ -162,7 +157,6 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
     /// Compose this into a custom <see cref="Filter"/> to preserve the default skip behavior while adding
     /// your own rules — e.g. <c>Filter = ctx =&gt; !opts.SkipOperationalEndpointFunc(ctx) &amp;&amp; ...</c>.
     /// </summary>
-    [PublicAPI]
     public Func<HttpContext, bool> SkipOperationalEndpointFunc { get; internal set; } =
         BuildSkipFunc(
             healthPath: HeadlessApiDefaultEndpointOptions.DefaultHealthPath,
@@ -199,6 +193,9 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
         bool aliveMapped
     )
     {
+        var normalizedHealth = healthMapped ? _NormalizeOperationalPath(healthPath) : null;
+        var normalizedAlive = aliveMapped ? _NormalizeOperationalPath(alivePath) : null;
+
         return context =>
         {
             var path = context.Request.Path.Value;
@@ -208,12 +205,19 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
                 return false;
             }
 
-            if (healthMapped && string.Equals(path, healthPath, StringComparison.Ordinal))
+            var span = path.Length > 1 ? path.AsSpan().TrimEnd('/') : path.AsSpan();
+
+            if (span.Length == 0)
+            {
+                span = "/";
+            }
+
+            if (normalizedHealth is not null && span.Equals(normalizedHealth, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
-            if (aliveMapped && string.Equals(path, alivePath, StringComparison.Ordinal))
+            if (normalizedAlive is not null && span.Equals(normalizedAlive, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -221,10 +225,26 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
             return false;
         };
     }
+
+    private static string _NormalizeOperationalPath(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = path.TrimEnd('/');
+
+        if (trimmed.Length == 0)
+        {
+            return "/";
+        }
+
+        return trimmed[0] == '/' ? trimmed : "/" + trimmed;
+    }
 }
 
 /// <summary>HttpClient defaults.</summary>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsHttpClientOptions
 {
     /// <summary>Whether to add the standard resilience handler to default HttpClient builders.</summary>
@@ -244,7 +264,6 @@ public sealed class HeadlessServiceDefaultsHttpClientOptions
 /// when the API uses cookie-based auth (ASP.NET Core Identity cookies, Server-rendered MVC sessions, etc.).
 /// Consumers wire the middleware themselves via <c>app.UseAntiforgery()</c> after <c>UseAuthentication()</c>/<c>UseAuthorization()</c>.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessServiceDefaultsAntiforgeryOptions
 {
     /// <summary>Whether <c>AddHeadless()</c> should register the antiforgery service. Default: <see langword="false"/>.</summary>

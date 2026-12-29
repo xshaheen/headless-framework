@@ -543,16 +543,17 @@ public sealed class SimulationKitTests : TestBase
     {
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<SimulationOrder>(SimulationOrder.Name, MessageLanes.Both);
-            messaging.Message<SimulationInvoice>(SimulationInvoice.Name, MessageLanes.Both);
+            messaging.Message(SimulationOrder.Topic, MessageLanes.Both);
+            messaging.Message(SimulationInvoice.Topic, MessageLanes.Both);
         });
     }
 
-    private static async Task _PublishAsync<T>(SimulationHost host, T message)
-        where T : class
+    private static async Task _PublishAsync(SimulationHost host, SimulationOrder message)
     {
         await using var scope = host.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<IBus>().PublishAsync(message, cancellationToken: AbortToken);
+        await scope
+            .ServiceProvider.GetRequiredService<IBus>()
+            .PublishAsync(SimulationOrder.Topic, message, cancellationToken: AbortToken);
     }
 
     /// <summary>A store on the simulation clock with no host running, so no background processor touches its rows.</summary>
@@ -691,11 +692,15 @@ public sealed class SimulationKitTests : TestBase
 public sealed record SimulationOrder(string Id)
 {
     public const string Name = "simulation.order";
+
+    public static readonly SignalTopic<SimulationOrder> Topic = new(Name);
 }
 
 public sealed record SimulationInvoice(string Id)
 {
     public const string Name = "simulation.invoice";
+
+    public static readonly SignalTopic<SimulationInvoice> Topic = new(Name);
 }
 
 /// <summary>Records what it consumes, and lets a test await the next one without polling.</summary>

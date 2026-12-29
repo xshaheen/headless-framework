@@ -80,10 +80,11 @@ internal sealed partial class TusExpiredUploadsCleanupService(
             // so this node's own next tick is not refused by its still-live claim.
             var interval = options.Value.Interval;
 
-            if (
-                gate is not null
-                && !await gate.TryClaimPassAsync(interval - (interval / 10), stoppingToken).ConfigureAwait(false)
-            )
+            await using var claim = gate is not null
+                ? await gate.TryClaimPassAsync(interval - (interval / 10), stoppingToken).ConfigureAwait(false)
+                : null;
+
+            if (gate is not null && claim is null)
             {
                 LogCleanupPassSkipped(logger);
                 return;
@@ -194,7 +195,6 @@ internal sealed partial class TusExpiredUploadsCleanupService(
 /// <summary>
 /// Options for the job that removes expired incomplete uploads and finished uploads past their retention deadline.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class TusExpiredUploadsCleanupOptions
 {
@@ -213,23 +213,32 @@ public sealed class TusExpiredUploadsCleanupOptions
 
     /// <summary>How often expired uploads are removed.</summary>
     /// <remarks>
-    /// Defaults to 5 minutes. Each pass scans the store's uploads, so prefer a coarser interval
-    /// for stores with many uploads. The expiration window itself is the upload endpoint's
-    /// <see cref="TusUploadEndpointOptions.Expiration"/>, or <c>DefaultTusConfiguration.Expiration</c>
-    /// on an endpoint mapped with tusdotnet's <c>MapTus</c>. In multi-node deployments every node runs its
-    /// own loop against the same store. With <c>UseDistributedLocks</c> selected,
-    /// the node that takes the cleanup lease runs the pass and holds the lease for 90% of the
-    /// interval, so the store is swept about once per interval across the cluster. Without it,
-    /// every node sweeps on every tick: deletions are idempotent so this is safe, but the scan
-    /// load multiplies and the logged removal counts are per-node.
+    /// Defaults to 5 minutes; must be between 1 ms and about 49.7 days (<c>4,294,967,294</c> ms). Each pass scans
+    /// the store's uploads, so prefer a coarser interval for stores with many uploads. The expiration window itself
+    /// is the upload endpoint's <see cref="TusUploadEndpointOptions.Expiration"/>, or
+    /// <c>DefaultTusConfiguration.Expiration</c> on an endpoint mapped with tusdotnet's <c>MapTus</c>. In multi-node
+    /// deployments every node runs its own loop against the same store. With <c>UseDistributedLocks</c> selected,
+    /// the node that takes the cleanup lease runs the pass: on TTL-backed lock providers (such as Redis) it holds
+    /// the lease for 90% of the interval (clamped below <see cref="int.MaxValue"/> ms) so the store is swept about
+    /// once per interval across the cluster; on connection-scoped database lock providers (PostgreSQL, SQL Server)
+    /// it releases the lock when the pass finishes so no database connection is leaked. Without it, every node
+    /// sweeps on every tick: deletions are idempotent so this is safe, but the scan load multiplies and the logged
+    /// removal counts are per-node.
     /// </remarks>
     public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(5);
 }
 
 internal sealed class TusExpiredUploadsCleanupOptionsValidator : AbstractValidator<TusExpiredUploadsCleanupOptions>
 {
+    // PeriodicTimer rejects periods below 1 ms or above uint.MaxValue - 1 ms (~49.7 days).
+    private static readonly TimeSpan _MinInterval = TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan _MaxInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     public TusExpiredUploadsCleanupOptionsValidator()
     {
-        RuleFor(x => x.Interval).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.Interval)
+            .GreaterThanOrEqualTo(_MinInterval)
+            .LessThanOrEqualTo(_MaxInterval)
+            .WithMessage("Interval must be between 1 ms and 4294967294 ms (~49.7 days).");
     }
 }

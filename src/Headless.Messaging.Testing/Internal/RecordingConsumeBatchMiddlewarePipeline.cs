@@ -57,7 +57,7 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
         {
             await inner.ExecuteAsync(execution, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -67,7 +67,11 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
             throw;
         }
 
-        _RecordUnlessCleared(execution, recorded, generation, thrown: null);
+        // The rehearsal is rolled back and the batch runs again, so only the pass that commits records its messages.
+        if (!RecordingHeaders.IsRehearsal(execution.Batch.UnitOfWork))
+        {
+            _RecordUnlessCleared(execution, recorded, generation, thrown: null);
+        }
     }
 
     /// <summary>
@@ -131,7 +135,8 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
                     row.Lane,
                     exception
                 ),
-                exception is null ? MessageObservationType.Consumed : MessageObservationType.Faulted
+                exception is null ? MessageObservationType.Consumed : MessageObservationType.Faulted,
+                expectedGeneration: generation
             );
         }
     }

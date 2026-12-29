@@ -13,7 +13,6 @@ namespace Headless.Idempotency;
 /// with <see cref="ObservedAt" />, never with the caller's clock. A field the provider does not store is
 /// <see langword="null" />.
 /// </remarks>
-[PublicAPI]
 public sealed record IdempotencyRecordSnapshot
 {
     /// <summary>Gets the record's identity: the tenant it belongs to and the idempotency key.</summary>

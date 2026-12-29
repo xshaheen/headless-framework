@@ -63,7 +63,8 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
             .TooManyRequests(
                 expectedSeconds,
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(error => error.Code == CommonErrorCodes.RateLimitExceeded),
+                // The creator adds the default code and its text for the request's language.
+                Arg.Is<Error?>(error => error == null),
                 limit: null,
                 windowSeconds: null
             );
@@ -98,11 +99,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
         body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be(17);
         body.RootElement.GetProperty("limit").GetInt32().Should().Be(5);
         body.RootElement.GetProperty("windowSeconds").GetInt32().Should().Be(61);
-        body.RootElement.GetProperty("error")
-            .GetProperty("code")
-            .GetString()
-            .Should()
-            .Be(CommonErrorCodes.RateLimitExceeded);
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.RateLimited);
     }
 
     [Fact]
@@ -142,9 +139,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
         // then
         rejected.IsAcquired.Should().BeFalse();
         context.Response.Headers.RetryAfter.ToString().Should().Be("1");
-        creator
-            .Received(1)
-            .TooManyRequests(1, Arg.Any<string?>(), Arg.Any<ErrorDescriptor>(), limit: null, windowSeconds: null);
+        creator.Received(1).TooManyRequests(1, Arg.Any<string?>(), Arg.Any<Error>(), limit: null, windowSeconds: null);
     }
 
     [Fact]
@@ -202,13 +197,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
         var creator = Substitute.For<IProblemDetailsCreator>();
 
         creator
-            .TooManyRequests(
-                Arg.Any<int>(),
-                Arg.Any<string?>(),
-                Arg.Any<ErrorDescriptor?>(),
-                Arg.Any<int?>(),
-                Arg.Any<int?>()
-            )
+            .TooManyRequests(Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<Error?>(), Arg.Any<int?>(), Arg.Any<int?>())
             .Returns(call =>
             {
                 var problem = new ProblemDetails

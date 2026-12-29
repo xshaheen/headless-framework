@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe inline <c>&lt;code&gt;</c> pill for short identifiers, commands, invoice numbers, or tokens inside
 /// paragraph or heading prose. Isolates content left-to-right by default so punctuation stays intact inside RTL text.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailCodeInline : ComponentBase
 {
     [CascadingParameter]

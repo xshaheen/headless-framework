@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.AuditLog;
 
 /// <summary>Connection and command options every relational audit-log storage provider shares.</summary>
-[PublicAPI]
 public abstract class RelationalAuditLogOptions
 {
     /// <summary>

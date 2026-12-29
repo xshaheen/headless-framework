@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Hosting;
 
 /// <summary>Runs the registered seeders from a test or a tool, through the same runner as the <c>seed</c> verb.</summary>
-[PublicAPI]
 public static class HeadlessSeedingServiceProviderExtensions
 {
     /// <summary>

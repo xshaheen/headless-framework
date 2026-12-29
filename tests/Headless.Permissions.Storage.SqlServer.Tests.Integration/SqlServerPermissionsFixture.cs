@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerPermissionsFixture
     : HeadlessSqlServerFixture,
@@ -156,6 +155,16 @@ public sealed class SqlServerPermissionsFixture
         return new SqlConnection(connectionString);
     }
 
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
@@ -163,6 +172,16 @@ public sealed class SqlServerPermissionsFixture
     )
     {
         return factory.BeginAsync((SqlConnection)connection, cancellationToken);
+    }
+
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, work, cancellationToken);
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

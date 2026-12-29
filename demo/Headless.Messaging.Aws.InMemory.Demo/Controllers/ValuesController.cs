@@ -10,15 +10,19 @@ public class ValuesController(IBus producer) : Controller
     public async Task<IActionResult> WithoutTransaction()
     {
         await producer.PublishAsync(
-            DateTime.UtcNow,
-            new PublishOptions { MessageName = "sample.aws.in-memory", DeliveryMode = DeliveryMode.Durable }
+            AmazonSqsMessage.Topic,
+            new AmazonSqsMessage(DateTime.UtcNow),
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
     }
 }
 
-public record AmazonSqsMessage(DateTime Value);
+public record AmazonSqsMessage(DateTime Value)
+{
+    public static readonly SignalTopic<AmazonSqsMessage> Topic = new("sample.aws.in-memory");
+}
 
 [BusConsumer("aws-demo.sqs-message")]
 public sealed class AmazonSqsMessageConsumer : IConsume<AmazonSqsMessage>

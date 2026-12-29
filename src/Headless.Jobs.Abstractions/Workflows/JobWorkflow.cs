@@ -20,7 +20,6 @@ namespace Headless.Jobs;
 /// <see cref="JobContext.RegisterCompensationAsync{TRequest}(TRequest, CancellationToken)"/>. Keyed scheduling/control,
 /// dynamic fan-out, mutable definitions, process state, and stream coordinates are not supported by this model.
 /// </remarks>
-[PublicAPI]
 public sealed class JobWorkflow
 {
     /// <summary>

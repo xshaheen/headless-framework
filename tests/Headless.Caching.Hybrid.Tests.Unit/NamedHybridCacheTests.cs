@@ -338,6 +338,63 @@ public sealed class NamedHybridCacheTests : HybridCacheTestBase
         await _AssertTenantBoundAndIdentityPreservedAsync(provider, l1, l2);
     }
 
+    [Fact]
+    public async Task should_resolve_named_hybrid_cache_without_explicit_time_provider_registration()
+    {
+        // given — bare ServiceCollection without TimeProvider, custom default provider, and a named hybrid cache
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IHybridCacheBackplane>(new CapturingBackplane([]));
+        var l1 = CreateLocalCache(options: new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: new InMemoryCacheOptions());
+        services.AddKeyedSingleton<ICache>("hot-l1", l1);
+        services.AddKeyedSingleton<ICache>("hot-l2", l2);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.AddNamed("hot", instance =>
+                instance.UseHybrid(options =>
+                {
+                    options.LocalCacheName = "hot-l1";
+                    options.RemoteCacheName = "hot-l2";
+                })
+            );
+        });
+
+        await using var provider = _BuildProvider(services);
+
+        // when
+        var cache = provider.GetRequiredService<ICacheProvider>().GetCache("hot");
+
+        // then
+        cache.Should().BeOfType<HybridCache>();
+    }
+
+    [Fact]
+    public async Task should_resolve_parameterless_named_hybrid_cache_without_configuration_in_di()
+    {
+        // given — bare ServiceCollection without IConfiguration, default L1/L2 tiers, and parameterless named UseHybrid()
+        var (services, _) = _CreateBaseServices();
+        var l1 = CreateLocalCache(options: new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: new InMemoryCacheOptions());
+        services.AddSingleton<IInMemoryCache>(l1);
+        services.AddSingleton<IRemoteCache>(l2);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.AddNamed("hot", static instance => instance.UseHybrid());
+        });
+
+        await using var provider = _BuildProvider(services);
+
+        // when
+        var cache = provider.GetRequiredService<ICacheProvider>().GetCache("hot");
+
+        // then
+        var hybrid = cache.Should().BeOfType<HybridCache>().Subject;
+        hybrid.LocalCache.Should().BeSameAs(l1);
+    }
+
     // Reserved-name rejection is owned by AddHeadlessCaching's AddNamed gate and is covered by
     // Headless.Caching.Tests.Unit/CachingSetupBuilderTests.
 

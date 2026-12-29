@@ -246,5 +246,64 @@ public sealed class AsyncExExtensionsTests : TestBase
         await waiter;
     }
 
+    [Fact]
+    public async Task wait_async_preserves_caller_cancellation_token_for_reset_events()
+    {
+        // given
+        var autoReset = new AsyncAutoResetEvent();
+        var manualReset = new AsyncManualResetEvent();
+        using var autoCts = new CancellationTokenSource();
+        using var manualCts = new CancellationTokenSource();
+
+        // when
+        var autoWait = autoReset.WaitAsync(TimeSpan.FromSeconds(10), autoCts.Token);
+        var manualWait = manualReset.WaitAsync(TimeSpan.FromSeconds(10), manualCts.Token);
+
+        await autoCts.CancelAsync();
+        await manualCts.CancelAsync();
+
+        // then
+        var autoEx = (
+            await FluentActions.Awaiting(() => autoWait).Should().ThrowAsync<OperationCanceledException>()
+        ).Which;
+        autoEx.CancellationToken.Should().Be(autoCts.Token);
+
+        var manualEx = (
+            await FluentActions.Awaiting(() => manualWait).Should().ThrowAsync<OperationCanceledException>()
+        ).Which;
+        manualEx.CancellationToken.Should().Be(manualCts.Token);
+    }
+
+    [Fact]
+    public async Task countdown_wait_async_validates_delay_before_registering_waiter()
+    {
+        // given
+        var clock = new FakeTimeProvider();
+        var countdownEvent = new AsyncCountdownEvent(1);
+
+        // when
+        var act = async () => await countdownEvent.WaitAsync(TimeSpan.FromSeconds(-2), clock, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        var mreField = typeof(AsyncCountdownEvent).GetField(
+            "_mre",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+        )!;
+        var mre = mreField.GetValue(countdownEvent)!;
+        var tcsField = mre.GetType()
+            .GetField("_tcs", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var tcs = tcsField.GetValue(mre)!;
+        var task = (Task)tcs.GetType().GetProperty("Task")!.GetValue(tcs)!;
+
+        // No continuation should have been attached to the underlying event's task.
+        var continuationField = typeof(Task).GetField(
+            "m_continuationObject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+        )!;
+        continuationField.GetValue(task).Should().BeNull();
+    }
+
     #endregion
 }

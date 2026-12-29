@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IWarmup" />s, which the host runs in the background once it has started.</summary>
-[PublicAPI]
 public static class HeadlessWarmupServiceCollectionExtensions
 {
     extension(IServiceCollection services)
@@ -29,7 +28,13 @@ public static class HeadlessWarmupServiceCollectionExtensions
         {
             Argument.IsNotNull(services);
 
+            var countBefore = services.Count;
             services.TryAddEnumerable(ServiceDescriptor.Transient<IWarmup, T>());
+
+            if (services.Count > countBefore)
+            {
+                services.AddSingleton(new WarmupFactory(static sp => ActivatorUtilities.CreateInstance<T>(sp)));
+            }
 
             return services._AddWarmupRunner();
         }
@@ -49,7 +54,13 @@ public static class HeadlessWarmupServiceCollectionExtensions
             Argument.IsNotNull(services);
             Argument.IsNotNull(factory);
 
+            var countBefore = services.Count;
             services.TryAddEnumerable(ServiceDescriptor.Transient<IWarmup, T>(factory));
+
+            if (services.Count > countBefore)
+            {
+                services.AddSingleton(new WarmupFactory(sp => factory(sp)));
+            }
 
             return services._AddWarmupRunner();
         }
@@ -78,4 +89,10 @@ public static class HeadlessWarmupServiceCollectionExtensions
             return services;
         }
     }
+}
+
+/// <summary>Creates one registered <see cref="IWarmup" /> inside its own DI scope without constructing sibling warm-ups.</summary>
+internal sealed class WarmupFactory(Func<IServiceProvider, IWarmup> create)
+{
+    public IWarmup Create(IServiceProvider scopedServices) => create(scopedServices);
 }

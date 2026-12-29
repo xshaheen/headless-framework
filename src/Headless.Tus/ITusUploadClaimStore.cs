@@ -30,7 +30,6 @@ namespace Headless.Tus;
 /// interface, so an existing store keeps compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadClaimStore
 {
     /// <summary>Claims a finished upload for one consumer.</summary>

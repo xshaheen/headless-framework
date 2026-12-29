@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="IDistributedLease"/> and for the acquire-run-release ("try-using") pattern that owns the
 /// handle lifetime so callers do not have to manage <c>await using</c> themselves.
 /// </summary>
-[PublicAPI]
 public static class DistributedLockExtensions
 {
     extension(IDistributedLock provider)
@@ -163,6 +162,7 @@ public static class DistributedLockExtensions
         public Task ReleaseAsync(IDistributedLease distributedLock, CancellationToken cancellationToken = default)
         {
             Argument.IsNotNull(provider);
+            Argument.IsNotNull(distributedLock);
 
             if (distributedLock is ICompositeDistributedLease composite)
             {
@@ -183,6 +183,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(distributedLock);
+
             if (distributedLock is ICompositeDistributedLease composite)
             {
                 return CompositeDistributedLeaseOperations.RenewAllAsync(
@@ -224,6 +227,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -252,6 +258,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -276,6 +285,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -315,6 +327,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -342,6 +357,106 @@ public static class DistributedLockExtensions
 
             return true;
         }
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync(IDistributedLock, string, Func{Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TKey>(
+            LockKey<TKey> lockKey,
+            TKey key,
+            Func<Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        )
+            where TKey : notnull =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).GetResource(key), work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync(IDistributedLock, string, Func{CancellationToken, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TKey>(
+            LockKey<TKey> lockKey,
+            TKey key,
+            Func<CancellationToken, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        )
+            where TKey : notnull =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).GetResource(key), work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync{TState}(IDistributedLock, string, TState, Func{TState, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TKey, TState>(
+            LockKey<TKey> lockKey,
+            TKey key,
+            TState state,
+            Func<TState, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        )
+            where TKey : notnull =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).GetResource(key), state, work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync{TState}(IDistributedLock, string, TState, Func{TState, CancellationToken, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TKey, TState>(
+            LockKey<TKey> lockKey,
+            TKey key,
+            TState state,
+            Func<TState, CancellationToken, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        )
+            where TKey : notnull =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).GetResource(key), state, work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync(IDistributedLock, string, Func{Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync(
+            LockKey lockKey,
+            Func<Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        ) =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).Name, work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync(IDistributedLock, string, Func{CancellationToken, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync(
+            LockKey lockKey,
+            Func<CancellationToken, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        ) =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).Name, work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync{TState}(IDistributedLock, string, TState, Func{TState, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TState>(
+            LockKey lockKey,
+            TState state,
+            Func<TState, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        ) =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).Name, state, work, options, cancellationToken);
+
+        /// <inheritdoc cref="DistributedLockExtensions.TryUsingAsync{TState}(IDistributedLock, string, TState, Func{TState, CancellationToken, Task}, DistributedLockAcquireOptions?, CancellationToken)" />
+        public Task<bool> TryUsingAsync<TState>(
+            LockKey lockKey,
+            TState state,
+            Func<TState, CancellationToken, Task> work,
+            DistributedLockAcquireOptions? options = null,
+            CancellationToken cancellationToken = default
+        ) =>
+            Argument
+                .IsNotNull(provider)
+                .TryUsingAsync(Argument.IsNotNull(lockKey).Name, state, work, options, cancellationToken);
     }
 
     private static async Task _ReleaseCompositeAsync(

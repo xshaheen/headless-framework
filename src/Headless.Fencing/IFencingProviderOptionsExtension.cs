@@ -10,7 +10,6 @@ namespace Headless.Fencing;
 /// <see cref="HeadlessFencingSetupBuilder.RegisterExtension" />; <c>AddHeadlessFencing</c> calls
 /// <see cref="AddServices" /> once, after checking that exactly one provider was chosen.
 /// </remarks>
-[PublicAPI]
 public interface IFencingProviderOptionsExtension
 {
     /// <summary>Registers the provider's store, options, storage initializer, and unit-of-work support.</summary>

@@ -9,7 +9,6 @@ namespace Headless.Sitemaps;
 /// Sitemap index file builder.
 /// </summary>
 /// <remarks>https://developers.google.com/search/docs/advanced/sitemaps/large-sitemaps</remarks>
-[PublicAPI]
 public static class SitemapIndexBuilder
 {
     /// <summary>Writes a sitemap index file into the stream.</summary>

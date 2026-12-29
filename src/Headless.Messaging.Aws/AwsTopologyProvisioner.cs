@@ -136,9 +136,19 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
                         continue;
                     }
 
-                    var (queueArn, policy) = await AwsTopology
-                        .GetQueueArnAndPolicyAsync(sqs, queueUrl, cancellationToken)
-                        .ConfigureAwait(false);
+                    string queueArn;
+                    Amazon.Auth.AccessControlPolicy.Policy policy;
+                    try
+                    {
+                        (queueArn, policy) = await AwsTopology
+                            .GetQueueArnAndPolicyAsync(sqs, queueUrl, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (QueueDoesNotExistException)
+                    {
+                        missing.Add($"SQS queue '{queue.Name}'");
+                        continue;
+                    }
 
                     foreach (var topic in queue.Topics)
                     {
@@ -238,9 +248,18 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
 
                     if (queue.Topics.Count > 0)
                     {
-                        var (queueArn, _) = await AwsTopology
-                            .GetQueueArnAndPolicyAsync(sqs, queueUrl, cancellationToken)
-                            .ConfigureAwait(false);
+                        string queueArn;
+                        try
+                        {
+                            (queueArn, _) = await AwsTopology
+                                .GetQueueArnAndPolicyAsync(sqs, queueUrl, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (QueueDoesNotExistException)
+                        {
+                            // Deleted between the lookup and reading attributes: what this step was for.
+                            continue;
+                        }
 
                         foreach (var topic in queue.Topics)
                         {
@@ -249,13 +268,29 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
                                 continue;
                             }
 
-                            var subscriptions = await AwsTopology
-                                .ListQueueSubscriptionsAsync(sns, topicArn, cancellationToken)
-                                .ConfigureAwait(false);
+                            ILookup<string, string> subscriptions;
+                            try
+                            {
+                                subscriptions = await AwsTopology
+                                    .ListQueueSubscriptionsAsync(sns, topicArn, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Amazon.SimpleNotificationService.Model.NotFoundException)
+                            {
+                                continue;
+                            }
 
                             foreach (var subscriptionArn in subscriptions[queueArn])
                             {
-                                await sns.UnsubscribeAsync(subscriptionArn, cancellationToken).ConfigureAwait(false);
+                                try
+                                {
+                                    await sns.UnsubscribeAsync(subscriptionArn, cancellationToken)
+                                        .ConfigureAwait(false);
+                                }
+                                catch (Amazon.SimpleNotificationService.Model.NotFoundException)
+                                {
+                                    // Unsubscribed concurrently.
+                                }
                             }
                         }
                     }
@@ -306,19 +341,28 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
                             continue;
                         }
 
-                        var attributes = await sqs.GetQueueAttributesAsync(
-                                new GetQueueAttributesRequest
-                                {
-                                    QueueUrl = queueUrl,
-                                    AttributeNames =
-                                    [
-                                        "ApproximateNumberOfMessages",
-                                        "ApproximateNumberOfMessagesNotVisible",
-                                    ],
-                                },
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
+                        GetQueueAttributesResponse attributes;
+                        try
+                        {
+                            attributes = await sqs.GetQueueAttributesAsync(
+                                    new GetQueueAttributesRequest
+                                    {
+                                        QueueUrl = queueUrl,
+                                        AttributeNames =
+                                        [
+                                            "ApproximateNumberOfMessages",
+                                            "ApproximateNumberOfMessagesNotVisible",
+                                        ],
+                                    },
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+                        catch (QueueDoesNotExistException)
+                        {
+                            status.Add(new(queue.Name, "queue missing"));
+                            continue;
+                        }
 
                         status.Add(
                             new(

@@ -67,6 +67,7 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     ) => _Build(driver, contracts, isCaller: false, clock: null);
 
     public Task<ConformanceQuote> RequestAsync<TRequest>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions options,
         CancellationToken cancellationToken
@@ -75,10 +76,11 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     {
         return Services
             .GetRequiredService<IRequestClient>()
-            .RequestAsync<TRequest, ConformanceQuote>(request, options, cancellationToken);
+            .RequestAsync<TRequest, ConformanceQuote>(topic, request, options, cancellationToken);
     }
 
     public Task<Reply<ConformanceQuote>> GetReplyAsync<TRequest>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions options,
         CancellationToken cancellationToken
@@ -87,7 +89,7 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     {
         return Services
             .GetRequiredService<IRequestClient>()
-            .GetReplyAsync<TRequest, ConformanceQuote>(request, options, cancellationToken);
+            .GetReplyAsync<TRequest, ConformanceQuote>(topic, request, options, cancellationToken);
     }
 
     public ValueTask DisposeAsync()
@@ -244,26 +246,44 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
 /// </summary>
 internal sealed class RequestReplyConformanceContracts
 {
-    private readonly string _run = Guid.NewGuid().ToString("N");
+    public RequestReplyConformanceContracts()
+    {
+        var run = Guid.NewGuid().ToString("N");
+        QuoteRequested = SignalTopic.FromRuntimeName<ConformanceQuoteRequest>($"conformance.rr.{run}.quote");
+        FailingRequested = SignalTopic.FromRuntimeName<ConformanceFailingRequest>($"conformance.rr.{run}.failing");
+        HeldRequested = SignalTopic.FromRuntimeName<ConformanceHeldRequest>($"conformance.rr.{run}.held");
+        PlainRequested = SignalTopic.FromRuntimeName<ConformancePlainRequest>($"conformance.rr.{run}.plain");
+        Audited = SignalTopic.FromRuntimeName<ConformanceAuditMessage>($"conformance.rr.{run}.audit");
+        Quoted = SignalTopic.FromRuntimeName<ConformanceQuote>($"conformance.rr.{run}.response");
+        StockRequested = SignalTopic.FromRuntimeName<ConformanceStockRequest>($"conformance.rr.{run}.stock");
+    }
+
+    public SignalTopic<ConformanceQuoteRequest> QuoteRequested { get; }
+
+    public SignalTopic<ConformanceFailingRequest> FailingRequested { get; }
+
+    public SignalTopic<ConformanceHeldRequest> HeldRequested { get; }
+
+    public SignalTopic<ConformancePlainRequest> PlainRequested { get; }
+
+    public SignalTopic<ConformanceAuditMessage> Audited { get; }
+
+    public SignalTopic<ConformanceQuote> Quoted { get; }
+
+    public SignalTopic<ConformanceStockRequest> StockRequested { get; }
 
     /// <summary>The Queue destination a forged request names as its reply address.</summary>
-    public string Audit => _Name("audit");
+    public string Audit => Audited.Name;
 
     public void Name(MessagingContributionBuilder messaging)
     {
-        messaging.Message<ConformanceQuoteRequest>(_Name("quote"), MessageLanes.Queue);
-        messaging.Message<ConformanceFailingRequest>(_Name("failing"), MessageLanes.Queue);
-        messaging.Message<ConformanceHeldRequest>(_Name("held"), MessageLanes.Queue);
-        messaging.Message<ConformancePlainRequest>(_Name("plain"), MessageLanes.Queue);
-        messaging.Message<ConformanceAuditMessage>(Audit, MessageLanes.Queue);
-        messaging.Message<ConformanceQuote>(_Name("response"), MessageLanes.Queue);
-        messaging.Message<ConformanceStockRequest>(_Name("stock"), MessageLanes.Queue);
-        messaging.Message<ConformanceStock>(_Name("stock-response"), MessageLanes.Queue);
-    }
-
-    private string _Name(string suffix)
-    {
-        return $"conformance.rr.{_run}.{suffix}";
+        messaging.Message(QuoteRequested, MessageLanes.Queue);
+        messaging.Message(FailingRequested, MessageLanes.Queue);
+        messaging.Message(HeldRequested, MessageLanes.Queue);
+        messaging.Message(PlainRequested, MessageLanes.Queue);
+        messaging.Message(Audited, MessageLanes.Queue);
+        messaging.Message(Quoted, MessageLanes.Queue);
+        messaging.Message(StockRequested, MessageLanes.Queue);
     }
 }
 

@@ -22,15 +22,20 @@ public sealed class SqliteIdempotencyEnlistedAdmissionTests(SqliteIdempotencyFix
     {
         var key = $"enlisted-{Guid.NewGuid():N}";
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var act = async () =>
+                    await unit.Idempotency.AdmitAsync(key, _Fingerprint, cancellationToken: AbortToken);
 
-        var act = async () => await unit.Unit.Idempotency.AdmitAsync(key, _Fingerprint, cancellationToken: AbortToken);
-
-        (await act.Should().ThrowAsync<NotSupportedException>())
-            .Which.Message.Should()
-            .Contain("survives the caller's rollback");
-        unit.Unit.State.Should().Be(UnitOfWorkState.Active, "the refusal comes before the unit is touched");
-        await unit.CommitAsync(AbortToken);
+                (await act.Should().ThrowAsync<NotSupportedException>())
+                    .Which.Message.Should()
+                    .Contain("survives the caller's rollback");
+                unit.State.Should().Be(UnitOfWorkState.Active, "the refusal comes before the unit is touched");
+            },
+            AbortToken
+        );
         (await fixture.ReadRecordAsync(new IdempotencyRecordKey("", key), AbortToken))
             .Should()
             .BeNull("the refusal wrote nothing");
@@ -43,17 +48,20 @@ public sealed class SqliteIdempotencyEnlistedAdmissionTests(SqliteIdempotencyFix
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
         var admitted = await host.Operations.AdmitAsync(key, _Fingerprint, cancellationToken: AbortToken);
 
-        await using (var unit = await fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
-            await unit.Unit.Idempotency.CompleteAsync(
-                admitted,
-                Encoding.UTF8.GetBytes("done"),
-                "contract/v1",
-                cancellationToken: AbortToken
-            );
-            await unit.CommitAsync(AbortToken);
-        }
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Encoding.UTF8.GetBytes("done"),
+                    "contract/v1",
+                    cancellationToken: AbortToken
+                );
+            },
+            AbortToken
+        );
 
         var replay = await host.Operations.AdmitAsync(key, _Fingerprint, cancellationToken: AbortToken);
 

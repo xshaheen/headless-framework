@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.AuditLog;
 
 /// <summary>Configures Entity Framework audit log storage on PostgreSQL.</summary>
-[PublicAPI]
 public static class SetupAuditLogPostgreSqlEntityFramework
 {
     extension(HeadlessAuditLogSetupBuilder setup)

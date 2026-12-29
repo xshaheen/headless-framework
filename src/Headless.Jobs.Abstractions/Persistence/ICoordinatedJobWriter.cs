@@ -2,7 +2,25 @@
 
 using Headless.UnitOfWork;
 
+#pragma warning disable MA0048 // Topic file grouping ICoordinatedJobWriter with its internal keyed-write result carrier.
+
 namespace Headless.Jobs;
+
+/// <summary>
+/// Internal outcome of a coordinated keyed schedule write: the public <see cref="JobScheduleResult" /> plus the id of
+/// the superseded row when <see cref="JobScheduleResult.Disposition" /> is <see cref="JobScheduleDisposition.Replaced" />,
+/// so post-commit change-marker re-stamping covers both rows without widening the public result type.
+/// </summary>
+internal readonly record struct KeyedJobWriteResult(JobScheduleResult Result, Guid? ReplacedRunId = null);
+
+/// <summary>Feature-specific relational prerequisites checked when capturing a coordinated unit of work.</summary>
+internal enum CoordinatedContextValidation
+{
+    None = 0,
+    Keyed = 1,
+    Idempotency = 2,
+    Signal = 3,
+}
 
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
@@ -25,7 +43,10 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     where TCronJob : CronJobEntity, new()
 {
     /// <summary>Validates actual configured database compatibility and exact live caller handles before middleware.</summary>
-    void ValidateContext(IRelationalUnitOfWorkResource relationalResource, bool requireSavepoints = false);
+    void ValidateContext(
+        IRelationalUnitOfWorkResource relationalResource,
+        CoordinatedContextValidation validation = CoordinatedContextValidation.None
+    );
 
     /// <summary>
     /// Executes the idempotent enqueue inside the caller transaction: reserves the key and inserts the job, or
@@ -41,7 +62,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     );
 
     /// <summary>Executes keyed scheduling inside the caller transaction. The result remains provisional until outer commit.</summary>
-    Task<JobScheduleResult> WriteKeyedTimeJobAsync(
+    Task<KeyedJobWriteResult> WriteKeyedTimeJobAsync(
         JobKey key,
         TTimeJob job,
         long? expectedGeneration,

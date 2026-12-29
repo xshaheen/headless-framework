@@ -3,7 +3,6 @@
 namespace System;
 
 /// <summary>Extension methods for <see cref="TimeSpan"/>: clamping, min/max, and building cancellation token sources.</summary>
-[PublicAPI]
 public static class HeadlessTimeSpanExtensions
 {
     /// <summary>Clamps <paramref name="timeSpan"/> to the inclusive range defined by <paramref name="min"/> and <paramref name="max"/>.</summary>
@@ -15,7 +14,6 @@ public static class HeadlessTimeSpanExtensions
     /// otherwise <paramref name="timeSpan"/> unchanged.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeSpan Clamp(this TimeSpan timeSpan, TimeSpan min, TimeSpan max)
     {
         return timeSpan < min ? min
@@ -28,7 +26,6 @@ public static class HeadlessTimeSpanExtensions
     /// <param name="other">The second value to compare.</param>
     /// <returns>Whichever of the two <see cref="TimeSpan"/> values is shorter.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeSpan Min(this TimeSpan source, TimeSpan other)
     {
         return source.Ticks > other.Ticks ? other : source;
@@ -39,7 +36,6 @@ public static class HeadlessTimeSpanExtensions
     /// <param name="other">The second value to compare.</param>
     /// <returns>Whichever of the two <see cref="TimeSpan"/> values is longer.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeSpan Max(this TimeSpan source, TimeSpan other)
     {
         return source.Ticks < other.Ticks ? other : source;
@@ -52,7 +48,6 @@ public static class HeadlessTimeSpanExtensions
     /// </param>
     /// <returns>A new <see cref="CancellationTokenSource"/> configured according to <paramref name="timeout"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static CancellationTokenSource ToCancellationTokenSource(this TimeSpan timeout)
     {
         if (timeout == TimeSpan.Zero)
@@ -77,7 +72,6 @@ public static class HeadlessTimeSpanExtensions
     /// <param name="token">A token to link to; cancelling it also cancels the returned source.</param>
     /// <returns>A new <see cref="CancellationTokenSource"/> linked to <paramref name="token"/> and configured per <paramref name="timeout"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static CancellationTokenSource ToCancellationTokenSource(this TimeSpan timeout, CancellationToken token)
     {
         if (timeout == TimeSpan.Zero)
@@ -104,7 +98,6 @@ public static class HeadlessTimeSpanExtensions
     /// </param>
     /// <returns>A new <see cref="CancellationTokenSource"/> configured per <paramref name="timeout"/>, or one that never cancels when it is <see langword="null"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static CancellationTokenSource ToCancellationTokenSource(this TimeSpan? timeout)
     {
         return timeout.HasValue ? timeout.Value.ToCancellationTokenSource() : new CancellationTokenSource();
@@ -115,7 +108,6 @@ public static class HeadlessTimeSpanExtensions
     /// <param name="defaultTimeout">The timeout to apply when <paramref name="timeout"/> is <see langword="null"/>.</param>
     /// <returns>A new <see cref="CancellationTokenSource"/> configured from <paramref name="timeout"/> or <paramref name="defaultTimeout"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static CancellationTokenSource ToCancellationTokenSource(this TimeSpan? timeout, TimeSpan defaultTimeout)
     {
         return (timeout ?? defaultTimeout).ToCancellationTokenSource();

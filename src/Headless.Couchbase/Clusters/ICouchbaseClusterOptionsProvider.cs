@@ -8,7 +8,6 @@ namespace Headless.Couchbase.Clusters;
 /// Resolves Couchbase <c>ClusterOptions</c> for a named cluster key. Implement this interface to
 /// supply different connection strings or authentication credentials per logical cluster.
 /// </summary>
-[PublicAPI]
 public interface ICouchbaseClusterOptionsProvider
 {
     /// <summary>Returns the <c>ClusterOptions</c> to use when connecting to the cluster identified by <paramref name="clusterKey"/>.</summary>
@@ -22,7 +21,6 @@ public interface ICouchbaseClusterOptionsProvider
 /// A simple <see cref="ICouchbaseClusterOptionsProvider"/> that returns the same
 /// <c>ClusterOptions</c> instance for every cluster key.
 /// </summary>
-[PublicAPI]
 public sealed class CouchbaseClusterOptionsProvider(ClusterOptions options) : ICouchbaseClusterOptionsProvider
 {
     /// <inheritdoc/>

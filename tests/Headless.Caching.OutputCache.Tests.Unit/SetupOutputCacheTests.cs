@@ -110,6 +110,39 @@ public sealed class SetupOutputCacheTests
         provider.GetRequiredKeyedService<ICache>(_CacheName).Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_stop_cascading_options_validation_when_cache_name_is_null_or_empty(string? cacheName)
+    {
+        // given
+        var validator = new HeadlessOutputCacheStoreOptionsValidator();
+        var options = new HeadlessOutputCacheStoreOptions { CacheName = cacheName! };
+
+        // when
+        var result = validator.Validate(options);
+
+        // then — only NotEmpty fires (cascade stops before the reserved-key predicate)
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(HeadlessOutputCacheStoreOptions.CacheName));
+    }
+
+    [Fact]
+    public void should_reject_reserved_provider_key_in_options_validator()
+    {
+        // given
+        var validator = new HeadlessOutputCacheStoreOptionsValidator();
+        var options = new HeadlessOutputCacheStoreOptions { CacheName = CacheConstants.MemoryCacheProvider };
+
+        // when
+        var result = validator.Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(HeadlessOutputCacheStoreOptions.CacheName));
+    }
+
     private static ServiceProvider _BuildProvider(bool addOutputCacheFirst)
     {
         var services = new ServiceCollection();

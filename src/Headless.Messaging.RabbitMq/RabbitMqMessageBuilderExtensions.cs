@@ -6,7 +6,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Extension methods that attach RabbitMQ provider-specific options to a tuned consumer.</summary>
-[PublicAPI]
 public static class RabbitMqMessageBuilderExtensions
 {
     /// <summary>
@@ -39,7 +38,6 @@ public static class RabbitMqMessageBuilderExtensions
 }
 
 /// <summary>Fluent builder for RabbitMQ consumer options applied to a tuned consumer.</summary>
-[PublicAPI]
 public sealed class RabbitMqConsumerConfigBuilder
 {
     private ushort? _prefetchCount;

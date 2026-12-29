@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Billing.Catalog;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Billing.Catalog.Converters;
 
-/// <summary>TypeConverter for <see cref = "Price"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Billing.Catalog.Price"/></summary>
 public sealed class PriceTypeConverter : DecimalConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class PriceTypeConverter : DecimalConverter
             return null;
         }
 
+        if (result is global::Billing.Catalog.Price)
+        {
+            return result;
+        }
+
         try
         {
-            return new Price((decimal)result);
+            return new global::Billing.Catalog.Price((decimal)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse Price", ex);
+            throw new global::System.FormatException("Cannot parse Price", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Billing.Catalog.Price primitive)
+        {
+            return base.ConvertTo(context, culture, (decimal)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

@@ -15,7 +15,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// resolve the context through <c>IDbContextFactory</c> rather than directly, which is useful when
 /// the context is not registered in DI or the factory lifetime differs.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessMigrateDbContextExtensions
 {
     extension(IServiceProvider services)

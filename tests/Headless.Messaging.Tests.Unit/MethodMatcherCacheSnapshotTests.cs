@@ -115,7 +115,7 @@ public sealed class MethodMatcherCacheSnapshotTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<SelectorTestMessage>(_MessageName, MessageLanes.Bus)
+            messaging.Message(SignalTopic.FromRuntimeName<SelectorTestMessage>(_MessageName), MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {

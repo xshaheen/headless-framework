@@ -10,28 +10,27 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "BytePrimitive"/></summary>
-public sealed class BytePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<BytePrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.BytePrimitive"/></summary>
+public sealed class BytePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.BytePrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, BytePrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.BytePrimitive value)
     {
         parameter.Value = (byte)value;
     }
 
-    public override BytePrimitive Parse(object value)
+    public override global::Headless.Primitives.BytePrimitive Parse(object value)
     {
         return value switch
         {
-            byte byteValue => new BytePrimitive(byteValue),
-            short shortValue and <= byte.MaxValue and >= byte.MinValue => new BytePrimitive((byte)shortValue),
-            int intValue and <= byte.MaxValue and >= byte.MinValue => new BytePrimitive((byte)intValue),
-            long longValue and <= byte.MaxValue and >= byte.MinValue => new BytePrimitive((byte)longValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && byte.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new BytePrimitive(result),
+            byte byteValue => new global::Headless.Primitives.BytePrimitive(byteValue),
+            short shortValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)shortValue),
+            int intValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)intValue),
+            long longValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)longValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && byte.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.BytePrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to BytePrimitive"),
         };
     }

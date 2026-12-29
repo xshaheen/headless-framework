@@ -12,7 +12,6 @@ namespace Headless.DevInbox.Dashboard;
 /// Registers developer-defined Razor templates, sample models, and culture presets for previewing in the Dev inbox
 /// dashboard. Only templates registered through this builder can be rendered by the preview endpoints.
 /// </summary>
-[PublicAPI]
 public sealed class DevInboxTemplatePreviewBuilder
 {
     internal const int MaxKeyLength = 128;
@@ -193,7 +192,6 @@ public sealed class DevInboxTemplatePreviewBuilder
 }
 
 /// <summary>Configures a parameterless Razor template registered for Dev inbox preview.</summary>
-[PublicAPI]
 public sealed class DevInboxTemplateBuilder
 {
     private readonly string _id;
@@ -350,7 +348,6 @@ public sealed class DevInboxTemplateBuilder
 
 /// <summary>Configures a strongly-typed <see cref="IHtmlTemplate{TModel}"/> registered for Dev inbox preview.</summary>
 /// <typeparam name="TModel">The model type rendered by the template.</typeparam>
-[PublicAPI]
 public sealed class DevInboxTemplateBuilder<TModel>
 {
     private readonly string _id;

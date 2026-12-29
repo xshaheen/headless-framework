@@ -11,7 +11,6 @@ using Microsoft.Extensions.Primitives;
 
 namespace Headless.AuditLog;
 
-[PublicAPI]
 public static class SetupAuditLogSqlServer
 {
     extension(HeadlessAuditLogSetupBuilder setup)

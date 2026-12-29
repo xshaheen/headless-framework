@@ -6,7 +6,6 @@ namespace Headless.Tus;
 /// An upload an <see cref="ITusUploadLifecycleStore"/> found due for removal, as it hands it over before deleting
 /// it.
 /// </summary>
-[PublicAPI]
 public sealed class TusExpiredUpload
 {
     /// <summary>The upload's file id.</summary>

@@ -32,6 +32,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     /// <summary>How long the monitor watches an idle connection before it sends a probe query.</summary>
     private static readonly TimeSpan _MonitoringProbeInterval = TimeSpan.FromSeconds(10);
 
+    /// <summary>Maximum single delay accepted by <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/>.</summary>
+    private static readonly TimeSpan _MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly WeakReference<DatabaseConnection> _weakConnection;
     private readonly StateChangeEventHandler? _stateChangedHandler;
     private readonly bool _isExternallyOwnedConnection;
@@ -406,19 +409,36 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         _monitorStateChangedTokenSource = new CancellationTokenSource();
 
         // Chain on the previous worker task to avoid concurrency when a previous worker is spinning down. Rapid state
-        // changes can queue several continuations, but when the active one stops the rest follow immediately.
-        _monitoringWorkerTask = _monitoringWorkerTask
+        // changes can queue several continuations, but when the active one stops the rest follow immediately. Suppress
+        // ExecutionContext flow so the long-lived monitor loop never captures a caller's TransactionScope or AsyncLocal
+        // ambient context.
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            _monitoringWorkerTask = _ContinueMonitoringWorker(_monitoringWorkerTask, this);
+        }
+        else
+        {
+            using (ExecutionContext.SuppressFlow())
+            {
+                _monitoringWorkerTask = _ContinueMonitoringWorker(_monitoringWorkerTask, this);
+            }
+        }
+        _state = State.Active;
+
+        return true;
+    }
+
+    private static Task _ContinueMonitoringWorker(Task previous, ConnectionMonitor monitor)
+    {
+        return previous
             .ContinueWith(
                 static (_, state) => ((ConnectionMonitor)state!)._MonitorWorkerLoopAsync(),
-                state: this,
+                state: monitor,
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 TaskScheduler.Default
             )
             .Unwrap();
-        _state = State.Active;
-
-        return true;
     }
 
     private void _FireStateChangedNoLock()
@@ -497,7 +517,22 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
     private async Task<bool> _DoKeepaliveAsync(TimeSpan keepaliveCadence, CancellationToken stateChangedToken)
     {
-        await _SuppressAsync(_timeProvider.Delay(keepaliveCadence, stateChangedToken)).ConfigureAwait(false);
+        if (keepaliveCadence == Timeout.InfiniteTimeSpan)
+        {
+            await _SuppressAsync(_timeProvider.Delay(Timeout.InfiniteTimeSpan, stateChangedToken))
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var remaining = keepaliveCadence;
+
+            while (remaining > TimeSpan.Zero && !stateChangedToken.IsCancellationRequested)
+            {
+                var step = remaining > _MaxTimerDelay ? _MaxTimerDelay : remaining;
+                await _SuppressAsync(_timeProvider.Delay(step, stateChangedToken)).ConfigureAwait(false);
+                remaining -= step;
+            }
+        }
 
         if (stateChangedToken.IsCancellationRequested)
         {

@@ -126,7 +126,7 @@ The response:
   "detail": "This operation requires a tenant, but none was set.",
   "error": {
     "code": "g:tenant_required",
-    "description": "This operation requires a tenant, but none was set."
+    "message": "This operation requires a tenant, but none was set."
   },
   "traceId": "...",
   "buildNumber": "...",
@@ -141,7 +141,7 @@ The body never includes the exception's `Message`, `Data`, or `InnerException`. 
 - Call `app.UseExceptionHandler()` yourself.
 - The Headless handler wins over any catch-all registered after `AddHeadlessProblemDetails()`. To let your catch-all win, register it before `AddHeadlessProblemDetails()`, or before `AddHeadless()`.
 
-To return the same body without throwing, for example from a pre-check that returns `Results.Problem(...)`, call `IProblemDetailsCreator.Forbidden(detail: error.Description, error: error)` with `var error = TenancyErrors.TenantRequired();` (namespace `Headless.MultiTenancy`). Create the descriptor per response, so the description follows the request culture.
+To return the same body without throwing, for example from a pre-check that returns `Results.Problem(...)`, call `IProblemDetailsCreator.Forbidden(error: error)` with `var error = TenancyErrors.TenantRequired();` (namespace `Headless.MultiTenancy`). Create the error per response, so the message follows the request culture.
 
 **Verify:** in a Production-environment test host, a request whose handler throws `MissingTenantContextException` returns 403 with `error.code` `g:tenant_required`.
 
@@ -159,7 +159,8 @@ To return the same body without throwing, for example from a pre-check that retu
 ### Limitations
 
 - **Named policies are your job.** Startup validation checks only `DefaultPolicy` and `FallbackPolicy`. A `TenantRequirement` in a named policy does not satisfy it.
-- **`[Authorize("NamedPolicy")]` bypasses `DefaultPolicy` and `FallbackPolicy`.** This is ASP.NET Core behavior. Add `TenantRequirement` to every named policy you apply, or also apply a policy that includes it. Headless cannot check this.
+- **An endpoint that asks for authorization leaves `FallbackPolicy`.** `[Authorize]`, `RequireAuthorization()`, `.RequirePermission(...)`, `.RequireStepUp(...)`, and `.RequireNonImpersonatedSession()` apply `DefaultPolicy` instead. When the app uses any of them, put `TenantRequirement` in both policies.
+- **`[Authorize("NamedPolicy")]` bypasses `DefaultPolicy` and `FallbackPolicy`.** So does `RequireAuthorization(policy => ...)`, even under a group's `RequireAuthorization()`. This is ASP.NET Core behavior. Add `TenantRequirement` to every such policy you apply, or also apply a policy that includes it. Headless cannot check this.
 - **The `g:tenant_required` body needs the status-codes rewriter.** `UseHeadless()` from `Headless.Api.ServiceDefaults` adds it. Without ServiceDefaults, call `app.UseStatusCodesRewriter()` yourself, or a failed requirement returns a bare 403 with no `error.code`.
 - **`[AllowAnonymous]` skips authorization**, so `TenantRequirement` never runs. A handler there that reads a tenant-required service throws `MissingTenantContextException`, which still maps to 403 `g:tenant_required`. Keep anonymous endpoints away from tenant state. Use `[AllowMissingTenant]` only when you want the authorization opt-out.
 

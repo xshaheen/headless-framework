@@ -13,7 +13,6 @@ namespace Headless.Blobs;
 /// the signed-URL endpoint in <c>Headless.Blobs.SignedUrlEndpoint</c> enforces both. When a limit matters and the
 /// backend does not enforce it, validate the blob after upload.
 /// </remarks>
-[PublicAPI]
 public sealed record PresignedUploadConstraints
 {
     /// <summary>

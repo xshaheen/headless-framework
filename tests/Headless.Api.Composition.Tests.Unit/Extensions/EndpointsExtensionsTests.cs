@@ -1,11 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
+using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Extensions;
 
@@ -92,6 +97,63 @@ public sealed class EndpointsExtensionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_preserve_path_base_when_redirecting_host()
+    {
+        // given: a host with AddHeadlessProblemDetails() hosted under UsePathBase("/api")
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        builder.Services.AddHeadlessProblemDetails();
+
+        await using var app = builder.Build();
+        app.UsePathBase("/api");
+        app.MapHostRedirects("https://main.example.com", ["old.example.com"]);
+        await app.StartAsync(AbortToken);
+
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false, CheckCertificateRevocationList = true };
+        using var client = new HttpClient(handler) { BaseAddress = new Uri(app.Urls.Single()) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/docs?page=2");
+        request.Headers.Host = "old.example.com";
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.MovedPermanently);
+        response.Headers.Location.Should().Be(new Uri("https://main.example.com/api/docs?page=2"));
+    }
+
+    [Fact]
+    public async Task should_redirect_without_problem_details_registered()
+    {
+        // given: a minimal host without AddHeadlessProblemDetails()
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+        await using var app = builder.Build();
+        app.MapHostRedirects("https://main.example.com", ["old.example.com"]);
+        await app.StartAsync(AbortToken);
+
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false, CheckCertificateRevocationList = true };
+        using var client = new HttpClient(handler) { BaseAddress = new Uri(app.Urls.Single()) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/docs?page=2");
+        request.Headers.Host = "old.example.com";
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.MovedPermanently);
+        response.Headers.Location.Should().Be(new Uri("https://main.example.com/docs?page=2"));
+    }
+
+    [Fact]
     public void should_return_permanent_redirect_when_host_matches()
     {
         // given - the helper's happy path: redirectUri and mainHostBaseUri agree on scheme + host + port
@@ -105,6 +167,6 @@ public sealed class EndpointsExtensionsTests : TestBase
         // then - permanent redirect; ProblemDetails creator must NOT have been touched
         var redirectResult = result.Should().BeAssignableTo<IResult>().Subject;
         redirectResult.Should().NotBeOfType<ProblemHttpResult>();
-        creator.DidNotReceive().BadRequest(Arg.Any<string?>(), Arg.Any<Headless.Primitives.ErrorDescriptor?>());
+        creator.DidNotReceive().BadRequest(Arg.Any<string?>(), Arg.Any<Headless.Primitives.Error?>());
     }
 }

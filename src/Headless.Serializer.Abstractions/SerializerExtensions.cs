@@ -153,6 +153,13 @@ public static class SerializerExtensions
         {
             // Honor the stream's current position — the contract is "position is the start of the payload", and the
             // non-MemoryStream branch (and the old Stream serializers) read from the position, not from offset 0.
+            // A stream positioned at or past its end has no remaining bytes; leave its position untouched just as
+            // Stream.Read does when returning 0.
+            if (memoryStream.Position >= segment.Count)
+            {
+                return ReadOnlySequence<byte>.Empty;
+            }
+
             var position = (int)memoryStream.Position;
             var sequence = new ReadOnlySequence<byte>(
                 segment.Array!,
@@ -170,7 +177,7 @@ public static class SerializerExtensions
         // Size the initial rental from the bytes that remain after the current position, not the whole stream — a
         // small payload near the end of a large seekable stream must not rent a buffer sized for the entire stream.
         using var writer = new PooledByteBufferWriter(
-            data.CanSeek ? (int)Math.Min(data.Length - data.Position, int.MaxValue) : 256
+            data.CanSeek ? (int)Math.Min(Math.Max(0, data.Length - data.Position), int.MaxValue) : 256
         );
 
         int read;

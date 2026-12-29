@@ -273,7 +273,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
         allowed.StatusCode.Should().Be(HttpStatusCode.OK);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         limited.Headers.Contains("Retry-After").Should().BeTrue();
-        (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limit_exceeded");
+        (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limited");
     }
 
     [Fact]
@@ -403,7 +403,6 @@ public sealed class ConformanceHostSmokeTests : TestBase
     {
         var body = await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken);
 
-        // A problem names one failure in error.code, or several in errors[].code.
-        return (string?)body?["error"]?["code"] ?? (string?)body?["errors"]?.AsArray().FirstOrDefault()?["code"];
+        return (string?)body?["error"]?["code"];
     }
 }

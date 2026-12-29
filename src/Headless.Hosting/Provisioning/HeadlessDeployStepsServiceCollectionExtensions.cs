@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// Runs the deploy steps, <c>resources provision</c> and <c>seed</c>, when the host starts, so a development or test
 /// host needs no separate deploy step.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDeployStepsServiceCollectionExtensions
 {
     /// <summary>
@@ -25,11 +24,11 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
     /// <exception cref="ArgumentNullException"><paramref name="services" /> is null.</exception>
     /// <remarks>
     /// A failed step fails the host start and names every failed resource or the failed seeder. A purge or delete a
-    /// provisioner does not support is skipped. A <c>Production</c> host fails to start with it unless the application
-    /// acknowledges <see cref="ProductionGuardRules.DeployStepsOnStartup" />, because the deployment runs
-    /// <c>resources provision</c> and <c>seed</c> instead; guard the call on the environment, for example
-    /// <c>if (builder.Environment.IsDevelopment())</c>. <see cref="ResourceStartupAction.ProvisionAndPurge" /> fails the
-    /// host start in an environment outside <see cref="ResourceProvisioningOptions.DestructiveEnvironments" />.
+    /// provisioner does not support is skipped. A host outside <c>Development</c> and <c>Test</c> fails to start with
+    /// it unless the application allows <see cref="DevelopmentOnlyRules.DeployStepsOnStartup" />, because the deployment
+    /// runs <c>resources provision</c> and <c>seed</c> instead; guard the call on the environment, for example
+    /// <c>if (builder.Environment.IsDevelopmentOrTest())</c>. <see cref="ResourceStartupAction.ProvisionAndPurge" />
+    /// fails the host start in an environment outside <see cref="ResourceProvisioningOptions.DestructiveEnvironments" />.
     /// </remarks>
     public static IServiceCollection AddDeployStepsOnStartup(
         this IServiceCollection services,
@@ -39,9 +38,9 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
         Argument.IsNotNull(services);
 
         services.AddOptions<DeployStepsOnStartupOptions>();
-        services.AddProductionGuardRule(
-            ProductionGuardRules.DeployStepsOnStartup,
-            "AddDeployStepsOnStartup() creates resources and runs seeders on every replica's start. Run `resources provision` and `seed` as a deploy step instead, and call it only outside Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.DeployStepsOnStartup,
+            "AddDeployStepsOnStartup() creates resources and runs seeders on every replica's start. Run `resources provision` and `seed` as a deploy step instead, and call it only in Development and Test. HeadlessTestServer calls it too, so run its host as Development or Test."
         );
 
         if (configure is not null)
@@ -95,7 +94,6 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
 }
 
 /// <summary>Which deploy steps <c>AddDeployStepsOnStartup</c> runs when the host starts.</summary>
-[PublicAPI]
 public sealed class DeployStepsOnStartupOptions
 {
     /// <summary>What to do to the provisioned resources. Default: <see cref="ResourceStartupAction.Provision" />.</summary>

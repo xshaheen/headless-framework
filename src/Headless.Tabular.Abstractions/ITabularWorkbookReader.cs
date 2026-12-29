@@ -7,7 +7,6 @@ namespace Headless.Tabular;
 /// names and read multiple worksheets (such as hidden metadata sheets and main data sheets) without re-opening or
 /// re-buffering the archive.
 /// </summary>
-[PublicAPI]
 public interface ITabularWorkbookReader
 {
     /// <summary>
@@ -28,7 +27,6 @@ public interface ITabularWorkbookReader
 /// Worksheets are read sequentially over a single underlying reader cursor; finish enumerating one worksheet before
 /// opening another on the same session.
 /// </remarks>
-[PublicAPI]
 public interface ITabularWorkbookSession : IAsyncDisposable
 {
     /// <summary>Gets the ordered worksheet names present in the workbook.</summary>

@@ -7,7 +7,6 @@ namespace Headless.Search;
 /// keys. Use it to highlight matches or to search in memory; let the database normalize query terms, so a stored key
 /// and its query can never come from two implementations.
 /// </summary>
-[PublicAPI]
 public static class ArabicSearchNormalizer
 {
     /// <summary>Returns the search key of <paramref name="value" /> under <paramref name="version" />'s rules.</summary>

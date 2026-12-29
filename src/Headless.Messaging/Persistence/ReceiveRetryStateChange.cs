@@ -7,7 +7,6 @@ namespace Headless.Messaging.Persistence;
 /// the lease its message holds and on the retry counters the caller read, as
 /// <see cref="IDataStorage.ChangeReceiveRetryStateAsync"/> fences one row.
 /// </summary>
-[PublicAPI]
 public sealed record ReceiveRetryStateChange
 {
     /// <summary>

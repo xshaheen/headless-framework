@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Caching;
 
-[PublicAPI]
 public static class SetupInMemoryCache
 {
     extension(HeadlessCachingSetupBuilder setup)
@@ -169,6 +168,7 @@ public static class SetupInMemoryCache
 
     internal static IServiceCollection AddNamedCacheCore(IServiceCollection services, string name)
     {
+        services.TryAddSingleton(TimeProvider.System);
         services.AddCacheProvider();
 
         // Surface the registered instance name on the headless.cache.name telemetry dimension (unless the user
@@ -226,15 +226,15 @@ public static class SetupInMemoryCache
 /// Extension members for selecting the in-memory cache as a named cache instance on
 /// <see cref="HeadlessCacheInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupInMemoryCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)
     {
         /// <summary>
         /// Uses the in-memory cache for this named instance, binding <see cref="InMemoryCacheOptions"/> from the
-        /// <c>Headless:Caching:InMemory:{name}</c> configuration section. Named instances read only their own
-        /// sub-section and never inherit values from the default section.
+        /// <c>Headless:Caching:InMemory:{name}</c> configuration section when <see cref="IConfiguration"/> is
+        /// registered in DI. Named instances read only their own sub-section and never inherit values from the
+        /// default section.
         /// </summary>
         /// <returns>The instance builder for chaining.</returns>
         public HeadlessCacheInstanceBuilder UseInMemory()
@@ -244,7 +244,10 @@ public static class SetupInMemoryCacheNamed
 
             instance.RegisterProvider(services =>
             {
-                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(sectionPath, name);
+                services.ConfigureOptionalSection<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(
+                    sectionPath,
+                    name
+                );
                 SetupInMemoryCache.AddNamedCacheCore(services, name);
             });
 

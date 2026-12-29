@@ -3,7 +3,6 @@
 namespace Headless.Sql;
 
 /// <summary>How a relational engine reported a failure, classified without referencing the driver's assembly.</summary>
-[PublicAPI]
 public enum SqlErrorKind
 {
     /// <summary>The exception is not a provider error this classification covers.</summary>

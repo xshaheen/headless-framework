@@ -50,7 +50,6 @@ public sealed class SettingDefinitionRecordRepositoryTests(SettingsTestFixture f
         definitions.Should().BeEquivalentTo(addedRecords);
     }
 
-    [UsedImplicitly]
     private sealed class SettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

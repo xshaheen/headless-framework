@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.RateLimiting;
 
 /// <summary>Per-call store policy for direct acquisitions. Keep security budgets fail-closed.</summary>
-[PublicAPI]
 public sealed class AttemptAcquireOptions
 {
     /// <summary>Defaults to throwing on store failure. Fail-open never overrides a quota refusal.</summary>
@@ -119,7 +118,6 @@ public sealed class AttemptAcquireOptions
 }
 
 /// <summary>Applies a store policy to a single <see cref="IAttemptLimiter"/> acquisition.</summary>
-[PublicAPI]
 public static class AttemptLimiterExtensions
 {
     extension(IAttemptLimiter limiter)

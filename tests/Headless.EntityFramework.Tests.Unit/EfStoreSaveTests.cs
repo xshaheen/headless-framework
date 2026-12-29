@@ -418,6 +418,80 @@ public sealed class EfStoreSaveTests : TestBase
         return services.BuildServiceProvider();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_leave_a_disposed_ambient_transaction_after_a_callers_thread_bound_scope_ends(
+        bool isCompleted
+    )
+    {
+        await using var services = _CreateServices();
+        var factory = services.GetRequiredService<IDbContextFactory<PlainDbContext>>();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Run on a dedicated thread so a regression cannot poison a shared ThreadPool thread for other tests.
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource();
+                var ranOutside = false;
+                Task<int> call;
+
+                using (var outer = new TransactionScope())
+                {
+                    var callers = Transaction.Current;
+
+                    if (isCompleted)
+                    {
+                        outer.Complete();
+                    }
+
+                    call = factory.SaveStoreChangesAsync(
+                        async (_, _) =>
+                        {
+                            ranOutside = Transaction.Current is null;
+                            started.SetResult();
+                            await release.Task.ConfigureAwait(false);
+
+                            return 1;
+                        },
+                        AbortToken
+                    );
+
+                    if (!isCompleted)
+                    {
+                        Transaction.Current.Should().Be(callers);
+                    }
+                }
+
+                started.Task.GetAwaiter().GetResult();
+                release.SetResult();
+                call.GetAwaiter().GetResult().Should().Be(1);
+                ranOutside.Should().BeTrue();
+                Transaction.Current.Should().BeNull();
+
+                // Constructing a new scope on the same thread must not observe the disposed outer transaction.
+                using var next = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+                Transaction.Current.Should().NotBeNull();
+                done.SetResult();
+            }
+#pragma warning disable CA1031 // Captures any failure from the dedicated thread so the test surfaces it cleanly.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                done.SetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+
+        thread.Start();
+        await done.Task.WaitAsync(AbortToken);
+    }
+
     private sealed class PlainDbContext(DbContextOptions<PlainDbContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Row>();

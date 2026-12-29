@@ -12,7 +12,6 @@ namespace Headless.Encryption;
 /// <param name="scope">The scope whose version was not retired.</param>
 /// <param name="version">The lookup-key version whose cache window is still open.</param>
 /// <param name="earliestRetryAt">The earliest UTC instant at which retiring the version may succeed.</param>
-[PublicAPI]
 public sealed class LookupKeyRetirementTooEarlyException(string scope, int version, DateTimeOffset earliestRetryAt)
     : InvalidOperationException(
         string.Create(
