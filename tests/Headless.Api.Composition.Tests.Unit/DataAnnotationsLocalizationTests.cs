@@ -78,6 +78,23 @@ public sealed class DataAnnotationsLocalizationTests : TestBase
     }
 
     [Fact]
+    public void should_keep_the_arabic_length_message_beside_the_internal_copy_in_a_dotnet_package()
+    {
+        // given - loading the package is what puts its internal LengthAttribute in front of the scan
+        var package = typeof(Microsoft.Extensions.Http.Resilience.HttpStandardResilienceOptions).Assembly;
+        package.GetType("Microsoft.Shared.Data.Validation.LengthAttribute").Should().NotBeNull();
+
+        _InCulture("ar", () =>
+        {
+            // when
+            var template = _Find(_CreateLocalizer(typeof(Model)), new LengthAttribute(2, 5), typeof(Model), "Name");
+
+            // then
+            template.Should().NotBeNull();
+        });
+    }
+
+    [Fact]
     public void should_define_every_message_in_each_shipped_catalog()
     {
         var methods = typeof(DataAnnotationsText).GetMethods(

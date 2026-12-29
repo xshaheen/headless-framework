@@ -26,6 +26,9 @@ internal static class HeadlessDataAnnotationsLocalization
 {
     private const string _KeySuffix = "_Error";
 
+    // The namespace of a helper that .NET compiles, as internal, into several of its packages.
+    private const string _DotNetSharedValidationNamespace = "Microsoft.Shared.Data.Validation";
+
     private static readonly FrozenDictionary<string, (Type Attribute, Func<string> Text)> _Messages = new (
         Type Attribute,
         Func<string> Text
@@ -121,6 +124,13 @@ internal static class HeadlessDataAnnotationsLocalization
                 && type.IsSubclassOf(typeof(ValidationAttribute))
                 && _Messages.TryGetValue(type.Name + _KeySuffix, out var message)
                 && !message.Attribute.IsAssignableFrom(type)
+                // Microsoft.Extensions.Http.Resilience, which these defaults reference, carries such a LengthAttribute.
+                // No application can put it on a request, so counting it would only drop the Arabic [Length] text.
+                // Another internal attribute still counts, because its own assembly can validate with it.
+                && !(
+                    !type.IsVisible
+                    && string.Equals(type.Namespace, _DotNetSharedValidationNamespace, StringComparison.Ordinal)
+                )
             )
             .Select(type => type!.Name + _KeySuffix)
             .ToFrozenSet(StringComparer.Ordinal);
