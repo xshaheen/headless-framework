@@ -184,6 +184,25 @@ public sealed class JobExceptionTextTests : TestBase
         JobExceptionText.StripDispatchFrames(trace).Should().Be(trace);
     }
 
+    [Fact]
+    public void dispatch_frames_are_removed_before_the_stored_stack_is_masked_and_cut()
+    {
+        // Dispatch frames longer than the whole budget sit above the frame that carries the id.
+        var dispatch = Enumerable.Repeat("   at Headless.Jobs.JobsExecutionTaskHandler.Run()", 200);
+        var exception = new TracedException(
+            _Trace(["   at Shop.ShipOrder.ExecuteAsync()", .. dispatch, "   at Shop.Charge_29001011234567()"])
+        );
+
+        var detail = _Read(ExceptionDetailClassForSerialization.Serialize(exception, new NationalIdMasker()));
+
+        detail.StackTrace.Should().Be(_Trace("   at Shop.ShipOrder.ExecuteAsync()", "   at Shop.Charge_***()"));
+    }
+
+    private sealed class TracedException(string stackTrace) : Exception("boom")
+    {
+        public override string StackTrace => stackTrace;
+    }
+
     private static string _Trace(params string[] lines) => string.Join(Environment.NewLine, lines);
 
     private sealed class NationalIdMasker : ILogTextMasker
