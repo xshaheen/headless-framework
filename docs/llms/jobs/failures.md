@@ -328,9 +328,9 @@ await cronJobManager.AddAsync(
 );
 ```
 
-- **Only started runs.** The policy applies only to a run that reached `InProgress`. A claimed row that never started (`Idle` or `Queued`) is reclaimed when its lease lapses, whatever its policy, and runs once.
+- **Only started runs.** The policy applies only to a run that reached `InProgress`. A claimed row that never started (`Idle` or `Queued`) is reclaimed immediately when its owner node is declared dead, or when its lease lapses, whatever its policy, and runs once without charging `RetryCount`.
 - **Crash budget.** A crash, dead-node, or lease-lapse reclaim under `Retry` charges one attempt, unless the run was waiting between in-process retries, whose failed attempt was already charged. A row whose persisted count already exceeds its budget is failed, with `OnExhausted`, instead of running again. So a handler that reliably kills its host cannot re-run forever, and a `Retries = 0` job that a crash reclaims fails without running again.
-- **At-least-once.** A run interrupted under `Retry` runs again from the start on another node, whatever its `Retries`. Write handlers for at-least-once execution, or choose `MarkFailed` or `Skip` where a second run is wrong.
+- **At-least-once.** Under `Retry`, a run interrupted by a crash or lease lapse runs again from the start on another node while retry budget remains (`Retries >= 1`). A run interrupted by a graceful host stop runs again from the start even when `Retries = 0`, because graceful shutdown does not charge `RetryCount`. Write handlers for at-least-once execution, or choose `MarkFailed` or `Skip` where a second run is wrong.
 
 ### Graceful stop
 
