@@ -461,8 +461,8 @@ Host logging on Microsoft.Extensions.Logging, and redaction of logs and telemetr
 | Package | Description |
 |---------|-------------|
 | [Headless.Logging](src/Headless.Logging/README.md) | Logging profile: environment-aware console, enrichment on every entry, startup logger |
-| [Headless.Logging.Redaction](src/Headless.Logging.Redaction/README.md) | Data-classification taxonomy and redactors for logs |
-| [Headless.Logging.Redaction.AspNetCore](src/Headless.Logging.Redaction.AspNetCore/README.md) | Credential-path redaction for HTTP logging and OpenTelemetry spans |
+| [Headless.Logging.Redaction](src/Headless.Logging.Redaction/README.md) | Data-classification taxonomy and redactors for logs and OpenTelemetry spans |
+| [Headless.Logging.Redaction.AspNetCore](src/Headless.Logging.Redaction.AspNetCore/README.md) | Credential-path redaction for HTTP logging and the ASP.NET Core request span |
 
 ### Media
 

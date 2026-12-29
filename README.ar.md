@@ -500,8 +500,8 @@ Image processing بـ backends قابلة للتبديل: resize، وcrop، وco
 | Package | الوصف |
 |---------|-------|
 | [Headless.Logging](src/Headless.Logging/README.md) | profile للـ logging: console بيتغيّر حسب الـ environment، وenrichment على كل entry، وlogger للـ startup |
-| [Headless.Logging.Redaction](src/Headless.Logging.Redaction/README.md) | taxonomy لتصنيف البيانات وredactors بتشيل الأسرار والبيانات الشخصية من الـ logs |
-| [Headless.Logging.Redaction.AspNetCore](src/Headless.Logging.Redaction.AspNetCore/README.md) | بيشيل الـ credential paths من الـ HTTP logging والـ OpenTelemetry spans |
+| [Headless.Logging.Redaction](src/Headless.Logging.Redaction/README.md) | taxonomy لتصنيف البيانات وredactors بتشيل الأسرار والبيانات الشخصية من الـ logs والـ OpenTelemetry spans |
+| [Headless.Logging.Redaction.AspNetCore](src/Headless.Logging.Redaction.AspNetCore/README.md) | بيشيل الـ credential paths من الـ HTTP logging والـ request span بتاع ASP.NET Core |
 
 ### Media
 
