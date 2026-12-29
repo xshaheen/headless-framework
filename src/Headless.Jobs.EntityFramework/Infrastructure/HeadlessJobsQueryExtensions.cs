@@ -568,10 +568,9 @@ public static class HeadlessJobsQueryExtensions
     /// <summary>
     /// Selects the rows a release may return to <c>Idle</c>: <c>Queued</c> rows whose active lease this owner holds,
     /// claimed but not started. Never matches <c>InProgress</c> work, foreign or unheld rows, or <c>Idle</c> rows:
-    /// chain descendants sit <c>Idle</c> under leases the root's owner holds while the root runs, so a release
-    /// (including the release-everything empty form) ending those leases would break the running chain's
-    /// continuations. A released root's still-leased descendants self-heal: the next root claim grants every idle
-    /// descendant again.
+    /// chain descendants sit <c>Idle</c> under leases the root's owner holds while the root runs, so ending those
+    /// leases would break the running chain's continuations. A released root's still-leased descendants self-heal: the
+    /// next root claim grants every idle descendant again.
     /// </summary>
     public static IQueryable<TTimeJob> WhereReleasableBy<TTimeJob>(this IQueryable<TTimeJob> q, string owner)
         where TTimeJob : TimeJobEntity<TTimeJob>

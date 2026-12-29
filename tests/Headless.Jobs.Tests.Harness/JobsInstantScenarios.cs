@@ -132,8 +132,34 @@ public static class JobsInstantScenarios
             .QueueTimedOutCronJobOccurrencesAsync(cancellationToken)
             .SingleAsync(cancellationToken);
 
-        await store.ReleaseAcquiredTimeJobsAsync([], claimedJob.Lease.Holder!, cancellationToken);
+        var nullTimeRows = () => store.ReleaseAcquiredTimeJobsAsync(null!, claimedJob.Lease.Holder!, cancellationToken);
+        var emptyTimeOwner = () => store.ReleaseAcquiredTimeJobsAsync([], "", cancellationToken);
+        var nullCronRows = () =>
+            store.ReleaseAcquiredCronJobOccurrencesAsync(null!, claimedOccurrence.Lease.Holder!, cancellationToken);
+        var emptyCronOwner = () => store.ReleaseAcquiredCronJobOccurrencesAsync([], "", cancellationToken);
+        await nullTimeRows.Should().ThrowAsync<ArgumentNullException>();
+        await emptyTimeOwner.Should().ThrowAsync<ArgumentException>();
+        await nullCronRows.Should().ThrowAsync<ArgumentNullException>();
+        await emptyCronOwner.Should().ThrowAsync<ArgumentException>();
+
+        (await store.ReleaseAcquiredTimeJobsAsync([], claimedJob.Lease.Holder!, cancellationToken)).Should().BeEmpty();
         await store.ReleaseAcquiredCronJobOccurrencesAsync([], claimedOccurrence.Lease.Holder!, cancellationToken);
+
+        (await store.QueueTimedOutTimeJobsAsync(cancellationToken).ToListAsync(cancellationToken)).Should().BeEmpty();
+        (await store.QueueTimedOutCronJobOccurrencesAsync(cancellationToken).ToListAsync(cancellationToken))
+            .Should()
+            .BeEmpty();
+
+        await store.ReleaseAcquiredTimeJobsAsync(
+            [JobsLeaseTables.TimeJob(claimedJob.Id, claimedJob.Lease.Generation)],
+            claimedJob.Lease.Holder!,
+            cancellationToken
+        );
+        await store.ReleaseAcquiredCronJobOccurrencesAsync(
+            [JobsLeaseTables.CronOccurrence(claimedOccurrence.Id, claimedOccurrence.Lease.Generation)],
+            claimedOccurrence.Lease.Holder!,
+            cancellationToken
+        );
 
         var jobs = await store.QueueTimedOutTimeJobsAsync(cancellationToken).ToListAsync(cancellationToken);
         var occurrences = await store

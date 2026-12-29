@@ -210,22 +210,24 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// after a successful claim.
     /// </summary>
     /// <param name="rows">
-    /// The claimed rows to release, each fenced on its own generation. An <b>empty</b> array is not a no-op: it
-    /// releases every <c>Queued</c> row whose live lease <paramref name="claimOwner"/> holds. Releasable means
-    /// <c>Queued</c> AND under the given live lease — <c>InProgress</c> work, foreign or unleased rows, and <c>Idle</c>
-    /// leased rows (a running chain's claimed descendants) are never matched by either form.
+    /// The claimed rows to release, each fenced on its own generation. An empty array is a no-op and releases
+    /// nothing. Releasable means <c>Queued</c> AND under the given live lease — <c>InProgress</c> work, foreign or
+    /// unleased rows, and <c>Idle</c> leased rows (a running chain's claimed descendants) are never matched.
     /// </param>
     /// <param name="claimOwner">
-    /// The owner that claimed the rows (<see cref="JobExecutionState.ClaimOwner"/>), which scopes the empty form. The
-    /// release does not consult the node's live identity, so a draining node can still hand its claims back after it
-    /// left membership.
+    /// The owner that claimed the rows (<see cref="JobExecutionState.ClaimOwner"/>). The release does not consult the
+    /// node's live identity, so a draining node can still hand its claims back after it left membership.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the release.</param>
-    /// <returns>A task that completes when the release has been applied.</returns>
+    /// <returns>
+    /// The queued workflow or fan-out members that settled <see cref="JobStatus.Cancelled"/> instead of returning to
+    /// <see cref="JobStatus.Idle"/>, or an empty array when none did.
+    /// </returns>
     /// <remarks>
     /// Best-effort and silent: rows already terminalized, reclaimed, or owned by another node are skipped, and
     /// the count is not reported.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="rows"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
@@ -1163,9 +1165,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// owner and lease cleared. The cron mirror of <see cref="ReleaseAcquiredTimeJobsAsync"/>.
     /// </summary>
     /// <param name="rows">
-    /// The claimed occurrences to release, each fenced on its generation. An <b>empty</b> array is not a no-op: it
-    /// releases every <c>Queued</c> occurrence whose live lease <paramref name="claimOwner"/> holds. <c>InProgress</c>,
-    /// foreign, unleased, and <c>Idle</c> leased rows are never matched by either form.
+    /// The claimed occurrences to release, each fenced on its generation. An empty array is a no-op and releases
+    /// nothing. <c>InProgress</c>, foreign, unleased, and <c>Idle</c> leased rows are never matched.
     /// </param>
     /// <param name="claimOwner">
     /// The owner that claimed the occurrences (<see cref="JobExecutionState.ClaimOwner"/>); see
@@ -1177,6 +1178,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Best-effort and silent: rows already terminalized, reclaimed, or foreign-owned are skipped and the count is
     /// not reported.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="rows"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task ReleaseAcquiredCronJobOccurrencesAsync(

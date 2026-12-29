@@ -476,23 +476,12 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
                 .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
                 .ConfigureAwait(false);
 
-            JobExecutionState[] dueFunctions;
             var isDue = false;
-            try
+            var (_, dueFunctions) = await _internalJobManager.GetNextJobs(token).ConfigureAwait(false);
+            if (dueFunctions.Length == 0)
             {
-                (_, dueFunctions) = await _internalJobManager.GetNextJobs(token).ConfigureAwait(false);
-                if (dueFunctions.Length == 0)
-                {
-                    dueFunctions = await _internalJobManager.RunTimedOutTickers(token).ConfigureAwait(false);
-                    isDue = dueFunctions.Length > 0;
-                }
-            }
-            catch
-            {
-                // Release any partially acquired Queued rows (for example cron occurrences acquired before a cancelled
-                // time-job read in GetNextJobs) without disturbing already-running InProgress jobs.
-                await _internalJobManager.ReleaseAcquiredResources([], CancellationToken.None).ConfigureAwait(false);
-                throw;
+                dueFunctions = await _internalJobManager.RunTimedOutTickers(token).ConfigureAwait(false);
+                isDue = dueFunctions.Length > 0;
             }
 
             if (dueFunctions.Length == 0)

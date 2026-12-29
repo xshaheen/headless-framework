@@ -290,11 +290,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 // let the row the restart was for age out of the peek.
                 _OweWakeForHeldClaims();
 
-                // This is a restart request - release this wake's claims and continue loop. Explicit ids only,
-                // and only when the context actually holds claims: the empty form releases every Queued row this
-                // owner holds, including rows whose admissions from earlier ticks are still parked in the pool.
-                // Not on the loop token, as on the exit arm below: a cancellation thrown from inside this catch skips
-                // that arm and faults ExecuteAsync, which stops the whole host on a membership loss.
+                // This is a restart request - release this wake's claims and continue loop. Not on the loop token,
+                // as on the exit arm below: a cancellation thrown from inside this catch skips that arm and faults
+                // ExecuteAsync, which stops the whole host on a membership loss.
                 if (_executionContext.Functions.Length != 0)
                 {
                     await _TryReleaseClaimsAsync().ConfigureAwait(false);
@@ -605,10 +603,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             _executionContext.NotifyCoreAction(ex.ToString(), CoreNotifyActionType.NotifyHostExceptionMessage);
         }
 
-        // Explicit ids only, as in the two cancellation arms above: the empty form releases every Queued row this owner
-        // holds. A poll that fails before it claimed anything would then take back the rows an enqueue has just claimed
-        // for immediate dispatch, and once they are past the peek's look-back only the fallback sweep can run them. The
-        // manager releases what a failed poll had claimed itself, because those rows never reach an execution context.
+        // Release only when this poll's execution context actually holds claims. The manager already hands back rows
+        // that a failed poll claimed partway before throwing, because those rows never reach an execution context.
         if (_executionContext.Functions.Length != 0)
         {
             await _TryReleaseClaimsAsync().ConfigureAwait(false);
