@@ -18,6 +18,7 @@ public sealed partial class JobsMembershipLossDuringRetryDelayTests
     private const string _WrappedDatabase = "wrapped database";
     private const string _Canceled = "canceled";
     private const string _Programming = "programming";
+    private const string _InvalidOperation = "invalid operation";
     private const int _OrphanedOwnerReclaimedEventId = 3202;
 
     [Theory]
@@ -56,8 +57,11 @@ public sealed partial class JobsMembershipLossDuringRetryDelayTests
         reported.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_report_a_programming_error_that_a_stopping_poll_raises()
+    [Theory]
+    [InlineData(_Programming)]
+    // SqlClient raises this type for some cancels, but only the store's own calls may read it that way.
+    [InlineData(_InvalidOperation)]
+    public async Task should_report_a_programming_error_that_a_stopping_poll_raises(string kind)
     {
         var manager = Substitute.For<IInternalJobManager>();
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -65,7 +69,7 @@ public sealed partial class JobsMembershipLossDuringRetryDelayTests
             .GetNextJobs(Arg.Any<CancellationToken>())
             .Returns(call =>
                 _FailOnceCancelled<(JobsWakeSchedule, JobExecutionState[])>(
-                    _Fault(_Programming),
+                    _Fault(kind),
                     () => polled.TrySetResult(),
                     call.Arg<CancellationToken>()
                 )
@@ -231,6 +235,7 @@ public sealed partial class JobsMembershipLossDuringRetryDelayTests
             _Database => new StoreFault(),
             _WrappedDatabase => new InvalidOperationException("The retry limit was exceeded.", new StoreFault()),
             _Canceled => new OperationCanceledException(),
+            _InvalidOperation => new InvalidOperationException("A bug."),
             _ => new NotSupportedException("A bug."),
         };
     }
