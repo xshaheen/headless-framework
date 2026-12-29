@@ -176,9 +176,23 @@ public sealed class SesWebhookVerifier(
 
     private SesWebhookVerificationResult _Refuse(SesWebhookRefusalReason reason)
     {
-        _logger.LogMessageRefused(reason);
+        _logger.LogMessageRefused(_FormatRefusalReason(reason));
 
         return SesWebhookVerificationResult.Refused(reason);
+    }
+
+    private static string _FormatRefusalReason(SesWebhookRefusalReason reason)
+    {
+        return reason switch
+        {
+            SesWebhookRefusalReason.MalformedMessage => "MalformedMessage",
+            SesWebhookRefusalReason.UnknownTopic => "UnknownTopic",
+            SesWebhookRefusalReason.UnsupportedSignatureVersion => "UnsupportedSignatureVersion",
+            SesWebhookRefusalReason.UntrustedCertificateUrl => "UntrustedCertificateUrl",
+            SesWebhookRefusalReason.UntrustedSubscribeUrl => "UntrustedSubscribeUrl",
+            SesWebhookRefusalReason.InvalidSignature => "InvalidSignature",
+            _ => "Unknown",
+        };
     }
 
     private static (
@@ -359,7 +373,7 @@ internal static partial class SesWebhookVerifierLoggerExtensions
         Level = LogLevel.Warning,
         Message = "Refused a message posted to the SES webhook. Reason={Reason}"
     )]
-    internal static partial void LogMessageRefused(this ILogger logger, SesWebhookRefusalReason reason);
+    internal static partial void LogMessageRefused(this ILogger logger, string reason);
 
     [LoggerMessage(
         EventId = 5,

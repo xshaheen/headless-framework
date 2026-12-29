@@ -278,6 +278,25 @@ public sealed class DashboardHostSessionTests : TestBase
     }
 
     [Fact]
+    public async Task returns_to_the_dashboard_when_sign_in_already_has_a_valid_session_without_an_attempt_marker()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+        var session = await _SignInAsync(client, "viewer");
+
+        using var signIn = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs",
+            cookie: session,
+            requestedWith: false
+        );
+
+        signIn.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        signIn.Headers.Location!.OriginalString.Should().Be("/dash/jobs");
+    }
+
+    [Fact]
     public async Task answers_401_when_the_sign_in_page_returns_without_a_session()
     {
         await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
