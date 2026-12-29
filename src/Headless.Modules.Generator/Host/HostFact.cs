@@ -12,7 +12,6 @@ namespace Headless.Modules.Generator.Host;
 /// <see langword="null"/>.
 /// </param>
 /// <param name="Member">The member of <paramref name="Subject"/> that holds the declaration, or <see langword="null"/>.</param>
-/// <param name="IsConsumedElsewhere">Whether something this host does not run uses the declaration.</param>
 /// <param name="SubjectIsOwnAssembly">
 /// Whether <paramref name="Subject"/> is declared in the same assembly that stated this fact.
 /// </param>
@@ -23,7 +22,6 @@ internal sealed record HostFact(
     HostType? Related = null,
     HostType? RelatedArgument = null,
     string? Member = null,
-    bool IsConsumedElsewhere = false,
     bool SubjectIsOwnAssembly = false
 )
 {
@@ -35,7 +33,6 @@ internal sealed record HostFact(
             fact.Identity,
             fact.RelatedTypeName is { } related ? HostType.OfOwn(related) : null,
             TypeNameText.FirstArgumentOf(fact.RelatedTypeName) is { } argument ? HostType.OfOwn(argument) : null,
-            fact.Member,
-            fact.IsConsumedElsewhere
+            fact.Member
         );
 }

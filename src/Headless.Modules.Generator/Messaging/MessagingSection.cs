@@ -127,14 +127,7 @@ internal sealed class MessagingSection : ModuleSection
     }
 
     private static ModuleFact _Fact(TopicModel topic) =>
-        new(
-            topic.FactKind,
-            topic.HolderTypeName,
-            topic.Name,
-            topic.MessageTypeName,
-            topic.FieldName,
-            topic.IsConsumedElsewhere
-        );
+        new(topic.FactKind, topic.HolderTypeName, topic.Name, topic.MessageTypeName, topic.FieldName);
 
     private static IEnumerable<ModuleFact> _Facts(ConsumerModel consumer)
     {

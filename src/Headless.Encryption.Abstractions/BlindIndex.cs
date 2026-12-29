@@ -49,8 +49,8 @@ public readonly struct BlindIndex(int keyVersion, byte[] hash) : IEquatable<Blin
     /// <returns>The index.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="text" /> is <see langword="null" />.</exception>
     /// <exception cref="FormatException">
-    /// <paramref name="text" /> is not base64url, or its hash is not <see cref="BlindIndexContext.MinLength" /> to
-    /// <see cref="BlindIndexContext.MaxLength" /> bytes.
+    /// <paramref name="text" /> is not base64url, its key version is not positive, or its hash is not
+    /// <see cref="BlindIndexContext.MinLength" /> to <see cref="BlindIndexContext.MaxLength" /> bytes.
     /// </exception>
     public static BlindIndex Parse(string text)
     {
@@ -86,7 +86,14 @@ public readonly struct BlindIndex(int keyVersion, byte[] hash) : IEquatable<Blin
             return false;
         }
 
-        index = new BlindIndex(BinaryPrimitives.ReadInt32BigEndian(frame), frame.AsSpan(_VersionLength).ToArray());
+        var keyVersion = BinaryPrimitives.ReadInt32BigEndian(frame);
+
+        if (keyVersion <= 0)
+        {
+            return false;
+        }
+
+        index = new BlindIndex(keyVersion, frame.AsSpan(_VersionLength).ToArray());
 
         return true;
     }

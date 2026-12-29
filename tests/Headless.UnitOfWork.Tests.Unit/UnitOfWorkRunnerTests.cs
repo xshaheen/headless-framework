@@ -458,6 +458,31 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     }
 
     [Fact]
+    public async Task should_preserve_attempt_fault_and_not_replay_when_would_replay_probe_throws()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger);
+        var attempts = 0;
+
+        var act = () =>
+            run.ExecuteAsync(
+                (unit, _) =>
+                {
+                    attempts++;
+                    unit.PreventRetry("non-replayable work ran");
+
+                    return Task.FromException<int>(new TransientFaultException());
+                },
+                new ThrowingProbeStrategy(),
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<TransientFaultException>();
+        attempts.Should().Be(1);
+        logger.Entries.Should().ContainSingle(entry => entry.EventId.Id == 17);
+    }
+
+    [Fact]
     public async Task should_keep_the_first_reason_when_replay_is_prevented_twice()
     {
         var factory = new UnitOfWorkFactory();
@@ -547,6 +572,32 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(true);
+        }
+    }
+
+    private sealed class ThrowingProbeStrategy : IUnitOfWorkExecutionStrategy
+    {
+        public async Task<TResult> ExecuteAsync<TState, TResult>(
+            TState state,
+            Func<TState, CancellationToken, Task<TResult>> attempt,
+            CancellationToken cancellationToken
+        )
+        {
+#pragma warning disable ERP022 // Simulates a strategy that retries any exception escaping the attempt.
+            try
+            {
+                return await attempt(state, cancellationToken);
+            }
+            catch (Exception)
+            {
+                return await attempt(state, cancellationToken);
+            }
+#pragma warning restore ERP022
+        }
+
+        public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
+        {
+            throw new InvalidOperationException("ShouldHandle predicate faulted");
         }
     }
 

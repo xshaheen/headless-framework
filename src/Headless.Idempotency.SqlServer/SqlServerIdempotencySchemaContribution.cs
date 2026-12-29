@@ -43,9 +43,8 @@ internal static class SqlServerIdempotencySchemaContribution
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
 
-        // The clustered primary key over exactly (TenantId, IdempotencyKey) is load-bearing, not an index choice: a
-        // lock-or-insert's HOLDLOCK read takes its key-range lock on this index, which is what serializes concurrent
-        // first admissions of a new key without a duplicate-key error. The key parts total 384 nvarchar characters,
+        // The clustered primary key over exactly (TenantId, IdempotencyKey) serves the seeked lock and insert-if-absent
+        // checks and enforces uniqueness. The key parts total 384 nvarchar characters,
         // under the 900-byte clustered key limit. The five lease columns are a fenced row's: a record is idle at
         // generation 0 until its first admission, active while an attempt holds it, settled once completed, and
         // released when an attempt gave it up; the store never abandons or revokes a record. A settled record always

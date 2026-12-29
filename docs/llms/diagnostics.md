@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA002`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
+| `HA003`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE008` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF025` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Primitives.Generator` | `Headless.Primitives.Generator`, `Headless.Primitives` |
@@ -22,9 +22,9 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file. A project has a [generated module](core.md#generated-module) only when it declares one. A snippet that shows no declaration assumes one; a snippet shows it where the code names the module.
 
-`Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3001.severity = warning`. HA020 to HA023 are about compiled references and have no place in your source, so a section such as `[*.cs]` does not reach them: write their line in a [global analyzer config](https://learn.microsoft.com/dotnet/fundamentals/code-analysis/configuration-files#global-analyzerconfig), a `.globalconfig` file.
+`Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. An error means the build refuses a declaration, or the code throws. A warning means the code compiles and is likely wrong. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3001.severity = error`. HA020 to HA023 are about compiled references and have no place in your source, so a section such as `[*.cs]` does not reach them: write their line in a [global analyzer config](https://learn.microsoft.com/dotnet/fundamentals/code-analysis/configuration-files#global-analyzerconfig), a `.globalconfig` file.
 
-A source generator leaves the declaration it rejects out of the code it writes. `#pragma warning disable`, `NoWarn`, and `.editorconfig` hide the message and do not bring the declaration back, so suppressing a generator error turns a failed build into a missing registration.
+A source generator leaves the declaration it rejects out of the code it writes, also when the rule is only a warning, as [HE005](#he005) is. `#pragma warning disable`, `NoWarn`, and `.editorconfig` hide the message and do not bring the declaration back, so suppressing such a rule leaves a registration missing with nothing to say so.
 
 ## Wiring mistakes
 
@@ -61,42 +61,6 @@ Of the 22, 3 are no longer possible, the build catches 3, 5 stop the start, 1 th
 | 21 | A missing setting makes a deployed host fall back to the in-memory cache, locks, and transport | Start, for the locks and the transport: a [development-only rule](utilities.md#development-only-rules) stops the host. Nothing for a cache alone, which is a normal choice for one process | Throw when the setting is missing. Never fall back. |
 | 22 | A blank broker address makes a deployed host fall back to in-memory messaging | Start, by the same rule | The same as in 21. |
 
-## HA002
-
-**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md), a [job](jobs/declaring.md), or a [domain event handler](core.md#dispatching-domain-events), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers the class.
-
-**Wrong**
-
-```csharp
-public sealed record CancelOrder(Guid Id) : IRequest;
-
-public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<CancelOrder>
-{
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) =>
-        store.CancelAsync(request.Id, cancellationToken);
-}
-```
-
-**Right**
-
-Correct the type name, or declare the type.
-
-```csharp
-public sealed record CancelOrder(Guid Id) : IRequest;
-
-public interface IOrderStore
-{
-    ValueTask CancelAsync(Guid id, CancellationToken cancellationToken);
-}
-
-public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<CancelOrder>
-{
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) =>
-        store.CancelAsync(request.Id, cancellationToken);
-}
-```
-
-**Suppress:** fair when another source generator writes the type: register that type by hand, and put `#pragma warning disable HA002 // <why>` around the class.
 
 ## HA003
 
@@ -532,7 +496,7 @@ public static class OrderSetup
 
 ## HA020
 
-**Error.** Two projects of this host both declare a job, a message consumer, or a request handler with one identity, and the host runs the modules of both. A job is also owned by its argument type, a queue message by its one consumer, and a request by its one handler. The application would refuse to start. [HF005](#hf005), [HF011](#hf011), [HM002](#hm002), [HM004](#hm004), and [HA003](#ha003) report the same mistake inside one project.
+**Warning.** Two projects of this host both declare a job, a message consumer, or a request handler with one identity, and the host runs the modules of both. A job is also owned by its argument type, a queue message by its one consumer, and a request by its one handler. The application would refuse to start. [HF005](#hf005), [HF011](#hf011), [HM002](#hm002), [HM004](#hm004), and [HA003](#ha003) report the same mistake inside one project.
 
 **Wrong**
 
@@ -624,7 +588,7 @@ builder.Services.AddModule<Billing.Application.BillingModule>();
 
 ## HA021
 
-**Error.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module, and an application that calls `UseHeadless()` and adds no module at all. A worker or a console application that adds no module at all is not checked, because a migration tool looks the same.
+**Warning.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module, and an application that calls `UseHeadless()` and adds no module at all. A worker or a console application that adds no module at all is not checked, because a migration tool looks the same.
 
 A module that holds only [permission, setting, or feature keys](core.md#keys-that-nothing-defines) does nothing in a host that cannot use them. The rule reports such a module only when the host references `Headless.Permissions`, `Headless.Settings`, or `Headless.Features`, whichever checks one of its keys. The message then says what is lost: the start does not check those keys. In the same way, a module that holds only [message topics](messaging/publishing.md#which-topics-a-host-knows) is reported only when the host references `Headless.Messaging`.
 
@@ -709,7 +673,7 @@ builder.Services.AddModule<Billing.Application.BillingModule>();
 
 An `internal` module can be added by its own project only. Call `services.AddModule<BillingModule>()` in a setup method of that project, and call that method in the host.
 
-**Suppress:** fair when this host leaves the feature out on purpose, such as a worker that runs the jobs and maps no endpoints. Exempt that one module, so the next forgotten one still fails the build:
+**Suppress:** fair when this host leaves the feature out on purpose, such as a worker that runs the jobs and maps no endpoints. Exempt that one module, so the next forgotten one is still reported:
 
 ```csharp
 [assembly: HostCheckExemption("HA021", typeof(Billing.Application.BillingModule), "The billing host runs it.")]
@@ -717,7 +681,7 @@ An `internal` module can be added by its own project only. Call `services.AddMod
 
 ## HA022
 
-**Error.** A project of this host sends a request through `ISender`, a controller base method, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
+**Warning.** A project of this host sends a request through `ISender`, a controller base method, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
 
 **Wrong**
 
@@ -970,7 +934,7 @@ public static class OrderTopics
 
 ## HA033
 
-**Error.** Two projects of this host declare different topics for one message type. A consumer names only its message type and subscribes to one name, so the application does not start. [HA031](#ha031) reports two topics in one project.
+**Warning.** Two projects of this host declare different topics for one message type. A consumer names only its message type and subscribes to one name, so the application does not start. [HA031](#ha031) reports two topics in one project.
 
 **Wrong**
 
@@ -1063,74 +1027,9 @@ Two topics of the same kind with the same name are one topic, so the rule does n
 
 **Suppress:** fair when the host adds one of the two modules and never both. Exempt that one message with the `HostCheckExemption` line in the message. See [host checks](core.md#host-checks).
 
-## HA034
-
-**Warning.** Nothing in this host consumes the message of a topic, so whatever is published to it is lost.
-
-**Wrong**
-
-```csharp
-// Orders.Application/OrderPlaced.cs
-namespace Orders.Application;
-
-public sealed partial class OrdersModule : IModule;
-
-public sealed record OrderPlaced(Guid OrderId);
-
-public static class OrderTopics
-{
-    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
-}
-```
-
-```csharp
-// Shop.Api/Program.cs
-var builder = WebApplication.CreateBuilder(args);
-
-builder.Services.AddModule<Orders.Application.OrdersModule>();
-```
-
-**Right**
-
-Write the consumer, or reference the project that has it and add its module.
-
-```csharp
-// Orders.Application/OrderPlaced.cs
-namespace Orders.Application;
-
-public sealed partial class OrdersModule : IModule;
-
-public sealed record OrderPlaced(Guid OrderId);
-
-public static class OrderTopics
-{
-    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
-}
-
-[BusConsumer("orders.on-placed")]
-public sealed class OnOrderPlaced : IConsume<OrderPlaced>
-{
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
-}
-```
-
-```csharp
-// Shop.Api/Program.cs
-var builder = WebApplication.CreateBuilder(args);
-
-builder.Services.AddModule<Orders.Application.OrdersModule>();
-```
-
-When another host or another service consumes the message, say so on the topic: `new("orders.placed", consumedElsewhere: true)`. The other host may be one of your own, such as a worker that shares the project of topics.
-
-A consumer counts wherever it is: a consumer class or a responder of any project that the host references, or a call to `SubscribeAsync`. A consumer of a module that nobody adds counts too, because [HA021](#ha021) names that mistake. The rule says nothing when a consumer may be out of its sight: a `SubscribeAsync` whose message type it cannot name, or a reference that [HA023](#ha023) reports. It says nothing about the topics that an installed library declares for you to consume.
-
-**Suppress:** fair when a plugin that is loaded at run time consumes the message. Exempt that one message with the `HostCheckExemption` line in the message, not the rule.
-
 ## HA035
 
-**Error.** A project of this host consumes a message, and no project that the host references declares a topic for it. The consumer cannot know the name to subscribe to, so the application does not start.
+**Warning.** A project of this host consumes a message, and no project that the host references declares a topic for it. The consumer cannot know the name to subscribe to, so the application does not start.
 
 **Wrong**
 
@@ -1280,7 +1179,7 @@ internal sealed class OrderEndpoints : IEndpointGroup
 
 ## HE004
 
-**Error.** A Minimal API handler returns a raw `Result` or `Result<T>` from `MapGet`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `MapMethods`, `Map`, or `MapFallback`. ASP.NET Core cannot turn a result into a response. The rule reads the lambda, the method group, or the delegate type at the call.
+**Warning.** A Minimal API handler returns a raw `Result` or `Result<T>` from `MapGet`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `MapMethods`, `Map`, or `MapFallback`. ASP.NET Core cannot turn a result into a response. The rule reads the lambda, the method group, or the delegate type at the call.
 
 **Wrong**
 
@@ -1323,7 +1222,7 @@ A lambda that takes only the `HttpContext` becomes a `RequestDelegate` in the `M
 
 ## HE005
 
-**Error.** An endpoint group runs the `Map` method of another type. It inherits `Map` from a type that is mapped itself, or from a base that another group already inherits from, so the same routes would map twice. Or it declares a `Map` of its own that never runs, because its base list does not name `IEndpointGroup`.
+**Warning.** An endpoint group runs the `Map` method of another type. It inherits `Map` from a type that is mapped itself, or from a base that another group already inherits from, so the same routes would map twice. Or it declares a `Map` of its own that never runs, because its base list does not name `IEndpointGroup`. The generated module leaves that group out, so the build passes and the routes of the group are not mapped.
 
 **Wrong**
 
@@ -1357,49 +1256,9 @@ public sealed class ArchivedOrderEndpoints : OrderEndpoints, IEndpointGroup
 
 **Suppress:** never. The group's routes are not mapped, or are not the ones it declares.
 
-## HE006
-
-**Error.** Code calls a group's `Map` method directly, or uses it as a delegate. `MapEndpoints()` maps every group of the added modules once, so a direct call maps the group a second time, outside the route group and policies of `MapEndpoints()`. A group may call the `Map` of its own abstract or generic base.
-
-**Wrong**
-
-```csharp
-public sealed class OrderEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints) { }
-}
-
-public static class Routes
-{
-    public static void MapRoutes(WebApplication app) => OrderEndpoints.Map(app);
-}
-```
-
-**Right**
-
-Add the project's [generated module](core.md#generated-module) and call `MapEndpoints()`.
-
-```csharp
-public sealed partial class OrdersModule : IModule;
-
-public sealed class OrderEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints) { }
-}
-
-public static class Routes
-{
-    public static void AddRoutes(IServiceCollection services) => services.AddModule<OrdersModule>();
-
-    public static void MapRoutes(WebApplication app) => app.MapEndpoints();
-}
-```
-
-**Suppress:** never. The group's routes map twice.
-
 ## HE008
 
-**Error.** A middleware is added before one that has to see the request first. The message names both calls, says what goes wrong, and says which call to move. The rule knows these pairs:
+**Warning.** A middleware is added before one that has to see the request first. The message names both calls, says what goes wrong, and says which call to move. The rule knows these pairs:
 
 | Call | Comes after | Otherwise |
 | --- | --- | --- |
@@ -1753,7 +1612,7 @@ public sealed class RebuildOrders : IJob
 
 ## HF014
 
-**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of no referenced project registers. Check the spelling, that this project references the one that declares the job, and that the other project declares a module.
+**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of neither this project nor any referenced project registers. Check the spelling, that the declaring project is this project or a referenced one, and that it declares a module.
 
 **Wrong**
 
@@ -1772,7 +1631,7 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 **Right**
 
-The job lives in a referenced project:
+The job lives in this project or a referenced one:
 
 ```csharp
 [Job("orders.cleanup")]
@@ -1782,7 +1641,7 @@ public sealed class CleanupOrders : IJob
 }
 ```
 
-The project that references it names its identity:
+The assembly-level attribute names its identity:
 
 ```csharp
 [assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
@@ -1890,53 +1749,6 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 ```csharp
 [Job("orders.cleanup")]
 [JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
-public sealed class CleanupOrders : IJob
-{
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
-}
-
-public sealed class AuditMiddleware : IJobExecuteMiddleware
-{
-    public Task InvokeAsync(
-        JobExecuteContext context,
-        JobExecuteNext next,
-        CancellationToken cancellationToken = default
-    ) => next(cancellationToken);
-}
-```
-
-**Right**
-
-```csharp
-[Job("orders.cleanup")]
-[JobExecuteMiddleware<AuditMiddleware>]
-public sealed class CleanupOrders : IJob
-{
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
-}
-
-public sealed class AuditMiddleware : IJobExecuteMiddleware
-{
-    public Task InvokeAsync(
-        JobExecuteContext context,
-        JobExecuteNext next,
-        CancellationToken cancellationToken = default
-    ) => next(cancellationToken);
-}
-```
-
-**Suppress:** never. The middleware is not registered.
-
-## HF018
-
-**Error.** An assembly-level job middleware attribute sets `Function` to a job declared in the same project. Put the attribute on the job class instead.
-
-**Wrong**
-
-```csharp
-[assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
-
-[Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
@@ -2462,7 +2274,7 @@ public sealed partial class Sku : IPrimitive<string>
 
 ## HF2001
 
-**Error.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
+**Warning.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
 
 There is no code fix, because `unit.Outbox` takes only a `CommittedTopic<T>`. Change the topic's declaration first, then the call.
 
@@ -2504,7 +2316,7 @@ public sealed class PlaceOrder
 
 ## HF2002
 
-**Error.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
+**Warning.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
 
 The members that the unit has too are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete have no form on the unit, and [HF2008](#hf2008) reports them. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. It offers nothing when `T` has no public parameterless constructor or has `required` members.
 
@@ -2536,7 +2348,7 @@ public sealed class PlaceOrder
 
 ## HF2003
 
-**Error.** A distributed lock is acquired through `IDistributedLock` or `IDistributedReadWriteLock` while a unit of work is in scope. The lock is not tied to the transaction.
+**Warning.** A distributed lock is acquired through `IDistributedLock` or `IDistributedReadWriteLock` while a unit of work is in scope. The lock is not tied to the transaction.
 
 The exclusive, shared, and mixed members of `unit.TransactionLocks` are the transaction-scoped form. Semaphore composites have none and are not reported. There is no code fix, because the transaction lock takes an acquire timeout and returns a different handle.
 
@@ -2568,7 +2380,7 @@ public sealed class PlaceOrder
 
 ## HF2004
 
-**Error.** `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. The lease can be settled for work that rolled back, or stay held after the work committed.
+**Warning.** `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. The lease can be settled for work that rolled back, or stay held after the work committed.
 
 `SweepExpiredAsync` and `PurgeAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Leases`.
 
@@ -2596,7 +2408,7 @@ public sealed class ImportFile
 
 ## HF2005
 
-**Error.** An `IIdempotentOperations` write (admit, complete, recovery point, tag, replace, or release) is called while a unit of work is in scope. A retry can then replay a result whose effect rolled back, or repeat an effect whose record was lost.
+**Warning.** An `IIdempotentOperations` write (admit, complete, recovery point, tag, replace, or release) is called while a unit of work is in scope. A retry can then replay a result whose effect rolled back, or repeat an effect whose record was lost.
 
 `RenewAsync`, `PeekAsync`, and `GetResultAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Idempotency`.
 
@@ -2707,7 +2519,7 @@ public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
 
 ## HF2007
 
-**Error.** An email, SMS, or push send, or an HTTP write, runs inside a block that owns a transaction. The block can roll back, and it [runs again](unit-of-work.md#replay-per-runasync-overload) after a transient fault when a retry is configured. The send can then go out for work that rolled back, or go out twice.
+**Warning.** An email, SMS, or push send, or an HTTP write, runs inside a block that owns a transaction. The block can roll back, and it [runs again](unit-of-work.md#replay-per-runasync-overload) after a transient fault when a retry is configured. The send can then go out for work that rolled back, or go out twice.
 
 Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.Send` and `SendAsync` are reported only when the call, or the local it sends, builds the request with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in `RunAsync(operation)` with no database, which has no transaction, or in a block that calls `unit.PreventRetry(...)` before the send or after it. The call must be on every path through the send: one in another branch, or one that an earlier `return` can skip, does not count. The rule sees the block itself and no method the block calls. There is no code fix.
 
@@ -2755,7 +2567,7 @@ public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
 
 ## HF2008
 
-**Error.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
+**Warning.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
 
 Reported on `IJobScheduler`: cancel, pause, resume, requeue, and workflow repair. Reported on `ITimeJobManager<T>` and `ICronJobManager<T>`: update and delete. There is no code fix, because the unit has no such operation.
 
@@ -2801,7 +2613,7 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db, IJobSc
 
 ## HF2009
 
-**Error.** A message or a job is enqueued after a block that owned a transaction, in the same method. The work has committed. When the process stops or the call fails between the two, the message or the job never exists.
+**Warning.** A message or a job is enqueued after a block that owned a transaction, in the same method. The work has committed. When the process stops or the call fails between the two, the message or the job never exists.
 
 Reported on `IQueue.EnqueueAsync` and on the members of `IJobScheduler`, `ITimeJobManager<T>`, and `ICronJobManager<T>` that create a job. `IBus.PublishAsync` is not reported, because a signal that can be lost belongs after the block. The rule stays silent on a path where the block failed, and where a condition on the block's result can mean either. There is no code fix.
 
@@ -2851,7 +2663,7 @@ For a message, declare its topic as a `CommittedTopic<T>` and call `unit.Outbox.
 
 ## HF2010
 
-**Error.** A permission, setting, or feature write whose name ends in `AndCommitAsync` is called on `IPermissionManager`, `ISettingManager`, or `IFeatureManager` while a unit of work is in scope. The write commits before it returns, so the change stays when the unit rolls back.
+**Warning.** A permission, setting, or feature write whose name ends in `AndCommitAsync` is called on `IPermissionManager`, `ISettingManager`, or `IFeatureManager` while a unit of work is in scope. The write commits before it returns, so the change stays when the unit rolls back.
 
 The helpers for a user, role, tenant, edition, or global value are reported too. Reads are not. The code fix swaps the receiver for `unit.Permissions`, `unit.Settings`, or `unit.Features` and drops `AndCommit` from the name.
 
@@ -2883,7 +2695,7 @@ public sealed class ChangePlan
 
 ## HF3001
 
-**Error.** Nobody reads the value returned by a method marked with `[MustUse]`, or whose return type (directly or inside `Task<T>`, `ValueTask<T>`, or `Nullable<T>`) is marked with `[MustUse]`, awaited or not, with or without `ConfigureAwait`. Built-in marked symbols include `Result`, `Result<T>`, email, SMS, and push send responses (typed Firebase and APNs results included), `SqlFenced`, `SqlUpserted`, `LeaseRequestResolver.ValidateDuration`, and the EF/LINQ query-builder extensions. A refused operation or rejected send then looks like a success. Each arm of a conditional, a `??`, or a switch expression counts on its own. The rule also reports a marked call's `Task<T>` that is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`.
+**Warning.** Nobody reads the value returned by a method marked with `[MustUse]`, or whose return type (directly or inside `Task<T>`, `ValueTask<T>`, or `Nullable<T>`) is marked with `[MustUse]`, awaited or not, with or without `ConfigureAwait`. Built-in marked symbols include `Result`, `Result<T>`, email, SMS, and push send responses (typed Firebase and APNs results included), `SqlFenced`, `SqlUpserted`, `LeaseRequestResolver.ValidateDuration`, and the EF/LINQ query-builder extensions. A refused operation or rejected send then looks like a success. Each arm of a conditional, a `??`, or a switch expression counts on its own. The rule also reports a marked call's `Task<T>` that is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`.
 
 **Wrong**
 
@@ -2939,7 +2751,7 @@ In a test, a lambda that is expected to throw drops its result too. Declare it w
 
 ## HF3003
 
-**Error.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one commits.
+**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one commits.
 
 **Wrong**
 
@@ -2995,45 +2807,6 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
 
 **Suppress:** never. The writes of a failed block commit.
 
-## HF3004
-
-**Error.** A literal, a constant, or an interpolation of constants is given to a cache as a key, to a lock as a resource, or to a `DistributedReadWriteLockRequest` or `DistributedSemaphoreRequest`. The keys of a collection written at the call and the branches of a conditional count. A computed string is not reported, nor is `PostgreSqlAdvisoryLockKey.FromString`, which also reads keys that other programs chose.
-
-**Wrong**
-
-```csharp
-public sealed class OrderStats(ICache cache)
-{
-    public async Task<CacheValue<int>> ReadAsync(CancellationToken ct)
-    {
-        return await cache.GetAsync<int>("orders.count", ct);
-    }
-}
-```
-
-**Right**
-
-Declare the key once in a `static readonly` [`CacheEntry`](caching.md#typed-keys) or [`LockKey`](distributed-locks.md#lock-keys) field and pass the field.
-
-```csharp
-public static class OrderCache
-{
-    public static readonly CacheEntry<int> Count = new("orders.count");
-}
-
-public sealed class OrderStats(ICache cache)
-{
-    public async Task<CacheValue<int>> ReadAsync(CancellationToken ct)
-    {
-        return await cache.GetAsync(OrderCache.Count, ct);
-    }
-}
-```
-
-The name that the message suggests replaces `:`. To keep the string that is already stored, use a `string` key type, as those two sections show.
-
-**Suppress:** fair in a project that implements a cache or lock provider and calls the string members itself: set `dotnet_diagnostic.HF3004.severity = none` in its `.editorconfig`.
-
 ## HF3005
 
 **Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, `LockKey`, `CommittedTopic<T>`, or `SignalTopic<T>` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use:
@@ -3044,8 +2817,6 @@ The name that the message suggests replaces `:`. To keep the string that is alre
 - a cache entry or lock that takes no key has `:` in its name;
 - a key type has no text form and no function formats it;
 - the function that formats the key is `null` or `default`.
-
-[HF3006](#hf3006) is reported for the same declaration only after this is fixed.
 
 **Wrong**
 
@@ -3071,35 +2842,9 @@ public static class SeedKeys
 
 **Suppress:** never. The declaration throws when its class loads.
 
-## HF3006
-
-**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, `LockKey`, `CommittedTopic<T>`, or `SignalTopic<T>` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too. So is a topic that a static constructor assigns, because the generated module reads the name beside the field.
-
-**Wrong**
-
-```csharp
-public static class OrderPermissions
-{
-    public static Permission Edit => new("Orders.Edit");
-}
-```
-
-**Right**
-
-```csharp
-public static class OrderPermissions
-{
-    public static readonly Permission Edit = new("Orders.Edit");
-}
-```
-
-For a permission, setting, feature, or topic name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. On a topic it is `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`.
-
-**Suppress:** never. Use `FromRuntimeName` or a keyed type.
-
 ## HF3007
 
-**Error.** One validation rule is returned as a `Result`, passed to `Result.Failure`, thrown, or converted with `ToHttpResult()` or `ToActionResult()`. A rule is a method that an error catalog files under `validation`, or `new ValidationError(code, message)`. It does not say which field broke it, so the 422 would list it under an empty field name. Each arm of a conditional, a `??`, or a switch expression counts on its own.
+**Warning.** One validation rule is returned as a `Result`, passed to `Result.Failure`, thrown, or converted with `ToHttpResult()` or `ToActionResult()`. A rule is a method that an error catalog files under `validation`, or `new ValidationError(code, message)`. It does not say which field broke it, so the 422 would list it under an empty field name. Each arm of a conditional, a `??`, or a switch expression counts on its own.
 
 **Wrong**
 
@@ -3815,7 +3560,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX003
 
-**Error.** A locale file is missing a key that the neutral file has. A regional file such as `ar-EG` may omit keys that its parent `ar` file has.
+**Warning.** A locale file is missing a key that the neutral file has. A regional file such as `ar-EG` may omit keys that its parent `ar` file has.
 
 **Wrong**
 

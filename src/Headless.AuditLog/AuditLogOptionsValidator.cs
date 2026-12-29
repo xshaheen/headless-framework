@@ -10,6 +10,9 @@ internal sealed class AuditLogOptionsValidator : AbstractValidator<AuditLogOptio
     public AuditLogOptionsValidator()
     {
         RuleFor(x => x.DefaultExcludedProperties).NotNull();
+        RuleFor(x => x.SensitiveDataStrategy).IsInEnum();
+        RuleFor(x => x.CaptureErrorStrategy).IsInEnum();
+        RuleFor(x => x.MissingTransactionStrategy).IsInEnum();
 
         RuleFor(x => x.SensitiveValueTransformer)
             .NotNull()

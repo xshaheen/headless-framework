@@ -15,7 +15,7 @@ public sealed partial class ReCaptchaV3ScriptJsTagHelper(IOptionsSnapshot<ReCapt
 {
     private readonly ReCaptchaOptions _options = optionsAccessor.Get(CaptchaConstants.ReCaptchaV3Provider);
 
-    [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"^[a-zA-Z_][a-zA-Z0-9_]*\z", RegexOptions.Compiled, RegexPatterns.MatchTimeoutMilliseconds)]
     private static partial Regex ValidJsIdentifierRegex { get; }
 
     /// <summary>
@@ -39,7 +39,8 @@ public sealed partial class ReCaptchaV3ScriptJsTagHelper(IOptionsSnapshot<ReCapt
     /// <param name="context">Contains information associated with the current HTML tag.</param>
     /// <param name="output">A stateful HTML element used to generate an HTML tag.</param>
     /// <exception cref="InvalidOperationException">
-    /// The reCAPTCHA v3 site key is not configured, or <see cref="Callback"/> is not a valid JavaScript identifier.
+    /// The reCAPTCHA v3 site key is not configured, <see cref="Callback"/> is omitted when <see cref="Execute"/> is
+    /// <see langword="true"/>, or <see cref="Callback"/> is not a valid JavaScript identifier.
     /// </exception>
     public override void Process(TagHelperContext context, TagHelperOutput output)
     {
@@ -71,6 +72,13 @@ public sealed partial class ReCaptchaV3ScriptJsTagHelper(IOptionsSnapshot<ReCapt
             throw new InvalidOperationException(
                 "reCAPTCHA v3 tag helpers render the default provider; register it with "
                     + "AddHeadlessCaptcha(b => b.UseReCaptchaV3(...)) — a named-only registration is not rendered by tag helpers."
+            );
+        }
+
+        if (Execute && string.IsNullOrWhiteSpace(Callback))
+        {
+            throw new InvalidOperationException(
+                "Callback is required when Execute is true so the generated reCAPTCHA v3 token is handled."
             );
         }
 

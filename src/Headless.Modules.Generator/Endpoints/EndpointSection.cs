@@ -18,9 +18,7 @@ internal sealed class EndpointSection : ModuleSection
 
     public override string Name => _Name;
 
-    // A group is never constructed, so its constructor needs no check.
-    public override ImmutableArray<RoleInterface> Roles =>
-        [new("Headless.Api", "IEndpointGroup", IsConstructed: false, EndpointGroup.Parse)];
+    public override ImmutableArray<RoleInterface> Roles => [new("Headless.Api", "IEndpointGroup", EndpointGroup.Parse)];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context

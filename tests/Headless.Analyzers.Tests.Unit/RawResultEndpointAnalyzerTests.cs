@@ -58,7 +58,7 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
         // then
         var diagnostic = diagnostics.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HE004");
-        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain($"'{resultType}'");
         // The harness puts its own usings before the source.
         var offset = diagnostic.Location.SourceTree!.Length - _Unmark(source).Length;

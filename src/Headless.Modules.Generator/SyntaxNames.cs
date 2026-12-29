@@ -66,14 +66,6 @@ internal static class SyntaxNames
             ? ((LiteralExpressionSyntax)expression).Token.ValueText
             : model.GetConstantValue(expression, cancellationToken).Value as string;
 
-    /// <summary>Whether <paramref name="expression"/> is the constant <see langword="true"/>.</summary>
-    public static bool IsTrue(SemanticModel model, ExpressionSyntax expression, CancellationToken cancellationToken) =>
-        expression.IsKind(SyntaxKind.TrueLiteralExpression)
-        || (
-            !expression.IsKind(SyntaxKind.FalseLiteralExpression)
-            && model.GetConstantValue(expression, cancellationToken).Value is true
-        );
-
     private static int _PositionOf(TypeSyntax type)
     {
         var body = type.FirstAncestorOrSelf<TypeDeclarationSyntax>()?.OpenBraceToken ?? default;

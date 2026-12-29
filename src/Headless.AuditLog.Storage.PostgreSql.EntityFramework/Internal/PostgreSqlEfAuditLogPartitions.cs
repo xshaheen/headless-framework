@@ -27,10 +27,17 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
     {
         Argument.IsPositive(olderThan);
 
+        var now = timeProvider.GetUtcNow();
+
+        if (olderThan >= now - DateTimeOffset.MinValue)
+        {
+            return 0;
+        }
+
         // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
         return await AmbientTransaction
-            .RunSuppressedAsync((self: this, olderThan, cancellationToken), static state =>
-                state.self._DropExpiredCoreAsync(state.olderThan, state.cancellationToken)
+            .RunSuppressedAsync((self: this, cutoff: (now - olderThan).UtcDateTime, cancellationToken), static state =>
+                state.self._DropExpiredCoreAsync(state.cutoff, state.cancellationToken)
             )
             .ConfigureAwait(false);
     }
@@ -49,17 +56,12 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
             .ConfigureAwait(false);
     }
 
-    private async Task<int> _DropExpiredCoreAsync(TimeSpan olderThan, CancellationToken cancellationToken)
+    private async Task<int> _DropExpiredCoreAsync(DateTime cutoff, CancellationToken cancellationToken)
     {
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         return await PostgreSqlEfAuditLogFunctions
-            .CallAsync(
-                context,
-                PostgreSqlAuditLogSql.DropPartitionsFunction,
-                [(timeProvider.GetUtcNow() - olderThan).UtcDateTime],
-                cancellationToken
-            )
+            .CallAsync(context, PostgreSqlAuditLogSql.DropPartitionsFunction, [cutoff], cancellationToken)
             .ConfigureAwait(false);
     }
 }

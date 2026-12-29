@@ -12,13 +12,15 @@ namespace Headless.Sql;
 public readonly record struct SqlKeyColumn(string Column, string Parameter);
 
 /// <summary>
-/// Reads one row by key and takes its update-intent lock until the transaction ends; when the row is absent, the key
-/// is locked where the engine can (a key-range lock), so two first writers of one key serialize. Clear
-/// <see cref="LockAbsentKey" /> to lock only a row that exists.
+/// Reads one row by key and takes its update-intent lock until the transaction ends. By default only an existing row
+/// is locked; set <see cref="LockAbsentKey" /> to also lock an absent key's range on SQL Server.
 /// </summary>
 /// <remarks>
 /// Its result set holds the row's <see cref="Columns" />, or no row. The lock is update-intent rather than shared: a
 /// reader that later writes in the same transaction would otherwise deadlock against a writer queued behind it.
+/// Do not mix <see cref="LockAbsentKey" /> (<c>HOLDLOCK</c> range locks) with <see cref="SqlUpsert" /> or
+/// <see cref="SqlInsertIfAbsent" /> on the same table: range locks and per-key application locks acquire in opposite
+/// orders and can deadlock.
 /// </remarks>
 /// <param name="Table">The quoted, qualified table.</param>
 /// <param name="Key">The row's key.</param>
@@ -29,16 +31,16 @@ public readonly record struct SqlKeyColumn(string Column, string Parameter);
 /// engine can use that index.
 /// </param>
 /// <param name="LockAbsentKey">
-/// Whether an absent row's key is locked, where the engine can. A key-range lock also covers the next stored key, so
-/// inserts between the two and writes of that next row wait for this transaction. Pass <see langword="false" /> when
-/// the caller writes nothing for an absent row, above all inside a caller's transaction, which can stay open long.
+/// Whether an absent row's key range is locked on SQL Server (<c>HOLDLOCK</c>). Defaults to <see langword="false" />:
+/// a key-range lock also covers the next stored key and can deadlock concurrent disjoint-key writers, while
+/// <see cref="SqlInsertIfAbsent" /> and <see cref="SqlUpsert" /> already serialize absent-key inserts per key.
 /// </param>
 public sealed record SqlLockedRead(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
     IReadOnlyList<string> Columns,
     string? KeyPredicate = null,
-    bool LockAbsentKey = true
+    bool LockAbsentKey = false
 );
 
 /// <summary>
@@ -75,8 +77,10 @@ public sealed record SqlFencedTransition(
 /// row: whether the row was inserted, then <see cref="Returning" />.
 /// </summary>
 /// <remarks>
-/// On an engine that cannot lock an absent key, a concurrent insert of the same key waits for the other transaction
-/// and then inserts nothing; the caller's next locked read finds the committed row.
+/// Run inside an active transaction: on SQL Server, absent-key inserts serialize through a transaction-owned
+/// <c>sp_getapplock</c> (raising error <c>51004</c> if <c>@@TRANCOUNT = 0</c>). On an engine that cannot lock an
+/// absent key, a concurrent insert of the same key waits for the other transaction and then inserts nothing; the
+/// caller's next locked read finds the committed row.
 /// </remarks>
 /// <param name="Table">The quoted, qualified table.</param>
 /// <param name="Key">The row's key; its parameters supply the key columns' values.</param>
@@ -102,6 +106,8 @@ public sealed record SqlInsertIfAbsent(
 /// a key already stored or repeated in the list. It returns no result set; its row count is the number of rows inserted.
 /// </summary>
 /// <remarks>
+/// Run inside an active transaction: on SQL Server, concurrent list inserts for the same <see cref="SharedKey" />
+/// serialize through a transaction-owned <c>sp_getapplock</c> (raising error <c>51004</c> if <c>@@TRANCOUNT = 0</c>).
 /// Bind the list with <see cref="ISqlDialect.AddListParameter{T}" />: one parameter carries it whole, so the statement's
 /// text does not change with the list's length. Transactions that insert overlapping lists can deadlock, so lock what
 /// the lists belong to first, such as their parent row.
@@ -114,8 +120,8 @@ public sealed record SqlInsertIfAbsent(
 /// <see cref="SqlColumnKind.KeyText" /> for a column compared ordinally.
 /// </param>
 /// <param name="KeyIndex">
-/// The unique index over exactly the shared key and list key columns. SQL Server locks key ranges in the index its
-/// existence check reads, so the statement pins this one: another index would lock keys the list does not name.
+/// The unique index over exactly the shared key and list key columns. SQL Server pins the existence check to this
+/// index with <c>FORCESEEK</c> so reads never scan unrelated keys.
 /// </param>
 public sealed record SqlInsertListIfAbsent(
     string Table,
@@ -192,6 +198,8 @@ public sealed record SqlDeleteBatch(
 /// then <see cref="Returning" /> as written (all null when the guard refused).
 /// </summary>
 /// <remarks>
+/// Run inside an active transaction: on SQL Server, absent-key inserts serialize through a transaction-owned
+/// <c>sp_getapplock</c> (raising error <c>51004</c> if <c>@@TRANCOUNT = 0</c>).
 /// <see cref="SqlDialectTokens.Now" /> is the statement's own clock. On SQL Server it is read after the key lock is
 /// taken; on PostgreSQL it is read when the statement starts, before it waits on a concurrent writer of the same key.
 /// A value that must never move backwards (a heartbeat) therefore takes the later of the stored value and the clock in

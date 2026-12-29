@@ -32,6 +32,17 @@ public sealed class RetryProcessorOptions
     public TimeSpan MaxPollingInterval { get; set; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
+    /// Maximum allowed value for <see cref="StartupDelayOverride"/>, matching <see cref="MaxPollingInterval"/>.
+    /// </summary>
+    internal static readonly TimeSpan MaxStartupDelayOverride = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// Overrides the randomized one-shot startup jitter before the first retry poll.
+    /// Internal test seam so simulated-clock hosts can park retry pickup deterministically.
+    /// </summary>
+    internal TimeSpan? StartupDelayOverride { get; set; }
+
+    /// <summary>
     /// Copies all properties of this instance to <paramref name="target"/>.
     /// </summary>
     internal void CopyTo(RetryProcessorOptions target)
@@ -40,6 +51,7 @@ public sealed class RetryProcessorOptions
         target.BaseInterval = BaseInterval;
         target.MaxPollingInterval = MaxPollingInterval;
         target.CircuitOpenRateThreshold = CircuitOpenRateThreshold;
+        target.StartupDelayOverride = StartupDelayOverride;
     }
 
     /// <summary>
@@ -70,5 +82,9 @@ internal sealed class RetryProcessorOptionsValidator : AbstractValidator<RetryPr
             .GreaterThanOrEqualTo(x => x.BaseInterval)
             .WithMessage("MaxPollingInterval must be >= BaseInterval.");
         RuleFor(x => x.CircuitOpenRateThreshold).ExclusiveBetween(0, 1);
+        RuleFor(x => x.StartupDelayOverride)
+            .GreaterThanOrEqualTo(TimeSpan.Zero)
+            .LessThanOrEqualTo(RetryProcessorOptions.MaxStartupDelayOverride)
+            .When(x => x.StartupDelayOverride.HasValue);
     }
 }

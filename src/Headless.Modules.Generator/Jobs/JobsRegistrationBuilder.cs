@@ -41,10 +41,6 @@ internal static class JobsRegistrationBuilder
         foreach (var job in jobs)
         {
             diagnostics.AddRange(job.Diagnostics);
-            if (job.UnresolvedDependency is { } unresolvedDependency)
-            {
-                diagnostics.Add(unresolvedDependency);
-            }
         }
 
         var jobModels = _DisambiguateInvokerNames(jobs.Where(job => job.Job is not null).Select(job => job.Job!))
@@ -149,19 +145,7 @@ internal static class JobsRegistrationBuilder
         {
             if (declaration is { Placement: MiddlewarePlacement.Assembly, Function: { } target })
             {
-                if (ownFunctions.Contains(target))
-                {
-                    diagnostics.Add(
-                        new(
-                            DiagnosticDescriptors.LocalAssemblyMiddlewareTarget,
-                            declaration.Location,
-                            new EquatableArray<string>([target])
-                        )
-                    );
-                    continue;
-                }
-
-                if (!referenced.Contains(target))
+                if (!ownFunctions.Contains(target) && !referenced.Contains(target))
                 {
                     diagnostics.Add(
                         new(

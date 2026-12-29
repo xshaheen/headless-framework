@@ -26,9 +26,6 @@ namespace Headless.UnitOfWork.Internal;
 /// </remarks>
 internal static class InDoubtCommitFaults
 {
-    private const int _SqlClientTimeoutNumber = -2;
-    private const byte _SqlClientConnectionClosingSeverity = 20;
-
     internal static UnitOfWorkInDoubtException? Classify(Exception exception, bool cancelledBeforeCommit) =>
         exception as UnitOfWorkInDoubtException
         ?? (IsInDoubt(exception, cancelledBeforeCommit) ? new UnitOfWorkInDoubtException(exception) : null);
@@ -57,17 +54,7 @@ internal static class InDoubtCommitFaults
 
         if (SqlServerTransientFaults.IsSqlClientException(databaseException))
         {
-            var errorNumber = SqlServerTransientFaults.GetErrorNumber(databaseException);
-            var severity = SqlServerTransientFaults.GetSeverity(databaseException);
-
-            if (errorNumber == _SqlClientTimeoutNumber || severity >= _SqlClientConnectionClosingSeverity)
-            {
-                return true;
-            }
-
-            // Fail closed: if either error number or severity could not be read (for example in a partially trimmed
-            // build without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
-            return errorNumber is null || severity is null;
+            return SqlServerTransientFaults.HasInDoubtCommitError(databaseException);
         }
 
         if (databaseException.SqlState is { } sqlState)

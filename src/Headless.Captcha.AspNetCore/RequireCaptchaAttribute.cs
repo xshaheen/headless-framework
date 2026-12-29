@@ -47,6 +47,6 @@ public sealed class RequireCaptchaAttribute : Attribute, IFilterFactory
     /// <inheritdoc />
     IFilterMetadata IFilterFactory.CreateInstance(IServiceProvider serviceProvider)
     {
-        return CaptchaResourceFilter.Instance;
+        return new CaptchaResourceFilter(this);
     }
 }

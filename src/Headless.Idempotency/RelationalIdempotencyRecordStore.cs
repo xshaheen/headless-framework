@@ -20,9 +20,9 @@ namespace Headless.Idempotency;
 /// <para>
 /// A locking read is followed, in the same batch, by a statement of its own that reads the clock, so the clock is read
 /// after the lock wait. An absent record is inserted by a statement that cannot raise a duplicate-key error inside a
-/// caller's transaction: on SQL Server the locking read already holds the key range, and on PostgreSQL a concurrent
-/// first insert of the same key waits for the other transaction and inserts nothing, after which the next locking read
-/// finds the committed row.
+/// caller's transaction: on SQL Server a per-key <c>sp_getapplock</c> serializes first writers without taking range
+/// locks, and on PostgreSQL a concurrent first insert of the same key waits for the other transaction and inserts
+/// nothing, after which the next locking read finds the committed row.
 /// </para>
 /// <para>
 /// A record's lease is a fenced row (<see cref="FencedRows" />): its five lease columns sit on the record row, and a

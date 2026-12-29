@@ -26,11 +26,17 @@ internal sealed class SequenceRequestResolver(ICurrentTenant currentTenant, IOpt
         return (new SequenceKey(tenantId, name, storedPartition), options.CurrentValue.GetPolicy(name));
     }
 
-    public SequencePolicy Policy(string name)
+    public (string TenantId, SequencePolicy Policy) ResolveForNumber(string name)
     {
         Argument.IsNotNullOrWhiteSpace(name);
+        Argument.HasMaxLength(name, SequenceFieldLimits.NameMaxLength);
+        Argument.IsPortableKey(name);
 
-        return options.CurrentValue.GetPolicy(name);
+        // Read and validate the tenant before the mode check so document-number calls enforce the same argument order
+        // as NextAsync.
+        var tenantId = _NormalizeTenantId(currentTenant.Id);
+
+        return (tenantId, options.CurrentValue.GetPolicy(name));
     }
 
     private static string _NormalizePartition(string? partition)

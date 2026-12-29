@@ -23,8 +23,8 @@ namespace Microsoft.EntityFrameworkCore.Migrations;
 /// <c>audit_log_entries</c>.
 /// </para>
 /// <para>
-/// The SQL Server Entity Framework audit package declares helpers of the same names. An application that references
-/// both packages calls a helper through its class, because the compiler cannot choose between them.
+/// Each database's Entity Framework audit package prefixes its helpers with its database name, so an application can
+/// reference both the PostgreSQL and SQL Server packages together without ambiguity.
 /// </para>
 /// </remarks>
 public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
@@ -87,6 +87,13 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
         if (ownerPurge)
         {
             sql.AppendLine(PostgreSqlAuditLogSql.OwnerPurge(schema, tableName, minimumRetention));
+        }
+        else
+        {
+            // Remove any SECURITY DEFINER purge function left behind when downgrading from Owner to SessionSetting.
+            sql.AppendLine(
+                $"DROP FUNCTION IF EXISTS {PostgreSqlAuditLogSql.Qualify(schema, PostgreSqlAuditLogSql.PurgeFunction(tableName))};"
+            );
         }
 
         // Partitions that exist already have no TRUNCATE guard of their own yet.
@@ -185,7 +192,8 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
         return migrationBuilder.Sql(
             new StringBuilder()
                 .AppendLine(PostgreSqlAuditLogSql.RequirePartitioned(schema, tableName))
-                .AppendLine(PostgreSqlAuditLogSql.PartitionFunctions(schema, tableName, minimumRetention))
+                .AppendLine(PostgreSqlAuditLogSql.EnsurePartitionsFunctionSql(schema, tableName))
+                .AppendLine(PostgreSqlAuditLogSql.DropPartitionsFunctionSql(schema, tableName, minimumRetention))
                 .Append(PostgreSqlAuditLogSql.EnsurePartitionsNow(schema, tableName, monthsAhead))
                 .ToString()
         );
@@ -226,7 +234,11 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
         var index = operations.FindIndex(operation =>
             operation is CreateTableOperation create
             && string.Equals(create.Name, tableName, StringComparison.Ordinal)
-            && string.Equals(create.Schema, schema, StringComparison.Ordinal)
+            && string.Equals(
+                string.IsNullOrEmpty(create.Schema) ? "public" : create.Schema,
+                schema,
+                StringComparison.Ordinal
+            )
         );
 
         if (index < 0)
@@ -235,13 +247,6 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
         }
 
         var template = PostgreSqlAuditLogSql.TemplateTable(tableName);
-
-        Argument.IsTrue(
-            template.Length <= StorageIdentifier.PostgreSql.IdentifierMaxLength,
-            $"'{tableName}' leaves no room for the template table '{template}' the partitioned audit log is created from.",
-            "table"
-        );
-
         var create = (CreateTableOperation)operations[index];
         List<MigrationOperation> added =
         [

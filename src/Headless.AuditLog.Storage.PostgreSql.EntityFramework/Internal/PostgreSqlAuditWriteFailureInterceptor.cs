@@ -35,17 +35,12 @@ internal sealed partial class PostgreSqlAuditWriteFailureInterceptor(
 
     internal static bool IsAuditWriteFailure(Exception exception, string schema, string tableName)
     {
-        var partitionPrefix = $"{tableName}_";
-
         for (var current = exception; current is not null; current = current.InnerException)
         {
             if (
                 current is PostgresException { SchemaName: { } faultSchema, TableName: { } table }
                 && string.Equals(faultSchema, schema, StringComparison.Ordinal)
-                && (
-                    string.Equals(table, tableName, StringComparison.Ordinal)
-                    || table.StartsWith(partitionPrefix, StringComparison.Ordinal)
-                )
+                && _MatchesAuditTableOrPartition(table, tableName)
             )
             {
                 return true;
@@ -55,11 +50,48 @@ internal sealed partial class PostgreSqlAuditWriteFailureInterceptor(
         return false;
     }
 
+    private static bool _MatchesAuditTableOrPartition(string table, string tableName)
+    {
+        if (string.Equals(table, tableName, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (
+            table.Length <= tableName.Length
+            || !table.StartsWith(tableName, StringComparison.Ordinal)
+            || table[tableName.Length] != '_'
+        )
+        {
+            return false;
+        }
+
+        var suffix = table.AsSpan(tableName.Length + 1);
+
+        if (suffix is "default")
+        {
+            return true;
+        }
+
+        // Monthly partitions are named "{tableName}_YYYY_MM".
+        return suffix.Length == 7
+            && char.IsAsciiDigit(suffix[0])
+            && char.IsAsciiDigit(suffix[1])
+            && char.IsAsciiDigit(suffix[2])
+            && char.IsAsciiDigit(suffix[3])
+            && suffix[4] == '_'
+            && char.IsAsciiDigit(suffix[5])
+            && char.IsAsciiDigit(suffix[6]);
+    }
+
     private void _LogIfAuditWrite(DbContext? context, Exception exception)
     {
         var options = storageOptions.Value;
         var entity = context?.Model.FindEntityType(typeof(AuditLogEntry));
-        var schema = entity?.GetSchema() is { Length: > 0 } mappedSchema ? mappedSchema : options.Schema;
+        var schema =
+            entity is null ? options.Schema
+            : entity.GetSchema() is { Length: > 0 } mappedSchema ? mappedSchema
+            : "public";
         var tableName = entity?.GetTableName()
             ?? HeadlessStorageNaming.Resolve(
                 options.TableName,

@@ -54,6 +54,10 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
         );
 
         diagnostics.Select(d => d.Id).Should().BeEquivalentTo(["HRESX003", "HRESX004"]);
+        diagnostics
+            .Single(d => string.Equals(d.Id, "HRESX003", StringComparison.Ordinal))
+            .Severity.Should()
+            .Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning);
     }
 
     [Fact]

@@ -15,7 +15,6 @@ internal readonly record struct ReferencedFact(string Kind, ITypeSymbol Subject)
         Identity = ModuleFactReader.ValueOf<string>(attribute, nameof(Identity));
         Related = ModuleFactReader.ValueOf<ITypeSymbol>(attribute, nameof(Related));
         Member = ModuleFactReader.ValueOf<string>(attribute, nameof(Member));
-        IsConsumedElsewhere = ModuleFactReader.ValueOf<object>(attribute, "ConsumedElsewhere") is true;
     }
 
     /// <summary>The durable name of the declaration, or <see langword="null"/>.</summary>
@@ -26,7 +25,4 @@ internal readonly record struct ReferencedFact(string Kind, ITypeSymbol Subject)
 
     /// <summary>The member of <see cref="Subject"/> that holds the declaration, or <see langword="null"/>.</summary>
     public string? Member { get; init; }
-
-    /// <summary>Whether something this host does not run uses the declaration.</summary>
-    public bool IsConsumedElsewhere { get; init; }
 }

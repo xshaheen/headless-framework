@@ -20,8 +20,8 @@ internal sealed class RequestHandlerSection : ModuleSection
 
     public override ImmutableArray<RoleInterface> Roles =>
         [
-            new(_Namespace, "IRequestHandler`1", IsConstructed: true, RequestHandler.Parse),
-            new(_Namespace, "IRequestHandler`2", IsConstructed: true, RequestHandler.Parse),
+            new(_Namespace, "IRequestHandler`1", RequestHandler.Parse),
+            new(_Namespace, "IRequestHandler`2", RequestHandler.Parse),
         ];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>

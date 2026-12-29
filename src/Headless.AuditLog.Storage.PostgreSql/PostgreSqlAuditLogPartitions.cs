@@ -41,6 +41,13 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
         Argument.IsPositive(olderThan);
         _EnsurePartitioned();
 
+        var now = timeProvider.GetUtcNow();
+
+        if (olderThan >= now - DateTimeOffset.MinValue)
+        {
+            return 0;
+        }
+
         var function = PostgreSqlAuditLogSql.Qualify(
             table.Schema,
             PostgreSqlAuditLogSql.DropPartitionsFunction(table.Name)
@@ -51,7 +58,7 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
         command.CommandText = $"SELECT {function}(@Cutoff);";
-        table.Dialect.AddParameter(command, "Cutoff", SqlColumnType.Timestamp, timeProvider.GetUtcNow() - olderThan);
+        table.Dialect.AddParameter(command, "Cutoff", SqlColumnType.Timestamp, now - olderThan);
 
         return Convert.ToInt32(
             await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),

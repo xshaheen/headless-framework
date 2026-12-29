@@ -753,27 +753,48 @@ public static partial class PublishedPortProbes
             CommandTimeout = 5,
         }.ConnectionString;
 
+        return await ExecuteSqlServerMachineNameQueryAsync(
+                async ct =>
+                {
+                    var connection = new SqlConnection(connectionString);
+
+                    await using (connection.ConfigureAwait(false))
+                    {
+                        await connection.OpenAsync(ct).ConfigureAwait(false);
+                        var command = new SqlCommand(
+                            "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('MachineName'))",
+                            connection
+                        );
+
+                        await using (command.ConfigureAwait(false))
+                        {
+                            return (string?)await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                        }
+                    }
+                },
+                hostName,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    internal static async Task<PublishedPortReply> ExecuteSqlServerMachineNameQueryAsync(
+        Func<CancellationToken, Task<string?>> query,
+        string hostName,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
-            var connection = new SqlConnection(connectionString);
+            var answered = await query(cancellationToken).ConfigureAwait(false);
 
-            await using (connection.ConfigureAwait(false))
-            {
-                await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                var command = new SqlCommand(
-                    "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('MachineName'))",
-                    connection
-                );
-
-                await using (command.ConfigureAwait(false))
-                {
-                    var answered = (string?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-
-                    return string.Equals(answered, hostName, StringComparison.OrdinalIgnoreCase)
-                        ? PublishedPortReply.Container
-                        : PublishedPortReply.AnotherListener;
-                }
-            }
+            return string.Equals(answered, hostName, StringComparison.OrdinalIgnoreCase)
+                ? PublishedPortReply.Container
+                : PublishedPortReply.AnotherListener;
+        }
+        catch (Exception e) when (SqlServerQueryStore.IsSqlClientCancellation(e, cancellationToken))
+        {
+            throw new OperationCanceledException("SQL Server port probe was cancelled.", e, cancellationToken);
         }
         catch (SqlException)
         {

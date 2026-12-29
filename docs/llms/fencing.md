@@ -592,7 +592,7 @@ The lease row stores progress as `Progress varbinary(max)` plus `ProgressContrac
 
 ### Design and runtime behavior
 
-- The verbs are the shared relational store's (see [Headless.Fencing.Sql](#headlessfencingsql)). Two first grants of one key serialize on a key-range lock, so the insert never collides. A caller's `XACT_ABORT ON` transaction is never doomed by a lease statement.
+- The verbs are the shared relational store's (see [Headless.Fencing.Sql](#headlessfencingsql)). Two first grants of one key serialize on a per-key transaction-owned `sp_getapplock` (without `HOLDLOCK` range locks), so the insert never collides. A caller's `XACT_ABORT ON` transaction is never doomed by a lease statement.
 - Sweep claims and purge batches skip rows another transaction holds, with or without read committed snapshot isolation.
 - The autonomous path opens its own connection at READ COMMITTED and retries a transient fault raised before the commit (a deadlock or snapshot update conflict, 1205, 3960, a lock timeout, 1222, or a connection fault EF Core's SQL Server retry set covers) up to 3 attempts with a jittered delay between them, never a fault from the commit; the enlisted path runs on the unit's own connection and transaction with no retry.
 - The table and sequence are one schema step (`Fencing/1`) that `resources provision` applies through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts).

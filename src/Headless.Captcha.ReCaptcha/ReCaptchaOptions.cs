@@ -55,7 +55,7 @@ internal sealed class ReCaptchaOptionsValidator : AbstractValidator<ReCaptchaOpt
 {
     public ReCaptchaOptionsValidator()
     {
-        RuleFor(x => x.VerifyBaseUrl).HttpsOrLoopbackHttpUrl();
+        RuleFor(x => x.VerifyBaseUrl).NotEmpty().HttpsOrLoopbackHttpUrl();
         RuleFor(x => x.SiteSecret).NotEmpty();
         RuleFor(x => x.SiteKey).NotEmpty();
         RuleFor(x => x.MinimumScore).InclusiveBetween(0f, 1f);

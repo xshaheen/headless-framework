@@ -35,9 +35,13 @@ internal sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider
         }
 
         _keys = keys.ToFrozenDictionary(StringComparer.Ordinal);
-        _activeKeyId = _keys.ContainsKey(options.ActiveKeyId)
-            ? options.ActiveKeyId
-            : throw new ArgumentException("ActiveKeyId must name one of the configured local keys.", nameof(options));
+        _activeKeyId =
+            options.ActiveKeyId is not null && _keys.ContainsKey(options.ActiveKeyId)
+                ? options.ActiveKeyId
+                : throw new ArgumentException(
+                    "ActiveKeyId must name one of the configured local keys.",
+                    nameof(options)
+                );
     }
 
     public string Name => ProviderName;

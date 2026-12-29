@@ -29,8 +29,8 @@ internal sealed record SequencesSummaryView(
 /// <summary>The policy a counter's name resolves to now.</summary>
 /// <param name="TimeZone">The time zone id the date tokens and the reset period are decided in.</param>
 internal sealed record SequencePolicyView(
-    long Start,
-    long Step,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString)] long Start,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString)] long Step,
     SequenceMode Mode,
     int BlockSize,
     SequenceReset Reset,
@@ -65,7 +65,7 @@ internal sealed record SequenceCounterView(
     bool IsHost,
     string Name,
     string Partition,
-    long Value,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString)] long Value,
     DateTimeOffset UpdatedAt,
     string? LastNumber,
     bool IsCurrentPartition,

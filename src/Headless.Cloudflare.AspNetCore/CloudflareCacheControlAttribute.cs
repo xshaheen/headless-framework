@@ -78,9 +78,20 @@ public sealed class CloudflareCacheControlAttribute(int maxAgeSeconds)
 /// <c>WithNoCloudflareCache()</c>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
-public sealed class NoCloudflareCacheAttribute : Attribute, ICloudflareCacheControlMetadata, IResourceFilter
+public sealed class NoCloudflareCacheAttribute
+    : Attribute,
+        ICloudflareCacheControlMetadata,
+        IAuthorizationFilter,
+        IOrderedFilter,
+        IResourceFilter
 {
     CdnCacheControlOptions ICloudflareCacheControlMetadata.Options => CdnCacheControlOptions.NoStoreOptions;
+
+    // Run ahead of other MVC authorization filters so a short-circuited authorization response still gets no-store.
+    int IOrderedFilter.Order => int.MinValue;
+
+    void IAuthorizationFilter.OnAuthorization(AuthorizationFilterContext context) =>
+        CloudflareEdgeCache.Register(context.HttpContext);
 
     void IResourceFilter.OnResourceExecuting(ResourceExecutingContext context) =>
         CloudflareEdgeCache.Register(context.HttpContext);

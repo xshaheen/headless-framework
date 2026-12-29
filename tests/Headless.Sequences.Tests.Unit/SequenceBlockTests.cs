@@ -201,6 +201,47 @@ public sealed class SequenceBlockTests : TestBase
         store.Calls.Should().Equal((3L, 3L));
     }
 
+    [Fact]
+    public async Task should_refill_instead_of_wrapping_an_exhausted_int_max_block()
+    {
+        // given
+        var store = new CounterStore();
+        var options = new SequencesOptions { DefaultPolicy = new SequencePolicy { BlockSize = int.MaxValue } };
+        var (generator, blocks) = _Create(store, options, new FakeTimeProvider());
+
+        var first = await generator.NextAsync("receipt", cancellationToken: AbortToken);
+        first.Should().Be(1);
+
+        // Advance the cached block's counter to the last valid slot so the next call exhausts it without taking 2^31 steps.
+        var entriesField = typeof(SequenceBlocks).GetField(
+            "_entries",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+        )!;
+        var entries = (System.Collections.IDictionary)entriesField.GetValue(blocks)!;
+        var entry = entries[new SequenceKey("", "receipt", "")]!;
+        var currentField = entry
+            .GetType()
+            .GetField("_current", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var block = currentField.GetValue(entry)!;
+        var takenField = block
+            .GetType()
+            .GetField("_taken", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        takenField.SetValue(
+            block,
+            Convert.ChangeType(int.MaxValue - 2, takenField.FieldType, CultureInfo.InvariantCulture)
+        );
+
+        var lastOfFirstBlock = await generator.NextAsync("receipt", cancellationToken: AbortToken);
+        lastOfFirstBlock.Should().Be(int.MaxValue);
+
+        // when: the exhausted block must refill rather than wrapping its counter to int.MinValue
+        var firstOfSecondBlock = await generator.NextAsync("receipt", cancellationToken: AbortToken);
+
+        // then
+        firstOfSecondBlock.Should().Be((long)int.MaxValue + 1);
+        store.Calls.Should().HaveCount(2);
+    }
+
     private static SequenceGenerator _Generator(
         CounterStore store,
         SequencePolicy policy,
@@ -284,7 +325,7 @@ public sealed class SequenceBlockTests : TestBase
             CancellationToken cancellationToken = default
         ) => throw new NotSupportedException();
 
-        public ValueTask<long> AdvanceEnlistedAsync(
+        public ValueTask<long?> AdvanceEnlistedAsync(
             IUnitOfWork unitOfWork,
             SequenceKey key,
             long value,

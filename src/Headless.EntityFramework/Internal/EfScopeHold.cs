@@ -157,16 +157,19 @@ internal static class EfScopeHold
     /// <summary>The hold's statements, with the table and column names the model maps.</summary>
     private sealed class Statements
     {
+        private readonly Type _scopeType;
         private readonly IColumnMapping[] _key;
         private readonly string[] _parameters;
         private readonly string _heldParameter;
         private readonly string _table;
         private readonly string _keyColumns;
+        private readonly string _keySignature;
         private readonly string _revision;
 
         public Statements(DbContext context, Type scopeType)
         {
             Context = context;
+            _scopeType = scopeType;
             var helper = context.GetService<ISqlGenerationHelper>();
             var entity = context.Model.FindEntityType(scopeType)!;
             var mapping = entity.GetTableMappings().Single();
@@ -185,6 +188,7 @@ internal static class EfScopeHold
             _heldParameter = helper.GenerateParameterName("held");
             _table = helper.DelimitIdentifier(mapping.Table.Name, mapping.Table.Schema);
             _keyColumns = string.Join(", ", _key.Select(x => helper.DelimitIdentifier(x.Column.Name)));
+            _keySignature = string.Join(',', _key.Select(x => helper.DelimitIdentifier(x.Column.Name)));
             _revision = helper.DelimitIdentifier(
                 mapping.ColumnMappings.Single(x => x.Property.Name is RevisionProperty).Column.Name
             );
@@ -208,20 +212,73 @@ internal static class EfScopeHold
             ON CONFLICT ({_keyColumns}) DO UPDATE SET {_revision} = stored.{_revision} + 1
             """;
 
-        // The existence check locks the row, or the key's range when there is none, so two first writers never collide:
-        // a duplicate key would doom a caller's transaction that runs with XACT_ABORT ON. The seeks keep a plan compiled
-        // on an almost empty table from scanning rows other transactions hold. A snapshot that hides the row leaves the
-        // update with nothing to change, which @held reports; a row count would depend on the session's NOCOUNT.
-        private string SqlServerUpsert => $"""
+        // Existing rows take only a point UPDLOCK with REPEATABLEREAD (never HOLDLOCK range locks, which deadlock
+        // concurrent disjoint-scope writers across rollbacks; REPEATABLEREAD also avoids SERIALIZABLE range locks while
+        // the UPDATE runs under the session's isolation so stale SNAPSHOT callers raise 3960 or @held = 0). When the
+        // row is absent, a per-key transaction-owned sp_getapplock serializes first writers of that exact scope before
+        // re-checking, so a duplicate key never dooms a caller's transaction running with XACT_ABORT ON. The seeks keep
+        // a plan compiled on an almost empty table from scanning rows other transactions hold.
+        private string SqlServerUpsert => field ??= _BuildSqlServerUpsert();
+
+        private string _BuildSqlServerUpsert() => $"""
             SET {_heldParameter} = 1;
-            IF EXISTS (SELECT 1 FROM {_table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {Filter})
+            IF EXISTS (SELECT 1 FROM {_table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {Filter})
             BEGIN
                 UPDATE stored SET {_revision} = {_revision} + 1 FROM {_table} AS stored WITH (FORCESEEK) WHERE {Filter};
                 IF @@ROWCOUNT = 0 SET {_heldParameter} = 0;
             END
             ELSE
-                {Insert};
+            BEGIN
+                IF @@TRANCOUNT = 0 THROW 51004, N'This statement requires an active transaction on SQL Server.', 1;
+                DECLARE @hfLockResource nvarchar(255) = {_SqlServerLockResource()};
+                DECLARE @hfLockResult int, @hfLockError int, @hfLockMessage nvarchar(2048);
+                EXEC @hfLockResult = sp_getapplock @Resource = @hfLockResource, @LockMode = N'Exclusive', @LockOwner = N'Transaction';
+                IF @hfLockResult < 0 BEGIN SET @hfLockError = CASE @hfLockResult WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET @hfLockMessage = CASE @hfLockResult WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW @hfLockError, @hfLockMessage, 1; END;
+                IF EXISTS (SELECT 1 FROM {_table} WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK) WHERE {Filter})
+                BEGIN
+                    UPDATE stored SET {_revision} = {_revision} + 1 FROM {_table} AS stored WITH (FORCESEEK) WHERE {Filter};
+                    IF @@ROWCOUNT = 0 SET {_heldParameter} = 0;
+                END
+                ELSE
+                    {Insert};
+            END;
             """;
+
+        // Matches SqlServerDialect's hf:key: resource formula on binary/case-sensitive scope columns so raw-SQL and EF
+        // Core holds serialize on the same lock, while folding ASCII case on case-insensitive columns.
+        private string _SqlServerLockResource()
+        {
+            // EF omits collations from the runtime model; the design-time model supplies the column collations.
+            var designModel = Context.GetService<IDesignTimeModel>().Model;
+            var designEntity = designModel.FindEntityType(_scopeType);
+            var defaultCollation = designModel.GetCollation();
+            var table = _table.Replace("'", "''", StringComparison.Ordinal);
+            var signature = _keySignature.Replace("'", "''", StringComparison.Ordinal);
+            var payload = string.Concat(
+                _parameters.Select(
+                    (parameter, index) =>
+                    {
+                        var collation = designEntity
+                            ?.FindProperty(_key[index].Property.Name)
+                            ?.GetTableColumnMappings()
+                            .FirstOrDefault()
+                            ?.Column.Collation
+                            ?? defaultCollation;
+                        var caseSensitive =
+                            collation is not null
+                            && (
+                                collation.Contains("_BIN", StringComparison.OrdinalIgnoreCase)
+                                || collation.Contains("_CS", StringComparison.OrdinalIgnoreCase)
+                            );
+                        var value = caseSensitive ? $"RTRIM({parameter})" : $"UPPER(RTRIM({parameter}))";
+
+                        return $" + CONVERT(binary(4), ISNULL(DATALENGTH({value}), -1)) + ISNULL(CONVERT(varbinary(max), {value}), 0x)";
+                    }
+                )
+            );
+
+            return $"N'hf:key:' + CONVERT(nvarchar(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max), N'{table}') + 0x00000000 + CONVERT(varbinary(max), N'{signature}') + 0x00000000{payload}), 2)";
+        }
 
         // The mapped length rather than the option's value: an application may map its column wider. A column type the
         // application names replaces the length, and the type mapping then holds the size, if the type has one.

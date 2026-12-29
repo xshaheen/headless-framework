@@ -46,8 +46,8 @@ export interface SequencesSummary {
 }
 
 export interface SequencePolicy {
-  start: number
-  step: number
+  start: string
+  step: string
   mode: SequenceMode
   blockSize: number
   reset: SequenceReset
@@ -65,7 +65,7 @@ export interface SequenceCounter {
   name: string
   /** Empty for a counter with no partition. */
   partition: string
-  value: number
+  value: string
   updatedAt: string
   lastNumber: string | null
   isCurrentPartition: boolean
@@ -100,12 +100,48 @@ export function readSummary(value: unknown): SequencesSummary {
   }
 }
 
+const int64Pattern = /^-?\d+$/
+const int64Min = -9223372036854775808n
+const int64Max = 9223372036854775807n
+const int64Formatters = new Map<string, Intl.NumberFormat>()
+
+/** Reads a signed 64-bit integer serialized as a base-10 string so values above 2^53 - 1 keep every digit. */
+function readInt64(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !int64Pattern.test(value)) {
+    throw shapeError(field)
+  }
+
+  const parsed = BigInt(value)
+
+  if (parsed < int64Min || parsed > int64Max) {
+    throw shapeError(field)
+  }
+
+  return value
+}
+
+/** Formats a base-10 64-bit integer string in `locale` without rounding values above `Number.MAX_SAFE_INTEGER`. */
+export function formatInt64(locale: string, value: string): string {
+  let formatter = int64Formatters.get(locale)
+
+  if (!formatter) {
+    if (int64Formatters.size >= 8) {
+      int64Formatters.clear()
+    }
+
+    formatter = new Intl.NumberFormat(locale)
+    int64Formatters.set(locale, formatter)
+  }
+
+  return formatter.format(BigInt(value))
+}
+
 function readPolicy(value: unknown): SequencePolicy {
   const item = record(value, 'policy')
 
   return {
-    start: count(item.start, 'start'),
-    step: count(item.step, 'step'),
+    start: readInt64(item.start, 'start'),
+    step: readInt64(item.step, 'step'),
     mode: oneOf(sequenceModes, item.mode, 'mode'),
     blockSize: count(item.blockSize, 'block size'),
     reset: oneOf(sequenceResets, item.reset, 'reset'),
@@ -124,7 +160,7 @@ export function readCounter(value: unknown): SequenceCounter {
     isHost: flag(item.isHost, 'host flag'),
     name: text(item.name, 'name'),
     partition: text(item.partition, 'partition'),
-    value: count(item.value, 'value'),
+    value: readInt64(item.value, 'value'),
     updatedAt: text(item.updatedAt, 'update time'),
     lastNumber: optionalText(item.lastNumber, 'last number'),
     isCurrentPartition: flag(item.isCurrentPartition, 'current partition flag'),

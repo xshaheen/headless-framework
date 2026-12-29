@@ -259,10 +259,10 @@ options.ExpectedHostName = "example.com"; // v2 and v3 (default null: not checke
 - **Verdict.** `Success` is the full verdict, not Google's raw `success` flag. Google's flag says only that the token is valid for the site key: a bot gets a valid v3 token with a low score, and a token minted for one page's action verifies on any other. A v3 result passes only with a score of at least `MinimumScore`. A v3 response with no score fails, even when `MinimumScore` is `0`. When set, the action must equal `ExpectedAction` (case-sensitive), and the host name must equal `ExpectedHostName` (ignoring case). v2 checks only the host name.
 - **Error codes.** A failed check sets `Success = false` and adds `score-too-low`, `action-mismatch`, or `hostname-mismatch` to `ErrorCodes`. `result.ToReCaptchaErrors()` parses `ErrorCodes` into `ReCaptchaError` values, including `ScoreTooLow`, `ActionMismatch`, and `HostNameMismatch`.
 - **Score.** `ReCaptchaV3VerifyResult.Score` is between 0.0 and 1.0 when Google returns one, otherwise `0`. It is reported even when the score check fails.
-- **No retry.** The siteverify POST is never retried, because a token is single-use and a replay fails. A host-wide resilience handler, such as `AddHeadless()` service defaults, is removed from this client so it cannot retry either.
+- **No retry or redirects.** The siteverify POST is never retried, because a token is single-use and a replay fails. A host-wide resilience handler, such as `AddHeadless()` service defaults, is removed from this client so it cannot retry either. Automatic HTTP redirects are disabled on the primary handler so redirects cannot leak the site secret or turn POST into GET.
 - **HTTP failure.** Before `VerifyAsync` throws for an unsuccessful response, it logs a warning with the status code. The response body is logged only when `IHostEnvironment.IsDevelopment()` is true, because it can echo request detail. A host with no environment counts as Production.
 - **Language.** The script URL gets `?hl=` from `ICaptchaLanguageCodeProvider`.
-- **Tag helpers.** `<recaptcha-script-v2>`, `<recaptcha-div-v2>`, the `recaptcha-v2-*` attributes on any element (`recaptcha-v2-theme`, `recaptcha-v2-size`, `recaptcha-v2-badge`, `recaptcha-v2-tab-index`, `recaptcha-v2-callback`, `recaptcha-v2-expired-callback`, `recaptcha-v2-error-callback`), `<recaptcha-script-v3>`, and `<recaptcha-script-v3-js>`.
+- **Tag helpers.** `<recaptcha-script-v2>`, `<recaptcha-div-v2>`, the `recaptcha-v2-*` attributes on any element (`recaptcha-v2-theme`, `recaptcha-v2-size`, `recaptcha-v2-badge`, `recaptcha-v2-tab-index`, `recaptcha-v2-callback`, `recaptcha-v2-expired-callback`, `recaptcha-v2-error-callback`), `<recaptcha-script-v3>`, and `<recaptcha-script-v3-js>`. `<recaptcha-script-v3-js>` requires a valid JavaScript identifier `callback` when `execute` is `true` (the default) and throws `InvalidOperationException` otherwise. Widget tag helpers merge `g-recaptcha` into any existing `class` attribute.
 
 ---
 
@@ -345,16 +345,17 @@ options.ExpectedHostName = "example.com"; // default null: not checked
 ```
 
 - `SiteKey` and `SiteSecret` must not be empty.
-- `VerifyBaseUrl` must be HTTPS, or HTTP on loopback for a test server, with no user info. It sets both the siteverify endpoint and the `<turnstile-script>` URL, so a test stub needs one setting.
+- `ExpectedAction` and `ExpectedHostName` must be `null` or non-blank.
+- `VerifyBaseUrl` must be non-empty HTTPS, or HTTP on loopback for a test server, with no user info. It sets both the siteverify endpoint and the `<turnstile-script>` URL, so a test stub needs one setting.
 
 ### Design and runtime behavior
 
 - **Verdict.** When set, the token's action must equal `ExpectedAction` (case-sensitive) and its host name must equal `ExpectedHostName` (ignoring case). A mismatch returns `Success = false` with `action-mismatch` or `hostname-mismatch` in `ErrorCodes`. Unset, the verdict says only that the token is valid for the site key.
 - **No score.** `TurnstileVerifyResult` adds `CData` (the `cdata` the widget echoed) and `Metadata` (the Enterprise `metadata` object as a `JsonElement?`), but no score.
 - **Re-verification.** Set `TurnstileVerifyRequest.IdempotencyKey` to verify the same token again without a duplicate-token error, for example on a retried request. Through the base `ICaptchaVerifier`, the key is sent only when the request object is a `TurnstileVerifyRequest`. The `Headless.Captcha.AspNetCore` filters send a plain `CaptchaVerifyRequest` and never forward a client's `idempotency_key`, so a retried request needs a fresh token.
-- **No retry.** The siteverify POST is never retried, and a host-wide resilience handler is removed from this client, as for reCAPTCHA.
+- **No retry or redirects.** The siteverify POST is never retried, a host-wide resilience handler is removed from this client, and automatic HTTP redirects are disabled on the primary handler, as for reCAPTCHA.
 - **HTTP failure.** Logged as for reCAPTCHA: a warning with the status code, and the body only in Development.
-- **Tag helpers.** `<turnstile-script>` (properties `ScriptAsync`, `ScriptDefer`, `ExplicitRender`, `Onload`) renders `turnstile/v0/api.js`. `<turnstile-widget>` renders `<div class="cf-turnstile" data-sitekey="…">`. The widget's `data-language` defaults to the value from `ICaptchaLanguageCodeProvider`.
+- **Tag helpers.** `<turnstile-script>` (properties `ScriptAsync`, `ScriptDefer`, `ExplicitRender`, `Onload`) renders `turnstile/v0/api.js`. `<turnstile-widget>` renders `<div class="cf-turnstile" data-sitekey="…">`, merging `cf-turnstile` into any existing `class` attribute. The widget's `data-language` defaults to the value from `ICaptchaLanguageCodeProvider`.
 - **Widget attributes.** Each `<turnstile-widget>` attribute renders the matching Cloudflare `data-*` attribute. An unset or blank attribute renders nothing, so Cloudflare's default applies. Booleans render as `true` or `false`, and numbers use the invariant culture.
 
   | Razor attribute | Renders | Values |
@@ -449,8 +450,8 @@ options.DefaultProviderName = null; // default: the default provider; set to ver
 ### Design and runtime behavior
 
 - **Order.** `RequireCaptcha()` wraps the endpoint's request delegate, and `[RequireCaptcha]` is an MVC resource filter. Both run before model binding, so a malformed body without a token answers `g:captcha_required`, not a binding error.
-- **Token source.** The header wins. Without it, an `application/x-www-form-urlencoded` body is read up to `MaxFormBodyBytes`, then a `multipart/form-data` body when `AllowMultipartFormToken` is `true`. The parsed form stays cached, so `[FromForm]` binding still works. Two header values or two values of one form field are refused.
-- **Responses.** Every refusal is a `ProblemDetails` with `error.code` and a `detail` localized for the request culture in English, Arabic, and Egyptian Arabic. When the host registers `IProblemDetailsCreator`, it builds the response.
+- **Token source.** The header wins. A whitespace-only header or form field value is treated as absent, so lookup falls through to the form or the next configured form field. Without a header token, an `application/x-www-form-urlencoded` body is read up to `MaxFormBodyBytes`, then a `multipart/form-data` body when `AllowMultipartFormToken` is `true`. The parsed form stays cached, so `[FromForm]` binding still works. Two header values or two values of one form field are refused.
+- **Responses.** Every refusal is a `ProblemDetails` with `error.code` and a `detail` localized for the request culture in English, Arabic, and Egyptian Arabic. When the host registers `IProblemDetailsCreator`, it builds the response and promotes the localized error description to `detail`.
 
   | Status | `error.code` | When |
   | --- | --- | --- |
@@ -461,6 +462,6 @@ options.DefaultProviderName = null; // default: the default provider; set to ver
   `CaptchaErrors.Codes` holds the three codes (namespace `Headless.Captcha`).
 - **Fail closed.** A missing `AddHeadlessCaptcha` registration or an unknown provider name throws `InvalidOperationException` on every protected request, before the token is read. A verifier exception after the client disconnected propagates instead of answering `503`.
 - **Provider.** `RequireCaptcha(providerName: "name")` and `[RequireCaptcha(ProviderName = "name")]` verify through `ICaptchaProvider.GetVerifier(name)`. Without a name, `DefaultProviderName` applies, then the default `ICaptchaVerifier`. reCAPTCHA v2 reports no `action`, so setting `action` or `ExpectedAction` on an endpoint verified by a v2 provider refuses every token.
-- **Combined requirements.** Every requirement on an endpoint applies: a group's and its endpoint's, a controller's and its action's, or a `MapControllers().RequireCaptcha()` convention's and an attribute's. Each provider sees the token once per request, because tokens are single-use, and each requirement adds its own action check. A group requiring `"login"` and an endpoint requiring `"signup"` refuse every token.
+- **Combined requirements.** Every requirement on an endpoint applies: a group's and its endpoint's, a controller's and its action's, a global MVC filter registration (`MvcOptions.Filters.Add<RequireCaptchaAttribute>()` or `AddService<RequireCaptchaAttribute>()`), or a `MapControllers().RequireCaptcha()` convention's and an attribute's. Each provider sees the token once per request, because tokens are single-use, and each requirement adds its own action check. A group requiring `"login"` and an endpoint requiring `"signup"` refuse every token.
 - **Skip.** `SkipCaptcha()` on a Minimal API endpoint or group and `[SkipCaptcha]` on a controller or action turn the check off, in any order and at any level. Implement `ISkipCaptchaMetadata` on your own attribute for the same effect.
 - **Request sent.** The filters send a plain `CaptchaVerifyRequest` with the token and the client address. An IPv4 address on a dual-stack socket is sent as IPv4. The filters never send a Turnstile `IdempotencyKey`, so a client cannot replay its own token.

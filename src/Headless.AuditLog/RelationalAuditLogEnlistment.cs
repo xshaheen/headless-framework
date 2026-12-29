@@ -19,17 +19,13 @@ internal sealed partial class RelationalAuditLogEnlistment(
     ILogger<RelationalAuditLogEnlistment>? logger = null
 )
 {
-    // Process-wide dedup keyed on the unexpected connection's type name. Logs each distinct
-    // mismatch shape once — multi-tenant or multi-store deployments with different misconfigs
-    // each surface their own warning rather than the first mismatch silencing all others.
-    private static readonly ConcurrentDictionary<string, byte> _WarnedConnectionTypes = new(StringComparer.Ordinal);
+    // Per-host singleton dedup keyed on the unexpected connection's type name. Logs each distinct
+    // mismatch shape once per host so multiple hosts in one process stay isolated.
+    private readonly ConcurrentDictionary<string, byte> _warnedConnectionTypes = new(StringComparer.Ordinal);
 
-    // Process-wide dedup keyed on the context type name for the "no ambient transaction" path.
-    // Fires once per distinct context shape where the caller never opened a transaction — audit rows
-    // then commit on a separate connection and are NOT atomic with the caller's work.
-    private static readonly ConcurrentDictionary<string, byte> _WarnedMissingTransactionContexts = new(
-        StringComparer.Ordinal
-    );
+    // Per-host singleton dedup keyed on the context type name for the "no ambient transaction" path.
+    // Fires once per distinct context shape per host where the caller never opened a transaction.
+    private readonly ConcurrentDictionary<string, byte> _warnedMissingTransactionContexts = new(StringComparer.Ordinal);
 
     private readonly ILogger<RelationalAuditLogEnlistment> _logger = logger
         ?? NullLogger<RelationalAuditLogEnlistment>.Instance;
@@ -78,7 +74,7 @@ internal sealed partial class RelationalAuditLogEnlistment(
                 );
             }
 
-            if (_WarnedMissingTransactionContexts.TryAdd(contextTypeName, 0))
+            if (_warnedMissingTransactionContexts.TryAdd(contextTypeName, 0))
             {
                 LogProviderMissingAmbientTransaction(_logger, table.Dialect.DisplayName, contextTypeName);
             }
@@ -105,10 +101,8 @@ internal sealed partial class RelationalAuditLogEnlistment(
             );
         }
 
-        // Provider mismatch: fall back to our own connection. Log once per distinct mismatch shape — the store
-        // is scoped (per-request), so per-instance dedup would flood logs; a flat static flag would silently
-        // swallow unrelated misconfigs in multi-tenant or multi-store hosts.
-        if (_WarnedConnectionTypes.TryAdd(connectionTypeName, 0))
+        // Provider mismatch: fall back to our own connection. Log once per distinct mismatch shape per host.
+        if (_warnedConnectionTypes.TryAdd(connectionTypeName, 0))
         {
             LogProviderMismatch(
                 _logger,
@@ -125,7 +119,7 @@ internal sealed partial class RelationalAuditLogEnlistment(
         EventId = 1,
         EventName = "AuditLogProviderMismatch",
         Level = LogLevel.Warning,
-        Message = "{Engine} audit log store could not enroll in the consumer's ambient transaction because the active connection is {ConnectionType}, not {ExpectedConnectionType}. Audit rows will commit on a separate connection and are NOT atomic with the consumer's SaveChanges. Subsequent occurrences of this exact mismatch are suppressed for the remainder of this process."
+        Message = "{Engine} audit log store could not enroll in the consumer's ambient transaction because the active connection is {ConnectionType}, not {ExpectedConnectionType}. Audit rows will commit on a separate connection and are NOT atomic with the consumer's SaveChanges. Subsequent occurrences of this exact mismatch are suppressed for the lifetime of this host."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogProviderMismatch(
@@ -139,7 +133,7 @@ internal sealed partial class RelationalAuditLogEnlistment(
         EventId = 2,
         EventName = "AuditLogProviderMissingAmbientTransaction",
         Level = LogLevel.Warning,
-        Message = "{Engine} audit log store could not enroll in an ambient transaction for context {SavingContextType} because the consumer did not open one (e.g. no BeginTransaction call). Audit rows will commit on a separate connection BEFORE the consumer's work and are NOT atomic with it — a failed save will leave orphan audit rows. Subsequent occurrences for this context type are suppressed for the remainder of this process."
+        Message = "{Engine} audit log store could not enroll in an ambient transaction for context {SavingContextType} because the consumer did not open one (e.g. no BeginTransaction call). Audit rows will commit on a separate connection BEFORE the consumer's work and are NOT atomic with it — a failed save will leave orphan audit rows. Subsequent occurrences for this context type are suppressed for the lifetime of this host."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogProviderMissingAmbientTransaction(

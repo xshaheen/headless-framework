@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
@@ -29,47 +30,101 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         Argument.IsPositive(olderThan);
         Argument.IsPositive(limit);
 
-        var cutoff = timeProvider.GetUtcNow() - olderThan;
+        var now = timeProvider.GetUtcNow();
+
+        if (olderThan >= now - DateTimeOffset.MinValue)
+        {
+            return 0;
+        }
+
+        var cutoff = now - olderThan;
         var dialect = table.Dialect;
 
         await using var connection = table.Options.CreateConnection(dialect);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
-        if (statements.Enable is not null)
-        {
-            await using var enable = connection.CreateCommand();
-            enable.Transaction = transaction;
-            enable.CommandTimeout = table.Options.CommandTimeoutSeconds;
-            enable.CommandText = statements.Enable;
-            await enable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-
+        await RelationalAuditLogCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        var windowOpened = false;
+        var windowClosed = false;
         int deleted;
 
-        await using (var delete = connection.CreateCommand())
+        try
         {
-            delete.Transaction = transaction;
-            delete.CommandTimeout = table.Options.CommandTimeoutSeconds;
-            delete.CommandText = statements.Delete;
-            table.BindCreatedAt(delete, "Cutoff", cutoff);
-            dialect.AddParameter(delete, "Limit", SqlColumnType.Int32, limit);
-            deleted = Convert.ToInt32(
-                await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
-                CultureInfo.InvariantCulture
-            );
-        }
+            var transaction = await RelationalAuditLogCancellation
+                .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                if (statements.Enable is not null)
+                {
+                    windowOpened = true;
+                    await using var enable = connection.CreateCommand();
+                    enable.Transaction = transaction;
+                    enable.CommandTimeout = table.Options.CommandTimeoutSeconds;
+                    enable.CommandText = statements.Enable;
+                    await RelationalAuditLogCancellation
+                        .ObserveAsync(enable.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
+                }
 
-        if (statements.Disable is not null)
+                await using (var delete = connection.CreateCommand())
+                {
+                    delete.Transaction = transaction;
+                    delete.CommandTimeout = table.Options.CommandTimeoutSeconds;
+                    delete.CommandText = statements.Delete;
+                    table.BindCreatedAt(delete, "Cutoff", cutoff);
+                    dialect.AddParameter(delete, "Limit", SqlColumnType.Int32, limit);
+                    deleted = Convert.ToInt32(
+                        await RelationalAuditLogCancellation
+                            .ObserveAsync(delete.ExecuteScalarAsync(cancellationToken), cancellationToken)
+                            .ConfigureAwait(false),
+                        CultureInfo.InvariantCulture
+                    );
+                }
+
+                if (statements.Disable is not null)
+                {
+                    await using var disable = connection.CreateCommand();
+                    disable.Transaction = transaction;
+                    disable.CommandTimeout = table.Options.CommandTimeoutSeconds;
+                    disable.CommandText = statements.Disable;
+                    await RelationalAuditLogCancellation
+                        .ObserveAsync(disable.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
+                    windowClosed = true;
+                }
+
+                await RelationalAuditLogCancellation
+                    .ObserveAsync(transaction.CommitAsync(cancellationToken), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
         {
-            await using var disable = connection.CreateCommand();
-            disable.Transaction = transaction;
-            disable.CommandTimeout = table.Options.CommandTimeoutSeconds;
-            disable.CommandText = statements.Disable;
-            await disable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            // Run after transaction disposal so an aborted/uncommittable SQL Server transaction (XACT_STATE() = -1)
+            // has already rolled back before clearing session-scoped SESSION_CONTEXT on the pooled connection.
+            if (
+                windowOpened
+                && !windowClosed
+                && statements.Disable is not null
+                && connection.State == ConnectionState.Open
+            )
+            {
+                try
+                {
+                    await using var disable = connection.CreateCommand();
+                    disable.CommandTimeout = table.Options.CommandTimeoutSeconds;
+                    disable.CommandText = statements.Disable;
+                    await disable.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031, ERP022 // Best-effort cleanup of session-scoped purge context on fault path; never mask primary failure.
+                catch (Exception)
+                {
+                    // Cleanup fault is suppressed so the primary delete or cancellation failure propagates intact.
+                }
+#pragma warning restore CA1031, ERP022
+            }
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         if (deleted > 0)
         {

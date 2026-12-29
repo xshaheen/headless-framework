@@ -106,20 +106,9 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             roleClasses,
             handRegistrations
         );
-        var project = roleClasses
-            .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
-            .WhereNotNull()
-            .CollectEquatable()
-            .Join(module)
+        var project = module
             .Join(assemblyName)
-            .Select(
-                static (source, _) =>
-                    ProjectModel.Start(
-                        source.Right,
-                        source.Left.Right,
-                        source.Left.Right is null ? EquatableArray<DiagnosticInfo>.Empty : source.Left.Left
-                    )
-            );
+            .Select(static (source, _) => ProjectModel.Start(source.Right, source.Left));
 
         foreach (var section in _sections)
         {
@@ -224,17 +213,13 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         /// </summary>
         private EquatableArray<string>? UsedBy { get; init; } = EquatableArray<string>.Empty;
 
-        public static ProjectModel Start(
-            string assemblyName,
-            ModuleTarget? module,
-            IEnumerable<DiagnosticInfo> diagnostics
-        ) =>
+        public static ProjectModel Start(string assemblyName, ModuleTarget? module) =>
             new(
                 assemblyName,
                 module,
                 EquatableArray<string>.Empty,
                 EquatableArray<ModuleFact>.Empty,
-                diagnostics.ToEquatableArray()
+                EquatableArray<DiagnosticInfo>.Empty
             );
 
         public ProjectModel With(string section, SectionOutput output) =>

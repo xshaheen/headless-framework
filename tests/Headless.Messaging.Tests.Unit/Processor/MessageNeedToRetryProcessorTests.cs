@@ -59,6 +59,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         bool captureLogs = false,
         TimeProvider? timeProvider = null,
         MessagingCapabilityModel? capabilityModel = null,
+        TimeSpan? startupDelayOverride = null,
         CancellationToken? cancellationToken = null
     )
     {
@@ -79,6 +80,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             captureLogs,
             timeProvider,
             capabilityModel,
+            startupDelayOverride,
             cancellationToken ?? AbortToken
         );
         _harnesses.Add(harness);
@@ -245,6 +247,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             bool captureLogs = false,
             TimeProvider? timeProvider = null,
             MessagingCapabilityModel? capabilityModel = null,
+            TimeSpan? startupDelayOverride = null,
             CancellationToken cancellationToken = default
         )
         {
@@ -276,6 +279,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 AdaptivePolling = adaptivePolling ?? (resolvedInterval > TimeSpan.Zero),
                 MaxPollingInterval = maxPollingInterval ?? TimeSpan.FromSeconds(900),
                 CircuitOpenRateThreshold = circuitOpenRateThreshold,
+                StartupDelayOverride = startupDelayOverride,
             };
 
             Storage = (supportsDeferral, supportsRelease) switch
@@ -1697,6 +1701,135 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await processTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         h.Sut.StartupJitterApplied.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_wait_exact_startup_delay_override_before_first_poll_only()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
+        var baseInterval = TimeSpan.FromSeconds(5);
+        var startupDelay = TimeSpan.FromMinutes(10);
+        var h = _Harness(
+            baseInterval: baseInterval,
+            adaptivePolling: false,
+            withMonitor: true,
+            timeProvider: clock,
+            startupDelayOverride: startupDelay
+        );
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(false);
+
+        var firstPollCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPollCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollCount = 0;
+        h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                var call = Interlocked.Increment(ref pollCount);
+                if (call == 1)
+                {
+                    firstPollCalled.TrySetResult();
+                }
+                else if (call == 2)
+                {
+                    secondPollCalled.TrySetResult();
+                }
+
+                return ValueTask.FromResult<IEnumerable<MediumMessage>>([]);
+            });
+
+        // First poll waits for the exact startup delay override before touching storage.
+        var firstProcessTask = h.Sut.ProcessAsync(h.Context);
+        (await clock.WaitForTimerAsync(AbortToken).Bounded()).Should().Be(startupDelay);
+
+        clock.Advance(startupDelay - TimeSpan.FromMilliseconds(1));
+        await Task.Yield();
+        firstPollCalled.Task.IsCompleted.Should().BeFalse();
+        h.Sut.StartupJitterApplied.Should().BeFalse();
+
+        // Advancing the final millisecond triggers the first poll and arms the base-interval wait.
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await firstPollCalled.Task.WaitAsync(AbortToken).Bounded();
+        h.Sut.StartupJitterApplied.Should().BeTrue();
+        (await clock.WaitForTimerAsync(AbortToken).Bounded()).Should().Be(baseInterval);
+
+        clock.Advance(baseInterval);
+        await firstProcessTask.WaitAsync(AbortToken).Bounded();
+        await _WaitForAllPrimaryQuadrantsIdleAsync(h.Sut);
+
+        // Second poll runs immediately once due and waits baseInterval — never re-applying StartupDelayOverride.
+        var secondProcessTask = h.Sut.ProcessAsync(h.Context);
+        await secondPollCalled.Task.WaitAsync(AbortToken).Bounded();
+        (await clock.WaitForTimerAsync(AbortToken).Bounded()).Should().Be(baseInterval);
+
+        clock.Advance(baseInterval);
+        await secondProcessTask.WaitAsync(AbortToken).Bounded();
+        await _WaitForAllPrimaryQuadrantsIdleAsync(h.Sut);
+
+        // Resetting backpressure leaves StartupJitterApplied intact.
+        await h.Sut.ResetBackpressureAsync(AbortToken);
+        h.Sut.StartupJitterApplied.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_poll_immediately_when_startup_delay_override_is_zero()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
+        var baseInterval = TimeSpan.FromMinutes(10);
+        var h = _Harness(
+            baseInterval: baseInterval,
+            adaptivePolling: false,
+            withMonitor: true,
+            timeProvider: clock,
+            startupDelayOverride: TimeSpan.Zero
+        );
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(false);
+
+        var storageCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                storageCalled.TrySetResult();
+                return ValueTask.FromResult<IEnumerable<MediumMessage>>([]);
+            });
+
+        var processTask = h.Sut.ProcessAsync(h.Context);
+        await storageCalled.Task.WaitAsync(AbortToken).Bounded();
+        h.Sut.StartupJitterApplied.Should().BeTrue();
+        (await clock.WaitForTimerAsync(AbortToken).Bounded()).Should().Be(baseInterval);
+
+        clock.Advance(baseInterval);
+        await processTask.WaitAsync(AbortToken).Bounded();
+        await _WaitForAllPrimaryQuadrantsIdleAsync(h.Sut);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(86_400_001)]
+    public void should_reject_out_of_range_startup_delay_override(int milliseconds)
+    {
+        var act = () =>
+            new MessageNeedToRetryProcessor(
+                Options.Create(new MessagingOptions()),
+                Options.Create(
+                    new RetryProcessorOptions { StartupDelayOverride = TimeSpan.FromMilliseconds(milliseconds) }
+                ),
+                NullLogger<MessageNeedToRetryProcessor>.Instance,
+                Substitute.For<IDispatcher>(),
+                Substitute.For<IDistributedLock>()
+            );
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    private static async Task _WaitForAllPrimaryQuadrantsIdleAsync(MessageNeedToRetryProcessor sut)
+    {
+        foreach (var direction in (MessageType[])[MessageType.Publish, MessageType.Subscribe])
+        {
+            foreach (var lane in (MessageLane[])[MessageLane.Bus, MessageLane.Queue])
+            {
+                await sut.WaitForQuadrantIdleForTestAsync(direction, lane).WaitAsync(AbortToken).Bounded();
+            }
+        }
     }
 
     [Fact]

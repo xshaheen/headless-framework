@@ -209,6 +209,97 @@ public sealed class EfUnitOfWorkOwnedModeTests : TestBase
         session.Db.UnitOfWork().Should().BeSameAs(second, "the binding follows the live unit");
     }
 
+    [Fact]
+    public async Task should_evict_stale_binding_and_not_throw_after_owner_context_with_supplied_connection_is_disposed()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+
+        // Scenario 1: lookup on the supplied connection or sibling evicts the stale unit cleanly.
+        var owner = host.CreateSession();
+        var unit = await owner.Factory.BeginAsync(owner.Db, AbortToken);
+        var resource = (IRelationalUnitOfWorkResource)unit.Resource!;
+
+        await owner.DisposeAsync();
+
+        resource.Connection.Should().BeSameAs(host.Connection);
+        host.Connection.UnitOfWork().Should().BeNull();
+        await using var sibling = host.CreateSession();
+        sibling.Db.UnitOfWork().Should().BeNull();
+        unit.State.Should().Be(UnitOfWorkState.Failed);
+
+        // Scenario 2: explicit RollbackAsync on the handle after context disposal does not throw ObjectDisposedException.
+        var secondOwner = host.CreateSession();
+        var secondUnit = await secondOwner.Factory.BeginAsync(secondOwner.Db, AbortToken);
+        await secondOwner.DisposeAsync();
+
+        await FluentActions.Awaiting(() => secondUnit.RollbackAsync().AsTask()).Should().NotThrowAsync();
+        await FluentActions.Awaiting(() => secondUnit.DisposeAsync().AsTask()).Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_throw_argument_null_when_factory_is_null_on_ef_entry_points()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        IUnitOfWorkFactory nullFactory = null!;
+
+        await FluentActions
+            .Awaiting(() => nullFactory.BeginAsync(session.Db, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("factory");
+
+        await using var transaction = await session.Db.Database.BeginTransactionAsync(AbortToken);
+        FluentActions
+            .Invoking(() => nullFactory.Enlist(session.Db, transaction))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("factory");
+
+        await using var live = session.Factory.Enlist(session.Db, transaction);
+        await FluentActions
+            .Awaiting(() => nullFactory.RunAsync(session.Db, static (_, _) => Task.CompletedTask, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("factory");
+        await FluentActions
+            .Awaiting(() => nullFactory.RunAsync(session.Db, static (_, _) => Task.FromResult(1), AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("factory");
+    }
+
+    [Fact]
+    public void should_keep_ended_provider_transaction_db_exception_in_doubt_when_commit_event_was_not_observed()
+    {
+        using var endedTransaction = new EndedDbTransaction();
+        var dbFault = new Microsoft.Data.Sqlite.SqliteException("post-commit error", 19);
+
+        // Unobserved caller (e.g. a save pipeline not subscribed to TransactionCommitted): errs toward InDoubt.
+        EfUnitOfWorkResource
+            .ClassifyCommitFault(endedTransaction, dbFault, cancelledBeforeCommit: false, transactionCommitted: null)
+            .Should()
+            .BeOfType<UnitOfWorkInDoubtException>()
+            .Which.InnerException.Should()
+            .BeSameAs(dbFault);
+
+        // Observed caller where TransactionCommitted did not fire: server-rejected DbException is definite Faulted.
+        EfUnitOfWorkResource
+            .ClassifyCommitFault(endedTransaction, dbFault, cancelledBeforeCommit: false, transactionCommitted: false)
+            .Should()
+            .BeSameAs(dbFault);
+    }
+
+    private sealed class EndedDbTransaction : DbTransaction
+    {
+        public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
+        protected override DbConnection? DbConnection => null;
+
+        public override void Commit() { }
+
+        public override void Rollback() { }
+    }
+
     private sealed class IsolationLevelRecorder(List<IsolationLevel> requested) : DbTransactionInterceptor
     {
         public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(

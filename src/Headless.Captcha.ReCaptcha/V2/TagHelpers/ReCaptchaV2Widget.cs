@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Mvc.TagHelpers;
 using Microsoft.AspNetCore.Razor.TagHelpers;
 
 namespace Headless.Captcha;
@@ -19,7 +21,7 @@ internal static class ReCaptchaV2Widget
         string? errorCallback
     )
     {
-        output.Attributes.Add("class", "g-recaptcha");
+        output.AddClass("g-recaptcha", HtmlEncoder.Default);
         output.Attributes.Add("data-sitekey", siteKey);
         _AddIf(output, "data-badge", badge);
         _AddIf(output, "data-theme", theme);

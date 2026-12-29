@@ -7,7 +7,6 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using NSubstitute.Extensions;
 
-#pragma warning disable HF3006 // The constructor and the key it forms are what these tests prove, so each test shows its own declaration.
 namespace Tests;
 
 /// <summary>Key formation is shared with <c>CacheEntry</c>, whose tests cover each key type and the escaping.</summary>

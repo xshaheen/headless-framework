@@ -123,7 +123,7 @@ var match = await db.Beneficiaries.Where(b => hashes.Contains(b.NationalIdHash))
 - **Normalize first.** The hash covers the exact UTF-8 bytes, so two spellings of one value (spaces, digit scripts, case) hash differently. Normalize and validate before hashing, with the same normalization for writes and queries.
 - **One context per column.** Keep each column's `BlindIndexContext` in one place. Writes and queries that disagree on purpose, scope, or length match nothing. Renaming the purpose makes every stored hash unmatchable.
 - **Hash length.** A shorter hash leaks less about how often a value repeats, and matches more unrelated rows. Below 32 bytes, confirm every match by decrypting the value.
-- **Input text.** Hashing uses strict UTF-8 and throws `ArgumentException` on a lone surrogate.
+- **Input text.** Hashing uses strict UTF-8 and throws `ArgumentException` on a lone surrogate before reading or creating any key, including on uninitialized, retired, current-version, or shredded scopes.
 - **Writes.** `ComputeAsync` hashes under the scope's active Lookup key and creates it on first use, like encryption. On a shredded scope it throws `DataKeyScopeShreddedException`.
 - **Queries.** `ComputeCandidatesAsync` hashes under every stored version, newest first, and never creates a key. A scope with no Lookup key, or a shredded scope, returns no candidates, so the query matches nothing. It reads the scope's version list from the store on every call, so a rotation, retirement, or shred on another host shows at once.
 - **Active version.** `await blindIndexer.GetActiveKeyVersionAsync(context, ct)` reads the latest Lookup version directly from the store without creating or unwrapping a key. It returns `null` for a new or shredded scope. A host with a cached write key can still write an older version. `blindIndexer.TryGetCachedActiveKeyVersion(context)` reads only the process-local key cache without hitting the store, creating a key, or hashing; it returns `null` when not cached, expired, cleared, or shredded, and immediately reflects local `RotateAsync` calls.
@@ -400,7 +400,7 @@ dotnet add package Headless.Encryption.Abstractions
 - `EncryptedValue` equality compares frame bytes. `default(EncryptedValue)` holds no frame (`IsDefault`), and decrypting it throws `ArgumentException`.
 - `IBlindIndexer.ComputeAsync(BlindIndexContext, string, CancellationToken)` returns a `BlindIndex` (`KeyVersion`, `Hash`). `GetActiveKeyVersionAsync(BlindIndexContext, CancellationToken)` reads the active lookup version from the store, while `TryGetCachedActiveKeyVersion(BlindIndexContext)` returns the active lookup version cached in process memory (`null` when uncached, expired, cleared, or shredded) without reading the store. `RehashAsync(BlindIndexContext, string, int storedKeyVersion, CancellationToken)` returns a `BlindIndex?`: the hash under the active version, or `null` when the stored version is not older. `ComputeCandidatesAsync` returns one `BlindIndex` per stored lookup-key version, newest first. `ComputeAllAsync(BlindIndexContext, IReadOnlyList<string>, CancellationToken)` returns `IReadOnlyList<BlindIndex>` and `ComputeAllCandidatesAsync(BlindIndexContext, IReadOnlyList<string>, CancellationToken)` returns `IReadOnlyList<IReadOnlyList<BlindIndex>>`, one entry per input value in input order.
 - `BlindIndex.Hash` is a `byte[]` of `BlindIndexContext.Length` bytes. Compare hashes by content. `BlindIndexContext.MinLength` is 8 and `MaxLength` (the default) is 32. Another length throws `ArgumentOutOfRangeException`.
-- For a lookup column that must stay text, `BlindIndex.ToBase64Url()` writes unpadded base64url of the key version (4 bytes, big-endian) followed by the hash. `BlindIndex.Parse` and `TryParse` read it back. To find stale rows, keep the version in its own column or extract it from the text on [PostgreSQL](#headlessencryptionpostgresql).
+- For a lookup column that must stay text, `BlindIndex.ToBase64Url()` writes unpadded base64url of the key version (4 bytes, big-endian) followed by the hash. `BlindIndex.Parse` and `TryParse` read it back and reject non-positive key versions (`TryParse` returns `false`, `Parse` throws `FormatException`). To find stale rows, keep the version in its own column or extract it from the text on [PostgreSQL](#headlessencryptionpostgresql).
 - `IDataKeyManager`: `EnsureAsync(scope)`, `RotateAsync(scope, kind)` (returns the active key id), `RewrapAsync()` (returns the count re-wrapped), `RetireAsync(scope, DataKeyKind.Lookup, version)` (returns whether it deleted the version; throws `LookupKeyRetirementTooEarlyException` carrying `EarliestRetryAt` before `EncryptionOptions.KeyCacheDuration` has elapsed since the superseding rotation, and throws `LookupKeyInUseException` when an `ILookupKeyRetirementGuard` counts rows on it), `ShredAsync(scope)` (returns the count deleted), `IsScopeShreddedAsync(scope)` (reads authoritative shredded state directly from the store), and `ListShreddedScopesAsync()` (reads all currently shredded scopes directly from the store).
 - `ILookupKeyRetirementGuard`: `CountBlockingAsync(scope, version, ct)` before a retirement, `RetiredAsync(scope, version, ct)` after it. See [Refuse a retirement while rows use the version](#refuse-a-retirement-while-rows-use-the-version).
 
@@ -613,7 +613,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 | `ConnectionString` | required unless `DataSource` is set | The application's database by default. A separate database is allowed |
 | `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | |
-| `Schema` / `TableName` / `ScopesTableName` | `headless` / `encryption_keys` / `encryption_scopes` | Validated as PostgreSQL identifiers. The two table names must differ |
+| `Schema` / `TableName` / `ScopesTableName` | `headless` / `encryption_keys` / `encryption_scopes` | Validated as PostgreSQL identifiers, with `uq_<TableName>_version` and `pk_<ScopesTableName>` within 63 UTF-8 bytes. The two table names must differ |
 
 ### Design and runtime behavior
 
@@ -648,7 +648,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 | --- | --- | --- |
 | `ConnectionString` | required | The application's database by default. A separate database is allowed |
 | `CommandTimeout` | 30 seconds | |
-| `Schema` / `TableName` / `ScopesTableName` | `headless` / `EncryptionKeys` / `EncryptionScopes` | Validated as SQL Server identifiers. The two table names must differ |
+| `Schema` / `TableName` / `ScopesTableName` | `headless` / `EncryptionKeys` / `EncryptionScopes` | Validated as SQL Server identifiers, with `uq_<TableName>_version` and `pk_<ScopesTableName>` within PostgreSQL's 63-byte cross-provider limit. The two table names must differ |
 
 ### Design and runtime behavior
 

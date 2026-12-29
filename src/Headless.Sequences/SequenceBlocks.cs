@@ -169,7 +169,7 @@ internal sealed class SequenceBlocks(ISequenceStore store, IOptionsMonitor<Seque
 
     private sealed class Block(SequenceRange range)
     {
-        private int _taken = -1;
+        private long _taken = -1;
 
         public bool Matches(SequencePolicy policy) => range.Step == policy.Step && range.Count == policy.BlockSize;
 
@@ -179,7 +179,8 @@ internal sealed class SequenceBlocks(ISequenceStore store, IOptionsMonitor<Seque
 
             if (index >= range.Count)
             {
-                // Pin the counter at the end so an exhausted block cannot wrap after int.MaxValue more attempts.
+                // Pin the counter at the end so an exhausted block cannot wrap after repeated attempts, even when
+                // BlockSize is int.MaxValue.
                 Volatile.Write(ref _taken, range.Count);
                 value = 0;
 

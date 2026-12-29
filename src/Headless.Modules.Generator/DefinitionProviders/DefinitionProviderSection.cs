@@ -25,7 +25,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
     private static RoleInterface _RoleOf(DefinitionFamily family) =>
-        new(family.Namespace, $"I{family}DefinitionProvider", IsConstructed: true, (candidate, _) =>
+        new(family.Namespace, $"I{family}DefinitionProvider", (candidate, _) =>
             DefinitionProvider.Parse(family, candidate)
         );
 

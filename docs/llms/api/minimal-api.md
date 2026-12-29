@@ -17,7 +17,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - `result.ToHttpResult()` on a `Result<T>` or a `Result`, and `result.ToCreatedHttpResult(value => location)` on a `Result<T>`: on success, 200 with the value, 204 for a `Result`, or 201 with the value and a `Location` field. On failure, the error's problem-details response. They return `ApiHttpResult<T>`, `ApiHttpResult`, and `ApiCreatedHttpResult<T>`, which publish only the success type to OpenAPI. `Headless.OpenApi` documents the error responses on every operation. See [openapi.md](../openapi.md#headlessopenapi).
   - The problem body is built when the result executes, from the request's `IProblemDetailsCreator`, so the endpoint never injects the creator.
   - `error.ToHttpResult()` answers an error you hold, with no result around it. It returns `ApiErrorHttpResult`, which also fits your own union: `Results<Ok<OrderView>, ApiErrorHttpResult>`.
-  - All of these types implement `IResultOutcome`, so code that receives any value can ask whether it is a failure. A `RunAsync` block that returns a failed one rolls back. `Results<...>` and ASP.NET Core's own results do not implement it: to let such code see the failure, return the Headless type to it and build the union afterwards. A block that returns `Results<...>` fails the build ([`HF3003`](../diagnostics.md#hf3003)).
+  - All of these types implement `IResultOutcome`, so code that receives any value can ask whether it is a failure. A `RunAsync` block that returns a failed one rolls back. `Results<...>` and ASP.NET Core's own results do not implement it: to let such code see the failure, return the Headless type to it and build the union afterwards. The build warns about a block that returns `Results<...>` ([`HF3003`](../diagnostics.md#hf3003)).
   - A custom error's `Params` reach the body as `error.params`, never as top-level extensions. A property your type adds stays on the server.
   - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `result.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, and, for a `Result`, `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. It writes the value, or no body for a `Result`. The `location` overloads add a `Location` field. They return `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult` for a `Result`, which publishes only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
@@ -40,7 +40,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - **The `ISender.Dispatch*Async` helpers require `Result<T>` or `Result`.** In your own handler, send a request that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
 - **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so for a missing entity `throw OrderErrors.NotFound()` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `Result<T>` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead. Naming `Result` throws too: use the `<TRequest>` form.
 - **A `Result` has no 201 conversion.** A created resource has at least an id, so return `Result<T>` and use `ToCreatedHttpResult`.
-- **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`, or the build fails, in every project that reaches `Headless.Checks`, also through another package. [HE004](../diagnostics.md#he004) lists the handlers the rule cannot see and what each of those routes answers.
+- **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`. The build warns about a raw result in every project that reaches `Headless.Checks`, also through another package. [HE004](../diagnostics.md#he004) lists the handlers the rule cannot see and what each of those routes answers.
 - **No envelope-specific dispatch.** A handler that returns `Result<DataEnvelope<T>>`, `Result<CollectionEnvelope<T>>`, or `Result<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
 - **The helpers and `Dispatch*Async` take the `IRequest` of `Headless.Mediator` only.** A message type of another mediator library does not compile with them.
 - **The `Map*Request` helpers bind the whole request from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body, so a route value in the pattern never reaches the request.
@@ -177,18 +177,17 @@ app.MapGroup("/v1").RequireAuthorization().MapEndpoints();
 
 - **For a prefix or policy on one group**, apply it inside that group's `Map`: `var admin = endpoints.MapGroup("/admin").RequireAuthorization("Admins");`, or `endpoints.MapApiSurface("admin")` for an [API surface](#api-surfaces).
 - **To leave a group out in production, return from its own `Map`**: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`.
-- **Never call `OrderEndpoints.Map(app)` yourself.** `MapEndpoints()` maps every group of the added modules once, so a direct call maps its routes a second time, outside the route group and policies of `MapEndpoints()`. The build reports it as [HE006](../diagnostics.md#he006).
+- **Never call `OrderEndpoints.Map(app)` yourself.** `MapEndpoints()` maps every group of the added modules once, so a direct call maps its routes a second time, outside the route group and policies of `MapEndpoints()`. The build does not report it.
 
 #### Build errors
 
-A mistake in a group or in how it is mapped fails the build. [Headless diagnostics](../diagnostics.md#he001) explains each rule:
+The build reports a mistake in a group or in how it is mapped. HE001 to HE003 are errors, and HE005 is a warning that leaves the group unmapped. [Headless diagnostics](../diagnostics.md#he001) explains each rule:
 
 - [HE001](../diagnostics.md#he001) and [HE002](../diagnostics.md#he002): an abstract or generic group that nothing derives from.
 - [HE003](../diagnostics.md#he003): a group that generated code cannot see.
 - [HE005](../diagnostics.md#he005): a group that runs another type's `Map`.
-- [HE006](../diagnostics.md#he006): a direct call to a group's `Map`.
 
-A project that declares no module gets HE004 and HE006 only.
+A project that declares no module gets HE004 only.
 
 If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with `AddModule` and `MapEndpoints()`.
 

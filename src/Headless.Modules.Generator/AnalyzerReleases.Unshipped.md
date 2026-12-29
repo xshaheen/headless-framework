@@ -2,7 +2,6 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------
-HA002   | Headless.Modules.Generator | Warning | Constructor of a role class takes a type the build cannot resolve
 HA003   | Headless.Modules.Generator | Error | Two handlers for one request in one project
 HA004   | Headless.Modules.Generator | Error | Generic request handler, with nothing derived from it
 HA005   | Headless.Modules.Generator | Error | Request handler, its request, or its response is inaccessible to generated code
@@ -15,21 +14,20 @@ HA015   | Headless.Modules.Generator | Error | Domain event handler or its event
 HA016   | Headless.Modules.Generator | Error | Struct as a domain event or a domain event handler
 HA017   | Headless.Modules.Generator | Error | Domain event handler of an abstract class, an interface, or object, which never runs
 HA019   | Headless.Modules.Generator | Warning | Request validator or definition provider that the module cannot register
-HA020   | Headless.Modules.Generator | Error | Two projects of the host own one job, consumer, queue message, or request
-HA021   | Headless.Modules.Generator | Error | Module of the host or of a reference that nobody adds
-HA022   | Headless.Modules.Generator | Error | Request that a project of the host sends and no project handles
+HA020   | Headless.Modules.Generator | Warning | Two projects of the host own one job, consumer, queue message, or request
+HA021   | Headless.Modules.Generator | Warning | Module of the host or of a reference that nobody adds
+HA022   | Headless.Modules.Generator | Warning | Request that a project of the host sends and no project handles
 HA023   | Headless.Modules.Generator | Warning | Reference whose facts have a format this build does not read
 HA024   | Headless.Modules.Generator | Warning | Host check exemption that exempts nothing, names an unknown check, or has no reason
 HA030   | Headless.Modules.Generator | Error | Topic of an interface, an abstract class, or object
 HA031   | Headless.Modules.Generator | Error | Two topics for one message type in one project
 HA032   | Headless.Modules.Generator | Error | Topic field that generated code cannot use
-HA033   | Headless.Modules.Generator | Error | Two different topics for one message type in two projects of the host
-HA034   | Headless.Modules.Generator | Warning | Topic whose message no project of the host consumes
-HA035   | Headless.Modules.Generator | Error | Consumer whose message has no topic in any project of the host
+HA033   | Headless.Modules.Generator | Warning | Two different topics for one message type in two projects of the host
+HA035   | Headless.Modules.Generator | Warning | Consumer whose message has no topic in any project of the host
 HE001   | Headless.Modules.Generator | Error | Abstract type or interface as an endpoint group, with nothing derived from it
 HE002   | Headless.Modules.Generator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.Generator | Error | Endpoint group is inaccessible to generated code
-HE005   | Headless.Modules.Generator | Error | Endpoint group runs the Map method of another type
+HE005   | Headless.Modules.Generator | Warning | Endpoint group runs the Map method of another type
 HF001   | Headless.Modules.Generator | Error | Job class should be public or internal
 HF003   | Headless.Modules.Generator | Error | Invalid cron expression
 HF004   | Headless.Modules.Generator | Error | Invalid job identity
@@ -44,7 +42,6 @@ HF014   | Headless.Modules.Generator | Error | Unknown Jobs middleware target id
 HF015   | Headless.Modules.Generator | Error | Duplicate Jobs middleware declaration
 HF016   | Headless.Modules.Generator | Error | Class-level Jobs middleware is not on a [Job] class
 HF017   | Headless.Modules.Generator | Error | Class-level Jobs middleware redundantly specifies Function
-HF018   | Headless.Modules.Generator | Error | Assembly-level Function targets a job declared in the same assembly
 HF019   | Headless.Modules.Generator | Error | Middleware type is inaccessible to generated registration code
 HF020   | Headless.Modules.Generator | Error | Undefined missed-run policy on [Job]
 HF021   | Headless.Modules.Generator | Error | Non-positive missed-run grace on [Job]

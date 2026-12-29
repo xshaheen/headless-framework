@@ -102,7 +102,6 @@ internal static class HostProjectReader
                 ? types.Of(closed.TypeArguments[0])
                 : null,
             fact.Member,
-            fact.IsConsumedElsewhere,
             SubjectIsOwnAssembly: SymbolEqualityComparer.Default.Equals(
                 fact.Subject.ContainingAssembly,
                 declaringAssembly

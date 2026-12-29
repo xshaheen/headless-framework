@@ -91,12 +91,7 @@ internal static class JobParser
             values.Identity,
             argsTypeName,
             LocationInfo.From(attributeLocation),
-            diagnostics.ToEquatableArray(),
-            UnresolvedDependency.Find(
-                classSymbol,
-                new ClassConstructors(classSymbol, compilation, cancellationToken),
-                cancellationToken
-            )
+            diagnostics.ToEquatableArray()
         );
     }
 

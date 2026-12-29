@@ -94,6 +94,10 @@ public static class EntityFrameworkEnlistment
             }
             finally
             {
+                // Remove from any active unit's sibling set before returning the context to its pool, so another
+                // request leasing this instance never collides with the owner's replay check or cleanup.
+                DbContextUnitOfWorkBinding.UnregisterSibling(db);
+
                 // Not the caller's token: the context must let go of the unit's transaction even when the work was cancelled.
                 await db.Database.UseTransactionAsync(transaction: null, CancellationToken.None).ConfigureAwait(false);
 

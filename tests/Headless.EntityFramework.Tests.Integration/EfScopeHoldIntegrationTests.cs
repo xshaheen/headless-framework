@@ -94,6 +94,99 @@ public abstract class EfScopeHoldIntegrationTests<TFixture>(TFixture fixture) : 
             .Match<Exception>(x => x is DBConcurrencyException || IsSnapshotConflict(x));
     }
 
+    [Fact]
+    public async Task should_hold_disjoint_scopes_concurrently_across_rollbacks_without_deadlocking()
+    {
+        const int workers = 20;
+        const int rounds = 5;
+
+        for (var round = 0; round < rounds; round++)
+        {
+            var batch = Guid.NewGuid().ToString("N")[..8];
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = workers;
+
+            await Task.WhenAll(
+                Enumerable
+                    .Range(0, workers)
+                    .Select(index =>
+                        Task.Run(
+                            async () =>
+                            {
+                                var scopeA = $"{batch}-a-{index}";
+                                var scopeB = $"{batch}-b-{index}";
+                                await using var attempt1 = await _BeginAsync();
+                                await using var attempt2 = _CreateContext();
+                                await attempt2.Database.OpenConnectionAsync(AbortToken);
+
+                                if (Interlocked.Decrement(ref ready) == 0)
+                                {
+                                    start.TrySetResult();
+                                }
+
+                                await start.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+
+                                await _HoldManyAsync(attempt1, scopeA, scopeB);
+                                await attempt1.Database.RollbackTransactionAsync(AbortToken);
+
+                                await attempt2.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, AbortToken);
+                                await _HoldManyAsync(attempt2, scopeA, scopeB);
+                                await attempt2.Database.CommitTransactionAsync(AbortToken);
+                            },
+                            AbortToken
+                        )
+                    )
+            );
+
+            for (var index = 0; index < workers; index++)
+            {
+                (await _ReadRevisionAsync($"{batch}-a-{index}")).Should().Be(1);
+                (await _ReadRevisionAsync($"{batch}-b-{index}")).Should().Be(1);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_hold_crossed_gap_scopes_in_two_transactions_without_deadlocking()
+    {
+        // Deterministic crossed-gap shape: seed "m" and "zz" to create two B-tree gaps; T1 holds "b" then "x"
+        // while T2 holds "y" then "a". Key-range locks (HOLDLOCK) deadlock 100% of the time here.
+        var batch = Guid.NewGuid().ToString("N")[..8];
+        await using (var seed = await _BeginAsync())
+        {
+            await _HoldManyAsync(seed, $"{batch}-m", $"{batch}-zz");
+            await seed.Database.CommitTransactionAsync(AbortToken);
+        }
+
+        var arrived = 0;
+        var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task runAsync(string firstScope, string secondScope)
+        {
+            await using var context = await _BeginAsync();
+            await _HoldAsync(context, firstScope);
+
+            if (Interlocked.Increment(ref arrived) == 2)
+            {
+                bothReady.TrySetResult();
+            }
+
+            await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+            await _HoldAsync(context, secondScope);
+            await context.Database.CommitTransactionAsync(AbortToken);
+        }
+
+        await Task.WhenAll(
+            Task.Run(() => runAsync($"{batch}-b", $"{batch}-x"), AbortToken),
+            Task.Run(() => runAsync($"{batch}-y", $"{batch}-a"), AbortToken)
+        );
+
+        (await _ReadRevisionAsync($"{batch}-a")).Should().Be(1);
+        (await _ReadRevisionAsync($"{batch}-b")).Should().Be(1);
+        (await _ReadRevisionAsync($"{batch}-x")).Should().Be(1);
+        (await _ReadRevisionAsync($"{batch}-y")).Should().Be(1);
+    }
+
     /// <summary>Sets the session options under which a duplicate key would end the caller's transaction.</summary>
     protected virtual Task PrepareAsync(DbContext context) => Task.CompletedTask;
 
@@ -109,13 +202,13 @@ public abstract class EfScopeHoldIntegrationTests<TFixture>(TFixture fixture) : 
         return scope;
     }
 
-    private Task _HoldAsync(DbContext context, string scope)
+    private Task _HoldAsync(DbContext context, string scope) => _HoldManyAsync(context, scope);
+
+    private Task _HoldManyAsync(DbContext context, params string[] scopes)
     {
         return EfScopeHold.TakeAsync<Scope>(
             context,
-            [
-                ["Role", scope],
-            ],
+            scopes.Select(static scope => new string?[] { "Role", scope }),
             ["ScopeOptions.NameLength", "ScopeOptions.KeyLength"],
             beforeFirstStatement: null,
             AbortToken

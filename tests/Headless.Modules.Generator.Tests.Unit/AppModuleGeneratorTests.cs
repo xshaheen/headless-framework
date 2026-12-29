@@ -323,9 +323,9 @@ public sealed class AppModuleGeneratorTests : TestBase
     }
 
     [Theory]
-    [InlineData("Generated.Clock clock", "Generated.Clock")]
-    [InlineData("int count, System.Func<Generated.Clock[]> clocks", "System.Func<Generated.Clock[]>")]
-    public void should_report_a_constructor_dependency_that_does_not_exist_yet(string parameters, string type)
+    [InlineData("Generated.Clock clock")]
+    [InlineData("int count, System.Func<Generated.Clock[]> clocks")]
+    public void should_register_a_class_whose_constructor_dependency_does_not_exist_yet(string parameters)
     {
         // given a class whose dependency another source generator writes
         var compilation = _Compile(
@@ -338,15 +338,7 @@ public sealed class AppModuleGeneratorTests : TestBase
         var driver = _RunWithPlugins(compilation, out _);
 
         // then
-        var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
-        diagnostic.Id.Should().Be("HA002");
-        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
-        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'Printer'").And.Contain($"'{type}'");
-        diagnostic
-            .Location.SourceTree!.GetText(AbortToken)
-            .ToString(diagnostic.Location.SourceSpan)
-            .Should()
-            .StartWith(type);
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
         GeneratorTestHelper.HintNames(driver).Should().Contain("AppModule.Plugins.g.cs");
     }
 

@@ -5,6 +5,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sequencesModule from '../src/module.ts'
+import { readCounter } from '../src/api.ts'
 import {
   acmeInvoice,
   acmeInvoiceLastYear,
@@ -258,6 +259,90 @@ describe('the counter list', () => {
     await waitFor(() => expect(requestsTo(view, 'sequences/summary').length).toBeGreaterThan(initialSummaries))
   })
 
+  it('reads counters and open panel partitions again on remount within the stream grace window', async () => {
+    const withAway = defineModule({
+      ...sequencesModule,
+      routes: [...(sequencesModule.routes ?? []), { path: 'away', lazy: async () => ({ default: () => null }) }],
+    })
+    const openUrl = `?open=${encodeURIComponent(acmeInvoice.id)}`
+    const view = renderModule(withAway, { api: server(fake), path: openUrl })
+    await findRow(/INV-2026/)
+    const panel = await findPanel('invoice')
+    await waitFor(() =>
+      expect(within(panel.getByRole('table', { name: 'Partitions' })).getAllByRole('row')).toHaveLength(3),
+    )
+    const initialCounters = counterRequests(view).length
+    const initialPartitions = requestsTo(view, 'sequences/counter/partitions').length
+
+    await act(() => view.navigate('away'))
+    await waitFor(() => expect(queryRow(/INV-2026/)).toBeNull())
+    await act(() => view.navigate(openUrl))
+    await findRow(/INV-2026/)
+
+    await waitFor(() => expect(counterRequests(view).length).toBeGreaterThan(initialCounters))
+    await waitFor(() =>
+      expect(requestsTo(view, 'sequences/counter/partitions').length).toBeGreaterThan(initialPartitions),
+    )
+  })
+
+  it('resets the transient Tenant scope choice when the URL changes externally', async () => {
+    const actor = user()
+    open(fake, { path: '?scope=host' })
+    await findRow(/ticket/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    const chips = within(screen.getByRole('group', { name: 'Filter by mode' }))
+    await actor.click(chips.getByRole('button', { name: /Fast/ }))
+
+    await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull())
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice after opening and closing a detail panel', async () => {
+    const actor = user()
+    open(fake, { path: '?scope=host' })
+    await findRow(/ticket/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    await actor.click(getRow(/ticket/))
+    const panel = await findPanel('ticket')
+    await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull())
+
+    await actor.click(panel.getByRole('button', { name: 'Close details' }))
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Sequence counter ticket' })).toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice after following a stat card link and going back', async () => {
+    const actor = user()
+    const view = open(fake, { path: '?scope=host' })
+    await findRow(/ticket/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    const fastLink = within(screen.getByRole('region', { name: 'Sequences at a glance' })).getByRole('link', {
+      name: /^Fast/,
+    })
+    await actor.click(fastLink)
+    await waitFor(() => expect(view.location().search).toContain('mode=Fast'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+
+    await act(() => view.go(-1))
+    await waitFor(() => expect(view.location().search).toBe('?scope=host'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('lists only current partitions when asked', async () => {
     const actor = user()
     const view = open(fake)
@@ -351,6 +436,38 @@ describe('the counter list', () => {
     open({ counters: rows, summary: summaryOf(rows, { total: 10_000, capped: true }) })
 
     await waitFor(() => expect(stat('Counters').textContent).toContain('10,000+'))
+  })
+
+  it('renders 64-bit counter values, start, and step above MAX_SAFE_INTEGER without rounding', async () => {
+    const big = counter({
+      name: 'ledger',
+      value: '9007199254740993',
+      policy: {
+        ...invoicePolicy,
+        mode: 'Fast',
+        reset: 'Never',
+        format: null,
+        start: '9007199254740995',
+        step: '9223372036854775807',
+      },
+    })
+    open({ counters: [big] }, { path: `?open=${encodeURIComponent(big.id)}` })
+
+    expect(within(await findRow(/ledger/)).getByText('9,007,199,254,740,993')).toBeTruthy()
+    const panel = await findPanel('ledger')
+    expect(panel.getByText('9,007,199,254,740,993')).toBeTruthy()
+    expect(panel.getByText('9,007,199,254,740,995')).toBeTruthy()
+    expect(panel.getByText('9,223,372,036,854,775,807')).toBeTruthy()
+    const partitions = within(panel.getByRole('table', { name: 'Partitions' }))
+    await waitFor(() => expect(partitions.getByText(/9,007,199,254,740,993/)).toBeTruthy())
+  })
+
+  it('rejects non-string or out-of-range 64-bit integer values in counter payloads', () => {
+    expect(() => readCounter({ ...acmeInvoice, value: 42 })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '9223372036854775808' })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '-9223372036854775809' })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '12.5' })).toThrow()
+    expect(readCounter({ ...acmeInvoice, value: '-9223372036854775808' }).value).toBe('-9223372036854775808')
   })
 })
 

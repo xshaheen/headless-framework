@@ -132,7 +132,7 @@ public sealed class ModuleUseTests : TestBase
             public sealed record Placed(int Id);
             public static class Topics
             {
-                public static readonly CommittedTopic<Placed> Placed = new("orders.placed", consumedElsewhere: true);
+                public static readonly CommittedTopic<Placed> Placed = new("orders.placed");
             }
             """
         );

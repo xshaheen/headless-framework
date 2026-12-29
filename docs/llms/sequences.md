@@ -15,7 +15,7 @@ Register once with `AddHeadlessSequences` and exactly one provider:
 builder.Services.AddUnitOfWork(); // the gap-free mode needs a unit of work on the same database
 builder.Services.AddHeadlessSequences(setup =>
 {
-    setup.UsePostgreSql(connectionString); // or setup.UseSqlServer(connectionString)
+    setup.UsePostgreSql(connectionString); // or setup.UseSqlServer(connectionString) or setup.UseSqlite(connectionString)
     setup.Policy("invoice", new SequencePolicy { Mode = SequenceMode.GapFree });
     setup.Policy("batch", new SequencePolicy { Start = 1000, Step = 10 });
 });
@@ -82,7 +82,7 @@ SequenceNumber receipt = await unit.Sequences.NextNumberAsync("receipt", ct); //
 - Read a counter's value through `ISequenceInspector`. Never call `NextAsync`, `NextNumberAsync`, or `ReserveAsync` to peek at a counter: each takes a number, and on a gap-free counter that number becomes a real gap. See [Inspecting counters](#inspecting-counters).
 - Put every `ISequenceInspector` call behind operator authorization. Inspection ignores `ICurrentTenant` and reads every tenant's counters unless the query sets `TenantId`.
 - To give operators a counter screen without writing one, add `dashboard.AddSequences()` from `Headless.Sequences.Dashboard`; see [Headless.Sequences.Dashboard](#headlesssequencesdashboard).
-- On SQL Server, the first call on a new counter takes a key-range lock on the gap in the primary key that holds the new key. In gap-free mode that lock is held until the unit commits, so first use of any other new counter whose key sorts into the same gap waits, for any tenant and from either mode. Two units that each first-use several new counters can deadlock on those ranges. Keep a unit that takes a counter's first number short. PostgreSQL locks only the conflicting key.
+- On SQL Server, first use of a new counter serializes on a per-key transaction-owned `sp_getapplock` rather than a `HOLDLOCK` key-range lock, so creating unrelated counters concurrently in open gap-free units does not block or deadlock across neighboring keys. PostgreSQL and SQL Server both lock only the conflicting key.
 
 ## Core Concepts
 
@@ -124,7 +124,7 @@ if (advance.Status == SequenceAdvanceStatus.Skipped)
 }
 ```
 
-The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
+The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes, and a stale first report on a new counter creates no row in the database. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
 
 ### Ranges
 
@@ -192,7 +192,7 @@ What each counter shows:
 
 Limits and engine differences:
 
-- `Limit` is 1 to 200 (default 50); outside that range the call throws `ArgumentOutOfRangeException`. An invalid tenant id, name, partition, or search term throws `ArgumentException` before any SQL runs.
+- `Limit` is 1 to 200 (default 50); outside that range the call throws `ArgumentOutOfRangeException`. An invalid tenant id, name, partition, or search term (including a search term containing a NUL character or an unpaired UTF-16 surrogate) throws `ArgumentException`, and an undefined `Mode` throws `InvalidEnumArgumentException`, before any SQL runs.
 - `GetSummaryAsync` stops counting at 10,000 counters. Past that, `Capped` is `true` and the counts cover the first 10,000 in key order.
 - On PostgreSQL and SQLite, a counter an open gap-free unit is writing shows its last committed value. SQL Server skips that counter (`READPAST`), so a page or a count can miss it until the unit ends. `READPAST` skips row locks only, so on SQL Server an inspection still waits behind a page or table lock an open unit holds.
 - On SQLite with the default rollback journal, an inspection waits while a writer commits, and a long read delays that commit. Set `PRAGMA journal_mode=WAL` on the database so reads and commits never wait on each other.
@@ -205,7 +205,7 @@ Limits and engine differences:
 | Provider | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
 | `Headless.Sequences.PostgreSql` | The application's units of work run on PostgreSQL | Units run on SQL Server | One `INSERT … ON CONFLICT DO UPDATE` per call, locking only the counter's key |
-| `Headless.Sequences.SqlServer` | The application's units of work run on SQL Server | Many new counters are first used concurrently in long gap-free units | First use of a key takes a key-range lock on its gap in the primary key |
+| `Headless.Sequences.SqlServer` | The application's units of work run on SQL Server | Units run on PostgreSQL | Existing counters take point `UPDLOCK`s; first use of a new key serializes through a per-key transaction-owned `sp_getapplock` without range locks |
 | `Headless.Sequences.Sqlite` | Embedded or single-host applications whose units run on a SQLite file | Many processes or threads number concurrently | Every call, fast or gap-free, holds the database write lock for its whole transaction, so all writers to the file serialize |
 
 The provider must sit on the database the gap-free units run on. The counters are rows in that database, written inside the unit's transaction.
@@ -278,7 +278,7 @@ The calls run in the order you write them, and a later call overrides an earlier
 
 `SequencePolicy.BlockSize` (default 1) and `SequencesOptions.MaxCachedBlocks` (default 10,000) control block reservation; see [Blocks](#blocks).
 
-A policy with `Step` of 0 or less, a `BlockSize` below 1 or, on a gap-free or reported policy, above 1, an unknown `Format` token or unbalanced brace, a `Format` without exactly one `{seq}` or without its reset period's date tokens, or a `FiscalYearStartMonth` outside 1 to 12 fails options validation at startup, as does a `MaxCachedBlocks` below 1.
+A policy with `Step` of 0 or less, a reported policy whose `Start - Step` falls below `Int64.MinValue`, a `BlockSize` below 1 or, on a gap-free or reported policy, above 1, an unknown `Format` token or unbalanced brace, a `Format` without exactly one `{seq}` or without its reset period's date tokens, or a `FiscalYearStartMonth` outside 1 to 12 fails options validation at startup, as does a `MaxCachedBlocks` below 1.
 
 ### Design and runtime behavior
 
@@ -382,7 +382,7 @@ Gap-free units begin over a PostgreSQL connection or an EF `DbContext` (`AddUnit
 | `ConnectionString` | required unless `DataSource` is set | The database that holds the counters and that gap-free units must run on |
 | `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Also bounds how long a gap-free call waits for another unit's row lock |
-| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL identifiers. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
+| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL identifiers, with `pk_<TableName>` within 63 UTF-8 bytes. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
 
 ### Design and runtime behavior
 
@@ -420,12 +420,12 @@ Gap-free units begin over a SQL Server connection or an EF `DbContext` (`AddUnit
 | --- | --- | --- |
 | `ConnectionString` | required | The database that holds the counters and that gap-free units must run on |
 | `CommandTimeout` | 30 seconds | Also bounds how long a gap-free call waits for another unit's locks |
-| `Schema` / `TableName` | `headless` / `Sequences` | Validated as SQL Server identifiers. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
+| `Schema` / `TableName` | `headless` / `Sequences` | Validated as SQL Server identifiers, with `pk_<TableName>` within PostgreSQL's 63-byte cross-provider limit. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
 
 ### Design and runtime behavior
 
-- Each call is one batch: `UPDATE … WITH (UPDLOCK, HOLDLOCK)`, then an `INSERT` in the same transaction when the key is new. A caller transaction running `SET XACT_ABORT ON` is safe: the batch never relies on catching a duplicate key.
-- Key columns use a binary (`_BIN2`) collation, so names compare ordinally, as on PostgreSQL. Inspection folds A-Z on both sides of a search (`TRANSLATE`, which needs SQL Server 2017 or later), so it still ignores ASCII case, and it reads with `READPAST`, so it skips a counter an open unit is writing. The clustered primary key is exactly `(TenantId, Name, Partition)`, and it is what makes the range lock above serialize first use.
+- Each call is one batch: a seeked `IF EXISTS (… WITH (UPDLOCK, ROWLOCK, FORCESEEK))` updates an existing counter in place, and an absent key serializes through a per-key transaction-owned `sp_getapplock` before re-checking and inserting (avoiding `HOLDLOCK` key-range locks that deadlock disjoint keys). A caller transaction running `SET XACT_ABORT ON` is safe: the batch never relies on catching a duplicate key.
+- Key columns use a binary (`_BIN2`) collation, so names compare ordinally, as on PostgreSQL. Inspection folds A-Z on both sides of a search (`TRANSLATE`, which needs SQL Server 2017 or later), so it still ignores ASCII case, and it reads with `READPAST`, so it skips a counter an open unit is writing. The clustered primary key is exactly `(TenantId, Name, Partition)`, serving the seeked upsert and enforcing uniqueness.
 - The fast path opens its own connection and sends the increment as one command that opens and commits its own READ COMMITTED transaction under `SET XACT_ABORT ON`, so a call costs one round trip and concurrent callers of one counter wait only for that command. Both settings stay on the fast path's own pooled connection, which the pool resets before reuse. It retries a transient fault (a deadlock, 1205, a snapshot update conflict, 3960, a lock timeout, 1222, or a connection fault EF Core's SQL Server retry set covers) on a fresh connection up to 3 attempts, waiting a jittered delay (`n × 10–50 ms` before retry `n`, on the registered `TimeProvider`) between them. A retried fault may come after the server committed the command; that value was never returned, so the retry leaves a gap, never a duplicate.
 - The gap-free path runs the plain batch on the unit's own connection and transaction with no retry, and leaves the session's `XACT_ABORT` setting as the caller set it. With `XACT_ABORT ON`, a timeout or cancellation rolls back the caller's transaction.
 - A call cancelled through its token throws `OperationCanceledException` on both paths, with the driver's `SqlException` as its `InnerException`, because SqlClient reports a command it cancelled as a `SqlException`. Catch `OperationCanceledException`, not `SqlException`.
@@ -460,7 +460,7 @@ Gap-free units begin over a SQLite connection (`AddUnitOfWork()`).
 | --- | --- | --- |
 | `ConnectionString` | required | The database file that holds the counters and that gap-free units must run on |
 | `CommandTimeout` | 30 seconds | Also bounds how long a call waits for another writer's lock |
-| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL-style identifiers. SQLite has no schemas, so the table is named `<schema>_<table>` (`headless_sequences`) |
+| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL-style identifiers, with `pk_<TableName>` within 63 UTF-8 bytes. SQLite has no schemas, so the table is named `<schema>_<table>` (`headless_sequences`) |
 
 ### Design and runtime behavior
 

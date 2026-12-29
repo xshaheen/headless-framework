@@ -17,7 +17,7 @@ namespace Headless.Messaging;
 public abstract class Topic<T>
     where T : class
 {
-    private protected Topic(string name, bool consumedElsewhere)
+    private protected Topic(string name)
     {
         MessageContractRules.ValidateMessageName(name, nameof(name));
 
@@ -31,14 +31,10 @@ public abstract class Topic<T>
         }
 
         Name = name;
-        IsConsumedElsewhere = consumedElsewhere;
     }
 
     /// <summary>Gets the logical message name, before the host's <c>MessageNamePrefix</c>.</summary>
     public string Name { get; }
-
-    /// <summary>Gets whether another host or service consumes the message.</summary>
-    public bool IsConsumedElsewhere { get; }
 
     internal abstract TopicCapture Capture { get; }
 

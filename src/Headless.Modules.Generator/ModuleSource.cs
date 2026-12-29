@@ -84,10 +84,9 @@ internal static class ModuleSource
             var identity = fact.Identity is null ? "" : $", Identity = {HandlerSource.Literal(fact.Identity)}";
             var related = fact.RelatedTypeName is null ? "" : $", Related = typeof({fact.RelatedTypeName})";
             var member = fact.Member is null ? "" : $", Member = {HandlerSource.Literal(fact.Member)}";
-            var consumedElsewhere = fact.IsConsumedElsewhere ? ", ConsumedElsewhere = true" : "";
 
             writer.AppendLine(
-                $"[assembly: global::Headless.Hosting.ModuleFact({HandlerSource.Literal(fact.Kind)}, typeof({fact.SubjectTypeName}){identity}{related}{member}{consumedElsewhere})]"
+                $"[assembly: global::Headless.Hosting.ModuleFact({HandlerSource.Literal(fact.Kind)}, typeof({fact.SubjectTypeName}){identity}{related}{member})]"
             );
         }
 
@@ -120,8 +119,7 @@ internal static class ModuleSource
         writer.AppendLine(")]");
     }
 
-    private static bool _IsPlain(ModuleFact fact) =>
-        fact is { Identity: null, Member: null, IsConsumedElsewhere: false };
+    private static bool _IsPlain(ModuleFact fact) => fact is { Identity: null, Member: null };
 
     private static void _WriteContract(SourceCodeBuilder writer, ModuleTarget module, EquatableArray<string> sections)
     {

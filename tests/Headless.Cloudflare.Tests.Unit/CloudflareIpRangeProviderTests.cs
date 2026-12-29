@@ -235,6 +235,38 @@ public sealed class CloudflareIpRangeProviderTests : CloudflareTestBase
         services.GetRequiredService<ICloudflareIpRangeProvider>().Current.RefreshedAt.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("""{"success":true,"result":{"ipv4_cidrs":["104.16.0.0/13"],"ipv6_cidrs":["2606:4700::/32"]}}""")]
+    [InlineData(
+        """{"success":true,"result":{"ipv4_cidrs":["104.16.0.0/13"],"ipv6_cidrs":["2606:4700::/32"],"jdcloud_cidrs":null}}"""
+    )]
+    [InlineData(
+        """{"success":true,"result":{"ipv4_cidrs":["104.16.0.0/13"],"ipv6_cidrs":["2606:4700::/32"],"jdcloud_cidrs":[]}}"""
+    )]
+    public async Task should_keep_previous_jd_cloud_ranges_when_refresh_omits_or_empties_jd_cloud_cidrs(string body)
+    {
+        // given
+        using var handler = StubHttpMessageHandler.FromSequence(
+            Json(HttpStatusCode.OK, _PublishedBody),
+            Json(HttpStatusCode.OK, body)
+        );
+        var services = BuildProvider(setup => setup.UseIpRanges(o => o.IncludeJdCloudRanges = true), handler);
+        var provider = services.GetRequiredService<ICloudflareIpRangeProvider>();
+        var service = _Service(services);
+
+        (await service.RefreshOnceAsync(AbortToken)).Should().BeTrue();
+        var loaded = provider.Current;
+
+        // when
+        var secondRefreshed = await service.RefreshOnceAsync(AbortToken);
+
+        // then
+        secondRefreshed.Should().BeFalse();
+        provider.Current.Should().BeSameAs(loaded);
+        provider.IsCloudflareIp(IPAddress.Parse("116.196.89.200")).Should().BeTrue();
+        provider.IsCloudflareIp(IPAddress.Parse("2402:db40:5100:1011::1")).Should().BeTrue();
+    }
+
     [Fact]
     public void should_reject_a_list_with_more_networks_than_the_cap()
     {

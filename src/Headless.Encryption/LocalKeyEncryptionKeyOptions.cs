@@ -33,6 +33,7 @@ internal sealed class LocalKeyEncryptionKeyOptionsValidator : AbstractValidator<
     {
         RuleFor(x => x.Keys).NotEmpty().WithMessage("At least one local key-encryption key is required.");
         RuleFor(x => x.ActiveKeyId)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must((options, id) => options.Keys.ContainsKey(id))
             .WithMessage("ActiveKeyId must name one of the configured local keys.");

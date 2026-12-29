@@ -28,9 +28,45 @@ internal static class SqliteFileIdentity
     /// names no file the comparison can trust. On Windows the path is lower-cased, because its file system ignores case
     /// and the comparison before real-path resolution already did.
     /// </summary>
+    public static string NormalizeDataSource(DbConnection connection)
+    {
+        if (_IsMemoryMode(connection.ConnectionString))
+        {
+            return string.Empty;
+        }
+
+        return NormalizeDataSource(connection.DataSource, ignoreCase: OperatingSystem.IsWindows());
+    }
+
+    /// <summary>
+    /// Returns the real path of a SQLite file data source, or an empty string for an in-memory or URI source, which
+    /// names no file the comparison can trust. On Windows the path is lower-cased, because its file system ignores case
+    /// and the comparison before real-path resolution already did.
+    /// </summary>
     public static string NormalizeDataSource(string? dataSource)
     {
         return NormalizeDataSource(dataSource, ignoreCase: OperatingSystem.IsWindows());
+    }
+
+    private static bool _IsMemoryMode(string? connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return false;
+        }
+
+        try
+        {
+            var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };
+
+            return builder.TryGetValue("Mode", out var mode)
+                && mode is string modeText
+                && string.Equals(modeText.Trim(), "Memory", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     internal static string NormalizeDataSource(string? dataSource, bool ignoreCase)

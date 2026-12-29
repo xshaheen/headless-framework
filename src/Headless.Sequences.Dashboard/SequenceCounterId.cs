@@ -60,8 +60,14 @@ internal static class SequenceCounterId
         );
 
         // UnescapeDataString leaves a malformed escape as typed, so an id that does not format back is not one the
-        // module served.
-        if (!string.Equals(Format(parsed), id, StringComparison.Ordinal) || !_IsStorablePartition(parsed.Partition))
+        // module served. Every key part must also be one a counter can be stored under so cursors and ids never reach
+        // the inspector with unstorable text.
+        if (
+            !string.Equals(Format(parsed), id, StringComparison.Ordinal)
+            || !_IsStorablePart(parsed.TenantId, SequenceFieldLimits.TenantIdMaxLength, allowEmpty: true)
+            || !_IsStorablePart(parsed.Name, SequenceFieldLimits.NameMaxLength, allowEmpty: false)
+            || !_IsStorablePart(parsed.Partition, SequenceFieldLimits.PartitionMaxLength, allowEmpty: true)
+        )
         {
             return false;
         }
@@ -71,26 +77,21 @@ internal static class SequenceCounterId
         return true;
     }
 
-    /// <summary>
-    /// Whether a partition is one a counter can be stored under: empty for none, else within
-    /// <see cref="SequenceFieldLimits.PartitionMaxLength"/> and portable key text. The partitions read takes no
-    /// partition, so nothing downstream checks the one an id carries, and an id holding any other text names no counter.
-    /// </summary>
-    private static bool _IsStorablePartition(string partition)
+    private static bool _IsStorablePart(string value, int maxLength, bool allowEmpty)
     {
-        if (partition.Length == 0)
+        if (value.Length == 0)
         {
-            return true;
+            return allowEmpty;
         }
 
-        if (partition.Length > SequenceFieldLimits.PartitionMaxLength)
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maxLength)
         {
             return false;
         }
 
         try
         {
-            Argument.IsPortableKey(partition);
+            Argument.IsPortableKey(value);
         }
         catch (ArgumentException)
         {
@@ -113,7 +114,8 @@ internal static class SequenceCounterId
 
     public static bool TryParsePartitionCursor(string cursor, [NotNullWhen(true)] out string? partition)
     {
-        return _TryDecode(cursor, _PartitionCursorPrefix, out partition) && partition.Length > 0;
+        return _TryDecode(cursor, _PartitionCursorPrefix, out partition)
+            && _IsStorablePart(partition, SequenceFieldLimits.PartitionMaxLength, allowEmpty: false);
     }
 
     private static string _Encode(string text) => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(text));

@@ -25,7 +25,7 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
         var other = $"'{first[..first.IndexOf('(', StringComparison.Ordinal)]}()'";
         var diagnostic = wrong.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HE008");
-        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
         diagnostic
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()

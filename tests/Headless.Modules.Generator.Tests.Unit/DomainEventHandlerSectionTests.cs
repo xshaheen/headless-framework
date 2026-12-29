@@ -357,21 +357,14 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
     }
 
     [Fact]
-    public void should_warn_about_a_constructor_dependency_of_a_handler_that_does_not_exist()
+    public void should_register_a_handler_whose_constructor_dependency_does_not_exist()
     {
         var driver = _Run(
             "public sealed class Saver(IMissing missing) : IDomainEventHandler<Placed> { @Placed }",
             out _
         );
 
-        var warning = driver.GetRunResult().Diagnostics.Should().ContainSingle().Which;
-        warning.Id.Should().Be("HA002");
-        warning.Severity.Should().Be(DiagnosticSeverity.Warning);
-        warning
-            .GetMessage(CultureInfo.InvariantCulture)
-            .Should()
-            .Contain("'Shop.Saver' takes 'IMissing'")
-            .And.Contain("register 'IMissing' by hand");
+        _Reported(driver).Should().BeEmpty();
         _Registered(driver).Should().Contain(_SaverCall);
     }
 

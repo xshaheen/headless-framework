@@ -25,18 +25,6 @@ internal static class DiagnosticDescriptors
 
     private static readonly string[] _CustomTags = [WellKnownDiagnosticTags.Telemetry];
 
-    public static readonly DiagnosticDescriptor UnresolvedDependency = new(
-        "HA002",
-        _Resource("UnresolvedDependencyTitle"),
-        _Resource("UnresolvedDependencyMessage"),
-        _Category,
-        DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: _Resource("UnresolvedDependencyMessage"),
-        helpLinkUri: _HelpLinkBase + "ha002",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor DuplicateRequestHandler = new(
         "HA003",
         _Resource("DuplicateRequestHandlerTitle"),
@@ -210,7 +198,7 @@ internal static class DiagnosticDescriptors
         _Resource("BorrowedEndpointGroupMapTitle"),
         _Resource("BorrowedEndpointGroupMapMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("BorrowedEndpointGroupMapMessage"),
         helpLinkUri: _HelpLinkBase + "he005",

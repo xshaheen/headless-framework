@@ -1,14 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using Headless.Captcha;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
 
 /// <summary>Builder/DI behavior for Turnstile: default resolution, keyed multi-provider selection, validation.</summary>
-public sealed class TurnstileSetupTests
+public sealed class TurnstileSetupTests : TestBase
 {
     [Theory]
     [InlineData("action")]
@@ -110,6 +113,146 @@ public sealed class TurnstileSetupTests
 
         _Options(sp).VerifyBaseUrl.Should().Be(verifyBaseUrl);
     }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(" ", null)]
+    [InlineData(null, "")]
+    [InlineData(null, " ")]
+    public void blank_expected_action_or_hostname_fails_options_validation(
+        string? expectedAction,
+        string? expectedHostName
+    )
+    {
+        using var sp = _BuildProvider(builder =>
+            builder.UseTurnstile(options =>
+            {
+                options.SiteKey = "k";
+                options.SiteSecret = "s";
+                options.ExpectedAction = expectedAction;
+                options.ExpectedHostName = expectedHostName;
+            })
+        );
+
+        var act = () => _Options(sp);
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void null_verify_base_url_fails_options_validation()
+    {
+        using var sp = _BuildProvider(builder =>
+            builder.UseTurnstile(options =>
+            {
+                options.SiteKey = "k";
+                options.SiteSecret = "s";
+                options.VerifyBaseUrl = null!;
+            })
+        );
+
+        var act = () => _Options(sp);
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task verify_base_url_without_trailing_slash_preserves_path_prefix()
+    {
+        using var stub = new StubSiteVerifyHandler();
+        stub.EnqueueJson(HttpStatusCode.OK, """{"success":true}""");
+
+        var services = new ServiceCollection();
+        services.AddHeadlessCaptcha(builder =>
+            builder.UseTurnstile(o =>
+            {
+                o.SiteKey = "k";
+                o.SiteSecret = "s";
+                o.VerifyBaseUrl = "https://proxy.example.com/captcha";
+            })
+        );
+        services.AddHttpClient(CaptchaConstants.TurnstileProvider).ConfigurePrimaryHttpMessageHandler(() => stub);
+
+        await using var sp = services.BuildServiceProvider();
+        var verifier = sp.GetRequiredService<ICaptchaVerifier>();
+
+        var result = await verifier.VerifyAsync(new CaptchaVerifyRequest { Response = "token" }, AbortToken);
+
+        result.Success.Should().BeTrue();
+        stub.LastRequest!.RequestUri!.AbsoluteUri.Should()
+            .Be("https://proxy.example.com/captcha/turnstile/v0/siteverify");
+    }
+
+    [Fact]
+    public void primary_handler_disables_auto_redirect_including_host_handlers()
+    {
+        using var defaultProvider = _BuildProvider(builder =>
+            builder.UseTurnstile(o =>
+            {
+                o.SiteKey = "k";
+                o.SiteSecret = "s";
+            })
+        );
+
+        using var defaultHandler = _BuildPrimaryHandler(defaultProvider, CaptchaConstants.TurnstileProvider);
+        _GetAllowAutoRedirect(defaultHandler).Should().BeFalse();
+
+        using var socketsHandler = new SocketsHttpHandler { AllowAutoRedirect = true };
+        var socketsServices = new ServiceCollection();
+        socketsServices.AddHeadlessCaptcha(builder =>
+            builder.UseTurnstile(o =>
+            {
+                o.SiteKey = "k";
+                o.SiteSecret = "s";
+            })
+        );
+        socketsServices
+            .AddHttpClient(CaptchaConstants.TurnstileProvider)
+            .ConfigurePrimaryHttpMessageHandler(() => socketsHandler);
+
+        using var socketsProvider = socketsServices.BuildServiceProvider();
+        _BuildPrimaryHandler(socketsProvider, CaptchaConstants.TurnstileProvider).Should().BeSameAs(socketsHandler);
+        socketsHandler.AllowAutoRedirect.Should().BeFalse();
+
+        using var clientHandler = new HttpClientHandler { AllowAutoRedirect = true };
+        var clientServices = new ServiceCollection();
+        clientServices.AddHeadlessCaptcha(builder =>
+            builder.UseTurnstile(o =>
+            {
+                o.SiteKey = "k";
+                o.SiteSecret = "s";
+            })
+        );
+        clientServices
+            .AddHttpClient(CaptchaConstants.TurnstileProvider)
+            .ConfigurePrimaryHttpMessageHandler(() => clientHandler);
+
+        using var clientProvider = clientServices.BuildServiceProvider();
+        _BuildPrimaryHandler(clientProvider, CaptchaConstants.TurnstileProvider).Should().BeSameAs(clientHandler);
+        clientHandler.AllowAutoRedirect.Should().BeFalse();
+    }
+
+    private static HttpMessageHandler _BuildPrimaryHandler(ServiceProvider sp, string name)
+    {
+        var factoryOptions = sp.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>().Get(name);
+        var builder = sp.GetRequiredService<HttpMessageHandlerBuilder>();
+        builder.Name = name;
+
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        return builder.PrimaryHandler;
+    }
+
+    private static bool _GetAllowAutoRedirect(HttpMessageHandler handler) =>
+        handler switch
+        {
+            SocketsHttpHandler sockets => sockets.AllowAutoRedirect,
+            HttpClientHandler client => client.AllowAutoRedirect,
+            _ => throw new InvalidOperationException($"Unexpected primary handler type: {handler.GetType().Name}"),
+        };
 
     [Fact]
     public void resolving_unregistered_name_throws_actionable_error()

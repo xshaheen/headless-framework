@@ -12,12 +12,6 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="UnresolvedDependencyTitle" xml:space="preserve">
-    <value>Constructor dependency not resolved</value>
-  </data>
-  <data name="UnresolvedDependencyMessage" xml:space="preserve">
-    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
-  </data>
   <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
     <value>Two handlers for one request</value>
   </data>

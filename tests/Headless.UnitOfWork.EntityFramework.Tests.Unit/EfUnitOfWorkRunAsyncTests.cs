@@ -155,6 +155,42 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_definite_fault_when_provider_rejects_commit_and_ends_transaction()
+    {
+        var serverRejection = new ServerCommitRejectionException("40001");
+        var interceptor = new ServerRejectedCommitInterceptor(serverRejection);
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureServices: services =>
+            services.AddSingleton<IInterceptor>(interceptor)
+        );
+        await using var session = host.CreateSession();
+        UnitOfWorkFailure? failure = null;
+
+        interceptor.Arm();
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                async (unitOfWork, ct) =>
+                {
+                    unitOfWork.OnFailed(outcome =>
+                    {
+                        failure = outcome;
+                        return ValueTask.CompletedTask;
+                    });
+                    await session.Db.Probes.AddAsync(new ProbeRow { Name = "rejected-commit" }, ct);
+                    await session.Db.SaveChangesAsync(ct);
+                },
+                cancellationToken: AbortToken
+            );
+
+        (await act.Should().ThrowExactlyAsync<ServerCommitRejectionException>())
+            .Which.Should()
+            .BeSameAs(serverRejection);
+        (failure?.Reason).Should().Be(UnitOfWorkFailureReason.Faulted);
+        (await host.CountProbeRowsAsync()).Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_not_replay_the_block_after_prevent_retry_was_called()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
@@ -778,5 +814,43 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
 
             return ValueTask.FromResult(result);
         }
+    }
+
+    /// <summary>
+    /// Simulates a database server rejecting COMMIT with a definite SQLSTATE (such as PostgreSQL 40001 or a deferred
+    /// constraint violation): the provider ends the transaction before throwing, and TransactionCommitted never fires.
+    /// </summary>
+    private sealed class ServerRejectedCommitInterceptor(DbException serverFault) : DbTransactionInterceptor
+    {
+        private int _armed;
+
+        public void Arm()
+        {
+            Volatile.Write(ref _armed, 1);
+        }
+
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw serverFault;
+            }
+
+            return result;
+        }
+    }
+
+    private sealed class ServerCommitRejectionException(string sqlState)
+        : DbException($"Server rejected commit ({sqlState}).")
+    {
+        public override string SqlState => sqlState;
+
+        public override bool IsTransient => false;
     }
 }

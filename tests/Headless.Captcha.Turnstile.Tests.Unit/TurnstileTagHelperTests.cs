@@ -127,6 +127,21 @@ public sealed class TurnstileTagHelperTests
     }
 
     [Fact]
+    public void widget_helper_merges_existing_class_attribute()
+    {
+        var helper = _NewWidget();
+        var output = _NewOutput("turnstile-widget", new TagHelperAttribute("class", "my-4"));
+
+        helper.Process(_NewContext(), output);
+
+        var classes = output
+            .Attributes.Where(a => string.Equals(a.Name, "class", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        classes.Should().ContainSingle();
+        (classes[0].Value?.ToString()).Should().Be("my-4 cf-turnstile");
+    }
+
+    [Fact]
     public void widget_helper_omits_unset_and_blank_configuration_attributes()
     {
         var helper = _NewWidget();
@@ -215,8 +230,10 @@ public sealed class TurnstileTagHelperTests
         return new([], new Dictionary<object, object>(), "test-id");
     }
 
-    private static TagHelperOutput _NewOutput(string tagName)
+    private static TagHelperOutput _NewOutput(string tagName, params TagHelperAttribute[] attributes)
     {
-        return new(tagName, [], (_, _) => Task.FromResult<TagHelperContent>(new DefaultTagHelperContent()));
+        return new(tagName, [.. attributes], (_, _) =>
+            Task.FromResult<TagHelperContent>(new DefaultTagHelperContent())
+        );
     }
 }

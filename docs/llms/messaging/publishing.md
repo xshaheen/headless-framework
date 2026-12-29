@@ -50,11 +50,10 @@ public sealed class Shop(IUnitOfWorkFactory unitOfWorkFactory, OrdersDb db, IBus
 
 ### Topic rules
 
-- **One topic per message type.** Two fail the build, in one project ([HA031](../diagnostics.md#ha031)) or in two projects of a host ([HA033](../diagnostics.md#ha033)). A contract that disagrees with the declared topic fails the start, which names both. When two destinations carry the same fields, declare two message types.
+- **One topic per message type.** Two are an error in one project ([HA031](../diagnostics.md#ha031)) and a warning in two projects of a host ([HA033](../diagnostics.md#ha033)). A contract that disagrees with the declared topic fails the start, which names both. When two destinations carry the same fields, declare two message types.
 - **Declare it where the type lives,** in a non-generic class that other files of the project can reach ([HA032](../diagnostics.md#ha032)). Make it `public` when another project publishes or consumes the message.
-- **The name is a constant.** It has at most 200 ASCII letters, digits, dots, hyphens, and underscores, with no dot at either end and no two dots together. An invalid name fails the build ([HF3005](../diagnostics.md#hf3005)), and so does a topic made outside a `static readonly` field ([HF3006](../diagnostics.md#hf3006)).
+- **The name is a constant.** It has at most 200 ASCII letters, digits, dots, hyphens, and underscores, with no dot at either end and no two dots together. An invalid name fails the build ([HF3005](../diagnostics.md#hf3005)). Declare the topic in a `static readonly` field: the module registers no other topic, and nothing reports one made elsewhere.
 - **The type is a concrete class or record.** A topic of an interface, an abstract class, or `object` fails the build ([HA030](../diagnostics.md#ha030)). A topic carries exactly its own type: publishing a derived message throws `ArgumentException`, because a consumer would lose what the derived type adds.
-- **Say when another host or service consumes the message.** Pass `consumedElsewhere: true`, as in `new("orders.placed", consumedElsewhere: true)`. Without it, the build of a host warns about a topic that nothing in the host consumes ([HA034](../diagnostics.md#ha034)).
 - **Use `FromRuntimeName` for a name that comes from data.** `SignalTopic.FromRuntimeName<T>(name)` and `CommittedTopic.FromRuntimeName<T>(name)` build a topic whose name a tenant, an administrator, or a test chooses. The build cannot register it, so a host that consumes the message declares `Message(topic, lanes)` for it.
 
 ### Which topics a host knows
@@ -112,7 +111,7 @@ An `IBus.PublishAsync` of a signal inside the same block still writes a standalo
 
 ### Guard against autonomous publishes
 
-A `CommittedTopic<T>` does not compile on `IBus` or `IQueue`, so a message declared as one is always enlisted. A signal inside a unit is the remaining mistake. The build fails with [HF2001](../diagnostics.md#hf2001) on an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope. When the message belongs to the work, declare its topic as a `CommittedTopic<T>` and publish it through `unit.Outbox`. The build also fails with [HF2009](../diagnostics.md#hf2009) on an `IQueue.EnqueueAsync` after the block. To keep such a call, see [Severity and suppression](../unit-of-work.md#severity-and-suppression).
+A `CommittedTopic<T>` does not compile on `IBus` or `IQueue`, so a message declared as one is always enlisted. A signal inside a unit is the remaining mistake. The build warns with [HF2001](../diagnostics.md#hf2001) on an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope. When the message belongs to the work, declare its topic as a `CommittedTopic<T>` and publish it through `unit.Outbox`. The build also warns with [HF2009](../diagnostics.md#hf2009) on an `IQueue.EnqueueAsync` after the block. To keep such a call, see [Severity and suppression](../unit-of-work.md#severity-and-suppression).
 
 HF2001 reports nothing where no unit is in scope. To forbid autonomous publishes in a whole assembly, ban the `IBus` and `IQueue` types with `Microsoft.CodeAnalysis.BannedApiAnalyzers` and a `BannedSymbols.txt` `AdditionalFiles` item that holds exactly:
 

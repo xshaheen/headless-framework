@@ -479,6 +479,57 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
     }
 
     [Fact]
+    public async Task should_treat_whitespace_only_cf_headers_and_sanitized_empty_ray_as_null()
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source =>
+                string.Equals(source.Name, "Microsoft.AspNetCore", StringComparison.Ordinal),
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        await using var app = await StartAsync(
+            map: static app =>
+                app.Run(static context =>
+                {
+                    context.Items["ray"] = Activity.Current?.GetTagItem(CloudflareTelemetry.RayIdTag);
+
+                    return Task.CompletedTask;
+                }),
+            cancellationToken: AbortToken
+        );
+
+        var context = await app.SendAsync(
+            EdgeIpv4,
+            request =>
+            {
+                request.Headers[CloudflareHeaders.Ray] = "\u202A";
+                request.Headers[CloudflareHeaders.IpCountry] = "   ";
+                request.Headers[CloudflareHeaders.IpCity] = "   ";
+                request.Headers[CloudflareHeaders.Region] = "  ";
+                request.Headers[CloudflareHeaders.RegionCode] = " ";
+                request.Headers[CloudflareHeaders.PostalCode] = " ";
+                request.Headers[CloudflareHeaders.Timezone] = "   ";
+            },
+            cancellationToken: AbortToken
+        );
+
+        var cloudflare = context.GetCloudflareRequest()!;
+        cloudflare.IsFromCloudflare.Should().BeTrue();
+        cloudflare.RayId.Should().BeNull();
+        cloudflare.Colo.Should().BeNull();
+        cloudflare.Country.Should().BeNull();
+        cloudflare.City.Should().BeNull();
+        cloudflare.Region.Should().BeNull();
+        cloudflare.RegionCode.Should().BeNull();
+        cloudflare.PostalCode.Should().BeNull();
+        cloudflare.Timezone.Should().BeNull();
+        context.Items["ray"].Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_sanitize_and_cap_cf_ray_before_stamping_feature_and_span_tags()
     {
         using var listener = new ActivityListener

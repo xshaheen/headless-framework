@@ -227,6 +227,9 @@ internal static class SqlServerTransientFaults
     // SqlClient raises its own connection-layer failures, with no server error behind them, as number 0.
     private const int _ClientConnectionErrorNumber = 0;
 
+    // Client-side command timeout: the commit may already have landed on the server before the reply timed out.
+    internal const int ClientTimeoutErrorNumber = -2;
+
     // From severity 20 up, SQL Server and SqlClient close the connection: the error ended the session, not a statement.
     internal const byte ConnectionClosingSeverity = 20;
 
@@ -236,7 +239,8 @@ internal static class SqlServerTransientFaults
         int PrimaryNumber,
         byte PrimarySeverity,
         bool HasTransientNumber,
-        bool HasConnectionFailureError
+        bool HasConnectionFailureError,
+        bool HasInDoubtCommitError
     );
 
     private static SqlClientExceptionInspector? _sqlClientInspector;
@@ -399,6 +403,65 @@ internal static class SqlServerTransientFaults
             && exception.InnerException is DbException attempt
             && IsSqlClientException(attempt)
             && HasTransientError(attempt);
+    }
+
+    /// <summary>
+    /// Whether any error <paramref name="exception" /> carries is a SqlClient timeout (<c>-2</c>) or has a
+    /// connection-closing severity (20 or above). Inspects every entry in <c>Errors</c> because a mild first error
+    /// can precede the timeout or connection-closing error that left the commit's outcome unknown. Fails closed when
+    /// error metadata cannot be read (for example in a partially trimmed build without
+    /// <c>Headless.Sql.SqlServer</c> loaded).
+    /// </summary>
+    public static bool HasInDoubtCommitError(DbException exception)
+    {
+        if (_TryInspectSqlClient(exception, out var inspected))
+        {
+            return inspected.HasInDoubtCommitError;
+        }
+
+        var primaryNumber = _ReadNumber(exception);
+        var primarySeverity = _ReadClass(exception);
+
+        if (primaryNumber == ClientTimeoutErrorNumber || primarySeverity >= ConnectionClosingSeverity)
+        {
+            return true;
+        }
+
+        // Fail closed: if either error number or severity could not be read (for example in a partially trimmed
+        // build without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
+        if (primaryNumber is null || primarySeverity is null)
+        {
+            return true;
+        }
+
+        if (
+            _ErrorsProperties.GetOrAdd(exception.GetType(), _GetErrorsProperty)?.GetValue(exception)
+            is IEnumerable errors
+        )
+        {
+            foreach (var error in errors)
+            {
+                if (error is null)
+                {
+                    continue;
+                }
+
+                var errorNumber = _ReadNumber(error);
+                var errorSeverity = _ReadClass(error);
+
+                if (
+                    errorNumber == ClientTimeoutErrorNumber
+                    || errorSeverity >= ConnectionClosingSeverity
+                    || errorNumber is null
+                    || errorSeverity is null
+                )
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

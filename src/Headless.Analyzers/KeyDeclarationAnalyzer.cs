@@ -8,13 +8,11 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Headless.Analyzers;
 
 /// <summary>
-/// Reports a typed key that is not declared in a <c>static readonly</c> field with a constant name, and one whose
-/// constructor always throws.
+/// Reports a typed key whose constructor always throws, because a value written at the creation is one it refuses.
 /// </summary>
 /// <remarks>
 /// It runs in every consumer project, on every edit. A project that references none of the key types registers no action,
-/// and a creation that is not reported allocates nothing. One creation gets one report: a constructor that always throws
-/// comes first, because moving the declaration into a field would not make it work.
+/// and a creation that is not reported allocates nothing.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
@@ -22,7 +20,7 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
     private const int _MessageNameMaxLength = 200;
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-    [DiagnosticDescriptors.InvalidKeyDeclaration, DiagnosticDescriptors.UndeclaredKey];
+    [DiagnosticDescriptors.InvalidKeyDeclaration];
 
     public override void Initialize(AnalysisContext context)
     {
@@ -71,45 +69,15 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 
         if (refusal is not null)
         {
-            _Report(context, DiagnosticDescriptors.InvalidKeyDeclaration, creation, type, refusal);
-
-            return;
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    DiagnosticDescriptors.InvalidKeyDeclaration,
+                    creation.Syntax.GetLocation(),
+                    type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                    refusal
+                )
+            );
         }
-
-        var problem =
-            !_IsStaticReadonlyField(creation) ? "outside a 'static readonly' field"
-            // The generated module reads the value of the field, and the build does not run a constructor.
-            : isTopic && _FindTarget(creation) is ISimpleAssignmentOperation
-                ? "in a static constructor, where the generated module cannot find it"
-            : !_HasConstantName(creation) ? "with a name that is not a constant"
-            : null;
-
-        if (problem is not null)
-        {
-            var otherwise =
-                isTopic || isDefinition
-                    ? $"call '{type.Name}.FromRuntimeName' when the name exists only at run time"
-                    : $"pass the part that varies as the key of a '{_GetKeyedName(type)}'";
-
-            _Report(context, DiagnosticDescriptors.UndeclaredKey, creation, type, problem, otherwise);
-        }
-    }
-
-    private static void _Report(
-        OperationAnalysisContext context,
-        DiagnosticDescriptor rule,
-        IObjectCreationOperation creation,
-        INamedTypeSymbol type,
-        params object[] details
-    )
-    {
-        context.ReportDiagnostic(
-            Diagnostic.Create(
-                rule,
-                creation.Syntax.GetLocation(),
-                [type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), .. details]
-            )
-        );
     }
 
     /// <summary>Says why the name is refused when it is known to be null, empty, or white space.</summary>
@@ -224,48 +192,6 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
         return hasTextForm
             ? $"the function that formats its key is null; remove the argument, because '{keyName}' has a text form of its own"
             : $"'{keyName}' has no text form of its own; pass a function that formats it as the second argument";
-    }
-
-    private static string _GetKeyedName(INamedTypeSymbol type)
-    {
-        return string.Equals(type.Name, "CacheEntry", StringComparison.Ordinal)
-            ? "CacheEntry<TKey, TValue>"
-            : "LockKey<TKey>";
-    }
-
-    private static bool _IsStaticReadonlyField(IObjectCreationOperation creation)
-    {
-        return _FindTarget(creation) switch
-        {
-            IFieldInitializerOperation { InitializedFields: { Length: > 0 } fields } => _IsStaticReadonly(fields[0]),
-            // The compiler allows this only in the static constructor, which runs once.
-            ISimpleAssignmentOperation { Target: IFieldReferenceOperation target } => _IsStaticReadonly(target.Field),
-            _ => false,
-        };
-    }
-
-    /// <summary>Finds what takes the created key, behind any conversion.</summary>
-    private static IOperation? _FindTarget(IObjectCreationOperation creation)
-    {
-        var parent = creation.Parent;
-
-        while (parent is IConversionOperation)
-        {
-            parent = parent.Parent;
-        }
-
-        return parent;
-    }
-
-    private static bool _IsStaticReadonly(IFieldSymbol field)
-    {
-        return field is { IsStatic: true, IsReadOnly: true };
-    }
-
-    private static bool _HasConstantName(IObjectCreationOperation creation)
-    {
-        // Code that does not compile yet has its own error.
-        return _FindArgument(creation, ordinal: 0) is null or IInvalidOperation or { ConstantValue.HasValue: true };
     }
 
     /// <summary>Finds an argument by its parameter, because named arguments may be written in any order.</summary>

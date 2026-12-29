@@ -40,6 +40,10 @@ public sealed class SequenceCounterIdTests : TestBase
     [InlineData("acme/in voice/2026")]
     [InlineData("acme/invoice/%202026")]
     [InlineData("acme/invoice/%20")]
+    [InlineData("%20/invoice/2026")]
+    [InlineData("%20acme/invoice/2026")]
+    [InlineData("acme/%20/2026")]
+    [InlineData("acme/%20invoice/2026")]
     public void should_refuse_text_that_is_not_an_id_this_module_served(string? id)
     {
         SequenceCounterId.TryParse(id, out _).Should().BeFalse();

@@ -244,7 +244,7 @@ A project that declares no module registers each handler with one call. The modu
 services.AddRequestHandler<CreateOrder, CreateOrderResponse, CreateOrderHandler>();
 ```
 
-Adding the same class twice changes nothing. Adding a second class for one request throws `InvalidOperationException` at registration, and the message names both classes. Two modules with a handler for the same request fail the build of the host, as [HA020](diagnostics.md#ha020).
+Adding the same class twice changes nothing. Adding a second class for one request throws `InvalidOperationException` at registration, and the message names both classes. Two modules with a handler for the same request are reported by the build of the host, as [HA020](diagnostics.md#ha020).
 
 ### Build rules
 
@@ -256,8 +256,6 @@ A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha
 - [HA006](diagnostics.md#ha006): a struct request or handler.
 
 The build of the host then checks all projects together: [HA020](diagnostics.md#ha020) reports a request that two projects handle, and [HA022](diagnostics.md#ha022) one that a project sends and nobody handles.
-
-A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002).
 
 One source generator cannot see what another one writes. When a generator writes the request or response type itself, the build can fail with CS0246 in `<Module>.RequestHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 

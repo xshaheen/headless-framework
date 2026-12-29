@@ -108,8 +108,9 @@ public static class SqlServerQueryStore
         }
         catch (Exception failure)
         {
-            // A command cancelled mid-flight fails with SqlException rather than OperationCanceledException, so the
-            // caller's cancellation is read from its token, not from the exception type.
+            // A command cancelled mid-flight fails with SqlException or InvalidOperationException rather than
+            // OperationCanceledException, so the caller's cancellation is read from its token, not from the exception
+            // type.
             var surfaced =
                 failure is not OperationCanceledException && cancellationToken.IsCancellationRequested
                     ? new OperationCanceledException(
@@ -153,29 +154,43 @@ public static class SqlServerQueryStore
     /// </param>
     /// <exception cref="SqlException">The login may not alter the database, or the command ran past 30 seconds.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static async Task DisableAsync(SqlConnection connection, CancellationToken cancellationToken = default)
+    public static Task DisableAsync(SqlConnection connection, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(connection);
 
-        await using var command = new SqlCommand(
-            """
-            IF EXISTS (SELECT 1 FROM sys.database_query_store_options WHERE desired_state <> 0)
-            BEGIN
-                ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
-                ALTER DATABASE CURRENT SET QUERY_STORE = OFF;
-            END;
-            """,
-            connection
-        )
-        {
-            CommandTimeout = _DisableCommandTimeoutSeconds,
-        };
+        return DisableCoreAsync(
+            async ct =>
+            {
+                await using var command = new SqlCommand(
+                    """
+                    IF EXISTS (SELECT 1 FROM sys.database_query_store_options WHERE desired_state <> 0)
+                    BEGIN
+                        ALTER DATABASE CURRENT SET QUERY_STORE CLEAR;
+                        ALTER DATABASE CURRENT SET QUERY_STORE = OFF;
+                    END;
+                    """,
+                    connection
+                )
+                {
+                    CommandTimeout = _DisableCommandTimeoutSeconds,
+                };
 
+                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
+    }
+
+    internal static async Task DisableCoreAsync(
+        Func<CancellationToken, Task> execute,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await execute(cancellationToken).ConfigureAwait(false);
         }
-        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (IsSqlClientCancellation(e, cancellationToken))
         {
             throw new OperationCanceledException("Turning the Query Store off was cancelled.", e, cancellationToken);
         }
@@ -213,7 +228,7 @@ public static class SqlServerQueryStore
     /// </remarks>
     /// <exception cref="SqlException">The login may not flush the store, or the read failed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static async Task<IReadOnlyList<SqlServerQueryStorePlan>> ReadAsync(
+    public static Task<IReadOnlyList<SqlServerQueryStorePlan>> ReadAsync(
         SqlConnection connection,
         string? textContains = null,
         CancellationToken cancellationToken = default
@@ -221,40 +236,63 @@ public static class SqlServerQueryStore
     {
         Argument.IsNotNull(connection);
 
-        await using var command = new SqlCommand(
-            """
-            EXEC sys.sp_query_store_flush_db;
-            SELECT queryText.query_sql_text, storedPlan.query_plan
-            FROM sys.query_store_query_text AS queryText
-            JOIN sys.query_store_query AS query ON query.query_text_id = queryText.query_text_id
-            JOIN sys.query_store_plan AS storedPlan ON storedPlan.query_id = query.query_id
-            WHERE storedPlan.query_plan IS NOT NULL
-              AND (@TextContains IS NULL OR CHARINDEX(@TextContains, queryText.query_sql_text) > 0)
-            ORDER BY storedPlan.last_execution_time DESC;
-            """,
-            connection
-        );
-        command.Parameters.Add(
-            new SqlParameter("@TextContains", SqlDbType.NVarChar, -1) { Value = (object?)textContains ?? DBNull.Value }
-        );
+        return ReadCoreAsync(
+            async ct =>
+            {
+                await using var command = new SqlCommand(
+                    """
+                    EXEC sys.sp_query_store_flush_db;
+                    SELECT queryText.query_sql_text, storedPlan.query_plan
+                    FROM sys.query_store_query_text AS queryText
+                    JOIN sys.query_store_query AS query ON query.query_text_id = queryText.query_text_id
+                    JOIN sys.query_store_plan AS storedPlan ON storedPlan.query_id = query.query_id
+                    WHERE storedPlan.query_plan IS NOT NULL
+                      AND (@TextContains IS NULL OR CHARINDEX(@TextContains, queryText.query_sql_text) > 0)
+                    ORDER BY storedPlan.last_execution_time DESC;
+                    """,
+                    connection
+                );
+                command.Parameters.Add(
+                    new SqlParameter("@TextContains", SqlDbType.NVarChar, -1)
+                    {
+                        Value = (object?)textContains ?? DBNull.Value,
+                    }
+                );
 
+                List<SqlServerQueryStorePlan> plans = [];
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    plans.Add(new SqlServerQueryStorePlan(reader.GetString(0), reader.GetString(1)));
+                }
+
+                return plans;
+            },
+            cancellationToken
+        );
+    }
+
+    internal static async Task<IReadOnlyList<SqlServerQueryStorePlan>> ReadCoreAsync(
+        Func<CancellationToken, Task<IReadOnlyList<SqlServerQueryStorePlan>>> execute,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
-            List<SqlServerQueryStorePlan> plans = [];
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                plans.Add(new SqlServerQueryStorePlan(reader.GetString(0), reader.GetString(1)));
-            }
-
-            return plans;
+            return await execute(cancellationToken).ConfigureAwait(false);
         }
-        catch (SqlException e) when (cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (IsSqlClientCancellation(e, cancellationToken))
         {
             throw new OperationCanceledException("Reading the Query Store was cancelled.", e, cancellationToken);
         }
     }
+
+    // SqlClient reports a mid-flight cancellation as either SqlException or InvalidOperationException
+    // ("Operation cancelled by user."), depending on the TDS execution boundary where the cancel lands.
+    // Gating on the caller's token ensures genuine invalid-state errors (such as a closed connection) still propagate.
+    internal static bool IsSqlClientCancellation(Exception exception, CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested && exception is SqlException or InvalidOperationException;
 
     private static async Task _WaitUntilCapturingAsync(
         SqlConnection connection,
@@ -286,8 +324,8 @@ public static class SqlServerQueryStore
                 await Task.Delay(_ReadyPollInterval, budget.Token).ConfigureAwait(false);
             }
         }
-        // A command the budget cancelled mid-flight fails with SqlException rather than OperationCanceledException, so
-        // the reason is read from the tokens, not from the exception type.
+        // A command the budget cancelled mid-flight fails with SqlException or InvalidOperationException rather than
+        // OperationCanceledException, so the reason is read from the tokens, not from the exception type.
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
         {
             throw new TimeoutException(

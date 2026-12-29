@@ -168,4 +168,28 @@ public sealed class EfUnitOfWorkObservedModeTests : TestBase
         observed.State.Should().Be(UnitOfWorkState.Active);
         session.Db.Database.CurrentTransaction.Should().BeSameAs(transaction, "the refused begin opened nothing");
     }
+
+    [Fact]
+    public async Task should_dispose_observed_unit_and_drain_on_failed_after_its_context_is_disposed()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        var session = host.CreateSession();
+        var transaction = await session.Db.Database.BeginTransactionAsync(AbortToken);
+        var unitOfWork = session.Factory.Enlist(session.Db, transaction);
+        var failedRan = false;
+        unitOfWork.OnFailed(_ =>
+        {
+            failedRan = true;
+            return ValueTask.CompletedTask;
+        });
+
+        // Disposing the session disposes the DbContext before the observed unit handle is disposed.
+        await session.DisposeAsync();
+
+        var act = () => unitOfWork.DisposeAsync().AsTask();
+
+        await act.Should().NotThrowAsync();
+        failedRan.Should().BeTrue();
+        unitOfWork.State.Should().Be(UnitOfWorkState.Failed);
+    }
 }

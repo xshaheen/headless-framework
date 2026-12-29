@@ -32,15 +32,11 @@ namespace Headless.Messaging;
 /// The logical message name, a constant such as <c>prices.reloaded</c>: at most 200 ASCII letters, digits, dots,
 /// hyphens, and underscores, with no dot at either end and no two dots together.
 /// </param>
-/// <param name="consumedElsewhere">
-/// Whether another host or service consumes the message. It silences the build warning about a topic that no project of
-/// the host consumes (<c>HA034</c>).
-/// </param>
 /// <exception cref="ArgumentException"><paramref name="name"/> breaks the rules.</exception>
 /// <exception cref="InvalidOperationException">
 /// <typeparamref name="T"/> is an interface, an abstract class, or <see cref="object"/>.
 /// </exception>
-public sealed class SignalTopic<T>(string name, bool consumedElsewhere = false) : Topic<T>(name, consumedElsewhere)
+public sealed class SignalTopic<T>(string name) : Topic<T>(name)
     where T : class
 {
     internal override TopicCapture Capture => TopicCapture.Signal;

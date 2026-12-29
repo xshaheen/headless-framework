@@ -285,16 +285,14 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     [Theory]
     [InlineData("IMissing")]
     [InlineData("Outer<IMissing>.Inner")]
-    public void should_warn_about_a_constructor_dependency_of_a_handler_that_does_not_exist(string dependency)
+    public void should_register_a_handler_whose_constructor_dependency_does_not_exist(string dependency)
     {
         var driver = _Run(
             $"public static class Outer<T> {{ public sealed class Inner; }} public sealed class Saver({dependency} missing) : IRequestHandler<Save> {{ {_HandleSave} }}",
             out _
         );
 
-        var warning = driver.GetRunResult().Diagnostics.Should().ContainSingle().Which;
-        warning.Id.Should().Be("HA002");
-        warning.Severity.Should().Be(DiagnosticSeverity.Warning);
+        _Reported(driver).Should().BeEmpty();
         _Registered(driver).Should().Contain("global::Shop.Save, global::Shop.Saver");
     }
 

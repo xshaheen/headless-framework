@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -113,11 +114,28 @@ public static class SetupTurnstile
             .AddHttpClient(name, (sp, client) =>
             {
                 var options = sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>().Get(name);
-                client.BaseAddress = new Uri(options.VerifyBaseUrl);
+                client.BaseAddress = new Uri(options.VerifyBaseUrl.TrimEnd('/') + "/");
             })
             // Turnstile tokens are single-use: a replayed siteverify POST is rejected as a duplicate. Declaring the
             // effect also removes a host-wide resilience handler, whose retry would otherwise wrap this one.
             .AddEffectResilienceHandler(OutboundEffect.Unsafe);
+
+        // Siteverify POSTs carry the site secret in the form body and never legitimately redirect; following one could
+        // leak credentials or turn POST into GET. Adjust the effective primary handler so host transport settings survive.
+        services.PostConfigure<HttpClientFactoryOptions>(name, static options =>
+            options.HttpMessageHandlerBuilderActions.Add(static builder =>
+            {
+                switch (builder.PrimaryHandler)
+                {
+                    case SocketsHttpHandler sockets:
+                        sockets.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler clientHandler:
+                        clientHandler.AllowAutoRedirect = false;
+                        break;
+                }
+            })
+        );
 
         services.AddKeyedSingleton<ITurnstileVerifier>(name, (sp, key) =>
             new TurnstileSiteVerify(

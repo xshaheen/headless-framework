@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Mvc.TagHelpers;
 using Microsoft.AspNetCore.Razor.TagHelpers;
 using Microsoft.Extensions.Options;
 
@@ -148,7 +150,7 @@ public sealed class TurnstileWidgetTagHelper(
         output.TagName = "div";
         output.TagMode = TagMode.StartTagAndEndTag;
 
-        output.Attributes.Add("class", "cf-turnstile");
+        output.AddClass("cf-turnstile", HtmlEncoder.Default);
         output.Attributes.Add("data-sitekey", _options.SiteKey);
 
         _AddIfPresent(output, "data-theme", Theme);

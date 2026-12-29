@@ -35,7 +35,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a M
 ## Agent Rules
 
 - Inject `IPermissionManager` to read or write grants. Do not write your own permission checks.
-- Declare a permission as `public static readonly Permission Edit = new("Orders.Edit");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, such as one an administrator grants from a list, call `Permission.FromRuntimeName(name)`. See [Permission keys](#permission-keys).
+- Declare a permission as `public static readonly Permission Edit = new("Orders.Edit");`. The start checks only a key that a static field or property holds with a constant name. A key made anywhere else goes unchecked, and nothing reports it. For a name that exists only at run time, such as one an administrator grants from a list, call `Permission.FromRuntimeName(name)`. See [Permission keys](#permission-keys).
 - Check one permission with `GetAsync(key, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, key)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild(OrderPermissions.Edit)`. The method is `AddChild`. There is no `AddPermission`.
 - Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAndCommitAsync`.
@@ -302,7 +302,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) fails the build on it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) warns about it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 - **Which unit joins.** A unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw-ADO unit (`RunAsync(connection, …)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Permissions` also throws `InvalidOperationException` when `AddHeadlessPermissions` was not called.
 - **After commit.** The cache entries and `PermissionGrantChangedMessage` follow the commit, under the tenant that made the write. A rolled-back unit does neither.

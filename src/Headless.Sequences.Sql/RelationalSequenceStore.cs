@@ -13,9 +13,9 @@ namespace Headless.Sequences;
 /// </summary>
 /// <remarks>
 /// Concurrent first calls on one new key need no retry: the upsert serializes them on the key (PostgreSQL's unique
-/// index, SQL Server's key-range lock), and the loser takes the update branch. The row lock is held until the
-/// transaction that wrote it ends: the caller's unit for a gap-free counter, which is what serializes its writers
-/// until commit, and the increment's own command for a fast counter whose provider renders one.
+/// index, SQL Server's per-key transaction-owned <c>sp_getapplock</c>), and the loser takes the update branch. The row
+/// lock is held until the transaction that wrote it ends: the caller's unit for a gap-free counter, which is what
+/// serializes its writers until commit, and the increment's own command for a fast counter whose provider renders one.
 /// </remarks>
 #pragma warning disable CA2100 // SQL text comes from the dialect over validated schema and table names.
 internal sealed class RelationalSequenceStore(
@@ -41,6 +41,7 @@ internal sealed class RelationalSequenceStore(
         _BuildIncrementSql(dialect, options, guardIncrementOverflow)
     );
 
+    private readonly string _advanceReadSql = _BuildAdvanceReadSql(dialect, options);
     private readonly string _advanceInsertSql = _BuildAdvanceInsertSql(dialect, options);
     private readonly string _advanceSql = _BuildAdvanceSql(dialect, options);
 
@@ -134,7 +135,7 @@ internal sealed class RelationalSequenceStore(
             .ConfigureAwait(false);
     }
 
-    public async ValueTask<long> AdvanceEnlistedAsync(
+    public async ValueTask<long?> AdvanceEnlistedAsync(
         IUnitOfWork unitOfWork,
         SequenceKey key,
         long value,
@@ -152,7 +153,7 @@ internal sealed class RelationalSequenceStore(
             .ConfigureAwait(false);
     }
 
-    private async Task<long> _AdvanceAsync(
+    private async Task<long?> _AdvanceAsync(
         DbConnection connection,
         DbTransaction transaction,
         SequenceKey key,
@@ -161,12 +162,44 @@ internal sealed class RelationalSequenceStore(
         CancellationToken cancellationToken
     )
     {
-        // First make sure the counter exists, so the locked read below always finds a row to lock: two first reports
-        // for one key then queue on that row instead of both reading "absent".
-        await using (var insert = _Command(connection, transaction, _advanceInsertSql, key))
+        if (value <= baseline)
         {
-            _dialect.AddParameter(insert, "Baseline", SqlColumnType.Int64, baseline);
-            await using var inserted = await insert.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            // A value at or below the baseline can never be accepted on a new counter, so read without creating a row;
+            // if one already exists, lock it and return early only when it is already at or above the reported value.
+            long? existing;
+
+            await using (var read = _Command(connection, transaction, _advanceReadSql, key))
+            await using (var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                existing = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
+            }
+
+            if (existing is null || value <= existing.Value)
+            {
+                return existing;
+            }
+        }
+        else
+        {
+            // Insert the accepted value directly when no row exists so two racing first reports serialize on the key
+            // and a rejected first report never leaves a sentinel row behind.
+            await using var insert = _Command(connection, transaction, _advanceInsertSql, key);
+            _dialect.AddParameter(insert, "Value", SqlColumnType.Int64, value);
+
+            var inserted = await SqlFencedCommand
+                .ExecuteAsync(
+                    insert,
+                    lockedRead: false,
+                    static (_, _) => ValueTask.FromResult(new CounterRow(0)),
+                    static (reader, _) => ValueTask.FromResult(reader.GetInt64(1)),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (inserted.IsAccepted)
+            {
+                return null;
+            }
         }
 
         await using var command = _Command(connection, transaction, _advanceSql, key);
@@ -278,6 +311,21 @@ internal sealed class RelationalSequenceStore(
         ];
     }
 
+    private static string _BuildAdvanceReadSql(ISqlDialect dialect, RelationalSequencesOptions options)
+    {
+        // A value at or below the baseline never inserts when the row is absent, so lock only a row that exists:
+        // holding a key-range lock on an absent key inside a caller's unit would block neighboring counters until
+        // commit.
+        return dialect.Render(
+            new SqlLockedRead(
+                dialect.Qualify(options.Schema, options.TableName),
+                _Key(dialect),
+                [SequencesColumns.Value(dialect)],
+                LockAbsentKey: false
+            )
+        );
+    }
+
     private static string _BuildAdvanceInsertSql(ISqlDialect dialect, RelationalSequencesOptions options)
     {
         var value = SequencesColumns.Value(dialect);
@@ -287,7 +335,7 @@ internal sealed class RelationalSequenceStore(
                 dialect.Qualify(options.Schema, options.TableName),
                 _Key(dialect),
                 [value, SequencesColumns.CreatedAt(dialect), SequencesColumns.UpdatedAt(dialect)],
-                ["@Baseline", SqlDialectTokens.Now, SqlDialectTokens.Now],
+                ["@Value", SqlDialectTokens.Now, SqlDialectTokens.Now],
                 [value]
             )
         );

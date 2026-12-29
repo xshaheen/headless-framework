@@ -179,6 +179,7 @@ public sealed partial class EndpointSectionTests : TestBase
 
         var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HE005");
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'Shop.Orders'").And.Contain(reason);
         _TextAt(diagnostic.Location).Should().Be("Orders");
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();

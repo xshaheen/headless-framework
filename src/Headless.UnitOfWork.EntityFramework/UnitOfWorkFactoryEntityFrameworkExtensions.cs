@@ -315,6 +315,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(factory);
             Argument.IsNotNull(operation);
 
             return _RunCoreAsync<VoidBlock, bool>(
@@ -488,6 +489,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(factory);
             Argument.IsNotNull(operation);
 
             return _RunCoreAsync<ResultBlock<TResult>, TResult>(
@@ -596,7 +598,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         {
             return await UnitOfWorkRunner
                 .RunAsync<DbContextSource, GuardedBlock<TBlock, TResult>, TResult>(
-                    new DbContextSource(factory, db, isolation, replayGuard),
+                    new DbContextSource(factory, db, isolation, hasReplayPolicy: retry is not null, replayGuard),
                     new GuardedBlock<TBlock, TResult>(replayGuard, block),
                     scopeOption,
                     isolation,
@@ -618,12 +620,15 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         IUnitOfWorkFactory factory,
         DbContext db,
         IsolationLevel isolation,
+        bool hasReplayPolicy,
         DbContextReplayGuard replayGuard
     ) : IUnitOfWorkSource
     {
         public async ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
         {
-            var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scopeOption).ConfigureAwait(false);
+            var joined = await DbContextUnitOfWorkBinding
+                .TryGetForRunAsync(db, scopeOption, isolation, hasReplayPolicy)
+                .ConfigureAwait(false);
 
             // Only a call that begins its own unit needs an empty tracker. A joined block works on what its owner
             // tracks. An open transaction is named first: enlisting it lets the block join with its tracked entities,

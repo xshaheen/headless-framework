@@ -174,4 +174,41 @@ public sealed class SequenceNumberTests : TestBase
 
         number.Should().Be(new SequenceNumber(1, Partition: null, new DateOnly(2026, 10, 8), "1"));
     }
+
+    public static TheoryData<string, string?> InvalidNextNumberInputs =>
+        new()
+        {
+            { " bad ", null },
+            { new string('n', SequenceFieldLimits.NameMaxLength + 1), null },
+            { "bad\0name", null },
+            { "bad" + (char)0xD800, null },
+            { "valid", "" },
+            { "valid", "  " },
+            { "valid", " t1" },
+        };
+
+    [Theory]
+    [MemberData(nameof(InvalidNextNumberInputs))]
+    public async Task should_validate_name_and_tenant_before_mode_on_next_number(string name, string? tenantId)
+    {
+        // given: default policy rejects the entry point's mode, so an invalid argument must fail first
+        var fastContext = new SequenceTestContext();
+        fastContext.Options.DefaultPolicy = new SequencePolicy { Mode = SequenceMode.GapFree };
+        fastContext.Tenant.Id = tenantId;
+
+        var gapFreeContext = new SequenceTestContext();
+        gapFreeContext.Options.DefaultPolicy = new SequencePolicy { Mode = SequenceMode.Fast };
+        gapFreeContext.Tenant.Id = tenantId;
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+
+        // when
+        var fast = async () => await fastContext.Generator.NextNumberAsync(name, AbortToken);
+        var gapFree = async () => await gapFreeContext.Feature.NextNumberAsync(unit, name, AbortToken);
+
+        // then
+        await fast.Should().ThrowAsync<ArgumentException>();
+        await gapFree.Should().ThrowAsync<ArgumentException>();
+        fastContext.Store.ReceivedCalls().Should().BeEmpty();
+        gapFreeContext.Store.ReceivedCalls().Should().BeEmpty();
+    }
 }

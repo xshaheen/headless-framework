@@ -153,7 +153,7 @@ public static class RelationalDatabaseIdentity
 
         if (SqliteFileIdentity.IsSqlite(connection))
         {
-            var file = SqliteFileIdentity.NormalizeDataSource(connection.DataSource);
+            var file = SqliteFileIdentity.NormalizeDataSource(connection);
             if (file.Length > 0)
             {
                 sources.Add(file);

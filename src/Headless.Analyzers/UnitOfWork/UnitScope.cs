@@ -165,9 +165,11 @@ internal static class UnitScope
             return null;
         }
 
+        var unitText = FormatIdentifier(unit.Name);
+
         // None means nullable analysis is off at the call and cannot tell, so the unit counts.
-        return _FlowState(model, call, unit.Name) is NullableFlowState.NotNull or NullableFlowState.None
-            ? unit.Name
+        return _FlowState(model, call, unitText) is NullableFlowState.NotNull or NullableFlowState.None
+            ? unitText
             : null;
     }
 
@@ -202,7 +204,8 @@ internal static class UnitScope
             return null;
         }
 
-        var property = context.Name + "." + _ContextUnitMember;
+        var contextText = FormatIdentifier(context.Name);
+        var property = contextText + "." + _ContextUnitMember;
 
         // Unlike a held unit, a context is no proof by itself, so a flow state that cannot tell does not count.
         if (_FlowState(model, call, property) is NullableFlowState.NotNull)
@@ -211,7 +214,7 @@ internal static class UnitScope
         }
 
         return _RequiresUnit(model, call, context, cancellationToken)
-            ? context.Name + "." + _RequiredUnitMember + "()"
+            ? contextText + "." + _RequiredUnitMember + "()"
             : null;
     }
 
@@ -261,6 +264,12 @@ internal static class UnitScope
                     && _IsReferenceTo(model, access.Expression, context, cancellationToken)
                 );
     }
+
+    internal static string FormatIdentifier(string name) =>
+        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None
+        || SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.AwaitKeyword
+            ? "@" + name
+            : name;
 
     private static bool _Reads(ExpressionSyntax expression, ISymbol context, string member) =>
         expression

@@ -22,12 +22,12 @@ The code is one small application: a host, `Shop.Api`, and a project with one fe
 ## Rules that hold everywhere
 
 - **Register a project's roles with its module, and custom services explicitly.** Declare one module in each project that has framework roles (`public sealed partial class OrdersModule : IModule;`), and add it once in the host with `AddModule<Shop.Orders.OrdersModule>()`. The build fills the class; a project without one registers nothing. Never register a handler, validator, endpoint group, consumer, job, event handler, or definition provider by hand; register your own application services in DI as usual.
-- **Add the module of every project the host runs.** A host that calls `UseHeadless()` and misses one, or all of them, fails its build and names the line to add ([HA021](diagnostics.md#ha021)). A worker or console host that adds no module at all gets no error: it builds, starts, and does nothing. Write its `AddModule` line first.
-- **Declare each key once**, in a `static readonly` field with a constant name, and pass the field. A literal name does not compile or fails the build.
+- **Add the module of every project the host runs.** A host that calls `UseHeadless()` and misses one, or all of them, gets a build warning that names the line to add ([HA021](diagnostics.md#ha021)). A worker or console host that adds no module at all gets no error: it builds, starts, and does nothing. Write its `AddModule` line first.
+- **Declare each key once**, in a `static readonly` field with a constant name, and pass the field. Do not write a literal name at a call site.
 - **Put writes that belong together in one unit.** Call `IUnitOfWorkFactory.RunAsync(db, ...)`, and inside the block publish through `unit.Outbox` and schedule through `unit.Jobs`. What is written there commits together or not at all. The injected `IBus`, `IQueue`, and `IJobScheduler` never join the unit.
 - **Write the block so that it can run twice.** A database fault makes production run it again, and `Development` and `Test` hosts run it twice on purpose. Create the entities inside it, load what you change inside it, and send an email or call another service after it returns.
 - **Return an expected failure, and throw a bug.** A method that returns `Result<T>` returns `OrderErrors.NotFound()`. Any other method throws it. A block that returns an error rolls back.
-- **Never drop a `Result`.** `await sender.Send(command);` with the result ignored fails the build ([HF3001](diagnostics.md#hf3001)).
+- **Never drop a `Result`.** `await sender.Send(command);` with the result ignored is a build warning ([HF3001](diagnostics.md#hf3001)).
 - **Another tenant's record answers exactly like a missing one**: the same 404, the same code, the same message. Say what was missing and never its key. 403 means only that the caller lacks a permission, so never answer it for a record.
 - **Pass the cancellation token** to every asynchronous call.
 

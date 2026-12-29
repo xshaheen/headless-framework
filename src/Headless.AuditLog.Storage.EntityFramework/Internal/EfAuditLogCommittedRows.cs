@@ -75,7 +75,7 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
             return;
         }
 
-        var written = rows.EndSave();
+        var written = rows.EndSave(context, e.AcceptAllChangesOnSuccess, e.EntitiesSavedCount);
 
         if (written.Count == 0)
         {
@@ -180,12 +180,43 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
             }
         }
 
-        public List<AuditLogEntry> EndSave()
+        public List<AuditLogEntry> EndSave(
+            DbContext? context = null,
+            bool acceptAllChangesOnSuccess = true,
+            int entitiesSavedCount = 0
+        )
         {
             lock (_gate)
             {
                 var saved = _saving;
                 _saving = [];
+
+                // Explicit audit rows added inside ISaveChangesInterceptor.SavingChanges/SavingChangesAsync arrive
+                // after DbContext.SavingChanges already ran, so they sit in _pending. When acceptAllChangesOnSuccess
+                // is true, written rows transition to Unchanged; when it is false (as in transactional pipelines that
+                // defer AcceptAllChanges until commit), written rows stay Added while EntitiesSavedCount > 0.
+                if (context is not null && _pending.Count > 0)
+                {
+                    List<AuditLogEntry> stillPending = [];
+
+                    foreach (var row in _pending)
+                    {
+                        var state = context.Entry(row).State;
+                        if (
+                            state == EntityState.Unchanged
+                            || (state == EntityState.Added && !acceptAllChangesOnSuccess && entitiesSavedCount > 0)
+                        )
+                        {
+                            saved.Add(row);
+                        }
+                        else if (state == EntityState.Added)
+                        {
+                            stillPending.Add(row);
+                        }
+                    }
+
+                    _pending = stillPending;
+                }
 
                 return saved;
             }

@@ -8,8 +8,5 @@ namespace Headless.Features;
 public static class FeatureTopics
 {
     /// <summary>Announces that feature values changed.</summary>
-    public static readonly SignalTopic<FeatureChangedMessage> Changed = new(
-        FeatureChangedMessage.MessageName,
-        consumedElsewhere: true
-    );
+    public static readonly SignalTopic<FeatureChangedMessage> Changed = new(FeatureChangedMessage.MessageName);
 }

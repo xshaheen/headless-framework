@@ -118,6 +118,38 @@ public sealed class AuditLogStorageOptionsValidatorTests
             .And.OnlyContain(message => message.Contains("PostgreSql audit-log provider only"));
     }
 
+    [Theory]
+    [InlineData("timestamp with time zone\n")]
+    [InlineData("datetime2(7)\n")]
+    public void should_reject_created_at_column_type_with_trailing_newline(string columnType)
+    {
+        var options = new AuditLogStorageOptions { CreatedAtColumnType = columnType };
+
+        _Validate(StorageProvider.PostgreSql, options).Should().NotBeEmpty();
+        _Validate(StorageProvider.SqlServer, options).Should().NotBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(500, 1)]
+    [InlineData(1000, 1)]
+    [InlineData(1500, 2)]
+    public void should_round_sub_second_positive_command_timeout_up_to_whole_seconds(
+        int milliseconds,
+        int expectedSeconds
+    )
+    {
+        var options = new FakeRelationalAuditLogOptions
+        {
+            ConnectionString = "Host=localhost;Database=audit",
+            CommandTimeout = TimeSpan.FromMilliseconds(milliseconds),
+        };
+
+        options.CommandTimeoutSeconds.Should().Be(expectedSeconds);
+    }
+
+    private sealed class FakeRelationalAuditLogOptions : RelationalAuditLogOptions;
+
     private static List<string> _Validate(StorageProvider provider, AuditLogStorageOptions options)
     {
         var validator = new RelationalAuditLogStorageOptionsValidator(

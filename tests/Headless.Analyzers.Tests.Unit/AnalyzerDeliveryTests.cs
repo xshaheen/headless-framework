@@ -83,7 +83,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     }
 
     [Fact]
-    public async Task should_fail_the_build_of_an_indirect_consumer_that_ignores_a_send()
+    public async Task should_warn_the_build_of_an_indirect_consumer_that_ignores_a_send()
     {
         const string source = """
             public static class Caller
@@ -101,12 +101,12 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
 
-        build.ExitCode.Should().NotBe(0);
-        build.Output.ToString().Should().Contain("error HF3001").And.Contain("check Success or FailureError");
+        build.ExitCode.Should().Be(0, build.Output.ToString());
+        build.Output.ToString().Should().Contain("warning HF3001").And.Contain("check Success or FailureError");
     }
 
     [Fact]
-    public async Task should_preserve_must_use_attribute_across_a_packed_library_and_fail_a_consumer_build()
+    public async Task should_preserve_must_use_attribute_across_a_packed_library_and_warn_a_consumer_build()
     {
         const string librarySource = """
             using Headless.Checks;
@@ -147,17 +147,17 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         var build = await RunDotNetAsync(["build", consumerProject, "-nologo"], AbortToken);
 
-        build.ExitCode.Should().NotBe(0);
+        build.ExitCode.Should().Be(0, build.Output.ToString());
         build
             .Output.ToString()
             .Should()
-            .Contain("error HF3001")
+            .Contain("warning HF3001")
             .And.Contain("inspect Status before continuing")
             .And.Contain("use the computed token");
     }
 
     [Fact]
-    public async Task should_fail_the_build_of_a_consumer_that_cancels_a_job_on_its_own_inside_a_unit()
+    public async Task should_warn_a_consumer_that_cancels_a_job_on_its_own_inside_a_unit()
     {
         const string source = """
             using System;
@@ -175,12 +175,20 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         // A plain build with no .editorconfig, and no warning about the assembly that holds only code fixes.
         var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
 
-        build.ExitCode.Should().NotBe(0);
-        build.Output.ToString().Should().Contain("error HF2008").And.NotContain("warning ");
+        build.ExitCode.Should().Be(0, build.Output.ToString());
+        var warnings = build
+            .Output.Select(line => line.Text)
+            .Where(text => text.Contains("warning ", StringComparison.Ordinal))
+            .ToArray();
+
+        warnings
+            .Should()
+            .NotBeEmpty(build.Output.ToString())
+            .And.OnlyContain(text => text.Contains("warning HF2008", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task should_fail_the_build_of_an_indirect_consumer_that_maps_a_raw_result_once()
+    public async Task should_warn_an_indirect_consumer_that_maps_a_raw_result_once()
     {
         const string source = """
             using Headless.Primitives;
@@ -200,17 +208,17 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             """<FrameworkReference Include="Microsoft.AspNetCore.App" />"""
         );
 
-        // 'dotnet build' prints every error again in a summary, which would hide a rule that ran twice.
+        // 'dotnet build' prints every warning again in a summary, which would hide a rule that ran twice.
         var build = await RunDotNetAsync(["msbuild", project, "-restore", "-nologo", "-clp:NoSummary"], AbortToken);
 
-        build.ExitCode.Should().NotBe(0);
+        build.ExitCode.Should().Be(0, build.Output.ToString());
         build
             .Output.Select(line => line.Text)
-            .Where(text => text.Contains("error ", StringComparison.Ordinal))
+            .Where(text => text.Contains("warning ", StringComparison.Ordinal))
             .Should()
             .ContainSingle(build.Output.ToString())
             .Which.Should()
-            .Contain("error HE004");
+            .Contain("warning HE004");
     }
 
     [Theory]
@@ -336,7 +344,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     }
 
     [Theory]
-    [InlineData("", "", "error HA021")]
+    [InlineData("", "", "warning HA021")]
     [InlineData("<IsTestProject>true</IsTestProject>", "", null)]
     [InlineData("<IsTestingPlatformApplication>true</IsTestingPlatformApplication>", "", null)]
     [InlineData(
@@ -347,7 +355,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     public async Task should_check_in_the_build_of_a_host_what_its_projects_declare(
         string properties,
         string exemption,
-        string? error
+        string? warning
     )
     {
         // given a project with a job, and a host that adds its own module only
@@ -394,15 +402,15 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         var build = await RunDotNetAsync(["build", host, "-nologo"], AbortToken);
 
         // then
-        if (error is null)
+        build.ExitCode.Should().Be(0, build.Output.ToString());
+
+        if (warning is null)
         {
-            build.ExitCode.Should().Be(0, build.Output.ToString());
             build.Output.ToString().Should().NotContain("HA0");
         }
         else
         {
-            build.ExitCode.Should().NotBe(0);
-            build.Output.ToString().Should().Contain(error).And.Contain("services.AddModule<Orders.AppModule>()");
+            build.Output.ToString().Should().Contain(warning).And.Contain("services.AddModule<Orders.AppModule>()");
         }
     }
 

@@ -247,6 +247,7 @@ public sealed class RetryProcessorOptionsTests : TestBase
         opts.BaseInterval.Should().Be(TimeSpan.FromSeconds(60));
         opts.MaxPollingInterval.Should().Be(TimeSpan.FromMinutes(15));
         opts.CircuitOpenRateThreshold.Should().Be(0.8);
+        opts.StartupDelayOverride.Should().BeNull();
     }
 
     [Fact]
@@ -431,6 +432,34 @@ public sealed class RetryProcessorOptionsTests : TestBase
         // The validator must be permissive of default values regardless of the AdaptivePolling
         // flag — disabling adaptive polling does not relax (or change) the validation surface.
         var opts = new RetryProcessorOptions { AdaptivePolling = false };
+        var validator = _CreateValidator();
+
+        var result = validator.Validate(opts);
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(86_400_001)]
+    public void should_reject_out_of_range_startup_delay_override(int milliseconds)
+    {
+        var opts = new RetryProcessorOptions { StartupDelayOverride = TimeSpan.FromMilliseconds(milliseconds) };
+        var validator = _CreateValidator();
+
+        var result = validator.Validate(opts);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(RetryProcessorOptions.StartupDelayOverride));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(600)]
+    [InlineData(86_400)]
+    public void should_accept_in_range_startup_delay_override(int seconds)
+    {
+        var opts = new RetryProcessorOptions { StartupDelayOverride = TimeSpan.FromSeconds(seconds) };
         var validator = _CreateValidator();
 
         var result = validator.Validate(opts);
