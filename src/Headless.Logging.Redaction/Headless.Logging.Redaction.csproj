@@ -11,7 +11,7 @@
     <PackageReference Include="OpenTelemetry" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Span tags are redacted by the same classified property names as log properties. -->
+    <!-- The request-span startup filter rewrites path and query tags with the same rules as the span processor. -->
     <InternalsVisibleTo Include="Headless.Logging.Redaction.AspNetCore" />
     <!-- The logging profile's tenant enricher reads the entry this package's logger is handling. -->
     <InternalsVisibleTo Include="Headless.Logging" />

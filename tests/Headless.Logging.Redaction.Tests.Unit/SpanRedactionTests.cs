@@ -26,16 +26,16 @@ public sealed class SpanRedactionTests : TestBase
 {
     private const string _SourceName = "Tests.WorkerSpans";
 
-    // Reading the default before the SDK's static constructor runs would save the no-op propagator it later replaces.
-    private static readonly TextMapPropagator _SdkDefault = _RunSdkStaticConstructor();
-
     private readonly DistributedContextPropagator _runtime = DistributedContextPropagator.Current;
+
+    // Saved before the test builds a tracer, and after the SDK's static constructor, which would replace a no-op.
+    private readonly TextMapPropagator _textMap = _RunSdkStaticConstructor();
     private readonly string _key = "user.email." + Guid.NewGuid().ToString("N");
 
     protected override ValueTask DisposeAsyncCore()
     {
         DistributedContextPropagator.Current = _runtime;
-        Sdk.SetDefaultTextMapPropagator(_SdkDefault);
+        Sdk.SetDefaultTextMapPropagator(_textMap);
 
         return base.DisposeAsyncCore();
     }
@@ -118,11 +118,13 @@ public sealed class SpanRedactionTests : TestBase
     [Fact]
     public void should_not_reference_aspnetcore()
     {
-        // when
-        var references = typeof(SetupLoggingRedaction).Assembly.GetReferencedAssemblies();
+        // when: the host's resolved closure, which includes a shared framework a project reference brings in
+        var assemblies = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Select(Path.GetFileName);
 
         // then
-        references.Should().NotContain(x => x.Name!.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal));
+        assemblies.Should().NotContain(x => x!.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal));
     }
 
     private IHost _BuildWorker(SpanCollector spans)
