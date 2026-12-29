@@ -88,7 +88,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             };
             await persistence.AddTimeJobsAsync([job], ct);
             var definition = await _InsertDefinitionAsync(persistence, ct);
-            var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+            var occurrence = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
@@ -98,7 +98,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
             await persistence.InsertCronJobOccurrencesAsync([occurrence], ct);
             await using (var db = await _DbContextAsync(host, ct))
             {
-                await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                await db.Set<CronJobOccurrenceEntity>()
                     .Where(x => x.Id == occurrence.Id)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, JobStatus.Failed), ct);
             }
@@ -137,7 +137,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
         {
             var persistence = _Persistence(host);
             var onDemandDefinition = await _InsertDefinitionAsync(persistence, ct);
-            var onDemand = new CronJobOccurrenceEntity<CronJobEntity>
+            var onDemand = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = onDemandDefinition.Id,
@@ -188,14 +188,14 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
         }
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Persistence(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 
     private static async Task<JobsDbContext> _DbContextAsync(IHost host, CancellationToken ct) =>
         await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct);
 
     private static async Task<CronJobEntity> _InsertDefinitionAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         CancellationToken ct
     )
     {

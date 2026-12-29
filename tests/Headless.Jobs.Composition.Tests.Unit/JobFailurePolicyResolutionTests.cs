@@ -58,7 +58,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         var id = await scheduler.ScheduleRecurringAsync<DeclaredJob>("0 0 * * * *", AbortToken);
 
         // then
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var definition = (await store.GetCronJobsAsync(predicate: null, AbortToken)).Single(x => x.Id == id);
         definition.Retries.Should().Be(5);
         definition
@@ -384,10 +384,10 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
     public async Task should_seed_a_cron_definition_with_the_flattened_policy_only_when_it_is_created()
     {
         // given
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store;
+        IJobPersistenceProvider store;
         await using (var first = _Provider(module: ModuleKind.Nightly))
         {
-            store = first.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            store = first.GetRequiredService<IJobPersistenceProvider>();
 
             // when
             await _StartAsync(first);
@@ -438,7 +438,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
     private static async Task<TimeJobEntity> _TimeJobAsync(IServiceProvider provider, Guid id)
     {
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var stored = await store.GetTimeJobByIdAsync(id, AbortToken);
         stored.Should().NotBeNull();
         return stored!;
@@ -450,10 +450,10 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
             .Build();
 
     private static ServiceProvider _Provider(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configure = null,
+        Action<JobsOptionsBuilder>? configure = null,
         IConfiguration? configuration = null,
         ModuleKind module = ModuleKind.Default,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null
+        IJobPersistenceProvider? store = null
     )
     {
         var services = new ServiceCollection();

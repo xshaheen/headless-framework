@@ -55,17 +55,6 @@ internal static class JobsAttemptModelConfiguration
         }
     }
 
-    /// <summary>The cron occurrence entity type mapped in <paramref name="builder"/>'s model, if any.</summary>
-    internal static Type? FindOccurrenceType(ModelBuilder builder)
-    {
-        return builder
-            .Model.GetEntityTypes()
-            .Select(static entityType => entityType.ClrType)
-            .FirstOrDefault(static type =>
-                type.IsGenericType && type.GetGenericTypeDefinition() == typeof(CronJobOccurrenceEntity<>)
-            );
-    }
-
     private static void _Configure<TAttempt>(
         ModelBuilder builder,
         Type runType,

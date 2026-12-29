@@ -7,7 +7,7 @@ namespace Headless.Jobs.Provider;
 
 // Dashboard reads and the compare-and-set writes Operations apply, over the in-memory rows. Each read takes a snapshot
 // of the row dictionaries and filters it with the same rules the relational store writes into its queries.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     public Task<IReadOnlyList<JobRunSummary>> ReadJobRunRowsAsync(
         JobRunKind kind,
@@ -126,7 +126,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(result);
     }
 
-    public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
+    public Task<CronJobOccurrenceEntity?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default
     )
@@ -302,7 +302,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Removes only the row the check read: a write since then swapped in another instance.
         return Task.FromResult(
-            _TryRemoveOccurrence(new KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>>(occurrenceId, occurrence))
+            _TryRemoveOccurrence(new KeyValuePair<Guid, CronJobOccurrenceEntity>(occurrenceId, occurrence))
         );
     }
 
@@ -333,7 +333,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // relational store's tree walk removes it.
             var children = _GetChildrenIds(jobId);
 
-            if (!_TryRemoveTimeJobLocked(new KeyValuePair<Guid, TTimeJob>(jobId, job)))
+            if (!_TryRemoveTimeJobLocked(new KeyValuePair<Guid, TimeJobEntity>(jobId, job)))
             {
                 return Task.FromResult(false);
             }
@@ -460,7 +460,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // One pass: each cron job keeps the occurrence the run list's descending order puts first, scheduled time
         // and then identifier, among those that left Idle and Queued.
-        var latest = new Dictionary<Guid, CronJobOccurrenceEntity<TCronJob>>();
+        var latest = new Dictionary<Guid, CronJobOccurrenceEntity>();
 
         foreach (var occurrence in _cronOccurrences.Values)
         {
@@ -561,7 +561,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         };
     }
 
-    private bool _MatchesTimeJob(TTimeJob job, JobRunQuery query)
+    private bool _MatchesTimeJob(TimeJobEntity job, JobRunQuery query)
     {
         return !JobContract.IsWorkflowCompletionFunction(job.Function)
             && query.IncludesTimeJobs
@@ -585,7 +585,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             );
     }
 
-    private bool _MatchesOccurrence(CronJobOccurrenceEntity<TCronJob> occurrence, JobRunQuery query)
+    private bool _MatchesOccurrence(CronJobOccurrenceEntity occurrence, JobRunQuery query)
     {
         return query.IncludesCronJobOccurrences
             && (query.CronJobId is not { } cronJobId || occurrence.CronJobId == cronJobId)
@@ -678,7 +678,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private static JobRunSummary _Summary(TTimeJob job)
+    private static JobRunSummary _Summary(TimeJobEntity job)
     {
         return new JobRunSummary
         {
@@ -728,7 +728,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         };
     }
 
-    private JobRunSummary _Summary(CronJobOccurrenceEntity<TCronJob> occurrence)
+    private JobRunSummary _Summary(CronJobOccurrenceEntity occurrence)
     {
         var cronJob = _cronJobs.GetValueOrDefault(occurrence.CronJobId);
 

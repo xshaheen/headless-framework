@@ -52,7 +52,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                         transaction,
                         async (unit, innerCt) =>
                         {
-                            var write = () => unit.TimeJobs<TimeJobEntity>().AddAsync(_NewTimeJob(), innerCt);
+                            var write = () => unit.TimeJobs.AddAsync(_NewTimeJob(), innerCt);
                             await write
                                 .Should()
                                 .ThrowAsync<InvalidOperationException>()
@@ -101,7 +101,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                             }
                             else
                             {
-                                await unit.TimeJobs<TimeJobEntity>().AddAsync(_NewTimeJob(), innerCt);
+                                await unit.TimeJobs.AddAsync(_NewTimeJob(), innerCt);
                             }
 
                             // Observed mode: CompleteAsync only drains the registered OnCompleted callbacks here — the
@@ -254,8 +254,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
         }
     }
 
-    private sealed class OverrideJobsDbContext(DbContextOptions<OverrideJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    private sealed class OverrideJobsDbContext(DbContextOptions<OverrideJobsDbContext> options) : JobsDbContext(options)
     {
         public static DbConnection? ConnectionOverride { get; set; }
         public static bool OwnsConnection { get; set; }

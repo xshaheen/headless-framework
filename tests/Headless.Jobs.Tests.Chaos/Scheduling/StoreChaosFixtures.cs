@@ -69,8 +69,7 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 
     public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
-        builder.UsePostgreSqlClaims();
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UsePostgreSqlClaims();
 
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);
 
@@ -141,8 +140,7 @@ public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStor
 
     public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
-        builder.UseSqlServerClaims();
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UseSqlServerClaims();
 
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
 

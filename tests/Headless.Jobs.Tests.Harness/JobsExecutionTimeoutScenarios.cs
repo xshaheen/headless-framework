@@ -24,7 +24,7 @@ public static class JobsExecutionTimeoutScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1. Hung handler ignores token -> ends within one renewal interval, retries, succeeds on attempt 2,
         //    and abandoned attempt 1's late checkpoint/progress/result/compensation/throw are all refused.

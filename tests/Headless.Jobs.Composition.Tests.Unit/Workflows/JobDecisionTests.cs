@@ -386,7 +386,7 @@ public sealed class JobDecisionTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+            var manager = host.Services.GetRequiredService<ITimeJobManager>();
 
             var tooManyPaths = JobWorkflow.Named("too-many").Start(new DecideArgs("1"));
             tooManyPaths.Root.Decide(paths =>
@@ -520,7 +520,7 @@ public sealed class JobDecisionTests : TestBase
                 options.DisableStartupInitialization();
             })
             .BuildServiceProvider();
-        var provider = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = sp.GetRequiredService<IJobPersistenceProvider>();
         var now = clock.GetUtcNow();
         var wfId = Guid.NewGuid();
         var job = new TimeJobEntity
@@ -585,7 +585,7 @@ public sealed class JobDecisionTests : TestBase
                 options.DisableStartupInitialization();
             })
             .BuildServiceProvider();
-        var provider = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = sp.GetRequiredService<IJobPersistenceProvider>();
         var now = clock.GetUtcNow();
         var skippedParentId = Guid.NewGuid();
         var activeParentId = Guid.NewGuid();

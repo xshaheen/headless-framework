@@ -247,7 +247,7 @@ partial class JobsDbContextModelSnapshot : ModelSnapshot
                 b.HasAnnotation("Headless:AuditLog:EntityIsAudited", false);
             });
 
-        modelBuilder.Entity("Headless.Jobs.CronJobOccurrenceEntity<Headless.Jobs.CronJobEntity>", b =>
+        modelBuilder.Entity("Headless.Jobs.CronJobOccurrenceEntity", b =>
             {
                 b.Property<Guid>("Id")
                     .HasColumnType("uuid")
@@ -382,7 +382,7 @@ partial class JobsDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("updated_at");
 
-                b.ComplexProperty(typeof(Dictionary<string, object>), "Lease", "Headless.Jobs.CronJobOccurrenceEntity<Headless.Jobs.CronJobEntity>.Lease#RowLeaseSnapshot", b1 =>
+                b.ComplexProperty(typeof(Dictionary<string, object>), "Lease", "Headless.Jobs.CronJobOccurrenceEntity.Lease#RowLeaseSnapshot", b1 =>
                     {
                         b1.IsRequired();
 
@@ -1506,7 +1506,7 @@ partial class JobsDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("Headless.Jobs.CronJobOccurrenceAttemptEntity", b =>
             {
-                b.HasOne("Headless.Jobs.CronJobOccurrenceEntity<Headless.Jobs.CronJobEntity>", null)
+                b.HasOne("Headless.Jobs.CronJobOccurrenceEntity", null)
                     .WithMany()
                     .HasForeignKey("RunId")
                     .OnDelete(DeleteBehavior.Cascade)
@@ -1514,7 +1514,7 @@ partial class JobsDbContextModelSnapshot : ModelSnapshot
                     .HasConstraintName("fk_cron_job_occurrence_attempts_cron_job_occurrences_run_id");
             });
 
-        modelBuilder.Entity("Headless.Jobs.CronJobOccurrenceEntity<Headless.Jobs.CronJobEntity>", b =>
+        modelBuilder.Entity("Headless.Jobs.CronJobOccurrenceEntity", b =>
             {
                 b.HasOne("Headless.Jobs.CronJobEntity", "CronJob")
                     .WithMany()

@@ -85,10 +85,10 @@ internal static class JobsIdempotencyModelConfiguration
         var entity = model.FindEntityType(typeof(JobIdempotencyReservationEntity));
         if (entity is null || entity.GetTableName() is null)
         {
-            // Unlike the keyed twin (whose entity is the consumer's own TTimeJob, always mapped), the reservation
+            // Unlike the keyed twin (whose entity is the consumer's own TimeJobEntity, always mapped), the reservation
             // entity is mapped only by the built-in customizer or FinalizeJobsModel — fail with the fix, not an NRE.
             throw new InvalidOperationException(
-                "Idempotent enqueue requires the reservation mapping. Call modelBuilder.FinalizeJobsModel<TTimeJob>(this) "
+                "Idempotent enqueue requires the reservation mapping. Call modelBuilder.FinalizeJobsModel(this) "
                     + "at the end of OnModelCreating after all consumer mappings, then initialize the database from that model."
             );
         }

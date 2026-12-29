@@ -85,8 +85,8 @@ public sealed class GeneratedJobInvocationTests : TestBase
 
     private static IJobScheduler _Scheduler(IServiceProvider provider) => provider.GetRequiredService<IJobScheduler>();
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IServiceProvider provider) =>
-        provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Persistence(IServiceProvider provider) =>
+        provider.GetRequiredService<IJobPersistenceProvider>();
 
     private static async Task _RunAsync(ServiceProvider provider, string function, Guid id)
     {

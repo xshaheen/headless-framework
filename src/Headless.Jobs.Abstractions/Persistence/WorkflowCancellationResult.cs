@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace Headless.Jobs;
 
 /// <summary>
-/// Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.CancelWorkflowAsync"/>.
+/// Result of <see cref="IJobPersistenceProvider.CancelWorkflowAsync"/>.
 /// </summary>
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowCancellationResult

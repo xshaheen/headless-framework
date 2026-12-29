@@ -30,7 +30,7 @@ public sealed class SqlServerCancellationTests(SqlServerJobsCoordinationFixture 
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var id = Guid.NewGuid();
             await fixture.SeedTimeJobAsync(id, "cancel-delete", (int)JobStatus.Idle, null, ct);
 

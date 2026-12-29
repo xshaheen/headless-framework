@@ -17,8 +17,8 @@ namespace Headless.Jobs.Managers;
 // argument on every Add/keyed-schedule path; the JobsManagerFacade in front of it passes the unit it was bound
 // with (null for the autonomous receiver). Update/Delete never touched coordination and keep their original
 // signatures.
-internal partial class JobsManager<TTimeJob, TCronJob>(
-    IJobPersistenceProvider<TTimeJob, TCronJob> persistenceProvider,
+internal partial class JobsManager(
+    IJobPersistenceProvider persistenceProvider,
     IJobsHostScheduler jobsHostScheduler,
     TimeProvider timeProvider,
     IGuidGenerator guidGenerator,
@@ -28,7 +28,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     CronScheduleCache cronScheduleCache,
     JobsPostCommitSignalService postCommitSignals,
     JobFunctionRegistry functionRegistry,
-    ILogger<JobsManager<TTimeJob, TCronJob>> logger,
+    ILogger<JobsManager> logger,
     IServiceScopeFactory? serviceScopeFactory = null,
     ICurrentTenant? currentTenant = null,
     IOptions<JobsTenancyOptions>? tenancyOptions = null,
@@ -36,8 +36,6 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     JobsRequestSerializationOptions? serializationOptions = null,
     JobsMetrics? metrics = null
 )
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     private readonly IJobsHostScheduler _jobsHostScheduler = Argument.IsNotNull(jobsHostScheduler);
     private readonly IJobsDispatcher _dispatcher = Argument.IsNotNull(dispatcher);
@@ -45,7 +43,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     private readonly CronScheduleCache _cronScheduleCache = Argument.IsNotNull(cronScheduleCache);
     private readonly JobFunctionRegistry _functionRegistry = Argument.IsNotNull(functionRegistry);
     private readonly JobsPostCommitSignalService _postCommitSignals = Argument.IsNotNull(postCommitSignals);
-    private readonly ILogger<JobsManager<TTimeJob, TCronJob>> _logger = Argument.IsNotNull(logger);
+    private readonly ILogger<JobsManager> _logger = Argument.IsNotNull(logger);
     private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
     private readonly JobsFunctionTagBound _functionTags = new(Argument.IsNotNull(functionRegistry));
 
@@ -67,8 +65,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // and persistence faults all propagate. On the enlisted path a propagated failure is the point: it lets the
     // caller's unit of work roll back rather than complete without the job row. Update/Delete are plain CRUD, never
     // touch coordination, and keep returning JobResult. Called only by JobsManagerFacade.
-    internal Task<TCronJob> AddCronJobAsync(
-        TCronJob entity,
+    internal Task<CronJobEntity> AddCronJobAsync(
+        CronJobEntity entity,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -77,8 +75,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     // See the throw-on-failure note on AddCronJobAsync above — the same applies to the time-job Add path.
-    internal Task<TTimeJob> AddTimeJobAsync(
-        TTimeJob entity,
+    internal Task<TimeJobEntity> AddTimeJobAsync(
+        TimeJobEntity entity,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -91,8 +89,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // Enqueues a job due `delay` after the store's clock at write time. The entity's ScheduledAt must be null on entry:
     // the store resolves it, so the enqueuing node's clock skew never shifts when the job becomes due. A schedule
     // middleware that sets an absolute ScheduledAt wins over the delay.
-    internal Task<TTimeJob> AddTimeJobAfterAsync(
-        TTimeJob entity,
+    internal Task<TimeJobEntity> AddTimeJobAfterAsync(
+        TimeJobEntity entity,
         TimeSpan delay,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
@@ -105,8 +103,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     // Called only by JobsManagerFacade, which passes the unit it was bound with (null for the autonomous receiver).
-    internal Task<TTimeJob> AddIdempotentTimeJobAsync(
-        TTimeJob entity,
+    internal Task<TimeJobEntity> AddIdempotentTimeJobAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         IUnitOfWork? unitOfWork,
@@ -127,8 +125,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     // The idempotent form of AddTimeJobAfterAsync: a creation is due `delay` after the store's clock at write time.
     // Called only by JobsManagerFacade.
-    internal Task<TTimeJob> AddIdempotentTimeJobAfterAsync(
-        TTimeJob entity,
+    internal Task<TimeJobEntity> AddIdempotentTimeJobAfterAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeSpan delay,
@@ -144,7 +142,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     // The delayed entry points are public through ITimeJobManager, so they reject their own bad input synchronously:
     // an entity that already carries an absolute ScheduledAt would silently drop the delay.
-    private static void _RejectInvalidDelayedEntry(TTimeJob entity, TimeSpan delay)
+    private static void _RejectInvalidDelayedEntry(TimeJobEntity entity, TimeSpan delay)
     {
         Argument.IsNotNull(entity);
         Argument.IsGreaterThanOrEqualTo(delay, TimeSpan.Zero);
@@ -155,28 +153,34 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         );
     }
 
-    internal Task<JobResult<TCronJob>> UpdateCronJobAsync(TCronJob cronJob, CancellationToken cancellationToken)
+    internal Task<JobResult<CronJobEntity>> UpdateCronJobAsync(
+        CronJobEntity cronJob,
+        CancellationToken cancellationToken
+    )
     {
         return _UpdateCronJobAsync(cronJob, cancellationToken);
     }
 
-    internal Task<JobResult<TTimeJob>> UpdateTimeJobAsync(TTimeJob timeJob, CancellationToken cancellationToken)
+    internal Task<JobResult<TimeJobEntity>> UpdateTimeJobAsync(
+        TimeJobEntity timeJob,
+        CancellationToken cancellationToken
+    )
     {
         return _UpdateTimeJobAsync(timeJob, cancellationToken);
     }
 
-    internal Task<JobResult<TCronJob>> DeleteCronJobAsync(Guid id, CancellationToken cancellationToken)
+    internal Task<JobResult<CronJobEntity>> DeleteCronJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return _DeleteCronJobAsync(id, cancellationToken);
     }
 
-    internal Task<JobResult<TTimeJob>> DeleteTimeJobAsync(Guid id, CancellationToken cancellationToken)
+    internal Task<JobResult<TimeJobEntity>> DeleteTimeJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return _DeleteTimeJobAsync(id, cancellationToken);
     }
 
-    internal Task<List<TTimeJob>> AddTimeJobsBatchAsync(
-        List<TTimeJob> entities,
+    internal Task<List<TimeJobEntity>> AddTimeJobsBatchAsync(
+        List<TimeJobEntity> entities,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -189,21 +193,24 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return _AddTimeJobsBatchAsync(entities, unitOfWork, cancellationToken);
     }
 
-    internal Task<JobResult<List<TTimeJob>>> UpdateTimeJobsBatchAsync(
-        List<TTimeJob> timeJobs,
+    internal Task<JobResult<List<TimeJobEntity>>> UpdateTimeJobsBatchAsync(
+        List<TimeJobEntity> timeJobs,
         CancellationToken cancellationToken
     )
     {
         return _UpdateTimeJobsBatchAsync(timeJobs, cancellationToken);
     }
 
-    internal Task<JobResult<TTimeJob>> DeleteTimeJobsBatchAsync(List<Guid> ids, CancellationToken cancellationToken)
+    internal Task<JobResult<TimeJobEntity>> DeleteTimeJobsBatchAsync(
+        List<Guid> ids,
+        CancellationToken cancellationToken
+    )
     {
         return _DeleteTimeJobsBatchAsync(ids, cancellationToken);
     }
 
-    internal Task<List<TCronJob>> AddCronJobsBatchAsync(
-        List<TCronJob> entities,
+    internal Task<List<CronJobEntity>> AddCronJobsBatchAsync(
+        List<CronJobEntity> entities,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -211,27 +218,30 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return _AddCronJobsBatchAsync(entities, unitOfWork, cancellationToken);
     }
 
-    internal Task<JobResult<List<TCronJob>>> UpdateCronJobsBatchAsync(
-        List<TCronJob> cronJobs,
+    internal Task<JobResult<List<CronJobEntity>>> UpdateCronJobsBatchAsync(
+        List<CronJobEntity> cronJobs,
         CancellationToken cancellationToken
     )
     {
         return _UpdateCronJobsBatchAsync(cronJobs, cancellationToken);
     }
 
-    internal Task<JobResult<TCronJob>> DeleteCronJobsBatchAsync(List<Guid> ids, CancellationToken cancellationToken)
+    internal Task<JobResult<CronJobEntity>> DeleteCronJobsBatchAsync(
+        List<Guid> ids,
+        CancellationToken cancellationToken
+    )
     {
         return _DeleteCronJobsBatchAsync(ids, cancellationToken);
     }
 
-    private Task<TTimeJob> _AddTimeJobAsync(
-        TTimeJob entity,
+    private Task<TimeJobEntity> _AddTimeJobAsync(
+        TimeJobEntity entity,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     ) => _AddTimeJobCoreAsync(entity, unitOfWork, idempotency: null, delay: null, cancellationToken);
 
-    private Task<TTimeJob> _AddIdempotentTimeJobAsync(
-        TTimeJob entity,
+    private Task<TimeJobEntity> _AddIdempotentTimeJobAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeSpan? delay,
@@ -246,8 +256,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return _AddTimeJobCoreAsync(entity, unitOfWork, (idempotencyKey, idempotencyTtl), delay, cancellationToken);
     }
 
-    private async Task<TTimeJob> _AddTimeJobCoreAsync(
-        TTimeJob entity,
+    private async Task<TimeJobEntity> _AddTimeJobCoreAsync(
+        TimeJobEntity entity,
         IUnitOfWork? unitOfWork,
         (string Key, TimeSpan Ttl)? idempotency,
         TimeSpan? delay,
@@ -524,13 +534,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         left is null || right < left ? right : left;
 
     private Task<TimeJobEntity[]> _QueueImmediateTimeJobsAsync(Guid[] ids, CancellationToken cancellationToken) =>
-        persistenceProvider is IJobImmediateAdmission<TCronJob> admission
+        persistenceProvider is IJobImmediateAdmission admission
             ? admission.QueueImmediateTimeJobsAsync(ids, cancellationToken)
             : Task.FromResult(Array.Empty<TimeJobEntity>());
 
     // A root without a due time runs after `delay` (now when zero), and the store resolves it inside the write. An
     // absolute time (the caller's or a middleware's) keeps its instant.
-    private static void _ResolveRootDueTime(TTimeJob root, TimeSpan delay, RelativeDueTimes dueTimes)
+    private static void _ResolveRootDueTime(TimeJobEntity root, TimeSpan delay, RelativeDueTimes dueTimes)
     {
         if (root.ScheduledAt is null)
         {
@@ -539,7 +549,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     private async Task _InsertTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder? seeder,
         CancellationToken cancellationToken
     )
@@ -556,7 +566,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private TimeJobDue _CaptureDue(TTimeJob root, RelativeDueTimes dueTimes, DateTimeOffset? workflowDeadlineAt = null)
+    private TimeJobDue _CaptureDue(
+        TimeJobEntity root,
+        RelativeDueTimes dueTimes,
+        DateTimeOffset? workflowDeadlineAt = null
+    )
     {
         return new TimeJobDue(
             root.Id,
@@ -616,8 +630,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             _delays.TryGetValue(root.Id, out var delay) ? storeNow + delay : null;
     }
 
-    private async Task<TCronJob> _AddCronJobAsync(
-        TCronJob entity,
+    private async Task<CronJobEntity> _AddCronJobAsync(
+        CronJobEntity entity,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -735,16 +749,19 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private async Task<JobResult<TTimeJob>> _UpdateTimeJobAsync(TTimeJob timeJob, CancellationToken cancellationToken)
+    private async Task<JobResult<TimeJobEntity>> _UpdateTimeJobAsync(
+        TimeJobEntity timeJob,
+        CancellationToken cancellationToken
+    )
     {
         if (timeJob is null)
         {
-            return new JobResult<TTimeJob>(new JobValidationException("Job must not be null!"));
+            return new JobResult<TimeJobEntity>(new JobValidationException("Job must not be null!"));
         }
 
         if (timeJob.ScheduledAt == null)
         {
-            return new JobResult<TTimeJob>(new JobValidationException("Job ScheduledAt must not be null!"));
+            return new JobResult<TimeJobEntity>(new JobValidationException("Job ScheduledAt must not be null!"));
         }
 
         try
@@ -756,7 +773,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
             {
-                return new JobResult<TTimeJob>(TimeJobEditGuard.WorkflowCompletionRowRefused());
+                return new JobResult<TimeJobEntity>(TimeJobEditGuard.WorkflowCompletionRowRefused());
             }
 
             // Reject any descendant carrying the reserved completion function before hitting storage.
@@ -785,27 +802,29 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 _jobsHostScheduler.RestartIfNeeded(timeJob.ScheduledAt);
             }
 
-            return new JobResult<TTimeJob>(timeJob, affectedRows);
+            return new JobResult<TimeJobEntity>(timeJob, affectedRows);
         }
         catch (Exception e)
         {
-            return new JobResult<TTimeJob>(e);
+            return new JobResult<TimeJobEntity>(e);
         }
     }
 
-    private async Task<JobResult<TCronJob>> _UpdateCronJobAsync(
-        TCronJob? cronJob,
+    private async Task<JobResult<CronJobEntity>> _UpdateCronJobAsync(
+        CronJobEntity? cronJob,
         CancellationToken cancellationToken = default
     )
     {
         if (cronJob is null)
         {
-            return new JobResult<TCronJob>(new ArgumentNullException(nameof(cronJob), "Cron job must not be null!"));
+            return new JobResult<CronJobEntity>(
+                new ArgumentNullException(nameof(cronJob), "Cron job must not be null!")
+            );
         }
 
         if (!_functionRegistry.Functions.ContainsKey(cronJob.Function))
         {
-            return new JobResult<TCronJob>(
+            return new JobResult<CronJobEntity>(
                 new JobValidationException($"Cannot find a registered job with identity {cronJob.Function}")
             );
         }
@@ -814,7 +833,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         // tenant through here would produce provider-divergent rows.
         if (cronJob.TenantId is not null)
         {
-            return new JobResult<TCronJob>(new JobValidationException(JobTenantValidation.CronSystemScopeMessage));
+            return new JobResult<CronJobEntity>(new JobValidationException(JobTenantValidation.CronSystemScopeMessage));
         }
 
         try
@@ -829,7 +848,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (JobValidationException exception)
         {
-            return new JobResult<TCronJob>(exception);
+            return new JobResult<CronJobEntity>(exception);
         }
 
         var now = timeProvider.GetUtcNow();
@@ -840,12 +859,12 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (ArgumentException exception)
         {
-            return new JobResult<TCronJob>(new JobValidationException(exception.Message));
+            return new JobResult<CronJobEntity>(new JobValidationException(exception.Message));
         }
 
         if (nextOccurrence is null)
         {
-            return new JobResult<TCronJob>(
+            return new JobResult<CronJobEntity>(
                 new JobValidationException(
                     $"Cron expression '{cronJob.Expression}' is invalid or has no future occurrence"
                 )
@@ -863,13 +882,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
             if (current is null)
             {
-                return new JobResult<TCronJob>(cronJob, affectedRows: 0);
+                return new JobResult<CronJobEntity>(cronJob, affectedRows: 0);
             }
 
             var scheduleChanged =
                 !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
                 || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
-            Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
+            Func<DateTimeOffset, CronJobOccurrenceEntity?>? nextOccurrenceFactory = null;
 
             if (scheduleChanged && !current.IsPaused)
             {
@@ -883,7 +902,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             var updated = await persistenceProvider
                 .UpdateCronJobsAtomicallyAsync(
-                    [new CronJobAtomicUpdate<TCronJob>(cronJob, current.ScheduleRevision, nextOccurrenceFactory)],
+                    [new CronJobAtomicUpdate(cronJob, current.ScheduleRevision, nextOccurrenceFactory)],
                     now,
                     cancellationToken
                 )
@@ -891,7 +910,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             if (updated is null)
             {
-                return new JobResult<TCronJob>(cronJob, affectedRows: 0);
+                return new JobResult<CronJobEntity>(cronJob, affectedRows: 0);
             }
 
             cronJob = updated[0];
@@ -902,15 +921,18 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             await _NotifyCronJobUpdatedAsync(cronJob).ConfigureAwait(false);
 
-            return new JobResult<TCronJob>(cronJob, affectedRows: 1);
+            return new JobResult<CronJobEntity>(cronJob, affectedRows: 1);
         }
         catch (Exception e)
         {
-            return new JobResult<TCronJob>(e);
+            return new JobResult<CronJobEntity>(e);
         }
     }
 
-    private async Task<JobResult<TCronJob>> _DeleteCronJobAsync(Guid id, CancellationToken cancellationToken = default)
+    private async Task<JobResult<CronJobEntity>> _DeleteCronJobAsync(
+        Guid id,
+        CancellationToken cancellationToken = default
+    )
     {
         int affectedRows;
         try
@@ -921,7 +943,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (Exception e)
         {
-            return new JobResult<TCronJob>(e);
+            return new JobResult<CronJobEntity>(e);
         }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => x.ParentId == id))
@@ -935,10 +957,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
         }
 
-        return new JobResult<TCronJob>(affectedRows);
+        return new JobResult<CronJobEntity>(affectedRows);
     }
 
-    private async Task<JobResult<TTimeJob>> _DeleteTimeJobAsync(Guid id, CancellationToken cancellationToken = default)
+    private async Task<JobResult<TimeJobEntity>> _DeleteTimeJobAsync(
+        Guid id,
+        CancellationToken cancellationToken = default
+    )
     {
         int affectedRows;
         try
@@ -949,7 +974,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (Exception e)
         {
-            return new JobResult<TTimeJob>(e);
+            return new JobResult<TimeJobEntity>(e);
         }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => x.JobId == id))
@@ -963,7 +988,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
         }
 
-        return new JobResult<TTimeJob>(affectedRows);
+        return new JobResult<TimeJobEntity>(affectedRows);
     }
 
     private async Task _RunSchedulePipelineAsync(BaseJobEntity entity, CancellationToken cancellationToken)
@@ -1024,9 +1049,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     // One instant then has one text on every store, whatever offset the caller wrote it with. An idempotency key built
     // from a run's scheduled time relies on that.
-    private static void _StoreScheduledTimesInUtc(TTimeJob root)
+    private static void _StoreScheduledTimesInUtc(TimeJobEntity root)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
@@ -1108,10 +1133,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // which are the branches the join waits for. The group is claimed row by row, so its shape is checked before any
     // row is written: a branch with children or a mixed tenant scope would let part of the group run under rules the
     // join never sees.
-    private static void _EnsureValidJoinGroups(TTimeJob root)
+    private static void _EnsureValidJoinGroups(TimeJobEntity root)
     {
         var errors = new List<string>();
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         if (root.JoinPolicy is not null)
@@ -1121,7 +1146,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         while (pending.TryPop(out var job))
         {
-            TTimeJob? join = null;
+            TimeJobEntity? join = null;
             foreach (var child in job.Children)
             {
                 pending.Push(child);
@@ -1204,14 +1229,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // root's due time. They must be timed so the claim gate (parent terminal, group complete) decides when they run; a
     // root's due time is never after the instant its fan-out node can finish, so the row is due as soon as it is
     // eligible. A relative root's time is the store's, so its group takes the same delay and is seeded in the write.
-    private static void _LinkJoinGroups(TTimeJob root, TimeSpan rootDelay, RelativeDueTimes dueTimes)
+    private static void _LinkJoinGroups(TimeJobEntity root, TimeSpan rootDelay, RelativeDueTimes dueTimes)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var job))
         {
-            TTimeJob? join = null;
+            TimeJobEntity? join = null;
             foreach (var child in job.Children)
             {
                 child.JoinId = null;
@@ -1238,7 +1263,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             }
         }
 
-        void seedGroupRow(TTimeJob row)
+        void seedGroupRow(TimeJobEntity row)
         {
             if (row.ScheduledAt is not null)
             {
@@ -1256,10 +1281,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private static void _EnsureValidRetries(TTimeJob root)
+    private static void _EnsureValidRetries(TimeJobEntity root)
     {
         var errors = new List<string>();
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var job))
@@ -1355,8 +1380,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return context;
     }
 
-    private async Task<List<TTimeJob>> _AddTimeJobsBatchAsync(
-        List<TTimeJob>? entities,
+    private async Task<List<TimeJobEntity>> _AddTimeJobsBatchAsync(
+        List<TimeJobEntity>? entities,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken = default
     )
@@ -1496,8 +1521,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private async Task<List<TCronJob>> _AddCronJobsBatchAsync(
-        List<TCronJob> entities,
+    private async Task<List<CronJobEntity>> _AddCronJobsBatchAsync(
+        List<CronJobEntity> entities,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken = default
     )
@@ -1507,7 +1532,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             $"cron-job batch ({entities.Count})",
             CoordinatedContextValidation.None
         );
-        var validEntities = new List<TCronJob>();
+        var validEntities = new List<CronJobEntity>();
         List<string>? errors = null;
         var now = timeProvider.GetUtcNow();
 
@@ -1622,10 +1647,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     // Every node of a chain carries the one scheduling context: the whole tree was written by one scheduling call, and
     // an inline child's execution links to it rather than to its parent's execution span.
-    private void _StampTimeJobTree(TTimeJob root, DateTimeOffset now, bool assignIds, string? traceParent)
+    private void _StampTimeJobTree(TimeJobEntity root, DateTimeOffset now, bool assignIds, string? traceParent)
     {
-        var pending = new Stack<(TTimeJob Job, Guid? ParentId)>();
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(TimeJobEntity Job, Guid? ParentId)>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         pending.Push((root, null));
 
         while (pending.TryPop(out var current))
@@ -1686,12 +1711,12 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     // Propagate the middleware-resolved root tenant onto chain descendants before persistence. The schedule
-    // middleware only sees the BaseJobEntity root; the typed Children live on TimeJobEntity<TTicker> and are unreachable
+    // middleware only sees the BaseJobEntity root; the typed Children live on TimeJobEntity and are unreachable
     // from there, so the resolution rules are re-applied per descendant here: an unset non-system descendant inherits
     // the root's resolved tenant, a pre-set explicit value wins (validated for blank/length), and a descendant marked
     // IsSystemJob follows the same escalation rule as the root. Without this, chain descendants would persist a null
     // tenant and run system scope — a silent security divergence.
-    private void _ResolveChainTenants(TTimeJob root)
+    private void _ResolveChainTenants(TimeJobEntity root)
     {
         if (root.Children.Count == 0)
         {
@@ -1703,7 +1728,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         var rootCulture = root.Culture;
         var rootUICulture = root.UICulture;
 
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         foreach (var child in root.Children)
         {
             pending.Push(child);
@@ -1721,7 +1746,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private static void _ResolveDescendantCulture(TTimeJob node, string? rootCulture, string? rootUICulture)
+    private static void _ResolveDescendantCulture(TimeJobEntity node, string? rootCulture, string? rootUICulture)
     {
         if (node.Culture is not null || node.UICulture is not null)
         {
@@ -1742,7 +1767,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private void _ResolveDescendantTenant(TTimeJob node, string? rootTenantId, string? ambientTenantId)
+    private void _ResolveDescendantTenant(TimeJobEntity node, string? rootTenantId, string? ambientTenantId)
     {
         if (node.IsSystemJob)
         {
@@ -1772,15 +1797,18 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     // Capture the TenantId and culture of every node across a batch of chains so a failed all-or-nothing batch can
     // restore the caller's original values (see _AddTimeJobsBatchAsync).
-    private static List<(TTimeJob Node, string? TenantId, string? Culture, string? UICulture)> _SnapshotTreeTenants(
-        List<TTimeJob> roots
-    )
+    private static List<(
+        TimeJobEntity Node,
+        string? TenantId,
+        string? Culture,
+        string? UICulture
+    )> _SnapshotTreeTenants(List<TimeJobEntity> roots)
     {
-        var snapshot = new List<(TTimeJob, string?, string?, string?)>();
+        var snapshot = new List<(TimeJobEntity, string?, string?, string?)>();
         // Reference-equality visited set: this walk runs before _StampTimeJobTree's cycle validation, so a cyclic or
         // reused-node graph must not loop here — the stamping walk rejects it right after with JobValidationException.
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<TTimeJob>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TimeJobEntity>();
         foreach (var root in roots)
         {
             pending.Push(root);
@@ -1805,7 +1833,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     private static void _RestoreTreeTenants(
-        List<(TTimeJob Node, string? TenantId, string? Culture, string? UICulture)> snapshot
+        List<(TimeJobEntity Node, string? TenantId, string? Culture, string? UICulture)> snapshot
     )
     {
         foreach (var (node, tenantId, culture, uiCulture) in snapshot)
@@ -1821,7 +1849,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // after schedule): temporarily point the in-memory root at the stored values, run the same per-node walk the Add
     // path uses, then restore the caller's root values — the provider preserves the stored root regardless of them. Existing
     // rows keep their stored tenant/culture (provider-preserved); only brand-new descendants take the resolved values.
-    private async Task _ResolveUpdatedChainTenantsAsync(TTimeJob timeJob, CancellationToken cancellationToken)
+    private async Task _ResolveUpdatedChainTenantsAsync(TimeJobEntity timeJob, CancellationToken cancellationToken)
     {
         var stored = await persistenceProvider.GetTimeJobByIdAsync(timeJob.Id, cancellationToken).ConfigureAwait(false);
         var callerRootTenant = timeJob.TenantId;
@@ -1842,12 +1870,12 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private async Task<JobResult<List<TTimeJob>>> _UpdateTimeJobsBatchAsync(
-        List<TTimeJob> timeJobs,
+    private async Task<JobResult<List<TimeJobEntity>>> _UpdateTimeJobsBatchAsync(
+        List<TimeJobEntity> timeJobs,
         CancellationToken cancellationToken = default
     )
     {
-        var validTickers = new List<TTimeJob>();
+        var validTickers = new List<TimeJobEntity>();
         var errors = new List<Exception>();
         var needsRestart = false;
 
@@ -1913,7 +1941,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         if (errors.Count != 0)
         {
-            return new JobResult<List<TTimeJob>>(errors[0]);
+            return new JobResult<List<TimeJobEntity>>(errors[0]);
         }
 
         try
@@ -1932,22 +1960,22 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 _jobsHostScheduler.RestartIfNeeded(earliestExecution);
             }
 
-            return new JobResult<List<TTimeJob>>(validTickers, affectedRows);
+            return new JobResult<List<TimeJobEntity>>(validTickers, affectedRows);
         }
         catch (Exception e)
         {
-            return new JobResult<List<TTimeJob>>(e);
+            return new JobResult<List<TimeJobEntity>>(e);
         }
     }
 
-    private async Task<JobResult<List<TCronJob>>> _UpdateCronJobsBatchAsync(
-        List<TCronJob> cronJobs,
+    private async Task<JobResult<List<CronJobEntity>>> _UpdateCronJobsBatchAsync(
+        List<CronJobEntity> cronJobs,
         CancellationToken cancellationToken = default
     )
     {
         var errors = new List<Exception>();
-        var candidates = new List<(TCronJob Definition, DateTimeOffset NextOccurrence)>();
-        var updates = new List<CronJobAtomicUpdate<TCronJob>>();
+        var candidates = new List<(CronJobEntity Definition, DateTimeOffset NextOccurrence)>();
+        var updates = new List<CronJobAtomicUpdate>();
         var needsRestart = false;
         var now = timeProvider.GetUtcNow();
 
@@ -2024,7 +2052,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         if (errors.Count != 0)
         {
-            return new JobResult<List<TCronJob>>(_AggregateValidationErrors(errors));
+            return new JobResult<List<CronJobEntity>>(_AggregateValidationErrors(errors));
         }
 
         try
@@ -2046,7 +2074,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 var scheduleChanged =
                     !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
                     || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
-                Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
+                Func<DateTimeOffset, CronJobOccurrenceEntity?>? nextOccurrenceFactory = null;
 
                 if (scheduleChanged && !current.IsPaused)
                 {
@@ -2058,15 +2086,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     );
                 }
 
-                updates.Add(
-                    new CronJobAtomicUpdate<TCronJob>(cronJob, current.ScheduleRevision, nextOccurrenceFactory)
-                );
+                updates.Add(new CronJobAtomicUpdate(cronJob, current.ScheduleRevision, nextOccurrenceFactory));
                 needsRestart |= scheduleChanged;
             }
 
             if (errors.Count != 0)
             {
-                return new JobResult<List<TCronJob>>(_AggregateValidationErrors(errors));
+                return new JobResult<List<CronJobEntity>>(_AggregateValidationErrors(errors));
             }
 
             var updated = await persistenceProvider
@@ -2074,7 +2100,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
             if (updated is null)
             {
-                return new JobResult<List<TCronJob>>(
+                return new JobResult<List<CronJobEntity>>(
                     new InvalidOperationException("Cron definitions changed while the batch update was being applied.")
                 );
             }
@@ -2089,15 +2115,15 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 await _NotifyCronJobUpdatedAsync(cronJob).ConfigureAwait(false);
             }
 
-            return new JobResult<List<TCronJob>>([.. updated], updated.Length);
+            return new JobResult<List<CronJobEntity>>([.. updated], updated.Length);
         }
         catch (Exception e)
         {
-            return new JobResult<List<TCronJob>>(e);
+            return new JobResult<List<CronJobEntity>>(e);
         }
     }
 
-    private async Task _NotifyCronJobUpdatedAsync(TCronJob cronJob)
+    private async Task _NotifyCronJobUpdatedAsync(CronJobEntity cronJob)
     {
         try
         {
@@ -2109,7 +2135,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private async Task<JobResult<TTimeJob>> _DeleteTimeJobsBatchAsync(
+    private async Task<JobResult<TimeJobEntity>> _DeleteTimeJobsBatchAsync(
         List<Guid> ids,
         CancellationToken cancellationToken = default
     )
@@ -2123,7 +2149,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (Exception e)
         {
-            return new JobResult<TTimeJob>(e);
+            return new JobResult<TimeJobEntity>(e);
         }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => ids.Contains(x.JobId)))
@@ -2137,10 +2163,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
         }
 
-        return new JobResult<TTimeJob>(affectedRows);
+        return new JobResult<TimeJobEntity>(affectedRows);
     }
 
-    private async Task<JobResult<TCronJob>> _DeleteCronJobsBatchAsync(
+    private async Task<JobResult<CronJobEntity>> _DeleteCronJobsBatchAsync(
         List<Guid> ids,
         CancellationToken cancellationToken = default
     )
@@ -2154,7 +2180,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
         catch (Exception e)
         {
-            return new JobResult<TCronJob>(e);
+            return new JobResult<CronJobEntity>(e);
         }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => ids.Contains(x.ParentId ?? Guid.Empty)))
@@ -2168,7 +2194,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
         }
 
-        return new JobResult<TCronJob>(affectedRows);
+        return new JobResult<CronJobEntity>(affectedRows);
     }
 
     // Tells open dashboards an add committed. The add is already durable: a failed notification is logged and never
@@ -2188,7 +2214,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private async Task _TryNotifyCronJobAddedAsync(TCronJob entity)
+    private async Task _TryNotifyCronJobAddedAsync(CronJobEntity entity)
     {
         try
         {

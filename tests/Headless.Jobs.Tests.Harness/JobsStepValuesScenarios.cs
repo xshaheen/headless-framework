@@ -273,7 +273,7 @@ public static class JobsStepValuesScenarios
         await store.InsertCronJobsAsync([cron], ct);
 
         var occId = Guid.NewGuid();
-        var occ = new CronJobOccurrenceEntity<CronJobEntity>
+        var occ = new CronJobOccurrenceEntity
         {
             Id = occId,
             CronJobId = cronId,
@@ -361,7 +361,7 @@ public static class JobsStepValuesScenarios
         var occId2 = Guid.NewGuid();
         await store.InsertCronJobOccurrencesAsync(
             [
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = occId2,
                     CronJobId = cronId2,
@@ -986,7 +986,7 @@ public static class JobsStepValuesScenarios
         var occ2Id = Guid.NewGuid();
         await store.InsertCronJobOccurrencesAsync(
             [
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = occ1Id,
                     CronJobId = cronId,
@@ -994,7 +994,7 @@ public static class JobsStepValuesScenarios
                     ContractVersion = JobContract.InitialVersion,
                     ScheduledAt = now.AddHours(1),
                 },
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = occ2Id,
                     CronJobId = cronId,
@@ -1195,7 +1195,7 @@ public static class JobsStepValuesScenarios
         var idleOccId = Guid.NewGuid();
         await store.InsertCronJobOccurrencesAsync(
             [
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = runningOccId,
                     CronJobId = seedCronId,
@@ -1203,7 +1203,7 @@ public static class JobsStepValuesScenarios
                     ContractVersion = JobContract.InitialVersion,
                     ScheduledAt = now,
                 },
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = idleOccId,
                     CronJobId = seedCronId,
@@ -1351,11 +1351,11 @@ public static class JobsStepValuesScenarios
             .BeNull("post-Fail checkpoint write must never persist");
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
-        services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IServiceProvider services) =>
+        services.GetRequiredService<IJobPersistenceProvider>();
 
     private static async Task _WaitForJobStatusAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobStateObserver? observer,
         Guid jobId,
         JobStatus expectedStatus,
@@ -1380,7 +1380,7 @@ public static class JobsStepValuesScenarios
     }
 
     private static async Task _WaitForJobTerminalSuccessAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobStateObserver? observer,
         Guid jobId,
         TimeSpan budget,

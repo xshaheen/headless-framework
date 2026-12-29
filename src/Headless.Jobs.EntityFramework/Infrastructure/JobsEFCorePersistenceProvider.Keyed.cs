@@ -6,14 +6,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
 
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public async Task<JobScheduleResult> ScheduleKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration = null,
         CancellationToken cancellationToken = default
     )
@@ -58,7 +56,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private async Task<KeyedJobWriteResult> _ScheduleKeyedAsync(
         TDbContext context,
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration,
         CancellationToken cancellationToken
     )
@@ -69,7 +67,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobIntentFingerprint.RejectOrdinaryMutation(job);
         _RejectCallerWorkflowMetadata(job);
         JobIntentFingerprint.Normalize(job);
-        JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
+        JobsKeyedModelConfiguration.ValidateOrdinalScope(context);
         var scope = new JobKeyScope(job.Function, job.TenantId);
         await JobsKeyLock.AcquireAsync(context, scope, key, cancellationToken).ConfigureAwait(false);
         var current = await _CurrentKey(context, scope, key)
@@ -91,9 +89,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             if (current is null)
             {
-                return new KeyedJobWriteResult(
-                    JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound)
-                );
+                return new KeyedJobWriteResult(JobIntentFingerprint.Result(job: null, JobScheduleDisposition.NotFound));
             }
 
             if (current.Generation != expectedGeneration)
@@ -121,7 +117,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (current is not null)
         {
             var affected = await context
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(row =>
                     row.Id == current.Id
                     && row.IsCurrentGeneration == true
@@ -164,8 +160,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         job.IsCurrentGeneration = true;
         job.Status = JobStatus.Idle;
         job.CreatedAt = job.UpdatedAt = now;
-        await context.Set<TTimeJob>().AddAsync(job, cancellationToken).ConfigureAwait(false);
-        await context.SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken).ConfigureAwait(false);
+        await context.Set<TimeJobEntity>().AddAsync(job, cancellationToken).ConfigureAwait(false);
+        await context.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
         return new KeyedJobWriteResult(
             JobIntentFingerprint.Result(
                 job,
@@ -214,14 +210,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(scope);
         Argument.IsNotNull(key);
         Argument.IsPositive(expectedGeneration);
-        JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
+        JobsKeyedModelConfiguration.ValidateOrdinalScope(context);
         await JobsKeyLock.AcquireAsync(context, scope, key, cancellationToken).ConfigureAwait(false);
         var current = await _CurrentKey(context, scope, key)
             .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (current is null)
         {
-            return JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound);
+            return JobIntentFingerprint.Result(job: null, JobScheduleDisposition.NotFound);
         }
 
         if (current.Generation != expectedGeneration)
@@ -281,9 +277,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    private static IQueryable<TTimeJob> _CurrentKey(TDbContext context, JobKeyScope scope, JobKey key) =>
+    private static IQueryable<TimeJobEntity> _CurrentKey(TDbContext context, JobKeyScope scope, JobKey key) =>
         context
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(row =>
                 row.TenantId == scope.TenantId

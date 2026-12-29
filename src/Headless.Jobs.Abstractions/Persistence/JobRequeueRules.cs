@@ -123,10 +123,8 @@ public static class JobRequeueRules
 
     /// <summary>The requeue rule for time jobs as a query predicate.</summary>
     /// <param name="timeJobs">The time-job set the predicate's chain-member check reads.</param>
-    /// <typeparam name="TTimeJob">The time-job entity type.</typeparam>
     /// <returns>A predicate a query provider can translate.</returns>
-    public static Expression<Func<TTimeJob, bool>> RequeueableTimeJob<TTimeJob>(IQueryable<TTimeJob> timeJobs)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    public static Expression<Func<TimeJobEntity, bool>> RequeueableTimeJob(IQueryable<TimeJobEntity> timeJobs)
     {
         return x =>
             (x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled || x.Status == JobStatus.Skipped)
@@ -140,10 +138,8 @@ public static class JobRequeueRules
     /// The actionable-failure rule for time jobs as a query predicate: <c>Failed</c>, and requeueable.
     /// </summary>
     /// <param name="timeJobs">The time-job set the predicate's chain-member check reads.</param>
-    /// <typeparam name="TTimeJob">The time-job entity type.</typeparam>
     /// <returns>A predicate a query provider can translate.</returns>
-    public static Expression<Func<TTimeJob, bool>> ActionableTimeJobFailure<TTimeJob>(IQueryable<TTimeJob> timeJobs)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    public static Expression<Func<TimeJobEntity, bool>> ActionableTimeJobFailure(IQueryable<TimeJobEntity> timeJobs)
     {
         return x =>
             x.Status == JobStatus.Failed
@@ -154,10 +150,8 @@ public static class JobRequeueRules
     }
 
     /// <summary>The requeue rule a cron occurrence's own row decides, as a query predicate.</summary>
-    /// <typeparam name="TCronJob">The cron-job entity type.</typeparam>
     /// <returns>A predicate a query provider can translate.</returns>
-    public static Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>> RequeueableCronJobOccurrence<TCronJob>()
-        where TCronJob : CronJobEntity
+    public static Expression<Func<CronJobOccurrenceEntity, bool>> RequeueableCronJobOccurrence()
     {
         return x => x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled || x.Status == JobStatus.Skipped;
     }
@@ -167,12 +161,10 @@ public static class JobRequeueRules
     /// same cron job with a later scheduled time succeeded.
     /// </summary>
     /// <param name="occurrences">The occurrence set the later-success check reads.</param>
-    /// <typeparam name="TCronJob">The cron-job entity type.</typeparam>
     /// <returns>A predicate a query provider can translate.</returns>
-    public static Expression<
-        Func<CronJobOccurrenceEntity<TCronJob>, bool>
-    > ActionableCronJobOccurrenceFailure<TCronJob>(IQueryable<CronJobOccurrenceEntity<TCronJob>> occurrences)
-        where TCronJob : CronJobEntity
+    public static Expression<Func<CronJobOccurrenceEntity, bool>> ActionableCronJobOccurrenceFailure(
+        IQueryable<CronJobOccurrenceEntity> occurrences
+    )
     {
         return x =>
             x.Status == JobStatus.Failed

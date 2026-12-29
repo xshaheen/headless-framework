@@ -5,9 +5,7 @@ using Headless.Jobs.Internal;
 namespace Headless.Jobs.Provider;
 
 // Bounded deletion of finished runs past their retention window for the in-memory provider.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
         FinishedJobPurgeRequest request,
@@ -96,7 +94,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private static bool _IsPurgeable(TTimeJob job, FinishedJobRetentionRules rules) =>
+    private static bool _IsPurgeable(TimeJobEntity job, FinishedJobRetentionRules rules) =>
         job.WorkflowId is null && job.BusinessKey is null && rules.IsTimeJobExpired(job.Status, job.ExecutedAt);
 
     private int _PurgeFinishedOccurrences(FinishedJobRetentionRules rules)

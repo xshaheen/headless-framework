@@ -18,11 +18,7 @@ public sealed class IdempotentEnqueueTests : TestBase
     private const string _Function = "idem-sample";
     private static readonly DateTimeOffset _NotDueAt = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    private static (
-        ServiceProvider Provider,
-        JobScheduler<TimeJobEntity, CronJobEntity> Scheduler,
-        FakeTimeProvider Clock
-    ) _Host()
+    private static (ServiceProvider Provider, JobScheduler Scheduler, FakeTimeProvider Clock) _Host()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -54,11 +50,7 @@ public sealed class IdempotentEnqueueTests : TestBase
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-09-15T00:00:00Z", CultureInfo.InvariantCulture));
         services.AddSingleton<TimeProvider>(clock);
         var provider = services.BuildServiceProvider();
-        return (
-            provider,
-            (JobScheduler<TimeJobEntity, CronJobEntity>)provider.GetRequiredService<IJobScheduler>(),
-            clock
-        );
+        return (provider, (JobScheduler)provider.GetRequiredService<IJobScheduler>(), clock);
     }
 
     private static JobOptions _Options(string key, TimeSpan? ttl = null) =>
@@ -68,7 +60,7 @@ public sealed class IdempotentEnqueueTests : TestBase
     public async Task should_return_first_job_id_and_skip_second_insert_on_dedup_hit()
     {
         var (provider, scheduler, _) = _Host();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
 
         var first = await scheduler.EnqueueAsync(new IdemRequest("one"), _Options("k1"), AbortToken);
         var second = await scheduler.EnqueueAsync(new IdemRequest("different-payload"), _Options("k1"), AbortToken);
@@ -96,7 +88,7 @@ public sealed class IdempotentEnqueueTests : TestBase
     public async Task should_delete_only_expired_reservations_on_sweep()
     {
         var (provider, scheduler, clock) = _Host();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
         await scheduler.EnqueueAsync(new IdemRequest("short"), _Options("short", TimeSpan.FromMinutes(1)), AbortToken);
         var live = await scheduler.EnqueueAsync(
             new IdemRequest("long"),
@@ -139,7 +131,7 @@ public sealed class IdempotentEnqueueTests : TestBase
     public async Task should_keep_reservation_after_job_delete()
     {
         var (provider, scheduler, _) = _Host();
-        var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = provider.GetRequiredService<ITimeJobManager>();
         var first = await scheduler.EnqueueAsync(new IdemRequest("doomed"), _Options("k4"), AbortToken);
         await manager.DeleteAsync(first, AbortToken);
         var after = await scheduler.EnqueueAsync(new IdemRequest("re-enqueue"), _Options("k4"), AbortToken);
@@ -173,7 +165,7 @@ public sealed class IdempotentEnqueueTests : TestBase
         // The manager is a public surface: a zero/negative/oversized TTL must fail loudly there, because a
         // zero-TTL reservation expires instantly and silently disables deduplication (the worst failure mode).
         var (provider, _, _) = _Host();
-        var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = provider.GetRequiredService<ITimeJobManager>();
         var entity = new TimeJobEntity
         {
             Function = _Function,

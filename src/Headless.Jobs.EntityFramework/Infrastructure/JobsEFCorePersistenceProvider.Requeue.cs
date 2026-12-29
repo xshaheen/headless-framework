@@ -8,10 +8,8 @@ namespace Headless.Jobs.Infrastructure;
 // Operator requeue of a Failed, Cancelled, or Skipped cron occurrence for the relational provider. It holds the
 // definition row lock every occurrence producer takes first, so the overlap and instant checks stay true until the
 // write commits.
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public Task<JobRequeueOutcome> RequeueCronJobOccurrenceAsync(
         Guid occurrenceId,
@@ -47,7 +45,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var observed = await ExecuteReadWithDeadlockRetryAsync(
                 (readContext, ct) =>
                     readContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .Set<CronJobOccurrenceEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == occurrenceId)
                         .Select(x => new
@@ -81,14 +79,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
-                    var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
+                    var occurrences = dbContext.Set<CronJobOccurrenceEntity>();
 
                     // Take the definition row lock that every occurrence producer takes first (materialization,
                     // recovery, pause, resume, schedule edit). A no-op write is enough to hold it through commit, so no
                     // new occurrence of this definition can appear between the checks below and the write.
                     var cronJobId = observed.CronJobId;
                     var locked = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId)
                         .ExecuteUpdateAsync(
                             setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
@@ -102,7 +100,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     var onOverlap = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == cronJobId)
                         .Select(x => x.OnOverlap)
@@ -110,7 +108,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
 
                     var unfinishedSiblings = occurrences
-                        .Where(CronOverlapRule.UnfinishedOccurrenceOf<TCronJob>(cronJobId))
+                        .Where(CronOverlapRule.UnfinishedOccurrenceOf(cronJobId))
                         .Where(x => x.Id != occurrenceId);
 
                     if (
@@ -134,7 +132,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     var affected = await occurrences
                         .Where(x => x.Id == occurrenceId && (!compareMarker || x.ChangedAt == marker))
-                        .Where(JobRequeueRules.RequeueableCronJobOccurrence<TCronJob>())
+                        .Where(JobRequeueRules.RequeueableCronJobOccurrence())
                         .ExecuteUpdateAsync(
                             setter =>
                                 setter

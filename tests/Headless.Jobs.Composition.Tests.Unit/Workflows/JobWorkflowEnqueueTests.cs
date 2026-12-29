@@ -390,15 +390,15 @@ public sealed class JobWorkflowEnqueueTests : TestBase
             .NotContain("Priority");
     }
 
-    private static (IJobScheduler Scheduler, ITimeJobManager<TimeJobEntity> TimeManager) _CreateScheduler(
+    private static (IJobScheduler Scheduler, ITimeJobManager TimeManager) _CreateScheduler(
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
         JobsRequestSerializationOptions? serializationOptions = null,
         int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth
     )
     {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
+        var timeManager = Substitute.For<ITimeJobManager>();
+        var cronManager = Substitute.For<ICronJobManager>();
+        var scheduler = new JobScheduler(
             timeManager,
             cronManager,
             _DescriptorsByType.GetValueOrDefault,
@@ -414,7 +414,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         return (scheduler, timeManager);
     }
 
-    private static List<TimeJobEntity> _CaptureAdds(ITimeJobManager<TimeJobEntity> timeManager)
+    private static List<TimeJobEntity> _CaptureAdds(ITimeJobManager timeManager)
     {
         var captured = new List<TimeJobEntity>();
         timeManager

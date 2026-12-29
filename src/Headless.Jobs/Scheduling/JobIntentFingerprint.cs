@@ -9,8 +9,7 @@ internal static class JobIntentFingerprint
 {
     internal const string Algorithm = "v1";
 
-    internal static void Validate<TJob>(TJob job)
-        where TJob : TimeJobEntity<TJob>
+    internal static void Validate(TimeJobEntity job)
     {
         JobContract.ValidateName(job.Function);
         JobContract.ValidateVersion(job.ContractVersion);
@@ -54,8 +53,7 @@ internal static class JobIntentFingerprint
         }
     }
 
-    internal static void Normalize<TJob>(TJob job)
-        where TJob : TimeJobEntity<TJob>
+    internal static void Normalize(TimeJobEntity job)
     {
         Validate(job);
         var due = job.ScheduledAt!.Value;
@@ -64,16 +62,14 @@ internal static class JobIntentFingerprint
         job.RetryDelays = job.RetryDelays is { Length: > 0 } delays ? delays.ToArray() : null;
     }
 
-    internal static bool Matches<TJob>(TJob candidate, TJob current)
-        where TJob : TimeJobEntity<TJob> =>
+    internal static bool Matches(TimeJobEntity candidate, TimeJobEntity current) =>
         string.Equals(
             Compute(candidate, current.FingerprintAlgorithm),
             current.IntentFingerprint,
             StringComparison.Ordinal
         );
 
-    internal static string Compute<TJob>(TJob job, string? algorithm)
-        where TJob : TimeJobEntity<TJob>
+    internal static string Compute(TimeJobEntity job, string? algorithm)
     {
         if (!string.Equals(algorithm, Algorithm, StringComparison.Ordinal))
         {
@@ -104,11 +100,10 @@ internal static class JobIntentFingerprint
         }
     }
 
-    internal static void RejectOrdinaryMutation<TJob>(TJob job)
-        where TJob : TimeJobEntity<TJob>
+    internal static void RejectOrdinaryMutation(TimeJobEntity job)
     {
-        var pending = new Stack<TJob>();
-        var visited = new HashSet<TJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         pending.Push(job);
         while (pending.TryPop(out var current))
         {
@@ -126,8 +121,7 @@ internal static class JobIntentFingerprint
         }
     }
 
-    internal static void RejectOrdinaryMetadata<TJob>(TJob job)
-        where TJob : TimeJobEntity<TJob>
+    internal static void RejectOrdinaryMetadata(TimeJobEntity job)
     {
         if (
             job.BusinessKey is not null
@@ -143,6 +137,6 @@ internal static class JobIntentFingerprint
         }
     }
 
-    internal static JobScheduleResult Result<TJob>(TJob? job, JobScheduleDisposition disposition)
-        where TJob : TimeJobEntity<TJob> => new(disposition, job?.Id, job?.Generation, job?.Status);
+    internal static JobScheduleResult Result(TimeJobEntity? job, JobScheduleDisposition disposition) =>
+        new(disposition, job?.Id, job?.Generation, job?.Status);
 }

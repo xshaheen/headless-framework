@@ -105,7 +105,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             // Root tenant-a, child tenant-b -> rejected
             var mixedTenants = JobWorkflow.Start(new OrderStep("r"), new JobOptions { TenantId = "tenant-a" });
@@ -204,12 +204,12 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
                 // Replace the public ITimeJobManager registration with a plain forwarding wrapper that does NOT
                 // implement the internal IWorkflowTimeJobManager interface.
-                var existing = services.Last(d => d.ServiceType == typeof(ITimeJobManager<TimeJobEntity>));
+                var existing = services.Last(d => d.ServiceType == typeof(ITimeJobManager));
                 services.Remove(existing);
-                services.AddSingleton<ITimeJobManager<TimeJobEntity>>(sp =>
+                services.AddSingleton<ITimeJobManager>(sp =>
                 {
-                    var inner = (ITimeJobManager<TimeJobEntity>)existing.ImplementationFactory!(sp);
-                    var wrapper = Substitute.For<ITimeJobManager<TimeJobEntity>>();
+                    var inner = (ITimeJobManager)existing.ImplementationFactory!(sp);
+                    var wrapper = Substitute.For<ITimeJobManager>();
                     wrapper
                         .AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>())
                         .Returns(call => inner.AddAsync(call.Arg<TimeJobEntity>(), call.Arg<CancellationToken>()));
@@ -309,7 +309,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var internalManager = host.Services.GetRequiredService<IInternalJobManager>();
 
             var builder = JobWorkflow.Start(new OrderStep("r"));
@@ -409,7 +409,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var realInternal = host.Services.GetRequiredService<IInternalJobManager>();
             var registry = host.Services.GetRequiredService<JobFunctionRegistry>();
 
@@ -537,7 +537,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var realInternal = host.Services.GetRequiredService<IInternalJobManager>();
             var registry = host.Services.GetRequiredService<JobFunctionRegistry>();
 

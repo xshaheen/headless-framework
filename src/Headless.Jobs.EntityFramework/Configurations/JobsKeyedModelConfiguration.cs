@@ -41,8 +41,7 @@ internal static class JobsKeyedModelConfiguration
     private static string _KeyedMetadataCheck(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "CK", _Table(style), "KeyedMetadata");
 
-    internal static void ValidateOrdinalScope<TTimeJob>(DbContext context)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    internal static void ValidateOrdinalScope(DbContext context)
     {
         var requiredCollation = JobsContractCollation.Require(
             context.Database.ProviderName,
@@ -51,7 +50,7 @@ internal static class JobsKeyedModelConfiguration
 
         // Collations are omitted from EF's runtime model; inspect the finalized model used to generate the schema.
         var model = context.GetService<IDesignTimeModel>().Model;
-        var entity = model.FindEntityType(typeof(TTimeJob))!;
+        var entity = model.FindEntityType(typeof(TimeJobEntity))!;
         var style = JobsStorageNaming.StyleOf(context);
         var tableName = entity.GetTableName()!;
         string[] requiredUniqueIndexes =
@@ -69,7 +68,7 @@ internal static class JobsKeyedModelConfiguration
         )
         {
             throw new InvalidOperationException(
-                "Keyed Jobs require finalized indexes and check constraints. Call modelBuilder.FinalizeJobsModel<TTimeJob>(this) "
+                "Keyed Jobs require finalized indexes and check constraints. Call modelBuilder.FinalizeJobsModel(this) "
                     + "at the end of OnModelCreating after all consumer mappings, then initialize the database from that model."
             );
         }
@@ -88,22 +87,21 @@ internal static class JobsKeyedModelConfiguration
             if (!string.Equals(collation, requiredCollation, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
-                    $"Keyed Jobs require explicit collation '{requiredCollation}' for {typeof(TTimeJob).Name}.{name}. "
+                    $"Keyed Jobs require explicit collation '{requiredCollation}' for {typeof(TimeJobEntity).Name}.{name}. "
                         + "Configure TimeJobConfigurations with contractCollation (or the matching model default) and apply the consumer migration before using keyed operations."
                 );
             }
         }
     }
 
-    internal static void Configure<TTimeJob>(ModelBuilder builder, DbContext context)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    internal static void Configure(ModelBuilder builder, DbContext context)
     {
         var sql = context.GetService<ISqlGenerationHelper>();
         var trueLiteral = context
             .GetService<IRelationalTypeMappingSource>()
             .FindMapping(typeof(bool))!
             .GenerateSqlLiteral(value: true);
-        var entity = builder.Entity<TTimeJob>();
+        var entity = builder.Entity<TimeJobEntity>();
 
         // Ensure SQLite UTC-tick converters exist on the comparable workflow timestamps even for consumer-managed
         // models that constructed TimeJobConfigurations without passing Database.ProviderName.
@@ -121,7 +119,7 @@ internal static class JobsKeyedModelConfiguration
             {
                 if (entity.Metadata.FindProperty(propertyName) is { } property && property.GetValueConverter() is null)
                 {
-                    property.SetValueConverter(TimeJobConfigurations<TTimeJob>.SqliteNullableUtcTicksConverter);
+                    property.SetValueConverter(TimeJobConfigurations.SqliteNullableUtcTicksConverter);
                 }
             }
         }
@@ -159,7 +157,7 @@ internal static class JobsKeyedModelConfiguration
                 {
                     throw new InvalidOperationException(
                         $"Workflow identity columns require explicit ordinal collation '{contractCollation}' for "
-                            + $"{typeof(TTimeJob).Name}.{propertyName}, but '{existingCollation}' was configured. "
+                            + $"{typeof(TimeJobEntity).Name}.{propertyName}, but '{existingCollation}' was configured. "
                             + "Remove the overriding collation or configure the required ordinal collation."
                     );
                 }
@@ -169,13 +167,12 @@ internal static class JobsKeyedModelConfiguration
         Configure(entity, JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
     }
 
-    internal static void Configure<TTimeJob>(
-        EntityTypeBuilder<TTimeJob> builder,
+    internal static void Configure(
+        EntityTypeBuilder<TimeJobEntity> builder,
         StorageNamingStyle style,
         Func<string, string> quote,
         string trueLiteral
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
         var tableName = builder.Metadata.GetTableName()!;
         var table = StoreObjectIdentifier.Table(tableName, builder.Metadata.GetSchema());

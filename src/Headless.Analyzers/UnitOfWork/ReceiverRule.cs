@@ -14,11 +14,10 @@ namespace Headless.Analyzers;
 /// <param name="ReceiverMetadataName">Metadata name of the autonomous receiver type, such as <c>Headless.Messaging.IBus</c>.</param>
 /// <param name="Members">Names of the flagged members, matched on interface members and on extension members of the receiver.</param>
 /// <param name="Accessor">
-/// Name of the unit-of-work extension member that returns the enlisted receiver, such as <c>Outbox</c>.
+/// Name of the unit-of-work extension property that returns the enlisted receiver, such as <c>Outbox</c>.
 /// <see langword="null"/> when the flagged members have no enlisted counterpart, so the message can only ask to move the
 /// call out of the unit.
 /// </param>
-/// <param name="AccessorShape">How the accessor is written after the unit's name.</param>
 /// <param name="EnlistedMetadataName">
 /// Metadata name of the type the accessor returns, used to check that a rewritten call binds. <see langword="null"/> when
 /// the enlisted call has a different shape, or does not exist, and no fix is offered.
@@ -28,7 +27,6 @@ internal sealed record ReceiverRule(
     string ReceiverMetadataName,
     ImmutableHashSet<string> Members,
     string? Accessor,
-    AccessorShape AccessorShape,
     string? EnlistedMetadataName
 )
 {
@@ -43,7 +41,6 @@ internal sealed record ReceiverRule(
             "Headless.Messaging.IBus",
             ["PublishAsync"],
             "Outbox",
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
@@ -51,7 +48,6 @@ internal sealed record ReceiverRule(
             "Headless.Messaging.IQueue",
             ["EnqueueAsync"],
             "Outbox",
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
@@ -68,24 +64,21 @@ internal sealed record ReceiverRule(
                 "SignalAsync",
             ],
             "Jobs",
-            AccessorShape.Property,
             "Headless.Jobs.UnitOfWorkJobs"
         ),
         new(
             DiagnosticDescriptors.JobsReceiver,
-            "Headless.Jobs.ITimeJobManager`1",
+            "Headless.Jobs.ITimeJobManager",
             ["AddAsync", "AddIdempotentAsync", "AddBatchAsync", "ScheduleKeyedAsync", "CancelKeyedAsync"],
             "TimeJobs",
-            AccessorShape.GenericMethod,
-            "Headless.Jobs.UnitOfWorkTimeJobs`1"
+            "Headless.Jobs.UnitOfWorkTimeJobs"
         ),
         new(
             DiagnosticDescriptors.JobsReceiver,
-            "Headless.Jobs.ICronJobManager`1",
+            "Headless.Jobs.ICronJobManager",
             ["AddAsync", "AddBatchAsync"],
             "CronJobs",
-            AccessorShape.GenericMethod,
-            "Headless.Jobs.UnitOfWorkCronJobs`1"
+            "Headless.Jobs.UnitOfWorkCronJobs"
         ),
         // The job operations below always commit on their own and have no enlisted counterpart, so the message asks to
         // move the call out of the unit instead of naming a receiver.
@@ -105,23 +98,20 @@ internal sealed record ReceiverRule(
                 "RequeueOccurrenceAsync",
             ],
             Accessor: null,
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
             DiagnosticDescriptors.JobsWithoutTwin,
-            "Headless.Jobs.ITimeJobManager`1",
+            "Headless.Jobs.ITimeJobManager",
             ["UpdateAsync", "DeleteAsync", "UpdateBatchAsync", "DeleteBatchAsync"],
             Accessor: null,
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
             DiagnosticDescriptors.JobsWithoutTwin,
-            "Headless.Jobs.ICronJobManager`1",
+            "Headless.Jobs.ICronJobManager",
             ["UpdateAsync", "DeleteAsync", "UpdateBatchAsync", "DeleteBatchAsync"],
             Accessor: null,
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         // Each manager write that commits alone is named for it; its enlisted counterpart has the same name without
@@ -143,7 +133,6 @@ internal sealed record ReceiverRule(
                 "UnsetForRoleAndCommitAsync",
             ],
             "Permissions",
-            AccessorShape.Property,
             "Headless.Permissions.UnitOfWorkPermissions"
         ),
         new(
@@ -166,7 +155,6 @@ internal sealed record ReceiverRule(
                 "SetAllForUserAndCommitAsync",
             ],
             "Settings",
-            AccessorShape.Property,
             "Headless.Settings.UnitOfWorkSettings"
         ),
         new(
@@ -192,7 +180,6 @@ internal sealed record ReceiverRule(
                 "DeleteForEditionAndCommitAsync",
             ],
             "Features",
-            AccessorShape.Property,
             "Headless.Features.UnitOfWorkFeatures"
         ),
         // The transaction lock takes an acquire timeout and returns a different handle, so no fix is offered. The
@@ -203,7 +190,6 @@ internal sealed record ReceiverRule(
             "Headless.DistributedLocks.IDistributedLock",
             ["AcquireAsync", "TryAcquireAsync", "AcquireAllAsync", "TryAcquireAllAsync"],
             "TransactionLocks",
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
@@ -222,7 +208,6 @@ internal sealed record ReceiverRule(
                 "TryAcquireAllWriteAsync",
             ],
             "TransactionLocks",
-            AccessorShape.Property,
             EnlistedMetadataName: null
         ),
         new(
@@ -230,7 +215,6 @@ internal sealed record ReceiverRule(
             "Headless.Fencing.IFencedLeases",
             ["GrantAsync", "RenewAsync", "SettleAsync", "ReleaseAsync"],
             "Leases",
-            AccessorShape.Property,
             "Headless.Fencing.UnitOfWorkLeases"
         ),
         new(
@@ -249,7 +233,6 @@ internal sealed record ReceiverRule(
                 "ReplaceHttpResponsesByTagAsync",
             ],
             "Idempotency",
-            AccessorShape.Property,
             "Headless.Idempotency.UnitOfWorkIdempotency"
         ),
     ];

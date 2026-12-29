@@ -16,7 +16,7 @@ namespace Tests.Workflows;
 
 /// <summary>
 /// Unit tests for portable SQLite EF query translation of forward workflow retry (<c>RetryWorkflowAsync</c>,
-/// <c>GetWorkflowAsync</c> retry eligibility, <c>AuthoredScheduledAt</c>, <c>ResetLeaseForWorkflowRetry</c>, and
+/// <c>GetWorkflowAsync</c> retry eligibility, <c>AuthoredScheduledAt</c>, <c>ResetLeaseForWorkflowRetry, and
 /// <c>clearFinalStamps</c>) plus <see cref="TimeJobEditGuard"/> protection of <c>AuthoredScheduledAt</c>.
 /// </summary>
 public sealed class JobWorkflowRetryTests : TestBase
@@ -72,7 +72,7 @@ public sealed class JobWorkflowRetryTests : TestBase
         }
 
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var correlation = Guid.NewGuid().ToString("N");
         var futureAuthored = clock.GetUtcNow().AddHours(3);
@@ -272,12 +272,8 @@ public sealed class JobWorkflowRetryTests : TestBase
             await db.Database.EnsureCreatedAsync(AbortToken);
         }
 
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<
-            JobsDbContext,
-            TimeJobEntity,
-            CronJobEntity
-        >)store;
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<JobsDbContext>)store;
         var scheduler = services.GetRequiredService<IJobScheduler>();
 
         var wfId = await JobsWorkflowRetryScenarios.SeedFailedWorkflowForRetryTestAsync(
@@ -369,12 +365,8 @@ public sealed class JobWorkflowRetryTests : TestBase
             await db.Database.EnsureCreatedAsync(AbortToken);
         }
 
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<
-            JobsDbContext,
-            TimeJobEntity,
-            CronJobEntity
-        >)store;
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<JobsDbContext>)store;
         var now = clock.GetUtcNow();
         var wfId = Guid.NewGuid();
         var childId = Guid.NewGuid();

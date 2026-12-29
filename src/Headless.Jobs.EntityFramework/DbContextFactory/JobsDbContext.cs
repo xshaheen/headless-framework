@@ -5,11 +5,9 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Headless.Jobs;
 
-public class JobsDbContext<TTimeJob, TCronJob> : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+public class JobsDbContext : DbContext
 {
-    public JobsDbContext(DbContextOptions<JobsDbContext<TTimeJob, TCronJob>> options)
+    public JobsDbContext(DbContextOptions<JobsDbContext> options)
         : base(options) { }
 
     protected JobsDbContext(DbContextOptions options)
@@ -23,13 +21,9 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
         var style = JobsStorageNaming.StyleOf(this);
 
         var providerName = Database.ProviderName;
-        modelBuilder.ApplyConfiguration(
-            new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation, providerName)
-        );
-        modelBuilder.ApplyConfiguration(new CronJobConfigurations<TCronJob>(schema, style, contractCollation));
-        modelBuilder.ApplyConfiguration(
-            new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation)
-        );
+        modelBuilder.ApplyConfiguration(new TimeJobConfigurations(schema, style, contractCollation, providerName));
+        modelBuilder.ApplyConfiguration(new CronJobConfigurations(schema, style, contractCollation));
+        modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations(schema, style, contractCollation));
         JobsIdempotencyModelConfiguration.Configure(modelBuilder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(modelBuilder, schema, style, contractCollation);
@@ -37,24 +31,21 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
         JobCompensationDescriptorConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         JobWorkflowEventConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         base.OnModelCreating(modelBuilder);
-        JobsKeyedModelConfiguration.Configure<TTimeJob>(modelBuilder, this);
-        JobsOccurrenceModelConfiguration.Configure(modelBuilder, typeof(CronJobOccurrenceEntity<TCronJob>), this);
+        JobsKeyedModelConfiguration.Configure(modelBuilder, this);
+        JobsOccurrenceModelConfiguration.Configure(modelBuilder, typeof(CronJobOccurrenceEntity), this);
         JobsAttemptModelConfiguration.Configure(
             modelBuilder,
-            typeof(TTimeJob),
-            typeof(CronJobOccurrenceEntity<TCronJob>),
+            typeof(TimeJobEntity),
+            typeof(CronJobOccurrenceEntity),
             schema,
             style
         );
         JobsLeaseModelConfiguration.Configure(
             modelBuilder,
-            typeof(TTimeJob),
-            typeof(CronJobOccurrenceEntity<TCronJob>),
+            typeof(TimeJobEntity),
+            typeof(CronJobOccurrenceEntity),
             this
         );
         JobsInstantModelConfiguration.Configure(modelBuilder, this);
     }
 }
-
-public class JobsDbContext(DbContextOptions<JobsDbContext> options)
-    : JobsDbContext<TimeJobEntity, CronJobEntity>(options);

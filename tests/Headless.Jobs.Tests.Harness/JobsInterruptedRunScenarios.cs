@@ -242,7 +242,7 @@ public static class JobsInterruptedRunScenarios
             OnNodeDeath = policy,
         };
         await backend.DeadNode.InsertCronJobsAsync([cronJob], cancellationToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
@@ -405,7 +405,7 @@ public static class JobsInterruptedRunScenarios
             Expression = "0 0 0 1 1 *",
         };
         await store.InsertCronJobsAsync([cronJob], cancellationToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
@@ -465,7 +465,7 @@ public static class JobsInterruptedRunScenarios
             Expression = "0 0 0 1 1 *",
         };
         await store.InsertCronJobsAsync([cronJob], cancellationToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,
@@ -616,7 +616,7 @@ public static class JobsInterruptedRunScenarios
 
     // Claims on both paths a host has: what the scheduler's peek offers, and what the overdue sweep takes.
     private static async Task<Guid[]> _ClaimAllDueAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -628,7 +628,7 @@ public static class JobsInterruptedRunScenarios
 
     // Claims and starts a job as the scheduler does: the claim queues the row and the start stamps the attempt.
     private static async Task<TimeJobEntity> _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         CancellationToken cancellationToken
     )
@@ -681,14 +681,14 @@ public static class JobsInterruptedRunScenarios
             : backend.LiveNode.ReleaseDeadNodeTimeJobResourcesAsync(_DeadOwner, cancellationToken);
 
     private static Task<int> _WriteStatusAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         JobStatus status,
         CancellationToken cancellationToken
     ) => store.UpdateTimeJobAsync(_State(claimed).SetProperty(x => x.Status, status), cancellationToken);
 
     private static Task<int> _WriteLockReleaseAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         CancellationToken cancellationToken
     ) => store.UpdateTimeJobAsync(_State(claimed).SetProperty(x => x.ReleaseLock, true), cancellationToken);
@@ -712,7 +712,7 @@ public static class JobsInterruptedRunScenarios
         await backend.LiveNode.GetTimeJobByIdAsync(id, cancellationToken)
         ?? throw new InvalidOperationException($"Job {id} is missing.");
 
-    private static async Task<CronJobOccurrenceEntity<CronJobEntity>> _ReadOccurrenceAsync(
+    private static async Task<CronJobOccurrenceEntity> _ReadOccurrenceAsync(
         IChainReclaimScenarioBackend backend,
         Guid id,
         CancellationToken cancellationToken

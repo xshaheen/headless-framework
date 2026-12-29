@@ -294,7 +294,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await using var db = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
-        var occurrences = db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+        var occurrences = db.Set<CronJobOccurrenceEntity>()
             .Select(x => new
             {
                 x.Id,
@@ -306,13 +306,13 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             .OrderBy(x => x.ScheduledAt)
             .FirstAsync(ct);
         var due = await occurrences.OrderByDescending(x => x.ScheduledAt).FirstAsync(ct);
-        await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+        await Fixture.CopyRowAsync<CronJobOccurrenceEntity>(
             host,
             finished.Id,
             Enumerable.Range(1, _FinishedHistory).Select(i => finished.ScheduledAt.AddSeconds(-i)),
             ct
         );
-        await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+        await Fixture.CopyRowAsync<CronJobOccurrenceEntity>(
             host,
             due.Id,
             Enumerable.Range(1, _DueBacklog).Select(i => due.ScheduledAt.AddMinutes(i)),
@@ -329,16 +329,13 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         _ = await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
 
         var claimableIndexName = db
-            .Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!
+            .Model.FindEntityType(typeof(CronJobOccurrenceEntity))!
             .GetIndexes()
             .Single(index =>
                 index.GetFilter() is not null
                 && index
                     .Properties.Select(p => p.Name)
-                    .SequenceEqual([
-                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
-                        nameof(CronJobOccurrenceEntity<>.Id),
-                    ])
+                    .SequenceEqual([nameof(CronJobOccurrenceEntity.ScheduledAt), nameof(CronJobOccurrenceEntity.Id)])
             )
             .GetDatabaseName()!;
 

@@ -29,14 +29,14 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
         registrations.AddSingleton<TimeProvider>(time);
         registrations.AddHeadlessGuidGenerator();
         await using var services = registrations.BuildServiceProvider();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var options = new SchedulerOptionsBuilder();
-        var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new InternalJobsManager(
             store,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             services.GetRequiredService<IGuidGenerator>(),
             services,

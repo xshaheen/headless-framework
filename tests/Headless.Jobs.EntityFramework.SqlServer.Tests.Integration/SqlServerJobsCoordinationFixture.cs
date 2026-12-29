@@ -155,13 +155,13 @@ public class SqlServerJobsCoordinationFixture
 
     public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder)
     {
         builder.UseSqlServerClaims();
     }
 
     public void ConfigureApplicationJobs<TContext>(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> builder,
+        JobsOptionsBuilder builder,
         Action<CoordinationOptions> configureCoordination
     )
         where TContext : DbContext

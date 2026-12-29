@@ -57,14 +57,12 @@ internal sealed class NoOpJobsNotificationHubSender : IJobsNotificationHubSender
         return Task.CompletedTask;
     }
 
-    public Task UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState)
-        where TTimeJobEntity : TimeJobEntity<TTimeJobEntity>, new()
+    public Task UpdateTimeJobFromExecutionState(JobExecutionState executionState)
     {
         return Task.CompletedTask;
     }
 
-    public Task UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(JobExecutionState executionState)
-        where TCronJobEntity : CronJobEntity, new()
+    public Task UpdateCronOccurrenceFromExecutionState(JobExecutionState executionState)
     {
         return Task.CompletedTask;
     }

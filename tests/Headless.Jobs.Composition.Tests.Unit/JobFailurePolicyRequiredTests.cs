@@ -164,10 +164,7 @@ public sealed class JobFailurePolicyRequiredTests : TestBase
             .And.NotContain("These jobs have no failure policy");
     }
 
-    private static IHost _Host(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure,
-        params (string Key, string Value)[] settings
-    )
+    private static IHost _Host(Action<JobsOptionsBuilder> configure, params (string Key, string Value)[] settings)
     {
         return new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)

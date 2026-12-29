@@ -76,9 +76,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         };
 
         var seamTriggered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cas =
-            (EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>)
-                host.Services.GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>();
+        var cas = (EfCoreCasJobsClaimStrategy<JobsDbContext>)host.Services.GetRequiredService<IJobsClaimStrategy>();
         var fired = 0;
 
         interceptor.TrackRootQuery(() => root.Id);
@@ -204,9 +202,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         }
 
         using var claimCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var cas =
-            (EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>)
-                host.Services.GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>();
+        var cas = (EfCoreCasJobsClaimStrategy<JobsDbContext>)host.Services.GetRequiredService<IJobsClaimStrategy>();
         var committedObserved = false;
 
         // After OnFrontierBeforeLease: depth-1 grant commits child, reader 1 discovers grandchild, depth-2 grant commits
@@ -481,7 +477,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         ];
 
         using var claimCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        CronJobOccurrenceEntity<CronJobEntity>? firstYielded = null;
+        CronJobOccurrenceEntity? firstYielded = null;
 
         await using (
             var enumerator = host
@@ -638,9 +634,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         }
 
         interceptor.TrackRootQuery(() => root.Id);
-        var cas =
-            (EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>)
-                host.Services.GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>();
+        var cas = (EfCoreCasJobsClaimStrategy<JobsDbContext>)host.Services.GetRequiredService<IJobsClaimStrategy>();
         var cancelRecorded = false;
 
         // Depth-1 grant commits child, reader 1 discovers depth-2 (empty), and reader 2 reloads root.UpdatedAt.
@@ -723,6 +717,8 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         );
         await using var hostB = await fixture.StartHostAsync(
             "native-cancel-guard-b",
+            resetDatabase: false,
+            createSchema: false,
             waitForStampOwner: true,
             leaseDuration: TimeSpan.FromMinutes(5),
             useNativeClaims: true,

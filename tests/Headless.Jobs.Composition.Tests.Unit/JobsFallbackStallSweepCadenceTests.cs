@@ -429,7 +429,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         };
         services.AddSingleton(schedulerOptions);
         var serviceProvider = services.BuildServiceProvider();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(serviceProvider);
+        var store = new JobsInMemoryPersistenceProvider(serviceProvider);
 
         var expiredIds = new Guid[505];
         for (var i = 0; i < expiredIds.Length; i++)
@@ -497,7 +497,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     }
 
     private static async Task<Guid> _SeedCompletedWorkflowAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         DateTimeOffset now,
         int? retentionSeconds,
         DateTimeOffset? purgeAfter,
@@ -559,8 +559,8 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         return workflowId;
     }
 
-    private static InternalJobsManager<TimeJobEntity, CronJobEntity> _RealInternalManager(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+    private static InternalJobsManager _RealInternalManager(
+        JobsInMemoryPersistenceProvider store,
         TimeProvider clock,
         SchedulerOptionsBuilder schedulerOptions,
         IServiceProvider serviceProvider
@@ -577,12 +577,12 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 return true;
             });
 
-        return new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+        return new InternalJobsManager(
             store,
             clock,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             serviceProvider.GetRequiredService<IGuidGenerator>(),
             serviceProvider,

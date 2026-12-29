@@ -18,10 +18,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     // Scheduling captures these once; an edit keeps them as well, though they are not run state.
@@ -83,7 +79,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
     public async Task should_keep_exactly_the_guard_runtime_properties_and_lineage_when_an_edit_lands()
     {
         var provider = _CreateProvider();
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -114,9 +110,52 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
             .BeEquivalentTo(TimeJobEditGuard.RuntimeProperties.Concat(_Lineage).Concat(_StoreStamped));
     }
 
+    [Fact]
+    public async Task should_not_persist_transient_is_system_job_on_time_or_cron_jobs()
+    {
+        var provider = _CreateProvider();
+        var timeJob = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "fn",
+            Status = JobStatus.Idle,
+            ScheduledAt = _Now.AddMinutes(10),
+            UpdatedAt = _Now,
+            IsSystemJob = true,
+        };
+        var cronJob = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-fn",
+            Expression = "* * * * *",
+            IsSystemJob = true,
+        };
+
+        await provider.AddTimeJobsAsync([timeJob], AbortToken);
+        await provider.InsertCronJobsAsync([cronJob], AbortToken);
+
+        var loadedTimeJob = (await provider.GetTimeJobByIdAsync(timeJob.Id, AbortToken))!;
+        var loadedCronJob = (await provider.GetCronJobByIdAsync(cronJob.Id, AbortToken))!;
+        var listedCronJob = (await provider.GetCronJobsAsync(x => x.Id == cronJob.Id, AbortToken)).Single();
+        var pagedCronJob = (
+            await provider.GetCronJobsPaginatedAsync(x => x.Id == cronJob.Id, 1, 10, AbortToken)
+        ).Items.Single();
+        var expressionCronJob = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single(x =>
+            x.Id == cronJob.Id
+        );
+
+        loadedTimeJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        loadedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        listedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        pagedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        expressionCronJob
+            .IsSystemJob.Should()
+            .BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+    }
+
     private static IEnumerable<PropertyInfo> _VariableProperties()
     {
-        return typeof(FakeTimeJob)
+        return typeof(TimeJobEntity)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(property =>
                 property.GetSetMethod(nonPublic: true) is not null
@@ -157,13 +196,13 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         return candidate;
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _CreateProvider()
+    private static JobsInMemoryPersistenceProvider _CreateProvider()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

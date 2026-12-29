@@ -21,10 +21,6 @@ namespace Tests.Managers;
 /// </summary>
 public sealed class CronOverlapDispatchTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 30, TimeSpan.Zero);
     private static readonly DateTimeOffset _Due = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
@@ -200,8 +196,8 @@ public sealed class CronOverlapDispatchTests : TestBase
     }
 
     private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        InternalJobsManager Manager,
+        JobsInMemoryPersistenceProvider Provider,
         List<OverlapSkip> Skips
     ) _Create(string function)
     {
@@ -237,13 +233,13 @@ public sealed class CronOverlapDispatchTests : TestBase
         ));
         var sp = services.BuildServiceProvider();
 
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var provider = new JobsInMemoryPersistenceProvider(sp);
+        var manager = new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -253,7 +249,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         return (manager, provider, skips);
     }
 
-    private static FakeCronJob _Definition(string function, CronOverlapPolicy policy) =>
+    private static CronJobEntity _Definition(string function, CronOverlapPolicy policy) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -269,10 +265,7 @@ public sealed class CronOverlapDispatchTests : TestBase
             UpdatedAt = _Now.AddHours(-4),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Running(
-        Guid definitionId,
-        DateTimeOffset? scheduledAt = null
-    ) =>
+    private static CronJobOccurrenceEntity _Running(Guid definitionId, DateTimeOffset? scheduledAt = null) =>
         new()
         {
             Id = Guid.NewGuid(),

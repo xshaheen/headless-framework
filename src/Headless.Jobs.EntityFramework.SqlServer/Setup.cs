@@ -15,14 +15,14 @@ public static class SetupSqlServerJobsEntityFramework
 {
     /// <summary>
     /// The GUID ordering every SQL Server-backed Jobs row is keyed with — the single place this package declares it.
-    /// Consumed by <see cref="SqlServerJobsClaimStrategy{TDbContext,TTimeJob,TCronJob}"/> through keyed injection and
+    /// Consumed by <see cref="SqlServerJobsClaimStrategy{TDbContext}"/> through keyed injection and
     /// by the shared EF persistence provider (occurrence materialization) through the builder. UUIDv7 would fragment
     /// the clustered <c>uniqueidentifier</c> primary keys, because SQL Server sorts the bytes it puts its timestamp in
     /// last.
     /// </summary>
     internal const SequentialGuidType GuidGeneratorKey = SequentialGuidType.SqlServer;
 
-    extension(JobsOptionsBuilder<TimeJobEntity, CronJobEntity> builder)
+    extension(JobsOptionsBuilder builder)
     {
         /// <summary>
         /// Stores jobs in the registered application context and configures SQL Server claims,
@@ -41,7 +41,7 @@ public static class SetupSqlServerJobsEntityFramework
         /// <c>Use*</c> provider method on it.
         /// </param>
         /// <param name="modelConfiguration">How the jobs model is added to the application context.</param>
-        public JobsOptionsBuilder<TimeJobEntity, CronJobEntity> UseSqlServer<TContext>(
+        public JobsOptionsBuilder UseSqlServer<TContext>(
             Action<HeadlessCoordinationSetupBuilder> configureCoordination,
             ConfigurationType modelConfiguration = ConfigurationType.UseModelCustomizer
         )
@@ -90,23 +90,17 @@ public static class SetupSqlServerJobsEntityFramework
         }
     }
 
-    extension<TTimeJob, TCronJob>(JobsEfCoreOptionBuilder<TTimeJob, TCronJob> builder)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    extension(JobsEfCoreOptionBuilder builder)
     {
         /// <summary>
         /// Uses SQL Server atomic, read-past claims for the Jobs Entity Framework persistence provider.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
-        public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UseSqlServerClaims()
+        public JobsEfCoreOptionBuilder UseSqlServerClaims()
         {
             Argument.IsNotNull(builder);
-            builder.UseClaimStrategy(
-                typeof(SqlServerJobsClaimStrategy<,,>),
-                GuidGeneratorKey,
-                SqlServerDialect.Instance
-            );
+            builder.UseClaimStrategy(typeof(SqlServerJobsClaimStrategy<>), GuidGeneratorKey, SqlServerDialect.Instance);
             return builder;
         }
     }

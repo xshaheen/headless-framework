@@ -107,7 +107,7 @@ public sealed class JobsLeaseSqlTests : TestBase
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
+                new TimeJobConfigurations(
                     Headless.Hosting.HeadlessStorageDefaults.Schema,
                     Headless.Hosting.StorageNamingStyle.PascalCase
                 )

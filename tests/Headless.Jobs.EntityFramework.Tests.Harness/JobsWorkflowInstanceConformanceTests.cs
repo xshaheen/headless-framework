@@ -464,7 +464,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         // WorkflowInstances row, tries to update the WorkflowInstances row.
         // Txn B (CancelWorkflowAsync): locks the WorkflowInstances row FIRST, signals blocker, then tries to lock the
         // TimeJobs member row -> database detects a real 40P01 (PostgreSQL) or 1205 (SQL Server) deadlock!
-        var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)host.Persistence;
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)host.Persistence;
         var memberLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var instanceLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelAttempts = 0;
@@ -686,7 +686,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
             // Under snapshot reads (PostgreSQL and SQL Server RCSI), delete's initial membership lookup sees only the
             // committed ordinary row. Commit the workflow enqueue right before ExecuteDeleteAsync runs so the test
             // proves the newly committed workflow root is never deleted without locking its instance first.
-            var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)host.Persistence;
+            var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)host.Persistence;
             provider.OnTreeDeleteBeforeFirstDelete = async () =>
             {
                 allowCommit.TrySetResult();
@@ -801,7 +801,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         );
 
     private static async Task _CompleteRowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity row,
         JobStatus status,
         CancellationToken ct
@@ -819,7 +819,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
     }
 
     private static async Task<JobWorkflowStatus> _DriveCompletionAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid wfId,
         CancellationToken ct
     )

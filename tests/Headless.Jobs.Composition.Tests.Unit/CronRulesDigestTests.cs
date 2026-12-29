@@ -133,7 +133,7 @@ public sealed class CronRulesDigestTests : TestBase
         services.AddHeadlessCoordination(setup =>
             setup.UsePostgreSql("Host=localhost;Database=jobs;Username=jobs;Password=jobs")
         );
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
         {
             if (schedulerTimeZone is not null)
             {

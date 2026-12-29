@@ -20,10 +20,6 @@ namespace Tests.Managers;
 /// </summary>
 public sealed class CronRecoveryObservabilityTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     private sealed record RecoveryOutcome(
@@ -183,8 +179,8 @@ public sealed class CronRecoveryObservabilityTests : TestBase
     }
 
     private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        InternalJobsManager Manager,
+        JobsInMemoryPersistenceProvider Provider,
         List<RecoveryOutcome> Outcomes,
         List<Guid> Rebases
     ) _Create()
@@ -201,13 +197,13 @@ public sealed class CronRecoveryObservabilityTests : TestBase
         services.AddSingleton(new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], [])));
         var sp = services.BuildServiceProvider();
 
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var provider = new JobsInMemoryPersistenceProvider(sp);
+        var manager = new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -217,7 +213,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
         return (manager, provider, outcomes, rebases);
     }
 
-    private static FakeCronJob _Behind(MissedRunPolicy policy) =>
+    private static CronJobEntity _Behind(MissedRunPolicy policy) =>
         new()
         {
             Id = Guid.NewGuid(),

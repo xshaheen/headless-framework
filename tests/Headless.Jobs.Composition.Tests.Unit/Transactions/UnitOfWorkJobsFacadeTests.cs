@@ -31,10 +31,10 @@ public sealed class UnitOfWorkJobsFacadeTests : TestBase
                 ]
             },
             {
-                typeof(UnitOfWorkTimeJobs<TimeJobEntity>),
+                typeof(UnitOfWorkTimeJobs),
                 ["AddAsync", "AddBatchAsync", "AddIdempotentAsync", "CancelKeyedAsync", "ScheduleKeyedAsync"]
             },
-            { typeof(UnitOfWorkCronJobs<CronJobEntity>), ["AddAsync", "AddBatchAsync"] },
+            { typeof(UnitOfWorkCronJobs), ["AddAsync", "AddBatchAsync"] },
         };
 
     [Theory]
@@ -63,17 +63,17 @@ public sealed class UnitOfWorkJobsFacadeTests : TestBase
     [Fact]
     public async Task should_pass_every_time_job_write_to_the_bound_manager_unchanged()
     {
-        var manager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
+        var manager = Substitute.For<ITimeJobManager>();
 
-        await _AssertEveryOperationForwardsAsync(new UnitOfWorkTimeJobs<TimeJobEntity>(manager), manager);
+        await _AssertEveryOperationForwardsAsync(new UnitOfWorkTimeJobs(manager), manager);
     }
 
     [Fact]
     public async Task should_pass_every_cron_job_write_to_the_bound_manager_unchanged()
     {
-        var manager = Substitute.For<ICronJobManager<CronJobEntity>>();
+        var manager = Substitute.For<ICronJobManager>();
 
-        await _AssertEveryOperationForwardsAsync(new UnitOfWorkCronJobs<CronJobEntity>(manager), manager);
+        await _AssertEveryOperationForwardsAsync(new UnitOfWorkCronJobs(manager), manager);
     }
 
     [Fact]

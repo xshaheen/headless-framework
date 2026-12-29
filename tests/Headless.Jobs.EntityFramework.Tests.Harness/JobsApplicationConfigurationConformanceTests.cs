@@ -261,7 +261,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         bool development = false,
         bool configureUnitOfWork = false,
         Action<IServiceCollection>? configureServices = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null
+        Action<JobsOptionsBuilder>? configureJobs = null
     )
         where TContext : DbContext
     {

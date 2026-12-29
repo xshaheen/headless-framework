@@ -178,7 +178,7 @@ public sealed class JobsModuleSourcesTests : TestBase
             );
     }
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         CronJobEntity cronJob,
         DateTimeOffset scheduledAt,
         JobStatus status
@@ -270,9 +270,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         batch.ForEach(job => job.ScheduledAt = _time.GetUtcNow().AddHours(1));
 
         // when
-        var added = await node
-            .Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>()
-            .AddBatchAsync(batch, AbortToken);
+        var added = await node.Services.GetRequiredService<ITimeJobManager>().AddBatchAsync(batch, AbortToken);
         var sentinel = await _DrainPublisherAsync(node);
         var read = await node.Module.ReadChangesAsync(cursor, AbortToken);
 
@@ -308,7 +306,7 @@ public sealed class JobsModuleSourcesTests : TestBase
             .Select(_ => JobsModuleNode.IdleJob(_time.GetUtcNow()))
             .ToList();
         jobs.ForEach(job => job.ScheduledAt = _time.GetUtcNow().AddHours(1));
-        await node.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>().AddBatchAsync(jobs, AbortToken);
+        await node.Services.GetRequiredService<ITimeJobManager>().AddBatchAsync(jobs, AbortToken);
 
         // when
         var full = await node.Module.ReadChangesAsync(cursor, AbortToken);
@@ -381,9 +379,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         parent.ScheduledAt = _time.GetUtcNow().AddHours(1);
         parent.CorrelationId = "ord-7";
         parent.Children = [child];
-        var added = await node
-            .Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>()
-            .AddAsync(parent, AbortToken);
+        var added = await node.Services.GetRequiredService<ITimeJobManager>().AddAsync(parent, AbortToken);
 
         // when
         var answer = await node.Module.GetTraceAsync(

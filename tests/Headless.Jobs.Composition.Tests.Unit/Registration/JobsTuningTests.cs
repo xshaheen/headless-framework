@@ -270,9 +270,7 @@ public sealed class JobsTuningTests : TestBase
         blank.Should().Throw<ArgumentException>();
     }
 
-    private static ServiceCollection _Services(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configure = null
-    )
+    private static ServiceCollection _Services(Action<JobsOptionsBuilder>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();

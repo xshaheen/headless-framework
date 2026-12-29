@@ -58,9 +58,7 @@ public sealed class InMemoryDecisionConformanceTests : TestBase
 
         try
         {
-            var store =
-                (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
-                    host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = (JobsInMemoryPersistenceProvider)host.Services.GetRequiredService<IJobPersistenceProvider>();
             var pruned = new List<Guid>();
             store.OnPrunedRowsSkipped = ids => pruned.AddRange(ids);
 

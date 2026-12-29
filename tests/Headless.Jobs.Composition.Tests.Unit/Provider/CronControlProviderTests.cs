@@ -13,13 +13,6 @@ namespace Tests.Provider;
 
 public sealed class CronControlProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity
-    {
-        public string? CustomValue { get; set; }
-    }
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 17, 10, 30, 0, TimeSpan.Zero);
 
@@ -40,7 +33,7 @@ public sealed class CronControlProviderTests : TestBase
         accepted.Should().NotBeNull();
         accepted!.IsPaused.Should().BeTrue();
         accepted.ScheduleRevision.Should().Be(5);
-        accepted.CustomValue.Should().Be("custom-state");
+        accepted.Description.Should().Be("custom-state");
         (await provider.PauseCronJobAsync(definition.Id, _Now, AbortToken)).Should().BeNull();
         (await provider.PauseCronJobAsync(Guid.NewGuid(), _Now, AbortToken)).Should().BeNull();
 
@@ -200,13 +193,7 @@ public sealed class CronControlProviderTests : TestBase
         metadataEdit.Id = definition.Id;
         metadataEdit.Description = "renamed";
         var metadataResult = await provider.UpdateCronJobsAtomicallyAsync(
-            [
-                new CronJobAtomicUpdate<FakeCronJob>(
-                    metadataEdit,
-                    ExpectedScheduleRevision: 2,
-                    NextOccurrenceFactory: null
-                ),
-            ],
+            [new CronJobAtomicUpdate(metadataEdit, ExpectedScheduleRevision: 2, NextOccurrenceFactory: null)],
             _Now,
             AbortToken
         );
@@ -227,7 +214,7 @@ public sealed class CronControlProviderTests : TestBase
             _Now.AddMinutes(10)
         );
         var scheduleResult = await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(scheduleEdit, ExpectedScheduleRevision: 2, _ => replacement)],
+            [new CronJobAtomicUpdate(scheduleEdit, ExpectedScheduleRevision: 2, _ => replacement)],
             _Now,
             AbortToken
         );
@@ -265,10 +252,10 @@ public sealed class CronControlProviderTests : TestBase
         );
         var definitionsBefore = await provider.GetCronJobsAsync(null, AbortToken);
         var occurrencesBefore = await provider.GetAllCronJobOccurrencesAsync(null, AbortToken);
-        var firstEdit = (FakeCronJob)first.Clone();
+        var firstEdit = (CronJobEntity)first.Clone();
         firstEdit.Description = "first edit";
         firstEdit.Expression = changeFirstSchedule ? "0 */5 * * * *" : first.Expression;
-        var secondEdit = (FakeCronJob)second.Clone();
+        var secondEdit = (CronJobEntity)second.Clone();
         secondEdit.Description = "second edit";
         secondEdit.Function = secondFunction;
         secondEdit.ContractVersion = secondContractVersion;
@@ -276,7 +263,7 @@ public sealed class CronControlProviderTests : TestBase
         var act = () =>
             provider.UpdateCronJobsAtomicallyAsync(
                 [
-                    new CronJobAtomicUpdate<FakeCronJob>(
+                    new CronJobAtomicUpdate(
                         firstEdit,
                         first.ScheduleRevision,
                         changeFirstSchedule
@@ -290,11 +277,7 @@ public sealed class CronControlProviderTests : TestBase
                                 )
                             : null
                     ),
-                    new CronJobAtomicUpdate<FakeCronJob>(
-                        secondEdit,
-                        second.ScheduleRevision,
-                        NextOccurrenceFactory: null
-                    ),
+                    new CronJobAtomicUpdate(secondEdit, second.ScheduleRevision, NextOccurrenceFactory: null),
                 ],
                 _Now,
                 AbortToken
@@ -305,10 +288,7 @@ public sealed class CronControlProviderTests : TestBase
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().BeEquivalentTo(occurrencesBefore);
     }
 
-    private static Task _MigrateSeedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        string expression
-    ) =>
+    private static Task _MigrateSeedAsync(JobsInMemoryPersistenceProvider provider, string expression) =>
         provider.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
             [
@@ -324,16 +304,16 @@ public sealed class CronControlProviderTests : TestBase
             AbortToken
         );
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeCronJob _Definition(bool isPaused, long revision, string expression = "0 * * * * *") =>
+    private static CronJobEntity _Definition(bool isPaused, long revision, string expression = "0 * * * * *") =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -343,10 +323,10 @@ public sealed class CronControlProviderTests : TestBase
             ScheduleRevision = revision,
             CreatedAt = _Now.AddHours(-1),
             UpdatedAt = _Now.AddMinutes(-1),
-            CustomValue = "custom-state",
+            Description = "custom-state",
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         Guid definitionId,
         JobStatus status,
         string? owner,
@@ -364,7 +344,7 @@ public sealed class CronControlProviderTests : TestBase
             UpdatedAt = _Now.AddMinutes(-2),
         };
 
-    private static JobManagerDispatchContext _Dispatch(FakeCronJob definition, long revision) =>
+    private static JobManagerDispatchContext _Dispatch(CronJobEntity definition, long revision) =>
         new(definition.Id)
         {
             FunctionName = definition.Function,

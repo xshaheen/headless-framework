@@ -578,7 +578,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
             var day1Early = new DateTimeOffset(2026, 8, 10, 0, 10, 0, TimeSpan.Zero);
             var day2Late = new DateTimeOffset(2026, 8, 11, 23, 50, 0, TimeSpan.Zero);
-            var occ1 = new CronJobOccurrenceEntity<CronJobEntity>
+            var occ1 = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = existingCron.Id,
@@ -588,7 +588,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             };
             (await store.InsertCronJobOccurrencesAsync([occ1], ct)).Should().Be(1);
 
-            var occ1Dup = new CronJobOccurrenceEntity<CronJobEntity>
+            var occ1Dup = new CronJobOccurrenceEntity
             {
                 Id = occ1.Id,
                 CronJobId = existingCron.Id,
@@ -596,7 +596,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 ScheduledAt = day1Early.AddMinutes(5),
                 Status = JobStatus.Succeeded,
             };
-            var occ2 = new CronJobOccurrenceEntity<CronJobEntity>
+            var occ2 = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = existingCron.Id,
@@ -1072,10 +1072,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
     #region Helpers
 
-    private async Task _RunAsync(
-        string nodeId,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, string, CancellationToken, Task> scenario
-    )
+    private async Task _RunAsync(string nodeId, Func<IJobPersistenceProvider, string, CancellationToken, Task> scenario)
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(nodeId, ct);
@@ -1084,12 +1081,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
     private async Task _RunInterceptedAsync(
         string nodeId,
-        Func<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-            DbCommandRecorderInterceptor,
-            CancellationToken,
-            Task
-        > scenario
+        Func<IJobPersistenceProvider, DbCommandRecorderInterceptor, CancellationToken, Task> scenario
     )
     {
         var ct = AbortToken;
@@ -1104,7 +1096,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         Guid UpperOccurrence,
         Guid LowerOccurrence
     )> _SeedCaseVariantCorrelationRunsAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobStatus status,
         DateTimeOffset at,
         CancellationToken cancellationToken
@@ -1121,7 +1113,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     }
 
     private static async Task<List<Guid>> _ReadAllPagesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobRunQuery query,
         int pageSize,
         CancellationToken cancellationToken
@@ -1151,7 +1143,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         };
 
     private static async Task _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset due,
         DateTimeOffset started,
         CancellationToken cancellationToken
@@ -1175,7 +1167,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     }
 
     private static async Task<Guid> _AddTimeJobAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobStatus status,
         DateTimeOffset? scheduledAt,
         CancellationToken cancellationToken,
@@ -1244,7 +1236,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     }
 
     private static async Task<Guid> _AddOccurrenceAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid cronJobId,
         JobStatus status,
         DateTimeOffset scheduledAt,
@@ -1254,7 +1246,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     )
     {
         var finished = status is JobStatus.Succeeded or JobStatus.Failed;
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,

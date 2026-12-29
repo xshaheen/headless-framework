@@ -90,7 +90,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 - **One instant per write.** Every run-now and delayed root in one batch shares the same store instant.
 - **Enlisted writes anchor at the write, not the commit.** A unit that commits one minute after `ScheduleAfterAsync(request, TimeSpan.FromMinutes(5))` leaves the job due four minutes after the commit.
 - **Middleware wins.** Schedule middleware sees `ScheduledAt` null for both a run-now and a delayed job. A middleware that sets an absolute `ScheduledAt` overrides the delay.
-- **Delayed manager calls.** `ITimeJobManager.AddAsync(entity, delay, ct)` and `AddIdempotentAsync(entity, idempotencyKey, idempotencyTtl, delay, ct)` require `ScheduledAt` null on entry, else `ArgumentException`. `ScheduleAfterAsync` calls them through the registered `ITimeJobManager<TTimeJob>`, so a decorator of that interface sees delayed schedules too.
+- **Delayed manager calls.** `ITimeJobManager.AddAsync(entity, delay, ct)` and `AddIdempotentAsync(entity, idempotencyKey, idempotencyTtl, delay, ct)` require `ScheduledAt` null on entry, else `ArgumentException`. `ScheduleAfterAsync` calls them through the registered `ITimeJobManager`, so a decorator of that interface sees delayed schedules too.
 - **Audit stamps stay on the node clock.** `CreatedAt` and the first `UpdatedAt` come from the enqueuing node's `TimeProvider`, so a run-now job's `ScheduledAt` can differ from its `CreatedAt` by that node's skew.
 - **Lateness shows skew.** `JobContext.Lateness` and the `headless.jobs.queue.lag` metric compare the store-stamped due time with the executing node's clock. A node ahead of the database reports its skew as lateness, even on a run-now job.
 
@@ -102,7 +102,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 - **Retries override the policy for one call.** A call's `Retries` or `RetryDelays` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
 - **Cancellation token overloads.** Omit an unused token, or pass `default` or `cancellationToken: default`, to select the token overload. Supplying `default` followed by a token selects the options overload. Bare `null` and `default` are ambiguous between the options-record and callback overloads: write `options:` or `configure:`.
 
-Fluent callbacks are available on `EnqueueAsync`, `ScheduleAsync`, and `ScheduleAfterAsync`, for both argument and job-class forms. Import `Headless.Jobs` for `JobOptionsBuilder` (singular; one call's options) and `JobSchedulerExtensions`. Do not confuse it with `JobsOptionsBuilder<TTimeJob, TCronJob>` (plural), which configures the whole subsystem inside `AddHeadlessJobs`.
+Fluent callbacks are available on `EnqueueAsync`, `ScheduleAsync`, and `ScheduleAfterAsync`, for both argument and job-class forms. Import `Headless.Jobs` for `JobOptionsBuilder` (singular; one call's options) and `JobSchedulerExtensions`. Do not confuse it with `JobsOptionsBuilder` (plural), which configures the whole subsystem inside `AddHeadlessJobs`.
 
 ```csharp
 using Headless.Jobs;
@@ -677,14 +677,14 @@ Operational limits:
 
 ### Use the managers
 
-`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied. Their add and keyed members are also on `unit.TimeJobs<T>()` and `unit.CronJobs<T>()`; update and delete commit at once and are not.
+`ITimeJobManager` and `ICronJobManager` remain supported for CRUD, batching, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied. Their add and keyed members are also on `unit.TimeJobs` and `unit.CronJobs`; update and delete commit at once and are not.
 
 - **Members.** `AddAsync`, `AddBatchAsync`, `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync`. `ITimeJobManager` adds `AddIdempotentAsync`, the keyed `ScheduleKeyedAsync` and `CancelKeyedAsync`, and the delayed `AddAsync(entity, delay)` and `AddIdempotentAsync(entity, key, ttl, delay)`. A decorator or fake of the interface implements them all.
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.
 - **What an update may change.** `ITimeJobManager.UpdateAsync` edits only a job no node has started: one that is `Idle` and unowned, or `Queued`. Editing a `Queued` row releases its claim in the same write. A running, finished, owned `Idle`, or missing row returns a failed `JobResult` and changes nothing. A batch update is all-or-nothing. Status, owner, lease, retry count, and outcome are never taken from your entity. `IJobScheduler.RequeueAsync` is the way back from `Failed` ([failures.md](failures.md#requeue-a-failed-job)).
 - **Stamps.** New entities keep `Id`, `CreatedAt`, and `UpdatedAt` unset until the manager stamps them on add. Managers assign ids through the registered `IGuidGenerator` and times through the registered `TimeProvider`.
 - **Entity times are `DateTimeOffset`, and the store keeps the instant in UTC.** An entity property also accepts a `DateTime`, because C# converts one without a cast: a `DateTime` with no `Kind`, such as `new DateTime(2027, 1, 10, 9, 0, 0)`, is then read in the zone of the machine that runs the code. Write `new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2))`, or take the offset from the zone you mean. `SchedulerTimeZone` never applies to an entity time.
-- **Entity types.** `TimeJobEntity` and `TimeJobEntity<TTicker>` (parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryDelays`, and `OnNodeDeath`.
+- **Entity types.** `TimeJobEntity` (including parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryDelays`, and `OnNodeDeath`.
 - **Cron on a non-PostgreSQL, non-SQL Server EF backend.** `ICronJobManager.AddAsync` and `AddBatchAsync` throw `NotSupportedException` there ([storage.md](storage.md#backend-support)).
 
 A manager-built request uses the host's serialization settings:

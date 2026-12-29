@@ -1049,7 +1049,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     private async Task<List<Guid>> _ReadAllPagesAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         JobRunQuery query,
         int pageSize
     )
@@ -1058,7 +1058,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     private async Task<List<JobRunSummary>> _ReadAllRunsAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         JobRunQuery query,
         int pageSize
     )
@@ -1077,18 +1077,12 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         return runs;
     }
 
-    private async Task<IReadOnlyList<JobFailureGroup>> _GroupsAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store
-    )
+    private async Task<IReadOnlyList<JobFailureGroup>> _GroupsAsync(JobsInMemoryPersistenceProvider store)
     {
         return await _Store(store).GetJobFailureGroupsAsync(_Now.AddHours(-1), cancellationToken: AbortToken);
     }
 
-    private async Task _StartAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        DateTimeOffset due,
-        DateTimeOffset started
-    )
+    private async Task _StartAsync(JobsInMemoryPersistenceProvider store, DateTimeOffset due, DateTimeOffset started)
     {
         var id = await _AddTimeJobAsync(store, JobStatus.Idle, due);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([id], AbortToken)).Should().ContainSingle().Subject;
@@ -1105,7 +1099,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     private async Task<Guid> _AddTimeJobAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         JobStatus status,
         DateTimeOffset? scheduledAt,
         string function = "billing.charge",
@@ -1150,7 +1144,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     private async Task<CronJobEntity> _AddCronJobAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         string function,
         int retries = 0,
         TimeSpan[]? retryDelays = null,
@@ -1176,7 +1170,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     private async Task<Guid> _AddOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobsInMemoryPersistenceProvider store,
         CronJobEntity cron,
         JobStatus status,
         DateTimeOffset scheduledAt,
@@ -1185,7 +1179,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     )
     {
         var finished = status is JobStatus.Succeeded or JobStatus.Failed;
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -1206,11 +1200,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
 
     // A keyed row reaches Failed only by executing, which this store test does not drive; the stored row is edited in
     // place instead, as the requeue tests do.
-    private async Task<Guid> _FailedKeyedAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        string key,
-        bool isCurrent
-    )
+    private async Task<Guid> _FailedKeyedAsync(JobsInMemoryPersistenceProvider store, string key, bool isCurrent)
     {
         var scheduled = await store.ScheduleKeyedTimeJobAsync(
             new JobKey(key),
@@ -1220,7 +1210,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         var id = scheduled.RunId!.Value;
         var rows =
             (ConcurrentDictionary<Guid, TimeJobEntity>)
-                typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
+                typeof(JobsInMemoryPersistenceProvider)
                     .GetField("_timeJobs", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
                     .GetValue(store)!;
         var failed = rows[id].Clone();
@@ -1233,9 +1223,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         return id;
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store
-    ) => store;
+    private static IJobPersistenceProvider _Store(JobsInMemoryPersistenceProvider store) => store;
 
     [Fact]
     public async Task requeue_time_job_clears_cancel_requested_at()
@@ -1259,7 +1247,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     {
         var store = _Create();
         var cron = await _AddCronJobAsync(store, "cron.requeue");
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -1362,13 +1350,13 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         scopeCount.Capped.Should().BeFalse();
     }
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner, LeaseDuration = TimeSpan.FromMinutes(5) });
 
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

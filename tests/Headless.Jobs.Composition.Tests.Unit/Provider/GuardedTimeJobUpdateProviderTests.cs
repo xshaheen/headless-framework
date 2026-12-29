@@ -16,10 +16,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class GuardedTimeJobUpdateProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private const string _NodeB = "node-b";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
@@ -140,7 +136,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         await provider.AddTimeJobsAsync([root], AbortToken);
 
         var copy = (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!;
-        var child = new FakeTimeJob
+        var child = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -209,13 +205,13 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         (await provider.GetTimeJobByIdAsync(missing.Id, AbortToken)).Should().BeNull();
     }
 
-    private static (FakeTimeJob Root, FakeTimeJob Child, FakeTimeJob GrandChild) _Chain(
+    private static (TimeJobEntity Root, TimeJobEntity Child, TimeJobEntity GrandChild) _Chain(
         string rootOwner,
         string descendantOwner
     )
     {
         var lease = _Now.Add(_Lease);
-        var grandChild = new FakeTimeJob
+        var grandChild = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -223,7 +219,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
             Lease = TestLeases.Held(descendantOwner, lease),
             RunCondition = RunCondition.OnSuccess,
         };
-        var child = new FakeTimeJob
+        var child = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -244,10 +240,10 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         string? Description,
         DateTimeOffset? ScheduledAt,
         DateTimeOffset UpdatedAt
-    ) _Snapshot(FakeTimeJob job) =>
+    ) _Snapshot(TimeJobEntity job) =>
         (job.Status, job.Lease, job.RetryCount, job.Description, job.ScheduledAt, job.UpdatedAt);
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -255,12 +251,12 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
+    private static TimeJobEntity _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",

@@ -20,7 +20,7 @@ public static class JobsRetryDelayScenarios
     {
         TimeSpan[] delays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
         var id = Guid.NewGuid();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         await store.AddTimeJobsAsync(
             [
                 new TimeJobEntity

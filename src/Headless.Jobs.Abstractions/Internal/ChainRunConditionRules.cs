@@ -272,18 +272,17 @@ internal static class ChainRunConditionRules
     /// one ancestor chain, duplicate <c>(ScopeKey, SignalName, Occurrence)</c> within the workflow, and non-portable
     /// wait tenant IDs) and returns the waits in ordinal key order.
     /// </summary>
-    public static List<TTimeJob> CollectAndValidateWorkflowWaits<TTimeJob>(
-        TTimeJob root,
-        IReadOnlyList<TTimeJob> flattened
+    public static List<TimeJobEntity> CollectAndValidateWorkflowWaits(
+        TimeJobEntity root,
+        IReadOnlyList<TimeJobEntity> flattened
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         if (JobContract.IsWorkflowWaitFunction(root.Function))
         {
             throw new InvalidOperationException("Workflow root step cannot be a wait node.");
         }
 
-        var waits = new List<TTimeJob>();
+        var waits = new List<TimeJobEntity>();
         var seenKeys = new HashSet<(string ScopeKey, string SignalName, string Occurrence)>();
 
         foreach (var node in flattened)
@@ -328,11 +327,7 @@ internal static class ChainRunConditionRules
         return waits;
     }
 
-    private static void _EnsureNoDuplicateSignalPerAncestorChain<TTimeJob>(
-        TTimeJob node,
-        HashSet<string> ancestorSignals
-    )
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    private static void _EnsureNoDuplicateSignalPerAncestorChain(TimeJobEntity node, HashSet<string> ancestorSignals)
     {
         var added = false;
         if (JobContract.IsWorkflowWaitFunction(node.Function))

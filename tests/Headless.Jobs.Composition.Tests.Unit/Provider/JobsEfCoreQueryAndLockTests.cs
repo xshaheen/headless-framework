@@ -54,7 +54,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ReconciledThrough = dbNow.AddMinutes(-1),
             NextDueAt = dbNow.AddMinutes(5),
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -113,7 +113,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
         };
         await harness.Store.InsertCronJobsAsync([limitedCron, unlimitedCron], AbortToken);
 
-        var runningLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var runningLimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = limitedCron.Id,
@@ -121,7 +121,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ScheduledAt = now.AddSeconds(-30),
             Status = JobStatus.InProgress,
         };
-        var dueLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var dueLimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = limitedCron.Id,
@@ -129,7 +129,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ScheduledAt = now.AddSeconds(5),
             Status = JobStatus.Idle,
         };
-        var dueUnlimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var dueUnlimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = unlimitedCron.Id,
@@ -614,7 +614,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
 
         // InsertCronJobOccurrencesAsync must NOT swallow a (CronJobId, ScheduledAt) live-occurrence unique conflict
         // when the duplicate has a distinct primary-key Id.
-        var occ1 = new CronJobOccurrenceEntity<CronJobEntity>
+        var occ1 = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -624,7 +624,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
         };
         (await harness.Store.InsertCronJobOccurrencesAsync([occ1], AbortToken)).Should().Be(1);
 
-        var differentIdSameInstant = new CronJobOccurrenceEntity<CronJobEntity>
+        var differentIdSameInstant = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -728,7 +728,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ReconciledThrough = FixedInstants.LongPast,
             NextDueAt = FixedInstants.FarFuture,
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -944,7 +944,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ReconciledThrough = FixedInstants.LongPast,
             NextDueAt = FixedInstants.FarFuture,
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -962,8 +962,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             .Be(JobRequeueOutcome.Requeued);
 
         await using var db = harness.CreateContext();
-        var reloaded = await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
-            .SingleAsync(x => x.Id == occurrence.Id, AbortToken);
+        var reloaded = await db.Set<CronJobOccurrenceEntity>().SingleAsync(x => x.Id == occurrence.Id, AbortToken);
         reloaded.Status.Should().Be(JobStatus.Idle);
         reloaded.SkippedReason.Should().BeNull();
         reloaded
@@ -1041,7 +1040,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
         updatedCrons.Should().Be(1, "unknown cron ids must be skipped without aborting the batch");
         (await harness.Store.GetCronJobByIdAsync(existingCron.Id, AbortToken))!.Description.Should().Be("updated");
 
-        var existingOcc = new CronJobOccurrenceEntity<CronJobEntity>
+        var existingOcc = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = existingCron.Id,
@@ -1052,7 +1051,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
         (await harness.Store.InsertCronJobOccurrencesAsync([existingOcc], AbortToken)).Should().Be(1);
 
         var newOccId = Guid.NewGuid();
-        var dupOcc = new CronJobOccurrenceEntity<CronJobEntity>
+        var dupOcc = new CronJobOccurrenceEntity
         {
             Id = existingOcc.Id,
             CronJobId = existingCron.Id,
@@ -1060,7 +1059,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ScheduledAt = FixedInstants.LongPast.AddMinutes(5),
             Status = JobStatus.Idle,
         };
-        var newOccFirst = new CronJobOccurrenceEntity<CronJobEntity>
+        var newOccFirst = new CronJobOccurrenceEntity
         {
             Id = newOccId,
             CronJobId = existingCron.Id,
@@ -1068,7 +1067,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ScheduledAt = FixedInstants.LongPast.AddMinutes(10),
             Status = JobStatus.Idle,
         };
-        var newOccDup = new CronJobOccurrenceEntity<CronJobEntity>
+        var newOccDup = new CronJobOccurrenceEntity
         {
             Id = newOccId,
             CronJobId = existingCron.Id,
@@ -1116,7 +1115,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             NextDueAt = FixedInstants.FarFuture,
         };
         await harness.Store.InsertCronJobsAsync([cron], AbortToken);
-        var occ1 = new CronJobOccurrenceEntity<CronJobEntity>
+        var occ1 = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -1124,7 +1123,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             ScheduledAt = day1Start,
             Status = JobStatus.Succeeded,
         };
-        var occ2 = new CronJobOccurrenceEntity<CronJobEntity>
+        var occ2 = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -1178,7 +1177,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             DbContextOptions<JobsDbContext> options,
             _CommandInterceptor interceptor,
             _TransactionInterceptor txInterceptor,
-            JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> store
+            JobsEfCorePersistenceProvider<JobsDbContext> store
         )
         {
             _dbPath = dbPath;
@@ -1189,7 +1188,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             Store = store;
         }
 
-        public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> Store { get; }
+        public JobsEfCorePersistenceProvider<JobsDbContext> Store { get; }
 
         public Func<DbCommand, CancellationToken, Task>? OnNonQueryExecutingAsync
         {
@@ -1246,7 +1245,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             var txInterceptor = new _TransactionInterceptor();
             var services = new ServiceCollection()
                 .AddEntityFrameworkSqlite()
-                .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+                .AddSingleton(new JobsEfCoreOptionBuilder())
                 .AddSingleton(new JobsStorageOptions())
                 .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
                 .BuildServiceProvider();
@@ -1275,7 +1274,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             var opts = new SchedulerOptionsBuilder();
             var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
             var factory = new _Factory(options, disableAutoSavepoints);
-            var store = new JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>(
+            var store = new JobsEfCorePersistenceProvider<JobsDbContext>(
                 factory,
                 options,
                 clock,
@@ -1283,13 +1282,7 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
                 owner,
                 opts,
                 cache: null,
-                new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                    factory,
-                    clock,
-                    guids,
-                    owner,
-                    opts
-                ),
+                new EfCoreCasJobsClaimStrategy<JobsDbContext>(factory, clock, guids, owner, opts),
                 NullLogger.Instance,
                 clusterConcurrency: clusterConcurrency
             );

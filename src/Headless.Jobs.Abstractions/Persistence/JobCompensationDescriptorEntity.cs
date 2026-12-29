@@ -4,10 +4,10 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Persistent descriptor for a static (<c>CompensateWith</c>) or dynamic (<c>RegisterCompensationAsync</c>) workflow
-/// compensation. Kept apart from runnable <see cref="TimeJobEntity{TTicker}"/> rows until rollback publishes a round.
+/// compensation. Kept apart from runnable <see cref="TimeJobEntity"/> rows until rollback publishes a round.
 /// </summary>
 /// <remarks>
-/// Setters are public so third-party <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can
+/// Setters are public so third-party <see cref="IJobPersistenceProvider"/> implementations can
 /// hydrate and update descriptors without internal access.
 /// </remarks>
 public class JobCompensationDescriptorEntity
@@ -58,7 +58,7 @@ public class JobCompensationDescriptorEntity
     /// </summary>
     public virtual string OperationKey { get; set; } = null!;
 
-    /// <summary>Serialized undo request payload bytes (same format as <see cref="TimeJobEntity{TTicker}.Request"/>).</summary>
+    /// <summary>Serialized undo request payload bytes (same format as <see cref="TimeJobEntity.Request"/>).</summary>
     public virtual byte[]? Request { get; set; }
 
     /// <summary>
@@ -91,7 +91,7 @@ public class JobCompensationDescriptorEntity
     /// <summary>Current lifecycle state of this descriptor.</summary>
     public virtual JobCompensationDescriptorState State { get; set; }
 
-    /// <summary>Identifier of the materialized undo <see cref="TimeJobEntity{TTicker}"/> row once scheduled, or <see langword="null"/>.</summary>
+    /// <summary>Identifier of the materialized undo <see cref="TimeJobEntity"/> row once scheduled, or <see langword="null"/>.</summary>
     public virtual Guid? UndoJobId { get; set; }
 
     /// <summary>Operator principal when <see cref="State"/> is <see cref="JobCompensationDescriptorState.Skipped"/>.</summary>

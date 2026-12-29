@@ -14,7 +14,7 @@ public sealed class RequireProviderTests
     {
         var services = new ServiceCollection();
 
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -25,7 +25,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership>(new StubNodeMembership());
 
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
 
         act.Should().NotThrow();
     }
@@ -36,7 +36,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership, NullNodeMembership>();
 
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -47,7 +47,7 @@ public sealed class RequireProviderTests
         var services = new ServiceCollection();
         services.AddSingleton<INodeMembership>(new NullNodeMembership());
 
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessCoordination*");
     }
@@ -60,7 +60,7 @@ public sealed class RequireProviderTests
         services.AddSingleton<INodeMembership, NullNodeMembership>();
         services.AddSingleton<INodeMembership>(new StubNodeMembership());
 
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(o => o.UseEntityFramework());
 
         act.Should().NotThrow();
     }

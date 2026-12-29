@@ -31,12 +31,12 @@ public sealed record WorkflowOwnedRowCounts
 /// <summary>What a workflow retention conformance scenario needs from the store under test.</summary>
 public interface IJobsWorkflowRetentionBackend
 {
-    IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; }
+    IJobPersistenceProvider Store { get; }
 
     /// <summary>The store's current instant, which seeded retention expiries count relative to.</summary>
     DateTimeOffset Now { get; }
 
-    /// <summary>Whether the store supports <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.SendWorkflowSignalAsync"/>.</summary>
+    /// <summary>Whether the store supports <see cref="IJobPersistenceProvider.SendWorkflowSignalAsync"/>.</summary>
     /// <remarks>
     /// <see cref="JobsWorkflowRetentionScenarios.DeletesAllOwnedRowsAndPreservesSignalTombstonesAsync"/> fails when a store
     /// declares it and breaks it.
@@ -62,7 +62,7 @@ public interface IJobsWorkflowRetentionBackend
 }
 
 /// <summary>
-/// Shared conformance suite for <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.PurgeExpiredWorkflowsAsync"/>
+/// Shared conformance suite for <see cref="IJobPersistenceProvider.PurgeExpiredWorkflowsAsync"/>
 /// across the in-memory, PostgreSQL, and SQL Server stores.
 /// </summary>
 public static class JobsWorkflowRetentionScenarios
@@ -627,7 +627,7 @@ public static class JobsWorkflowRetentionScenarios
     /// <summary>
     /// Survives two nodes purging the same expired workflows concurrently alongside a manual workflow delete, a
     /// signal redelivery racing a purge, and an operator repair
-    /// (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ResolveWorkflowAsync"/>).
+    /// (<see cref="IJobPersistenceProvider.ResolveWorkflowAsync"/>).
     /// </summary>
     public static async Task SurvivesConcurrentPurgeNodesManualDeleteAndRepairAsync(
         IJobsWorkflowRetentionBackend backend,

@@ -8,14 +8,12 @@ using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs.Managers;
 
-internal partial class JobsManager<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal partial class JobsManager
 {
-    internal Task<TTimeJob> AddWorkflowAsync(
-        TTimeJob root,
+    internal Task<TimeJobEntity> AddWorkflowAsync(
+        TimeJobEntity root,
         string? workflowName,
-        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        IReadOnlyList<PendingStaticCompensation> staticCompensations,
         TimeSpan? deadlineDuration,
         DateTimeOffset? deadlineAt,
         IUnitOfWork? unitOfWork,
@@ -391,7 +389,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private sealed record SignalCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, JobSignalSendResult Result)
+    private sealed record SignalCommittedSignal(JobsManager Manager, JobSignalSendResult Result)
         : JobsPostCommitSignal($"signal:{Result.Outcome}")
     {
         public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -402,7 +400,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     }
 
     private sealed record WorkflowExpiredSignalsCommittedSignal(
-        JobsManager<TTimeJob, TCronJob> Manager,
+        JobsManager Manager,
         IReadOnlyList<ExpiredUnmatchedSignalReply> ExpiredReplies
     ) : JobsPostCommitSignal($"workflow-expired-signals:{ExpiredReplies.Count}")
     {
@@ -413,9 +411,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static bool _ContainsWait(TTimeJob root)
+    private static bool _ContainsWait(TimeJobEntity root)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
         while (pending.TryPop(out var node))
         {
@@ -433,10 +431,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         return false;
     }
 
-    private async Task<TTimeJob> _AddWorkflowCoreAsync(
-        TTimeJob root,
+    private async Task<TimeJobEntity> _AddWorkflowCoreAsync(
+        TimeJobEntity root,
         string? workflowName,
-        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        IReadOnlyList<PendingStaticCompensation> staticCompensations,
         TimeSpan? deadlineDuration,
         DateTimeOffset? deadlineAt,
         IUnitOfWork? unitOfWork,
@@ -516,7 +514,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 descriptors.Add(descriptor);
             }
 
-            var completionJob = new TTimeJob
+            var completionJob = new TimeJobEntity
             {
                 Id = guidGenerator.Create(),
                 Function = JobContract.WorkflowCompletionFunction,
@@ -626,9 +624,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _StampWorkflowId(TTimeJob root, Guid workflowId)
+    private static void _StampWorkflowId(TimeJobEntity root, Guid workflowId)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
@@ -642,9 +640,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _FreezeAuthoredScheduledTimes(TTimeJob root)
+    private static void _FreezeAuthoredScheduledTimes(TimeJobEntity root)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
@@ -661,10 +659,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _EnsureWorkflowSingleTenantScope(TTimeJob root)
+    private static void _EnsureWorkflowSingleTenantScope(TimeJobEntity root)
     {
         var errors = new List<string>();
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         foreach (var child in root.Children)
         {
             pending.Push(child);
@@ -691,9 +689,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private void _EnsureWorkflowRequestBounds(TTimeJob root)
+    private void _EnsureWorkflowRequestBounds(TimeJobEntity root)
     {
-        var pending = new Stack<TTimeJob>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))
@@ -710,10 +708,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _RejectReservedWorkflowFieldsOnTree(TTimeJob root, bool allowStepMetadata = false)
+    private static void _RejectReservedWorkflowFieldsOnTree(TimeJobEntity root, bool allowStepMetadata = false)
     {
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<TTimeJob>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
 
         while (pending.TryPop(out var node))

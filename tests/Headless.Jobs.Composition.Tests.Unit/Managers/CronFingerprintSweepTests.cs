@@ -28,10 +28,6 @@ namespace Tests.Managers;
 /// </remarks>
 public sealed class CronFingerprintSweepTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private const string _LocalDigest = "digest-local";
     private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
@@ -599,7 +595,7 @@ public sealed class CronFingerprintSweepTests : TestBase
     private static Guid _Id(int n) => new(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private static Task<CronFingerprintSweepResult> _SweepAsync(
-        InternalJobsManager<FakeTimeJob, FakeCronJob> manager,
+        InternalJobsManager manager,
         int limit = 50,
         Guid? afterId = null,
         Guid? throughId = null,
@@ -613,12 +609,10 @@ public sealed class CronFingerprintSweepTests : TestBase
             cancellationToken: AbortToken
         );
 
-    private static async Task<FakeCronJob> _GetAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        Guid id
-    ) => (await provider.GetCronJobByIdAsync(id, AbortToken))!;
+    private static async Task<CronJobEntity> _GetAsync(JobsInMemoryPersistenceProvider provider, Guid id) =>
+        (await provider.GetCronJobByIdAsync(id, AbortToken))!;
 
-    private static CronFingerprintDeferRequest _DeferRequest(FakeCronJob definition, long? expectedRevision = null) =>
+    private static CronFingerprintDeferRequest _DeferRequest(CronJobEntity definition, long? expectedRevision = null) =>
         new()
         {
             CronJobId = definition.Id,
@@ -629,7 +623,7 @@ public sealed class CronFingerprintSweepTests : TestBase
             MaximumDelay = TimeSpan.FromHours(24),
         };
 
-    private static CronFingerprintSweepPage _Page(FakeCronJob[] candidates, Guid highWatermark, bool hasMore) =>
+    private static CronFingerprintSweepPage _Page(CronJobEntity[] candidates, Guid highWatermark, bool hasMore) =>
         new()
         {
             Candidates = [.. candidates.Select(_Candidate)],
@@ -638,12 +632,12 @@ public sealed class CronFingerprintSweepTests : TestBase
             HasMore = hasMore,
         };
 
-    private static IJobPersistenceProvider<FakeTimeJob, FakeCronJob> _MockProvider(
-        FakeCronJob[] allDefinitions,
+    private static IJobPersistenceProvider _MockProvider(
+        CronJobEntity[] allDefinitions,
         params CronFingerprintSweepPage[] pages
     )
     {
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
         provider.GetAllCronJobExpressionsAsync(AbortToken).Returns(allDefinitions);
         provider.GetStaleFingerprintDefinitionsAsync(default!, AbortToken).ReturnsForAnyArgs(pages[0], pages[1..]);
 
@@ -717,20 +711,20 @@ public sealed class CronFingerprintSweepTests : TestBase
     }
 
     private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        InternalJobsManager Manager,
+        JobsInMemoryPersistenceProvider Provider,
         FakeTimeProvider Time
     ) _Create(IJobsHostScheduler? scheduler = null, Action<IServiceCollection>? configure = null)
     {
         var time = new FakeTimeProvider(_Now);
         var sp = _BuildServices(time, scheduler, configure);
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
+        var provider = new JobsInMemoryPersistenceProvider(sp);
 
         return (_CreateManager(provider, time, sp), provider, time);
     }
 
-    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _CreateManager(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private static InternalJobsManager _CreateManager(
+        IJobPersistenceProvider provider,
         FakeTimeProvider? time = null,
         IServiceProvider? sp = null
     )
@@ -738,12 +732,12 @@ public sealed class CronFingerprintSweepTests : TestBase
         time ??= new FakeTimeProvider(_Now);
         sp ??= _BuildServices(time);
 
-        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        return new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -751,7 +745,7 @@ public sealed class CronFingerprintSweepTests : TestBase
         );
     }
 
-    private static CronDispatchCandidate _Candidate(FakeCronJob definition) =>
+    private static CronDispatchCandidate _Candidate(CronJobEntity definition) =>
         new()
         {
             CronJobId = definition.Id,
@@ -769,7 +763,7 @@ public sealed class CronFingerprintSweepTests : TestBase
             EvaluationFingerprint = definition.EvaluationFingerprint,
         };
 
-    private static FakeCronJob _Definition(
+    private static CronJobEntity _Definition(
         DateTimeOffset? nextDue = null,
         string? fingerprint = "stale",
         Guid? id = null,

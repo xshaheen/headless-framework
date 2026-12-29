@@ -84,18 +84,14 @@ namespace Headless.Jobs;
 /// storage stack.
 /// </para>
 /// </remarks>
-/// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
-/// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+public partial interface IJobPersistenceProvider
 {
     #region Time_Ticker_Core_Methods
 
     /// <summary>Atomically inserts or observes a standalone scoped key; an observed generation requests pending-only replacement.</summary>
     Task<JobScheduleResult> ScheduleKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration = null,
         CancellationToken cancellationToken = default
     );
@@ -114,12 +110,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <para>
     /// When <paramref name="seeder"/> is supplied and this call creates the job, call it with the same store instant
     /// that decided the reservation's expiry, set the job's <c>ScheduledAt</c> from it as
-    /// <see cref="AddTimeJobsAsync(TTimeJob[],TimeJobDueTimeSeeder,CancellationToken)"/> describes, and report that
+    /// <see cref="AddTimeJobsAsync(TimeJobEntity[],TimeJobDueTimeSeeder,CancellationToken)"/> describes, and report that
     /// instant in <see cref="JobIdempotencyEnqueueResult.StoreNow"/>. A dedup hit writes nothing and needs no seed.
     /// </para>
     /// </remarks>
     Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
-        TTimeJob job,
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,
@@ -589,7 +585,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Durably skips every eligible <c>Idle</c> descendant (timed or untimed, fan-out branches and joins included)
     /// beneath already-<see cref="JobStatus.Skipped"/> parent rows <paramref name="skippedParentIds"/>, persisting
     /// <paramref name="reason"/> and invoking the pruning hook inside the same write. Pruning stops at independent
-    /// timed children whose <see cref="TimeJobEntity{TTicker}.RunCondition"/> is <see langword="null"/> or
+    /// timed children whose <see cref="TimeJobEntity.RunCondition"/> is <see langword="null"/> or
     /// <see cref="RunCondition.InProgress"/> (preserving those children and their subtrees). Eligible <c>Idle</c>
     /// descendants may have their leases revoked by the direct cascade.
     /// </summary>
@@ -608,7 +604,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Bounded sweep that finishes skip cascades interrupted by a crash: skips up to <paramref name="maxBatchSize"/>
     /// eligible <c>Idle</c> rows (timed or untimed, fan-out branches and joins included) whose parent is already
     /// <see cref="JobStatus.Skipped"/>, persisting a skip reason on each row and invoking the pruning hook. Preserves
-    /// independent timed children whose <see cref="TimeJobEntity{TTicker}.RunCondition"/> is <see langword="null"/> or
+    /// independent timed children whose <see cref="TimeJobEntity.RunCondition"/> is <see langword="null"/> or
     /// <see cref="RunCondition.InProgress"/> (and their subtrees) as well as rows holding a live lease. Also brings
     /// forward ready workflow completion rows for affected workflows.
     /// </summary>
@@ -972,7 +968,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </para>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<CronRecoveryResult<TCronJob>?> ApplyCronRecoveryAsync(
+    Task<CronRecoveryResult?> ApplyCronRecoveryAsync(
         CronRecoveryRequest request,
         CancellationToken cancellationToken = default
     );
@@ -1093,7 +1089,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </para>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<CronJobOccurrenceEntity<TCronJob>> GetEarliestAvailableCronOccurrenceAsync(
+    Task<CronJobOccurrenceEntity> GetEarliestAvailableCronOccurrenceAsync(
         Guid[] ids,
         CancellationToken cancellationToken = default
     );
@@ -1119,7 +1115,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// takes effect on re-queue instead of being pinned at row creation.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueCronJobOccurrencesAsync(
+    IAsyncEnumerable<CronJobOccurrenceEntity> QueueCronJobOccurrencesAsync(
         (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         CancellationToken cancellationToken = default
     );
@@ -1135,7 +1131,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// a fresh lease.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueTimedOutCronJobOccurrencesAsync(
+    IAsyncEnumerable<CronJobOccurrenceEntity> QueueTimedOutCronJobOccurrencesAsync(
         CancellationToken cancellationToken = default
     );
 
@@ -1377,7 +1373,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// the returned entity must never be written back through this SPI.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<TimeJobEntity?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reads the identity and status of every fan-out branch of the join <paramref name="joinId"/>: the rows whose
@@ -1404,8 +1400,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>Matching root jobs ordered by scheduled time, most recent first; empty when nothing matches.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<TTimeJob[]> GetTimeJobsAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    Task<TimeJobEntity[]> GetTimeJobsAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     );
 
@@ -1422,8 +1418,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// child rows are never counted or paged independently.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<PaginationResult<TTimeJob>> GetTimeJobsPaginatedAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    Task<PaginationResult<TimeJobEntity>> GetTimeJobsPaginatedAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -1446,7 +1442,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// custom providers <b>must</b> preserve the all-or-nothing contract.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> AddTimeJobsAsync(TTimeJob[] jobs, CancellationToken cancellationToken = default);
+    Task<int> AddTimeJobsAsync(TimeJobEntity[] jobs, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Inserts new time jobs together with their child chains, resolving each root's relative due time against the
@@ -1458,7 +1454,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <returns>The store anchor used and the rows written, counting children as well as roots.</returns>
     /// <remarks>
     /// This is the enqueue path for a job that runs now or after a delay;
-    /// <see cref="AddTimeJobsAsync(TTimeJob[],CancellationToken)"/> remains the raw insert for jobs whose due times are
+    /// <see cref="AddTimeJobsAsync(TimeJobEntity[],CancellationToken)"/> remains the raw insert for jobs whose due times are
     /// already absolute. Read the store's clock once for the whole call, pass that instant to
     /// <paramref name="seeder"/> for every root, and set the root's <c>ScheduledAt</c> to each non-null result before
     /// inserting. Descendants are not seeded.
@@ -1470,7 +1466,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<TimeJobDueTimeSeedResult> AddTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder seeder,
         CancellationToken cancellationToken = default
     );
@@ -1490,8 +1486,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <returns>The store anchor used, the persisted workflow deadline (if any), and the number of time-job rows written (excluding the instance row).</returns>
     Task<TimeJobDueTimeSeedResult> AddWorkflowAsync(
         JobWorkflowInstanceEntity instance,
-        TTimeJob root,
-        TTimeJob completionJob,
+        TimeJobEntity root,
+        TimeJobEntity completionJob,
         IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
         TimeSpan? deadlineDuration,
         TimeJobDueTimeSeeder? seeder,
@@ -1953,7 +1949,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// A job is missing, running, finished, or part of a claimed chain, or a carried descendant is not editable.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> UpdateTimeJobsAsync(TTimeJob[] jobs, CancellationToken cancellationToken = default);
+    Task<int> UpdateTimeJobsAsync(TimeJobEntity[] jobs, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes time jobs and cascades to their child chains.
@@ -2088,7 +2084,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>The cron definition, or <see langword="null"/> when no such definition exists.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<TCronJob?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<CronJobEntity?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Atomically pauses a cron definition and skips its pending Idle or Queued occurrences. InProgress work is
@@ -2099,7 +2095,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="auditAt">The operation timestamp used for definition and occurrence audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic pause operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
-    Task<TCronJob?> PauseCronJobAsync(
+    Task<CronJobEntity?> PauseCronJobAsync(
         Guid cronJobId,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
@@ -2119,10 +2115,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="auditAt">The operation timestamp used for definition audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic resume operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
-    Task<TCronJob?> ResumeCronJobAsync(
+    Task<CronJobEntity?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
-        Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
+        Func<DateTimeOffset, CronJobOccurrenceEntity?> nextOccurrenceFactory,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
@@ -2139,8 +2135,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="auditAt">The operation timestamp shared by every accepted update.</param>
     /// <param name="cancellationToken">Cancels the atomic batch operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
-    Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
-        CronJobAtomicUpdate<TCronJob>[] updates,
+    Task<CronJobEntity[]?> UpdateCronJobsAtomicallyAsync(
+        CronJobAtomicUpdate[] updates,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
@@ -2156,8 +2152,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// surfaces; do not call it on the scheduler tick path.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<TCronJob[]> GetCronJobsAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    Task<CronJobEntity[]> GetCronJobsAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     );
 
@@ -2173,8 +2169,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// creation time keep one order across pages, with the total matching count.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<PaginationResult<TCronJob>> GetCronJobsPaginatedAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    Task<PaginationResult<CronJobEntity>> GetCronJobsPaginatedAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -2192,7 +2188,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// otherwise the new schedule does not take effect until the cached entry expires.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> InsertCronJobsAsync(TCronJob[] jobs, CancellationToken cancellationToken = default);
+    Task<int> InsertCronJobsAsync(CronJobEntity[] jobs, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Inserts cron definitions and gives each one its initial schedule position in the same write, anchored on the
@@ -2203,7 +2199,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the write.</param>
     /// <returns>The store anchor used, the rows written, and the earliest position persisted.</returns>
     /// <remarks>
-    /// This is the runtime creation path; <see cref="InsertCronJobsAsync(TCronJob[],CancellationToken)"/> remains the
+    /// This is the runtime creation path; <see cref="InsertCronJobsAsync(CronJobEntity[],CancellationToken)"/> remains the
     /// raw insert for callers that have already positioned their rows.
     /// <para>
     /// <b>The anchor must be the store's CURRENT STATEMENT clock</b> — PostgreSQL <c>clock_timestamp()</c>, SQL Server
@@ -2219,7 +2215,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<CronSchedulePositionSeedResult> InsertCronJobsAsync(
-        TCronJob[] jobs,
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         CancellationToken cancellationToken = default
     );
@@ -2237,7 +2233,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// the next occurrence the scheduler generates.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> UpdateCronJobsAsync(TCronJob[] cronJob, CancellationToken cancellationToken = default);
+    Task<int> UpdateCronJobsAsync(CronJobEntity[] cronJob, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes cron definitions.
@@ -2273,8 +2269,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <see cref="GetCronOccurrenceGraphStatusCountsAsync"/> for aggregates.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<CronJobOccurrenceEntity<TCronJob>[]> GetAllCronJobOccurrencesAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>>? predicate,
+    Task<CronJobOccurrenceEntity[]> GetAllCronJobOccurrencesAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     );
 
@@ -2338,8 +2334,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// by <c>Id</c>, so each occurrence appears on exactly one page.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<PaginationResult<CronJobOccurrenceEntity<TCronJob>>> GetAllCronJobOccurrencesPaginatedAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>> predicate,
+    Task<PaginationResult<CronJobOccurrenceEntity>> GetAllCronJobOccurrencesPaginatedAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>> predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -2358,7 +2354,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<int> InsertCronJobOccurrencesAsync(
-        CronJobOccurrenceEntity<TCronJob>[] cronJobOccurrences,
+        CronJobOccurrenceEntity[] cronJobOccurrences,
         CancellationToken cancellationToken = default
     );
 
@@ -2384,7 +2380,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="InvalidOperationException">The occurrence's cron definition does not exist.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<DateTimeOffset> InsertRunNowCronJobOccurrenceAsync(
-        CronJobOccurrenceEntity<TCronJob> occurrence,
+        CronJobOccurrenceEntity occurrence,
         CancellationToken cancellationToken = default
     );
 
@@ -2427,7 +2423,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken"/> was signalled before any row was claimed.
     /// </exception>
-    Task<CronJobOccurrenceEntity<TCronJob>[]> AcquireImmediateCronOccurrencesAsync(
+    Task<CronJobOccurrenceEntity[]> AcquireImmediateCronOccurrencesAsync(
         Guid[] occurrenceIds,
         CancellationToken cancellationToken = default
     );

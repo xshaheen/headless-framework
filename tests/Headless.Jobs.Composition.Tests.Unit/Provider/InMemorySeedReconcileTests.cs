@@ -23,10 +23,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class InMemorySeedReconcileTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "billing-app";
     private const string _OtherOwner = "reports-app";
     private const string _Function = "seed.cleanup";
@@ -40,7 +36,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var provider = _Create();
         var declared = _Declaration("daily-us", [], _CanonicalHash(""));
         await provider.MigrateDefinedCronJobsAsync(_Owner, [declared], AbortToken);
-        CronJobOccurrenceEntity<FakeCronJob>[] occurrences =
+        CronJobOccurrenceEntity[] occurrences =
         [
             _Occurrence(declared.Id, JobStatus.Idle, 0),
             _Occurrence(declared.Id, JobStatus.Queued, 1),
@@ -277,10 +273,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
                 AbortToken
             )
         ).Single();
-        await store.InsertCronJobOccurrencesAsync(
-            [_Occurrence<CronJobEntity>(removed.Id, JobStatus.Idle, 5)],
-            AbortToken
-        );
+        await store.InsertCronJobOccurrencesAsync([_Occurrence(removed.Id, JobStatus.Idle, 5)], AbortToken);
         await using var second = _CreateHost(
             options => options.SeedRecurringJob("daily-us", new ReportArgs("us"), _DailyCron),
             store
@@ -818,10 +811,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson)));
     }
 
-    private static async Task<Guid> _DeclarationIdAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        string key
-    )
+    private static async Task<Guid> _DeclarationIdAsync(IJobPersistenceProvider store, string key)
     {
         var rows = await store.GetCronJobsAsync(
             x => x.InitIdentifier == $"headless.jobs.seed:{_Owner}:decl:{key}",
@@ -836,9 +826,9 @@ public sealed class InMemorySeedReconcileTests : TestBase
         return JsonSerializer.Deserialize<ReportArgs>(row.Request!, _ReadJson)?.Region;
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(ServiceProvider host)
+    private static IJobPersistenceProvider _Store(ServiceProvider host)
     {
-        return host.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        return host.GetRequiredService<IJobPersistenceProvider>();
     }
 
     private static Task _RunSeedAsync(ServiceProvider host)
@@ -859,8 +849,8 @@ public sealed class InMemorySeedReconcileTests : TestBase
     /// changes what the app declares between two seeds, or seeds as a second app.
     /// </summary>
     private static ServiceProvider _CreateHost(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null,
+        Action<JobsOptionsBuilder> configure,
+        IJobPersistenceProvider? store = null,
         Dictionary<string, string?>? configuration = null
     )
     {
@@ -952,13 +942,11 @@ public sealed class InMemorySeedReconcileTests : TestBase
         }
     }
 
-    private static async Task<TCronJob> _EditAsync<TTimeJob, TCronJob>(
-        IJobPersistenceProvider<TTimeJob, TCronJob> store,
+    private static async Task<CronJobEntity> _EditAsync(
+        IJobPersistenceProvider store,
         Guid id,
-        Action<TCronJob> mutate
+        Action<CronJobEntity> mutate
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         var row = (await store.GetCronJobByIdAsync(id, AbortToken))!;
         mutate(row);
@@ -967,12 +955,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         return row;
     }
 
-    private static CronJobOccurrenceEntity<TCronJob> _Occurrence<TCronJob>(
-        Guid cronJobId,
-        JobStatus status,
-        int minuteOffset = 0
-    )
-        where TCronJob : CronJobEntity, new() =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid cronJobId, JobStatus status, int minuteOffset = 0) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -985,13 +968,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
             UpdatedAt = _Now,
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
-        Guid cronJobId,
-        JobStatus status,
-        int minuteOffset = 0
-    ) => _Occurrence<FakeCronJob>(cronJobId, status, minuteOffset);
-
-    private static FakeCronJob _RuntimeRow(Guid? id = null) =>
+    private static CronJobEntity _RuntimeRow(Guid? id = null) =>
         new()
         {
             Id = id ?? Guid.NewGuid(),
@@ -1012,23 +989,19 @@ public sealed class InMemorySeedReconcileTests : TestBase
             CronOverlapPolicy.Allow
         );
 
-    private static Task _SeedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        string owner,
-        string[] functions
-    ) =>
+    private static Task _SeedAsync(JobsInMemoryPersistenceProvider provider, string owner, string[] functions) =>
         provider.MigrateDefinedCronJobsAsync(
             owner,
             [.. functions.Select(function => _CronSeed(owner, function))],
             AbortToken
         );
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a@incarnation" });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

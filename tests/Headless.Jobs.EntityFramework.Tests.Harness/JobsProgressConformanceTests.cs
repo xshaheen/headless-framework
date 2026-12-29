@@ -388,7 +388,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
     }
 
     private static async Task<TimeJobEntity> _WaitForTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         CancellationToken cancellationToken
     )
@@ -438,15 +438,11 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         /// <summary>Replaces the registered store with one that counts its progress writes.</summary>
         public void Decorate(IServiceCollection services)
         {
-            var registered = services.Last(descriptor =>
-                descriptor.ServiceType == typeof(IJobPersistenceProvider<TimeJobEntity, CronJobEntity>)
-            );
+            var registered = services.Last(descriptor => descriptor.ServiceType == typeof(IJobPersistenceProvider));
             var factory = registered.ImplementationFactory
                 ?? throw new InvalidOperationException("The Jobs store is expected to register through a factory.");
             services.Remove(registered);
-            services.AddSingleton(provider =>
-                CountingStore.Wrap((IJobPersistenceProvider<TimeJobEntity, CronJobEntity>)factory(provider), this)
-            );
+            services.AddSingleton(provider => CountingStore.Wrap((IJobPersistenceProvider)factory(provider), this));
         }
 
         public void Increment() => Interlocked.Increment(ref _count);
@@ -456,15 +452,12 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
     internal class CountingStore : DispatchProxy
 #pragma warning restore CA1852
     {
-        private IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _inner = null!;
+        private IJobPersistenceProvider _inner = null!;
         private Action _onProgressWrite = null!;
 
-        internal static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Wrap(
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity> inner,
-            ProgressWriteCounter counter
-        )
+        internal static IJobPersistenceProvider Wrap(IJobPersistenceProvider inner, ProgressWriteCounter counter)
         {
-            var proxy = Create<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, CountingStore>();
+            var proxy = Create<IJobPersistenceProvider, CountingStore>();
             var store = (CountingStore)(object)proxy;
             store._inner = inner;
             store._onProgressWrite = counter.Increment;
@@ -478,7 +471,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
             if (
                 string.Equals(
                     method.Name,
-                    nameof(IJobPersistenceProvider<,>.UpdateTimeJobProgressAsync),
+                    nameof(IJobPersistenceProvider.UpdateTimeJobProgressAsync),
                     StringComparison.Ordinal
                 )
             )

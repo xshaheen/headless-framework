@@ -247,7 +247,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             (await host.Persistence.GetTimeJobByIdAsync(caseMismatchChildId, ct))!,
         };
 
-        var strategy = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+        var strategy = new EfCoreCasJobsClaimStrategy<JobsDbContext>(
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
             host.Services.GetRequiredService<TimeProvider>(),
             host.Services.GetRequiredService<IGuidGenerator>(),
@@ -264,7 +264,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
     {
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("dec-hook", ct);
-        var provider = (BasePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)host.Persistence;
+        var provider = (BasePersistenceProvider<JobsDbContext>)host.Persistence;
         var pruned = new List<Guid>();
         provider.OnPrunedRowsSkipped = (ids, _) =>
         {

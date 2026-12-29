@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private const string _NodeB = "node-b";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
@@ -102,7 +98,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         var foreignQueued = _Occurrence(JobStatus.Queued, _NodeB);
         await provider.InsertCronJobsAsync(
             [
-                .. new[] { mineQueued, mineInProgress, foreignQueued }.Select(x => new FakeCronJob
+                .. new[] { mineQueued, mineInProgress, foreignQueued }.Select(x => new CronJobEntity
                 {
                     Id = x.CronJobId,
                     Function = "fn",
@@ -146,7 +142,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         var cronOwned = _Occurrence(JobStatus.InProgress, "cron-owner@9");
         await provider.InsertCronJobsAsync(
             [
-                new FakeCronJob
+                new CronJobEntity
                 {
                     Id = cronOwned.CronJobId,
                     Function = "fn",
@@ -189,9 +185,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         (await provider.GetTimeJobByIdAsync(greatGrandChild.Id, AbortToken)).Should().BeNull();
     }
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create(
-        string nodeId = _NodeA
-    )
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create(string nodeId = _NodeA)
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -199,12 +193,12 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = nodeId, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
+    private static TimeJobEntity _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -215,9 +209,9 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         };
     }
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(JobStatus status, string? owner)
+    private static CronJobOccurrenceEntity _Occurrence(JobStatus status, string? owner)
     {
-        return new CronJobOccurrenceEntity<FakeCronJob>
+        return new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = status,
@@ -225,7 +219,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
             ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = Guid.NewGuid(),
-            CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
+            CronJob = new CronJobEntity { Function = "fn", Expression = "* * * * *" },
         };
     }
 }

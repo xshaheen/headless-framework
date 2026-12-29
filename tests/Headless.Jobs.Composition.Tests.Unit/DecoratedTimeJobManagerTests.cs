@@ -9,7 +9,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests;
 
 /// <summary>
-/// A consumer may decorate the public <see cref="ITimeJobManager{TTimeJob}"/>; the scheduler must reach the delayed
+/// A consumer may decorate the public <see cref="ITimeJobManager"/>; the scheduler must reach the delayed
 /// enqueue through that public contract, so a decorator never breaks <c>ScheduleAfterAsync</c>.
 /// </summary>
 public sealed class DecoratedTimeJobManagerTests : TestBase
@@ -21,7 +21,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
     {
         var (provider, scheduler, decorator, clock) = _Host();
         await using var host = provider;
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
         var delay = TimeSpan.FromMinutes(7);
 
         var id = await scheduler.ScheduleAfterAsync(new DelayRequest("plain"), delay, AbortToken);
@@ -37,7 +37,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
     {
         var (provider, scheduler, decorator, clock) = _Host();
         await using var host = provider;
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
         var delay = TimeSpan.FromMinutes(3);
         var options = new JobOptions { IdempotencyKey = "decorated-key", IdempotencyTtl = TimeSpan.FromHours(1) };
 
@@ -54,8 +54,8 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
     {
         var (provider, _, decorator, clock) = _Host();
         await using var host = provider;
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        ITimeJobManager<TimeJobEntity> manager = decorator;
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
+        ITimeJobManager manager = decorator;
 
         Action negative = () => _ = manager.AddAsync(_Entity(), TimeSpan.FromTicks(-1), AbortToken);
         Action negativeIdempotent = () =>
@@ -115,14 +115,12 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
 
         // Wrap the framework's registration the way a consumer decorator would: the scheduler then only ever sees the
         // public interface, never the framework's own implementation type.
-        var original = services.Single(service => service.ServiceType == typeof(ITimeJobManager<TimeJobEntity>));
+        var original = services.Single(service => service.ServiceType == typeof(ITimeJobManager));
         services.Remove(original);
         services.AddSingleton(provider => new RecordingTimeJobManager(
-            (ITimeJobManager<TimeJobEntity>)original.ImplementationFactory!(provider)
+            (ITimeJobManager)original.ImplementationFactory!(provider)
         ));
-        services.AddSingleton<ITimeJobManager<TimeJobEntity>>(provider =>
-            provider.GetRequiredService<RecordingTimeJobManager>()
-        );
+        services.AddSingleton<ITimeJobManager>(provider => provider.GetRequiredService<RecordingTimeJobManager>());
 
         var serviceProvider = services.BuildServiceProvider();
         return (
@@ -135,7 +133,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
 
     private sealed record DelayRequest(string Value);
 
-    private sealed class RecordingTimeJobManager(ITimeJobManager<TimeJobEntity> inner) : ITimeJobManager<TimeJobEntity>
+    private sealed class RecordingTimeJobManager(ITimeJobManager inner) : ITimeJobManager
     {
         public List<string> Calls { get; } = [];
 

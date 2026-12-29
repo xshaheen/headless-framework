@@ -16,11 +16,10 @@ internal sealed record CronDefinitionRelationalMapping(
     string Function
 )
 {
-    public static CronDefinitionRelationalMapping Create<TDbContext, TCronJob>(TDbContext dbContext)
+    public static CronDefinitionRelationalMapping Create<TDbContext>(TDbContext dbContext)
         where TDbContext : DbContext
-        where TCronJob : CronJobEntity
     {
-        return JobsEntityTable.For<TCronJob>(dbContext).Map(_Create);
+        return JobsEntityTable.For<CronJobEntity>(dbContext).Map(_Create);
     }
 
     private static CronDefinitionRelationalMapping _Create(JobsEntityTable table)
@@ -61,7 +60,7 @@ internal sealed record CronOccurrenceRelationalMapping(
 {
     /// <summary>
     /// The occupied-instant accounting rule as a SQL predicate over one occurrence row, in the SAME shape the
-    /// LINQ providers use via <see cref="CronOccurrenceAccounting.InstantViewSelector{TCronJob}" />: a row accounts
+    /// LINQ providers use via <see cref="CronOccurrenceAccounting.InstantViewSelector" />: a row accounts
     /// for its instant unless it is the one status/disposition pair that owes another fire. The status and
     /// disposition literals are read off <see cref="CronOccurrenceAccounting" /> rather than spelled here, so the
     /// natives cannot drift from the rule.
@@ -79,40 +78,39 @@ internal sealed record CronOccurrenceRelationalMapping(
     /// <summary>The disposition literal an unaccounted row carries, for binding to the accounting predicate.</summary>
     public static string UnaccountedDispositionValue => CronOccurrenceAccounting.UnaccountedDisposition.ToString();
 
-    public static CronOccurrenceRelationalMapping Create<TDbContext, TCronJob>(TDbContext dbContext)
+    public static CronOccurrenceRelationalMapping Create<TDbContext>(TDbContext dbContext)
         where TDbContext : DbContext
-        where TCronJob : CronJobEntity
     {
-        return JobsEntityTable.For<CronJobOccurrenceEntity<TCronJob>>(dbContext).Map(_Create);
+        return JobsEntityTable.For<CronJobOccurrenceEntity>(dbContext).Map(_Create);
     }
 
     private static CronOccurrenceRelationalMapping _Create(JobsEntityTable table)
     {
         return new CronOccurrenceRelationalMapping(
             table.Name,
-            table.Column(nameof(CronJobOccurrenceEntity<>.Id)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.Status)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.ScheduledAt)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.CronJobId)),
+            table.Column(nameof(CronJobOccurrenceEntity.Id)),
+            table.Column(nameof(CronJobOccurrenceEntity.Status)),
+            table.Column(nameof(CronJobOccurrenceEntity.ScheduledAt)),
+            table.Column(nameof(CronJobOccurrenceEntity.CronJobId)),
             JobsLeaseColumns.For(table),
-            table.Column(nameof(CronJobOccurrenceEntity<>.OnNodeDeath)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.ElapsedMilliseconds)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.RetryCount)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.CreatedAt)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.UpdatedAt)),
+            table.Column(nameof(CronJobOccurrenceEntity.OnNodeDeath)),
+            table.Column(nameof(CronJobOccurrenceEntity.ElapsedMilliseconds)),
+            table.Column(nameof(CronJobOccurrenceEntity.RetryCount)),
+            table.Column(nameof(CronJobOccurrenceEntity.CreatedAt)),
+            table.Column(nameof(CronJobOccurrenceEntity.UpdatedAt)),
             // The native claim RETURNs/OUTPUTs this so a claimed row carries its recovery stamp out of the store
             // rather than trusting the caller to have supplied it.
-            table.Column(nameof(CronJobOccurrenceEntity<>.RecoveredFrom)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.Disposition)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.Function)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.ContractVersion)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.Request)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.CorrelationId)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.CausationId)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.Culture)),
-            table.Column(nameof(CronJobOccurrenceEntity<>.UICulture)),
+            table.Column(nameof(CronJobOccurrenceEntity.RecoveredFrom)),
+            table.Column(nameof(CronJobOccurrenceEntity.Disposition)),
+            table.Column(nameof(CronJobOccurrenceEntity.Function)),
+            table.Column(nameof(CronJobOccurrenceEntity.ContractVersion)),
+            table.Column(nameof(CronJobOccurrenceEntity.Request)),
+            table.Column(nameof(CronJobOccurrenceEntity.CorrelationId)),
+            table.Column(nameof(CronJobOccurrenceEntity.CausationId)),
+            table.Column(nameof(CronJobOccurrenceEntity.Culture)),
+            table.Column(nameof(CronJobOccurrenceEntity.UICulture)),
             // Every native claim stamps the change marker beside the claim, so a change read on any node sees it.
-            table.Column(nameof(CronJobOccurrenceEntity<>.ChangedAt))
+            table.Column(nameof(CronJobOccurrenceEntity.ChangedAt))
         );
     }
 }
@@ -153,11 +151,10 @@ internal sealed record TimeJobRelationalMapping(
     string WaitArmedAt
 )
 {
-    public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
+    public static TimeJobRelationalMapping Create<TDbContext>(TDbContext dbContext)
         where TDbContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return JobsEntityTable.For<TTimeJob>(dbContext).Map(_Create);
+        return JobsEntityTable.For<TimeJobEntity>(dbContext).Map(_Create);
     }
 
     private static TimeJobRelationalMapping _Create(JobsEntityTable table)

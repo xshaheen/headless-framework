@@ -20,20 +20,19 @@ namespace Headless.Jobs;
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
 /// <param name="providerName">Optional EF Core provider name for provider-specific value conversions.</param>
-public sealed class TimeJobConfigurations<TTimeJob>(
+public sealed class TimeJobConfigurations(
     string schema,
     StorageNamingStyle style,
     string? contractCollation = null,
     string? providerName = null
-) : IEntityTypeConfiguration<TTimeJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
+) : IEntityTypeConfiguration<TimeJobEntity>
 {
     internal static readonly ValueConverter<DateTimeOffset?, long?> SqliteNullableUtcTicksConverter = new(
         static value => value.HasValue ? value.Value.UtcTicks : null,
         static ticks => ticks.HasValue ? new DateTimeOffset(ticks.Value, TimeSpan.Zero) : null
     );
 
-    public void Configure(EntityTypeBuilder<TTimeJob> builder)
+    public void Configure(EntityTypeBuilder<TimeJobEntity> builder)
     {
         // Scheduler bookkeeping, not business data: an application context that audits by default would otherwise
         // write audit rows for every claim, heartbeat, and sweep.

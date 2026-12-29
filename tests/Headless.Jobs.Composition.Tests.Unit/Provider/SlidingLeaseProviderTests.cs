@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class SlidingLeaseProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private const string _NodeB = "node-b";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
@@ -33,13 +29,11 @@ public sealed class SlidingLeaseProviderTests : TestBase
     private static long _GenerationHeldBy(string? owner) =>
         string.Equals(owner, _NodeB, StringComparison.Ordinal) ? _ClaimGeneration + 1 : _ClaimGeneration;
 
-    private static FencedRow<Guid> _Claimed(FakeTimeJob job) => JobsLeaseTables.TimeJob(job.Id, _ClaimGeneration);
+    private static FencedRow<Guid> _Claimed(TimeJobEntity job) => JobsLeaseTables.TimeJob(job.Id, _ClaimGeneration);
 
     private static FencedRow<Guid> _ClaimedOccurrence(Guid id) => JobsLeaseTables.CronOccurrence(id, _ClaimGeneration);
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create(
-        string nodeId = _NodeA
-    )
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create(string nodeId = _NodeA)
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -47,10 +41,10 @@ public sealed class SlidingLeaseProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = nodeId, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(
+    private static TimeJobEntity _TimeJob(
         JobStatus status,
         string? owner,
         DateTimeOffset? lockedUntil,
@@ -66,7 +60,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
             ScheduledAt = _Now.AddMinutes(-2),
         };
 
-    private static FakeTimeJob _Child(
+    private static TimeJobEntity _Child(
         Guid parentId,
         int retryCount = 0,
         RunCondition runCondition = RunCondition.OnSuccess
@@ -98,8 +92,8 @@ public sealed class SlidingLeaseProviderTests : TestBase
             ClaimGeneration = generation,
         }.SetProperty(x => x.Status, status);
 
-    private static async Task<CronJobOccurrenceEntity<FakeCronJob>> _SingleOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private static async Task<CronJobOccurrenceEntity> _SingleOccurrenceAsync(
+        JobsInMemoryPersistenceProvider provider,
         Guid id
     ) => (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken)).Should().ContainSingle().Subject;
 
@@ -517,20 +511,20 @@ public sealed class SlidingLeaseProviderTests : TestBase
     // ── cron occurrence mirrors (renew + reclaim) ────────────────────────────────────────────────────────────
 
     private async Task<Guid> _SeedCronOccurrence(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        JobsInMemoryPersistenceProvider provider,
         JobStatus status,
         string? owner,
         DateTimeOffset? lockedUntil,
         NodeDeathPolicy policy = NodeDeathPolicy.Retry
     )
     {
-        var cronJob = new FakeCronJob
+        var cronJob = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
             Expression = "* * * * *",
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = status,
@@ -614,14 +608,14 @@ public sealed class SlidingLeaseProviderTests : TestBase
     public async Task renew_time_job_lease_skips_descendant_slide_when_slide_descendants_is_false()
     {
         var (provider, time) = _Create();
-        var child = new FakeTimeJob
+        var child = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "Child",
             Status = JobStatus.Idle,
             RunCondition = RunCondition.OnSuccess,
         };
-        var root = new FakeTimeJob
+        var root = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "Root",

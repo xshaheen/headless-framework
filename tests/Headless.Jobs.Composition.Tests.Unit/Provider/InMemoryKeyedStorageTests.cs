@@ -16,7 +16,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task keyed_lookup_does_not_visit_retained_history()
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<CountingTimeJob, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var key = new JobKey("retained");
         JobScheduleResult result = null!;
         for (var generation = 1; generation <= 256; generation++)
@@ -46,7 +46,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task current_identity_uses_ordinal_tuple_components()
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         (string? Tenant, string Function, string Key)[] identities =
         [
             (null, "deadline", "key"),
@@ -79,7 +79,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task ordinary_mutations_and_rejected_keyed_deletion_preserve_current_identity()
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var key = new JobKey("retained");
         var first = await store.ScheduleKeyedTimeJobAsync(
             key,
@@ -123,7 +123,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task queue_start_and_lease_updates_do_not_wait_for_the_keyed_lock(bool keyed)
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var job = JobsKeyedSchedulingScenarios.Candidate();
         // Due on the store's clock, so the claim below takes the row.
         job.ScheduledAt = services.GetRequiredService<TimeProvider>().GetUtcNow();
@@ -139,7 +139,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
         job = (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!;
 
         var gate = (Lock)
-            typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
+            typeof(JobsInMemoryPersistenceProvider)
                 .GetField(
                     "_keyedOperations",
                     BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
@@ -221,7 +221,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task nonpositive_generations_are_rejected(long generation)
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var key = new JobKey("guards");
         var schedule = () =>
             store.ScheduleKeyedTimeJobAsync(key, JobsKeyedSchedulingScenarios.Candidate(), generation, AbortToken);
@@ -238,7 +238,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
     public async Task null_key_job_and_scope_are_rejected()
     {
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var key = new JobKey("guards");
         var nullJob = () => store.ScheduleKeyedTimeJobAsync(key, null!, cancellationToken: AbortToken);
         var nullScheduleKey = () =>
@@ -264,7 +264,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
         services.AddSingleton<TimeProvider>(clock);
         services.AddHeadlessGuidGenerator();
         await using var provider = services.BuildServiceProvider();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
+        var store = new JobsInMemoryPersistenceProvider(provider);
 
         var pendingKey = new JobKey("pending-cancel");
         var pendingJob = JobsKeyedSchedulingScenarios.Candidate();
@@ -336,7 +336,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
         };
     }
 
-    private sealed class CountingTimeJob : TimeJobEntity<CountingTimeJob>
+    private sealed class CountingTimeJob : TimeJobEntity
     {
         public static int GenerationReads { get; set; }
 

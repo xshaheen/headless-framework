@@ -15,10 +15,10 @@ namespace DocsPrelude
 {
     public abstract partial class Ambient
     {
-        protected JobsOptionsBuilder<TimeJobEntity, CronJobEntity> options = null!;
+        protected JobsOptionsBuilder options = null!;
         protected IJobScheduler scheduler = null!;
-        protected ITimeJobManager<TimeJobEntity> timeJobManager = null!;
-        protected ICronJobManager<CronJobEntity> cronJobManager = null!;
+        protected ITimeJobManager timeJobManager = null!;
+        protected ICronJobManager cronJobManager = null!;
         protected JobsRequestSerializationOptions requestSerialization = null!;
         protected IUnitOfWorkFactory factory = null!;
         protected AppDbContext db = null!;

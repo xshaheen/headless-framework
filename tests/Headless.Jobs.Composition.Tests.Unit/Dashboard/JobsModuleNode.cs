@@ -31,14 +31,13 @@ internal sealed class JobsModuleNode : IAsyncDisposable
 
     public JobsModule Module => Services.GetRequiredService<JobsModule>();
 
-    public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store =>
-        Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    public IJobPersistenceProvider Store => Services.GetRequiredService<IJobPersistenceProvider>();
 
     public static JobsModuleNode Create(
         FakeTimeProvider time,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? sharedStore = null,
+        IJobPersistenceProvider? sharedStore = null,
         string nodeId = "node-a",
-        Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter>? backend = null,
+        Func<JobsDashboardBackend, IJobsDashboardReaderWriter>? backend = null,
         Action<IServiceCollection>? configure = null
     )
     {

@@ -233,11 +233,7 @@ public sealed class CronExpressionCacheTests : TestBase
             Request = [],
         };
 
-    private static JobsEfCorePersistenceProvider<
-        JobsDbContext,
-        TimeJobEntity,
-        CronJobEntity
-    > _CreateProviderWithoutDatabase(ICache cache)
+    private static JobsEfCorePersistenceProvider<JobsDbContext> _CreateProviderWithoutDatabase(ICache cache)
     {
         var options = new DbContextOptionsBuilder<JobsDbContext>().UseSqlite("DataSource=:memory:").Options;
         var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
@@ -249,7 +245,7 @@ public sealed class CronExpressionCacheTests : TestBase
         return _CreateProvider(dbContextFactory, options, cache);
     }
 
-    private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _CreateProvider(
+    private static JobsEfCorePersistenceProvider<JobsDbContext> _CreateProvider(
         IDbContextFactory<JobsDbContext> dbContextFactory,
         DbContextOptions<JobsDbContext> options,
         ICache? cache = null
@@ -267,7 +263,7 @@ public sealed class CronExpressionCacheTests : TestBase
             ownerIdentity,
             schedulerOptions,
             cache,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+            new EfCoreCasJobsClaimStrategy<JobsDbContext>(
                 dbContextFactory,
                 TimeProvider.System,
                 guidGenerator,
@@ -302,7 +298,7 @@ public sealed class CronExpressionCacheTests : TestBase
 
             var services = new ServiceCollection()
                 .AddEntityFrameworkSqlite()
-                .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+                .AddSingleton(new JobsEfCoreOptionBuilder())
                 .AddSingleton(new JobsStorageOptions())
                 .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
                 .BuildServiceProvider();
@@ -321,9 +317,8 @@ public sealed class CronExpressionCacheTests : TestBase
 
         public JobsDbContext CreateDbContext() => new(_options);
 
-        public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> CreateProvider(
-            ICache? cache = null
-        ) => _CreateProvider(this, _options, cache);
+        public JobsEfCorePersistenceProvider<JobsDbContext> CreateProvider(ICache? cache = null) =>
+            _CreateProvider(this, _options, cache);
 
         public async Task SeedCronJobsAsync(params CronJobEntity[] cronJobs)
         {

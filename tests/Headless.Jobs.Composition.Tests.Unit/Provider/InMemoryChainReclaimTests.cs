@@ -86,14 +86,12 @@ public sealed class InMemoryChainReclaimTests : TestBase
             services.AddSingleton<TimeProvider>(_clock);
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = _LeaseDuration });
-            DeadNode = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(
-                services.BuildServiceProvider()
-            );
+            DeadNode = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
         }
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> DeadNode { get; }
+        public IJobPersistenceProvider DeadNode { get; }
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> LiveNode => DeadNode;
+        public IJobPersistenceProvider LiveNode => DeadNode;
 
         public void Advance(TimeSpan by) => _clock.Advance(by);
 

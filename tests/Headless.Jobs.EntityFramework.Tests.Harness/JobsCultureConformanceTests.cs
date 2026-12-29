@@ -129,7 +129,7 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
             summary.UICulture.Should().Be(_UICulture);
 
             var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
-            var runNow = new CronJobOccurrenceEntity<CronJobEntity>
+            var runNow = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
@@ -151,13 +151,7 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
                 UICulture = _UpdatedUICulture,
             };
             var updated = await persistence.UpdateCronJobsAtomicallyAsync(
-                [
-                    new CronJobAtomicUpdate<CronJobEntity>(
-                        edited,
-                        definition.ScheduleRevision,
-                        NextOccurrenceFactory: null
-                    ),
-                ],
+                [new CronJobAtomicUpdate(edited, definition.ScheduleRevision, NextOccurrenceFactory: null)],
                 now,
                 ct
             );
@@ -172,6 +166,6 @@ public abstract class JobsCultureConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Persistence(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 }

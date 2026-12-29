@@ -7,7 +7,7 @@ namespace Headless.Jobs.Provider;
 // Attempt history. Each run's attempts live in a list under one lock. A close runs only after the compare-and-swap
 // that moved the run won, so an attempt never closes twice. An open checks the run and appends under the same lock,
 // so a sweep that moves the run while the open is in flight closes the attempt the open appended instead of missing it.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     private const string _LeaseLapsedReason = "Lease lapsed while running!";
     private const string _NodeNotAliveReason = "Node is not alive!";
@@ -306,7 +306,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private bool _TryRemoveOccurrence(KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>> expected)
+    private bool _TryRemoveOccurrence(KeyValuePair<Guid, CronJobOccurrenceEntity> expected)
     {
         if (
             !_TryRemoveSlotRow(

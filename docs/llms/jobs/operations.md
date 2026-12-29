@@ -274,7 +274,7 @@ Every execution of a time job or cron occurrence is stored as an attempt, so a r
   - `Released` when a stopping node hands the run back.
 - **Times.** `StartedAt` and `EndedAt` are UTC. A close the store writes for a sweep has no known start, so `StartedAt` stays `null`, and the reason (`Node is not alive!`, `Lease lapsed while running!`, or the stop reason) is in `ExceptionMessage`.
 - **Reads.** `IJobPersistenceProvider.GetTimeJobAttemptsAsync(id)` and `GetCronJobOccurrenceAttemptsAsync(id)` return a run's attempts in number order, the open one last.
-- **Model.** The built-in model customizer and `JobsDbContext` map both tables. A model you manage maps them through `FinalizeJobsModel<TTimeJob>(this)`. A model without them has no attempt history, and the dashboard's late-run figure then reports none.
+- **Model.** The built-in model customizer and `JobsDbContext` map both tables. A model you manage maps them through `FinalizeJobsModel(this)`. A model without them has no attempt history, and the dashboard's late-run figure then reports none.
 
 ## Failure fingerprint
 

@@ -18,15 +18,11 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class TimedDescendantGatingProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -34,10 +30,10 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
-    private static FakeTimeJob _Parent(JobStatus status, Guid? id = null) =>
+    private static TimeJobEntity _Parent(JobStatus status, Guid? id = null) =>
         new()
         {
             Id = id ?? Guid.NewGuid(),
@@ -46,7 +42,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             ScheduledAt = _Now.AddMinutes(-1),
         };
 
-    private static FakeTimeJob _TimedChild(
+    private static TimeJobEntity _TimedChild(
         Guid parentId,
         RunCondition condition,
         DateTimeOffset scheduledAt,
@@ -62,7 +58,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
             ScheduledAt = scheduledAt,
         };
 
-    private static FakeTimeJob _NonTimedChild(Guid parentId, RunCondition condition, Guid? id = null) =>
+    private static TimeJobEntity _NonTimedChild(Guid parentId, RunCondition condition, Guid? id = null) =>
         new()
         {
             Id = id ?? Guid.NewGuid(),
@@ -279,7 +275,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
     public async Task immediate_acquire_leases_the_non_timed_subtree_not_only_the_root()
     {
         var (provider, _) = _Create();
-        var root = new FakeTimeJob
+        var root = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "root",

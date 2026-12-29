@@ -28,12 +28,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     [Fact]
     public void every_type_that_carries_a_run_to_execution_must_carry_the_recovery_stamp()
     {
-        var carriers = new[]
-        {
-            typeof(CronJobOccurrenceEntity<CronJobEntity>),
-            typeof(JobExecutionState),
-            typeof(JobContext),
-        };
+        var carriers = new[] { typeof(CronJobOccurrenceEntity), typeof(JobExecutionState), typeof(JobContext) };
 
         foreach (var carrier in carriers)
         {
@@ -51,10 +46,10 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     [Fact]
     public void the_durable_row_derives_its_recovery_marker_from_the_stamp()
     {
-        var ordinary = new CronJobOccurrenceEntity<CronJobEntity>();
+        var ordinary = new CronJobOccurrenceEntity();
         ordinary.IsRecoveryRun.Should().BeFalse();
 
-        var recovered = new CronJobOccurrenceEntity<CronJobEntity> { RecoveredFrom = _EarliestMissed };
+        var recovered = new CronJobOccurrenceEntity { RecoveredFrom = _EarliestMissed };
         recovered.IsRecoveryRun.Should().BeTrue("the marker is derived from the stamp so the two can never disagree");
     }
 

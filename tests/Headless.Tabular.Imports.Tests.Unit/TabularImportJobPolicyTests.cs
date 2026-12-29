@@ -31,7 +31,7 @@ public sealed class TabularImportJobPolicyTests : TestBase
 
         // then
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var confirm = await scheduler.EnqueueAsync(new TabularImportConfirmArgs("tenant-1", "import-1"), AbortToken);
         var sweep = await scheduler.EnqueueAsync<TabularImportSweepJob>(AbortToken);
         (await store.GetTimeJobByIdAsync(confirm, AbortToken))!.Retries.Should().Be(5);

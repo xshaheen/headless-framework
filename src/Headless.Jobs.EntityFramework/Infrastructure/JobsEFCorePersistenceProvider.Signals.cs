@@ -25,10 +25,8 @@ namespace Headless.Jobs.Infrastructure;
 //   Level 2: TimeJobs member rows (single statement ORDER BY Id)
 //   Level 3: TimeJobs completion row
 //   Level 4: JobSignalKeys rows (single statement ORDER BY ScopeKey, SignalName, Occurrence)
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     // Internal signal thrown before any write when a narrow-lock Reserved probe races with parent arming or stranded
     // timeout; causes the enclosing transaction or savepoint to roll back and restart with full settlement locks.
@@ -125,7 +123,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x => x.Id == readerJobId && x.WorkflowId != null && x.WorkflowId == workflowId)
                     .Select(x => new
@@ -153,7 +151,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && currentId is { } targetId; hop++)
                 {
                     var ancestor = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == targetId && x.WorkflowId != null && x.WorkflowId == workflowId)
                         .Select(x => new
@@ -380,10 +378,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Enqueue_Reservation
 
-    private static List<TTimeJob> _CollectAndValidateWorkflowWaits(TTimeJob root)
+    private static List<TimeJobEntity> _CollectAndValidateWorkflowWaits(TimeJobEntity root)
     {
-        var flattened = new List<TTimeJob>();
-        var pending = new Stack<TTimeJob>();
+        var flattened = new List<TimeJobEntity>();
+        var pending = new Stack<TimeJobEntity>();
         pending.Push(root);
         while (pending.Count > 0)
         {
@@ -405,7 +403,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private async Task<List<ExpiredUnmatchedSignalReply>> _ReserveWorkflowSignalKeysAsync(
         TDbContext dbContext,
         Guid workflowId,
-        List<TTimeJob> waits,
+        List<TimeJobEntity> waits,
         CancellationToken cancellationToken
     )
     {
@@ -613,7 +611,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string Occurrence,
         Guid OwnerJobId,
         string? ExpectedVersion,
-        TTimeJob Wait
+        TimeJobEntity Wait
     );
 
     private sealed record ExistingSignalKeyMeta(
@@ -1627,7 +1625,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var wait = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == waitJobId)
             .Select(x => new
@@ -1652,7 +1650,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         var parent = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == parentId)
             .Select(x => new
@@ -1696,7 +1694,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         var parent = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == parentId)
             .Select(x => new
@@ -1736,7 +1734,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var preWorkflowId = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == waitRow.Key)
             .Select(x => x.WorkflowId)
@@ -1790,7 +1788,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return WorkflowWaitTimeoutResult.AlreadySettled;
         }
 
-        var table = JobsLeaseRows.TimeJobs<TTimeJob>(dbContext);
+        var table = JobsLeaseRows.TimeJobs(dbContext);
         var addressed = JobsLeaseRows.On(table, waitRow);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
@@ -1823,7 +1821,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 StringComparison.Ordinal
             );
             var cancelSet = JobsRowSet
-                .For<TTimeJob>(dbContext)
+                .For<TimeJobEntity>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
                 .Value(nameof(TimeJobEntity.CancelRequested), value: true);
             if (isSqlite)
@@ -1897,7 +1895,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             // Never act on a Reserved key: hand back unarmed.
             var releaseSet = JobsRowSet
-                .For<TTimeJob>(dbContext)
+                .For<TimeJobEntity>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                 .Value(nameof(TimeJobEntity.ScheduledAt), (DateTimeOffset?)null)
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
@@ -1917,7 +1915,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         )
         {
             var releaseSet = JobsRowSet
-                .For<TTimeJob>(dbContext)
+                .For<TimeJobEntity>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
             var released = await FencedRows
@@ -1932,7 +1930,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var timeoutMessage =
             $"Workflow wait timed out waiting for signal '{waitJob.SignalName}' (occurrence '{waitJob.SignalOccurrence}').";
         var failSet = JobsRowSet
-            .For<TTimeJob>(dbContext)
+            .For<TimeJobEntity>(dbContext)
             .Value(nameof(TimeJobEntity.Status), JobStatus.Failed)
             .Value(nameof(TimeJobEntity.FailureFingerprint), JobFailureFingerprints.WaitTimedOut)
             .Value(nameof(TimeJobEntity.ExceptionMessage), timeoutMessage)
@@ -2013,7 +2011,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         !_IsSignalKeysMapped(probeContext)
                             ? Task.FromResult(false)
                             : probeContext
-                                .Set<TTimeJob>()
+                                .Set<TimeJobEntity>()
                                 .AsNoTracking()
                                 .AnyAsync(
                                     x =>
@@ -2041,7 +2039,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     discardedAfterCommit.Clear();
 
                     var waitChildIds = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x =>
                             x.ParentId == row.Key
@@ -2072,15 +2070,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // Apply fenced parent settlement write.
                     var outcome = await JobsClaimedWrite
                         .ApplyAsync(
-                            JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                            JobsLeaseRows.TimeJobs(dbContext),
                             dbContext,
                             row,
                             functionContexts,
-                            MappingExtensions.TimeJobWrite<TTimeJob>(
-                                dbContext,
-                                functionContexts,
-                                TimeProvider.GetUtcNow()
-                            ),
+                            MappingExtensions.TimeJobWrite(dbContext, functionContexts, TimeProvider.GetUtcNow()),
                             ct
                         )
                         .ConfigureAwait(false);
@@ -2124,7 +2118,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                         // Re-read the parent's persisted terminal stamp and selected decision path.
                         var parentState = await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AsNoTracking()
                             .Where(x => x.Id == row.Key)
                             .Select(x => new
@@ -2352,7 +2346,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ToArray();
 
             var parents = await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AsNoTracking()
                 .Where(x => ((IEnumerable<Guid>)parentIds).Contains(x.Id))
                 .Select(x => new
@@ -2452,7 +2446,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        var jobs = dbContext.Set<TTimeJob>();
+        var jobs = dbContext.Set<TimeJobEntity>();
         var strandedWaits = await jobs.AsNoTracking()
             .Where(x =>
                 x.Function == JobContract.WorkflowWaitFunction
@@ -2656,7 +2650,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
         {
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => x.Id == waitJob.Id)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -2856,7 +2850,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .Where(x => x.Id == waitJob.Id && x.Status == JobStatus.Idle)
             .ExecuteUpdateAsync(
                 setters =>
@@ -2943,7 +2937,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var armedAt = waitJob.WaitArmedAt ?? armAt ?? now;
         await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .Where(x => x.Id == waitJob.Id)
             .ExecuteUpdateAsync(
                 setters =>
@@ -3090,7 +3084,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var armedAt = waitJob.WaitArmedAt;
             var scheduledAt = waitJob.ScheduledAt;
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => x.Id == waitJob.Id)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -3212,7 +3206,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         foreach (var chunk in immediateIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Idle)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -3245,7 +3239,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
 
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => x.Id == child.Id && x.Status == JobStatus.Idle)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -3315,7 +3309,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         foreach (var chunk in toSkip.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Idle)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -3346,7 +3340,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var jobs = dbContext.Set<TTimeJob>();
+        var jobs = dbContext.Set<TimeJobEntity>();
         return jobs.Where(x =>
                 x.WorkflowId != null
                 && x.WorkflowId == workflowId
@@ -3585,7 +3579,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         foreach (var chunk in skippedIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
             var chunkWaits = await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AsNoTracking()
                 .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Function == JobContract.WorkflowWaitFunction)
                 .Select(x => new
@@ -3654,7 +3648,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && currentParentId is { } pid; hop++)
         {
             var parent = await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AsNoTracking()
                 .Where(x => x.Id == pid)
                 .Select(x => new
@@ -4033,7 +4027,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return [];
         }
 
-        var jobs = dbContext.Set<TTimeJob>();
+        var jobs = dbContext.Set<TimeJobEntity>();
         var discovered = new HashSet<Guid>(rootJobIds);
         var frontier = new List<Guid>(discovered);
 
@@ -4082,7 +4076,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var distinctIds = ids.Distinct().ToArray();
         var provider = dbContext.Database.ProviderName;
-        var jobs = JobsEntityTable.For<TTimeJob>(dbContext);
+        var jobs = JobsEntityTable.For<TimeJobEntity>(dbContext);
         var table = jobs.Name;
         var leaseCols = JobsLeaseColumns.For(jobs);
 
@@ -4302,7 +4296,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         var provider = dbContext.Database.ProviderName;
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);

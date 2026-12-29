@@ -45,29 +45,25 @@ public sealed class PostgreSqlEnqueueAtomicityTests(PostgreSqlJobsCoordinationFi
 
             var viaJobs = () => unitOfWork.Jobs.EnqueueAsync<CoordinatedJob>(ct);
             var viaTime = () =>
-                unitOfWork
-                    .TimeJobs<TimeJobEntity>()
-                    .AddAsync(
-                        new TimeJobEntity
-                        {
-                            Id = Guid.NewGuid(),
-                            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                            ScheduledAt = FixedInstants.FarFuture,
-                        },
-                        ct
-                    );
+                unitOfWork.TimeJobs.AddAsync(
+                    new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                        ScheduledAt = FixedInstants.FarFuture,
+                    },
+                    ct
+                );
             var viaCron = () =>
-                unitOfWork
-                    .CronJobs<CronJobEntity>()
-                    .AddAsync(
-                        new CronJobEntity
-                        {
-                            Id = Guid.NewGuid(),
-                            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                            Expression = "0 0 * * *",
-                        },
-                        ct
-                    );
+                unitOfWork.CronJobs.AddAsync(
+                    new CronJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                        Expression = "0 0 * * *",
+                    },
+                    ct
+                );
 
             await viaJobs.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");
             await viaTime.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");

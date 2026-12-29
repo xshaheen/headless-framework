@@ -29,7 +29,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var locked = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -79,7 +79,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -109,9 +109,9 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
                             Expression = "* * * * *",
                         }
                     );
-                db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                db.Set<CronJobOccurrenceEntity>()
                     .Add(
-                        new CronJobOccurrenceEntity<CronJobEntity>
+                        new CronJobOccurrenceEntity
                         {
                             Id = fallbackOccurrenceId,
                             CronJobId = cronId,
@@ -167,7 +167,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var child = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -223,7 +223,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity { Id = Guid.NewGuid(), Function = "cancel" };
             await persistence.AddTimeJobsAsync([job], ct);
             var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
@@ -262,7 +262,7 @@ public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixtu
 }
 
 internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlMappedJobsDbContext> options)
-    : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    : JobsDbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -279,7 +279,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
             entity.Property(x => x.ScheduledAt).HasColumnName("run_on");
             entity.Property(x => x.ParentId).HasColumnName("parent_key");
         });
-        modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>(entity =>
+        modelBuilder.Entity<CronJobOccurrenceEntity>(entity =>
         {
             entity.ToTable("native_cron_occurrences", "mapped_jobs");
             entity.Property(x => x.Id).HasColumnName("occurrence_id");

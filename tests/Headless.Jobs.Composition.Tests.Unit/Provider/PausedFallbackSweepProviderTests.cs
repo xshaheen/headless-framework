@@ -16,24 +16,20 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class PausedFallbackSweepProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     [Fact]
     public async Task fallback_sweep_skips_occurrences_of_a_paused_definition()
     {
         var provider = _Create();
-        var paused = new FakeCronJob
+        var paused = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "paused",
             Expression = "* * * * *",
             IsPaused = true,
         };
-        var active = new FakeCronJob
+        var active = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "active",
@@ -57,7 +53,7 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
         stored[pausedLapsed.Id].Lease.Holder.Should().Be("node-b");
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
@@ -65,17 +61,17 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
         services.AddSingleton(
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
-        FakeCronJob definition,
+    private static CronJobOccurrenceEntity _Occurrence(
+        CronJobEntity definition,
         JobStatus status,
         string? owner,
         DateTimeOffset? lockedUntil
     )
     {
-        return new CronJobOccurrenceEntity<FakeCronJob>
+        return new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Function = definition.Function,

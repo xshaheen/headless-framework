@@ -4,6 +4,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Jobs.Provider;
 using Headless.MultiTenancy;
 using Headless.Reliability;
 using Headless.Testing.Tests;
@@ -11,6 +12,7 @@ using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.MultiTenancy;
 
@@ -227,7 +229,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         // Updates bypass the schedule middleware, so the cron system-scope rule must hold on the
         // update paths too — otherwise providers diverge on whether the tenant lands.
         var (manager, persistence) = _CreateManager(ambient: null);
-        var cronManager = (ICronJobManager<CronJobEntity>)manager;
+        var cronManager = (ICronJobManager)manager;
         var cron = new CronJobEntity
         {
             Function = _Function,
@@ -242,7 +244,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
-                Arg.Any<CronJobAtomicUpdate<CronJobEntity>[]>(),
+                Arg.Any<CronJobAtomicUpdate[]>(),
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<CancellationToken>()
             );
@@ -458,6 +460,66 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         root.TenantId.Should().BeNull();
     }
 
+    [Fact]
+    public async Task update_on_a_reread_in_memory_chain_with_a_system_job_child_succeeds_under_an_ambient_tenant()
+    {
+        var clock = new FakeTimeProvider(_NotDueAt.AddDays(-1));
+        var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
+        using var providerServices = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddSingleton<IGuidGenerator>(guidGenerator)
+            .AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" })
+            .BuildServiceProvider();
+        var persistence = new JobsInMemoryPersistenceProvider(providerServices);
+
+        string? currentAmbient = null;
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns(_ => currentAmbient);
+
+        var dispatcher = Substitute.For<IJobsDispatcher>();
+        dispatcher.IsEnabled.Returns(false);
+
+        var signals = new JobsPostCommitSignalService(
+            TestActivationBarrier.Opened(),
+            clock,
+            Substitute.For<ILogger<JobsPostCommitSignalService>>()
+        );
+        _workers.Add(signals);
+
+        ITimeJobManager manager = new JobsManagerFacade(
+            new JobsManager(
+                persistence,
+                Substitute.For<IJobsHostScheduler>(),
+                clock,
+                guidGenerator,
+                Substitute.For<IJobsNotificationHubSender>(),
+                new JobsExecutionContext(),
+                dispatcher,
+                new CronScheduleCache(TimeZoneInfo.Utc),
+                signals,
+                _Registry(),
+                Substitute.For<ILogger<JobsManager>>(),
+                currentTenant: tenant,
+                tenancyOptions: Options.Create(new JobsTenancyOptions())
+            )
+        );
+
+        var child = _Job(isSystemJob: true);
+        child.RunCondition = RunCondition.OnSuccess;
+        var root = _Job(tenantId: "t1", children: [child]);
+
+        var added = await manager.AddAsync(root, AbortToken);
+        var loaded = (await persistence.GetTimeJobByIdAsync(added.Id, AbortToken))!;
+        loaded.Children.Should().ContainSingle().Which.IsSystemJob.Should().BeFalse();
+
+        currentAmbient = "t1";
+        loaded.Description = "edited";
+
+        var updated = await manager.UpdateAsync(loaded, AbortToken);
+
+        updated.IsSucceeded.Should().BeTrue();
+    }
+
     private static TimeJobEntity _Job(
         string? tenantId = null,
         bool isSystemJob = false,
@@ -474,17 +536,14 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         };
     }
 
-    private (
-        ITimeJobManager<TimeJobEntity> Manager,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence
-    ) _CreateManager(
+    private (ITimeJobManager Manager, IJobPersistenceProvider Persistence) _CreateManager(
         string? ambient,
         bool rejectCrossTenant = false,
         bool requireTenant = false,
         Action<BaseJobEntity>? mutateTenantInMiddleware = null
     )
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         var tenant = Substitute.For<ICurrentTenant>();
         tenant.Id.Returns(ambient);
         var dispatcher = Substitute.For<IJobsDispatcher>();
@@ -497,7 +556,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         );
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             Substitute.For<IJobsHostScheduler>(),
             TimeProvider.System,
@@ -508,7 +567,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
             new CronScheduleCache(TimeZoneInfo.Utc),
             signals,
             _Registry(mutateTenantInMiddleware),
-            Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>(),
+            Substitute.For<ILogger<JobsManager>>(),
             currentTenant: tenant,
             tenancyOptions: Options.Create(
                 new JobsTenancyOptions
@@ -521,7 +580,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         // These scenarios exercise ambient-tenant validation on the Add path through the autonomous facade (no
         // unit) — the "no unit of work" branch of the guarantee matrix.
-        var facade = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
+        var facade = new JobsManagerFacade(manager);
 
         return (facade, persistence);
     }

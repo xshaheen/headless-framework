@@ -152,7 +152,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var unlimited = _CronDefinition();
         unlimited.Function = TestJobs.OrdersShip;
         await store.InsertCronJobsAsync([limited, unlimited], AbortToken);
-        var expected = new CronJobOccurrenceEntity<CronJobEntity>
+        var expected = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = unlimited.Id,
@@ -162,7 +162,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
             [
                 .. Enumerable
                     .Range(0, 100)
-                    .Select(index => new CronJobOccurrenceEntity<CronJobEntity>
+                    .Select(index => new CronJobOccurrenceEntity
                     {
                         Id = Guid.NewGuid(),
                         CronJobId = limited.Id,
@@ -346,7 +346,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         await store.AddTimeJobsAsync([limited, unlimited], AbortToken);
         var definition = _CronDefinition();
         await store.InsertCronJobsAsync([definition], AbortToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
@@ -391,10 +391,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
 
     private static FakeTimeProvider _Clock() => new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
-    private static async Task<int> _LiveLeasesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        TimeProvider clock
-    )
+    private static async Task<int> _LiveLeasesAsync(IJobPersistenceProvider store, TimeProvider clock)
     {
         var now = clock.GetUtcNow();
         var timeJobs = await store.GetTimeJobsAsync(x => x.Function == TestJobs.BillingCloseDay, AbortToken);
@@ -437,8 +434,8 @@ public sealed class JobsClusterConcurrencyTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
         };
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider provider) =>
-        provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IServiceProvider provider) =>
+        provider.GetRequiredService<IJobPersistenceProvider>();
 
     private static ServiceProvider _Provider(TimeProvider clock)
     {

@@ -6,9 +6,7 @@ namespace Headless.Jobs.Provider;
 
 // The change marker: every write stamps its row from one counter, so markers are unique across every table and only
 // ever move forward, and change reads range over them.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     private readonly Lock _changeMarkerLock = new();
     private DateTimeOffset _lastChangeMarker = DateTimeOffset.MinValue;

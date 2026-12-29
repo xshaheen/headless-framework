@@ -24,9 +24,9 @@ public sealed class JobsEntityTableTests : TestBase
 
         JobsEntityTable.For<TimeJobEntity>(second).Should().BeSameAs(table);
         TimeJobRelationalMapping
-            .Create<JobsDbContext, TimeJobEntity>(second)
+            .Create<JobsDbContext>(second)
             .Should()
-            .BeSameAs(TimeJobRelationalMapping.Create<JobsDbContext, TimeJobEntity>(first));
+            .BeSameAs(TimeJobRelationalMapping.Create<JobsDbContext>(first));
     }
 
     [Fact]
@@ -92,13 +92,13 @@ public sealed class JobsEntityTableTests : TestBase
         JobCompensationDescriptorRelationalMapping.Create(context).WorkflowIdStepOrdinalIndex.Should().NotBeNull();
         JobSignalKeyRelationalMapping.Create(context).WorkflowIdIndex.Should().NotBeNull();
         JobSignalQuotaBucketRelationalMapping.TryCreate(context).Should().NotBeNull();
-        TimeJobRelationalMapping.Create<JobsDbContext, TimeJobEntity>(context).ClaimableIndex.Should().NotBeNull();
+        TimeJobRelationalMapping.Create<JobsDbContext>(context).ClaimableIndex.Should().NotBeNull();
         CronOccurrenceRelationalMapping
-            .Create<JobsDbContext, CronJobEntity>(context)
+            .Create<JobsDbContext>(context)
             .Lease.Should()
-            .Be(JobsLeaseColumns.For(JobsEntityTable.For<CronJobOccurrenceEntity<CronJobEntity>>(context)));
+            .Be(JobsLeaseColumns.For(JobsEntityTable.For<CronJobOccurrenceEntity>(context)));
         CronDefinitionRelationalMapping
-            .Create<JobsDbContext, CronJobEntity>(context)
+            .Create<JobsDbContext>(context)
             .Table.Should()
             .Be(JobsEntityTable.For<CronJobEntity>(context).Name);
     }

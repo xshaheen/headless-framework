@@ -215,7 +215,7 @@ public static class JobsCompensationScenarios
         CancellationToken ct
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var markFailedNoRetries = new JobOptions { Retries = 0, OnNodeDeath = NodeDeathPolicy.MarkFailed };
 
@@ -438,7 +438,7 @@ public static class JobsCompensationScenarios
             ct
         );
 
-        var store = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = survivor.GetRequiredService<IJobPersistenceProvider>();
         var undo = (await store.GetTimeJobByIdAsync(undoId, ct))!;
         undo.Status.Should().BeOneOf(JobsScenarioReads.Success);
         undo.RetryCount.Should().Be(1, "only the lost attempt was charged");
@@ -478,7 +478,7 @@ public static class JobsCompensationScenarios
             ct
         );
 
-        var store = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = survivor.GetRequiredService<IJobPersistenceProvider>();
         var undo = (await store.GetTimeJobByIdAsync(undoId, ct))!;
         undo.Status.Should().Be(JobStatus.Failed);
         undo.RetryCount.Should().Be(1);
@@ -498,7 +498,7 @@ public static class JobsCompensationScenarios
         CancellationToken ct
     )
     {
-        var store = deadNode.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = deadNode.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = CompensationTestModule.RegisterRun(correlation);
         var builder = JobWorkflow
@@ -542,7 +542,7 @@ public static class JobsCompensationScenarios
         // then: the undo waits for its next claim with the lost attempt charged, whatever budget it has left
         counts.Released.Should().Be(1);
         counts.MarkedFailed.Should().Be(0, "a recovery leaves a spent budget to the next claim");
-        var survivorStore = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var survivorStore = survivor.GetRequiredService<IJobPersistenceProvider>();
         var released = (await survivorStore.GetTimeJobByIdAsync(undoId, ct))!;
         released.Status.Should().Be(JobStatus.Idle);
         released.RetryCount.Should().Be(1);
@@ -636,7 +636,7 @@ public static class JobsCompensationScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 4a. Cancel while active step is running + idle successor exists: drains active, cancels idle, runs undos.
         {
@@ -745,7 +745,7 @@ public static class JobsCompensationScenarios
     public static async Task UndoFailureAndAttemptTimeoutAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // Undo hangs past AttemptTimeout -> lease renewal refused & reclaimed -> CompensationFailed.
 
@@ -814,7 +814,7 @@ public static class JobsCompensationScenarios
     public static async Task DispatchGraceAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // Dispatch grace expires a workflow step whose function has no compatible host,
         // while a standalone job with an unknown function stays exempt.
@@ -1141,7 +1141,7 @@ public static class JobsCompensationScenarios
         CancellationToken ct
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var correlation = Guid.NewGuid().ToString("N");
 
@@ -1229,8 +1229,8 @@ public static class JobsCompensationScenarios
     public static async Task UndoImmutabilityDeletionAndPurgeRulesAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = CompensationTestModule.RegisterRun(correlation);
         probe.AlwaysFailUndo.Add("u-fail-imm");
@@ -1363,7 +1363,7 @@ public static class JobsCompensationScenarios
     }
 
     private static async Task _WaitForWaitArmedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         string stepName,
         CancellationToken ct
@@ -1386,7 +1386,7 @@ public static class JobsCompensationScenarios
     }
 
     private static async Task _SetStatusAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         JobStatus status,
         CancellationToken ct
@@ -1396,7 +1396,7 @@ public static class JobsCompensationScenarios
     }
 
     private static Task<int> _WriteStatusAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         JobStatus status,
         CancellationToken ct
@@ -1414,7 +1414,7 @@ public static class JobsCompensationScenarios
     }
 
     private static async Task _LapseAndReclaimToFailAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<Guid, CancellationToken, Task> lapseLeaseAsync,
         Guid jobId,
         CancellationToken ct
@@ -1428,7 +1428,7 @@ public static class JobsCompensationScenarios
     }
 
     private static async Task _RunCompletionStepAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )
@@ -1437,7 +1437,7 @@ public static class JobsCompensationScenarios
     }
 
     private static async Task<FencedRow<Guid>> _RunCompletionStepReturningTokenAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )

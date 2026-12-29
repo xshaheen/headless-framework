@@ -169,7 +169,7 @@ public sealed class JobsHostManifestTests : TestBase
         _Provider(options: null, settings);
 
     private static ServiceProvider _Provider(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? options,
+        Action<JobsOptionsBuilder>? options,
         params (string Key, string Value)[] settings
     )
     {

@@ -15,13 +15,9 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class JoinGroupProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
@@ -30,16 +26,16 @@ public sealed class JoinGroupProviderTests : TestBase
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
     // A succeeded fan-out node with two due branches and a due join, as the manager links them at enqueue.
-    private static (FakeTimeJob FanOut, FakeTimeJob First, FakeTimeJob Second, FakeTimeJob Join) _Group(
+    private static (TimeJobEntity FanOut, TimeJobEntity First, TimeJobEntity Second, TimeJobEntity Join) _Group(
         JobStatus firstStatus,
         JobStatus secondStatus
     )
     {
-        var fanOut = new FakeTimeJob
+        var fanOut = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fan-out",
@@ -56,7 +52,7 @@ public sealed class JoinGroupProviderTests : TestBase
         return (fanOut, first, second, join);
     }
 
-    private static FakeTimeJob _Child(Guid parentId, string function, JobStatus status) =>
+    private static TimeJobEntity _Child(Guid parentId, string function, JobStatus status) =>
         new()
         {
             Id = Guid.NewGuid(),

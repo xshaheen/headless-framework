@@ -203,13 +203,13 @@ public sealed class SqlServerTimeJobDueIndexTests(SqlServerJobsCoordinationFixtu
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
+                new TimeJobConfigurations(
                     HeadlessStorageDefaults.Schema,
                     StorageNamingStyle.PascalCase,
                     "Latin1_General_100_BIN2"
                 )
             );
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 }

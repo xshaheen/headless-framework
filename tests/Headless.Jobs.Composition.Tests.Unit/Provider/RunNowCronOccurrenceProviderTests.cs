@@ -25,7 +25,7 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
             .AddSingleton<TimeProvider>(clock)
             .AddHeadlessGuidGenerator()
             .BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var provider = new JobsInMemoryPersistenceProvider(services);
         var cron = new CronJobEntity
         {
             Id = Guid.NewGuid(),
@@ -33,7 +33,7 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
             Expression = "0 0 * * * *",
         };
         await provider.InsertCronJobsAsync([cron], AbortToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,

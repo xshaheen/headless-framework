@@ -55,7 +55,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
                     await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    var timeJobs = unitOfWork.TimeJobs<TimeJobEntity>();
+                    var timeJobs = unitOfWork.TimeJobs;
                     await enqueueAsync(timeJobs.AddAsync, timeJobs.AddBatchAsync, innerCt);
                 },
                 ct
@@ -127,7 +127,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
                     await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    (await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt)).Should().NotBeNull();
+                    (await unitOfWork.TimeJobs.AddAsync(job, innerCt)).Should().NotBeNull();
                 },
                 ct
             );
@@ -207,7 +207,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
                     await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
+                    await unitOfWork.TimeJobs.AddAsync(job, innerCt);
 
                     throw sentinel;
                 },

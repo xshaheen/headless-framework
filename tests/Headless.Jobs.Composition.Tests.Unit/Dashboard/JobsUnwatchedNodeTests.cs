@@ -90,7 +90,7 @@ public sealed class JobsUnwatchedNodeTests : TestBase
     // Fails a run the way the executor does: through the job managers, which notify the dashboard after the write.
     private async Task<Guid> _FailRunAsync(WebApplication app)
     {
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([job.Id], AbortToken))
@@ -186,7 +186,7 @@ public sealed class JobsUnwatchedNodeTests : TestBase
         public async Task<Guid> NextAsync(CancellationToken cancellationToken) =>
             await _runs.Reader.ReadAsync(cancellationToken).AsTask().Bounded();
 
-        public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend<TimeJobEntity, CronJobEntity> inner)
+        public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend inner)
         {
             return InterceptedJobsDashboardBackend.Wrap(inner, (method, arguments, proceed) =>
             {

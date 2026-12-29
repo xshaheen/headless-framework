@@ -12,10 +12,6 @@ namespace Tests.Managers;
 
 public sealed class InternalJobsManagerTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private const string _ClaimOwner = "node-a@1";
 
     // The lease generation the claim drew; the manager must hand it to every fenced write it issues for the row.
@@ -32,7 +28,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(occurrenceId);
         var sut = _CreateSut(timeProvider: new FakeTimeProvider(now), guidGenerator: guidGenerator);
-        var definition = new FakeCronJob
+        var definition = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -40,20 +36,18 @@ public sealed class InternalJobsManagerTests : TestBase
             IsPaused = true,
             ScheduleRevision = 4,
         };
-        sut.Provider.PauseCronJobAsync(definition.Id, now, AbortToken).Returns((FakeCronJob?)null);
+        sut.Provider.PauseCronJobAsync(definition.Id, now, AbortToken).Returns((CronJobEntity?)null);
         sut.Provider.GetCronJobByIdAsync(definition.Id, AbortToken).Returns(definition);
         sut.Provider.ResumeCronJobAsync(
                 definition.Id,
                 definition.ScheduleRevision,
-                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>(),
+                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity?>>(),
                 now,
                 AbortToken
             )
             .Returns(call =>
             {
-                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>()(
-                    scheduleAnchor
-                )!;
+                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity?>>()(scheduleAnchor)!;
                 occurrence.Id.Should().Be(occurrenceId);
                 occurrence.ScheduledAt.Should().Be(scheduleAnchor.AddMinutes(1));
                 occurrence.Status.Should().Be(JobStatus.Idle);
@@ -117,7 +111,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var resumeTime = DateTimeOffset.Parse(resumeTimeText, CultureInfo.InvariantCulture);
         var expectedOccurrence = DateTimeOffset.Parse(expectedOccurrenceText, CultureInfo.InvariantCulture);
         var sut = _CreateSut(timeProvider: new FakeTimeProvider(resumeTime));
-        var definition = new FakeCronJob
+        var definition = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -130,13 +124,13 @@ public sealed class InternalJobsManagerTests : TestBase
         sut.Provider.ResumeCronJobAsync(
                 definition.Id,
                 definition.ScheduleRevision,
-                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>(),
+                Arg.Any<Func<DateTimeOffset, CronJobOccurrenceEntity?>>(),
                 resumeTime,
                 AbortToken
             )
             .Returns(call =>
             {
-                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?>>()(resumeTime)!;
+                var occurrence = call.Arg<Func<DateTimeOffset, CronJobOccurrenceEntity?>>()(resumeTime)!;
                 occurrence.ScheduledAt.Should().Be(expectedOccurrence);
                 occurrence.ScheduledAt.Offset.Should().Be(TimeSpan.Zero);
                 return definition;
@@ -180,15 +174,15 @@ public sealed class InternalJobsManagerTests : TestBase
         var lost = _ReleaseState(Guid.NewGuid(), JobType.TimeJob, functionName: "lost");
         sut.Provider.UpdateTimeJobsWithUnifiedContextAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(Task.FromResult<Guid[]>([owned.JobId]));
-        sut.Sender.UpdateTimeJobFromExecutionState<FakeTimeJob>(default!).ReturnsForAnyArgs(Task.CompletedTask);
+        sut.Sender.UpdateTimeJobFromExecutionState(default!).ReturnsForAnyArgs(Task.CompletedTask);
 
         var stamped = await sut.Manager.SetTickersInProgress([owned, lost], AbortToken);
 
         stamped.Should().Equal(owned);
         owned.Status.Should().Be(JobStatus.InProgress);
         lost.Status.Should().Be(JobStatus.Queued);
-        await sut.Sender.Received(1).UpdateTimeJobFromExecutionState<FakeTimeJob>(owned);
-        await sut.Sender.DidNotReceive().UpdateTimeJobFromExecutionState<FakeTimeJob>(lost);
+        await sut.Sender.Received(1).UpdateTimeJobFromExecutionState(owned);
+        await sut.Sender.DidNotReceive().UpdateTimeJobFromExecutionState(lost);
     }
 
     [Fact]
@@ -249,7 +243,7 @@ public sealed class InternalJobsManagerTests : TestBase
     public async Task should_dispatch_cron_claims_when_timed_out_notification_fails()
     {
         var sut = _CreateSut();
-        var cron = new FakeCronJob
+        var cron = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "daily-report",
@@ -257,7 +251,7 @@ public sealed class InternalJobsManagerTests : TestBase
             Retries = 3,
             RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -266,7 +260,7 @@ public sealed class InternalJobsManagerTests : TestBase
             ScheduledAt = new DateTimeOffset(2026, 8, 8, 5, 0, 0, TimeSpan.Zero),
             RetryCount = 1,
         };
-        var laterOccurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var laterOccurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -275,7 +269,7 @@ public sealed class InternalJobsManagerTests : TestBase
             ScheduledAt = occurrence.ScheduledAt.AddMinutes(1),
         };
         _TimedOutReturns(sut.Provider, occurrences: [occurrence, laterOccurrence]);
-        sut.Sender.UpdateCronOccurrenceFromExecutionState<FakeCronJob>(
+        sut.Sender.UpdateCronOccurrenceFromExecutionState(
                 Arg.Is<JobExecutionState>(state => state.JobId == occurrence.Id)
             )
             .Returns(_ => throw new InvalidOperationException("hub offline"));
@@ -294,7 +288,7 @@ public sealed class InternalJobsManagerTests : TestBase
             .RetryDelays.Should()
             .Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
         context.ScheduledAt.Should().Be(occurrence.ScheduledAt);
-        await sut.Sender.Received(2).UpdateCronOccurrenceFromExecutionState<FakeCronJob>(Arg.Any<JobExecutionState>());
+        await sut.Sender.Received(2).UpdateCronOccurrenceFromExecutionState(Arg.Any<JobExecutionState>());
         await sut
             .Provider.DidNotReceiveWithAnyArgs()
             .ReleaseAcquiredCronJobOccurrencesAsync(default!, default!, AbortToken);
@@ -755,13 +749,13 @@ public sealed class InternalJobsManagerTests : TestBase
     public async Task get_next_jobs_releases_the_rows_of_finished_claim_steps_when_a_later_step_is_cancelled()
     {
         var sut = _CreateSut();
-        var cron = new FakeCronJob
+        var cron = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
             Expression = "0 * * * * *",
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -886,13 +880,13 @@ public sealed class InternalJobsManagerTests : TestBase
     {
         var sut = _CreateSut();
         var earliestMissed = new DateTimeOffset(2026, 7, 26, 15, 0, 0, TimeSpan.Zero);
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = Guid.NewGuid(),
             ScheduledAt = earliestMissed,
             RecoveredFrom = earliestMissed,
-            CronJob = new FakeCronJob { Function = "reclaimed-recovery" },
+            CronJob = new CronJobEntity { Function = "reclaimed-recovery" },
         };
         _TimedOutReturns(sut.Provider, occurrences: [occurrence]);
 
@@ -995,8 +989,8 @@ public sealed class InternalJobsManagerTests : TestBase
     }
 
     private sealed record Sut(
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        InternalJobsManager Manager,
+        IJobPersistenceProvider Provider,
         IJobsNotificationHubSender Sender,
         IServiceProvider Services
     );
@@ -1008,7 +1002,7 @@ public sealed class InternalJobsManagerTests : TestBase
         string? liveOwner = null
     )
     {
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
         var sender = Substitute.For<IJobsNotificationHubSender>();
         var services = Substitute.For<IServiceProvider>();
         var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
@@ -1021,12 +1015,12 @@ public sealed class InternalJobsManagerTests : TestBase
             });
         services.GetService(typeof(IJobsOwnerIdentity)).Returns(ownerIdentity);
 
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var manager = new InternalJobsManager(
             provider,
             timeProvider ?? new FakeTimeProvider(new DateTimeOffset(2026, 7, 17, 10, 0, 0, TimeSpan.Zero)),
             sender,
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             guidGenerator ?? Substitute.For<IGuidGenerator>(),
             services,
@@ -1085,20 +1079,20 @@ public sealed class InternalJobsManagerTests : TestBase
         };
     }
 
-    private static void _PeekReturns(IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider, EarliestTimeJobs peek)
+    private static void _PeekReturns(IJobPersistenceProvider provider, EarliestTimeJobs peek)
     {
         // Route the cron side to empty so only the time-job pickup flows through GetNextJobs.
         provider.GetEarliestTimeJobsAsync(AbortToken).ReturnsForAnyArgs(peek);
         provider.GetAllCronJobExpressionsAsync(AbortToken).ReturnsForAnyArgs([]);
         provider
             .GetEarliestAvailableCronOccurrenceAsync(default!, AbortToken)
-            .ReturnsForAnyArgs((CronJobOccurrenceEntity<FakeCronJob>)null!);
+            .ReturnsForAnyArgs((CronJobOccurrenceEntity)null!);
     }
 
     private static void _TimedOutReturns(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        IJobPersistenceProvider provider,
         TimeJobEntity[]? timeJobs = null,
-        CronJobOccurrenceEntity<FakeCronJob>[]? occurrences = null
+        CronJobOccurrenceEntity[]? occurrences = null
     )
     {
         provider
@@ -1109,9 +1103,7 @@ public sealed class InternalJobsManagerTests : TestBase
         provider
             .QueueTimedOutCronJobOccurrencesAsync(AbortToken)
             .ReturnsForAnyArgs(
-                occurrences is null
-                    ? AsyncEnumerable.Empty<CronJobOccurrenceEntity<FakeCronJob>>()
-                    : occurrences.ToAsyncEnumerable()
+                occurrences is null ? AsyncEnumerable.Empty<CronJobOccurrenceEntity>() : occurrences.ToAsyncEnumerable()
             );
     }
 

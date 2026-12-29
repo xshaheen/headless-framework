@@ -29,8 +29,7 @@ public static class HeadlessJobsModelBuilderExtensions
     /// <exception cref="NotSupportedException">
     /// The context's provider is not PostgreSQL, SQL Server, or SQLite, the databases whose lease SQL Jobs renders.
     /// </exception>
-    public static ModelBuilder FinalizeJobsModel<TTimeJob>(this ModelBuilder builder, DbContext context)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    public static ModelBuilder FinalizeJobsModel(this ModelBuilder builder, DbContext context)
     {
         Argument.IsNotNull(builder);
         Argument.IsNotNull(context);
@@ -38,12 +37,11 @@ public static class HeadlessJobsModelBuilderExtensions
         var schema = context.GetService<JobsStorageOptions>().Schema;
         var style = JobsStorageNaming.StyleOf(context);
 
-        JobsKeyedModelConfiguration.Configure<TTimeJob>(builder, context);
-        // The occurrence type closes over the consumer's cron entity, which this method does not name, so it is read
-        // from the mapped model.
-        var occurrenceType = JobsAttemptModelConfiguration.FindOccurrenceType(builder);
+        JobsKeyedModelConfiguration.Configure(builder, context);
+        // Map occurrence indexes, leases, and attempt tables only when the consumer model mapped CronJobOccurrenceEntity.
+        var occurrenceType = builder.Model.FindEntityType(typeof(CronJobOccurrenceEntity))?.ClrType;
         JobsOccurrenceModelConfiguration.Configure(builder, occurrenceType, context);
-        JobsLeaseModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, context);
+        JobsLeaseModelConfiguration.Configure(builder, typeof(TimeJobEntity), occurrenceType, context);
         // The reservation table is not generic, so this is the one place a consumer-managed model maps it. It takes
         // its schema from the same option as every other Jobs table so an override cannot strand it in the default
         // schema.
@@ -55,7 +53,7 @@ public static class HeadlessJobsModelBuilderExtensions
         JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobCompensationDescriptorConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobWorkflowEventConfigurations.Configure(builder, schema, style, contractCollation, providerName);
-        JobsAttemptModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, schema, style);
+        JobsAttemptModelConfiguration.Configure(builder, typeof(TimeJobEntity), occurrenceType, schema, style);
         JobsInstantModelConfiguration.Configure(builder, context);
         return builder;
     }

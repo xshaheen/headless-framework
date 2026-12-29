@@ -33,7 +33,7 @@ internal static class JobsClusterClaim
     /// Plans the claim statements. <paramref name="candidateFunctions"/> is the set of functions the claim can lease, or
     /// <see langword="null"/> when the claim selects its own rows; then every limited function the host runs is locked.
     /// </summary>
-    public static async Task<JobsClusterClaimPart[]> PlanAsync<TTimeJob, TCronJob>(
+    public static async Task<JobsClusterClaimPart[]> PlanAsync(
         DbContext context,
         ISqlDialect dialect,
         JobsClusterConcurrency limits,
@@ -43,8 +43,6 @@ internal static class JobsClusterClaim
         int batchSize,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         if (!limits.HasLimits)
         {
@@ -69,8 +67,7 @@ internal static class JobsClusterClaim
             return [new(string.Empty, static () => [], batchSize)];
         }
 
-        var free = await ReserveAsync<TTimeJob, TCronJob>(context, limits, limited, cancellationToken)
-            .ConfigureAwait(false);
+        var free = await ReserveAsync(context, limits, limited, cancellationToken).ConfigureAwait(false);
         var parts = new List<JobsClusterClaimPart>(limited.Length + 1);
         if (includeUnlimited)
         {
@@ -109,14 +106,12 @@ internal static class JobsClusterClaim
     /// Locks <paramref name="functions"/> (ordinal order, limited only) in the context's current transaction and returns
     /// each one's free slots.
     /// </summary>
-    public static async Task<Dictionary<string, int>> ReserveAsync<TTimeJob, TCronJob>(
+    public static async Task<Dictionary<string, int>> ReserveAsync(
         DbContext context,
         JobsClusterConcurrency limits,
         string[] functions,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         if (functions.Length == 0)
         {
@@ -126,8 +121,8 @@ internal static class JobsClusterClaim
         await JobsKeyLock.AcquireClusterSlotsAsync(context, functions, cancellationToken).ConfigureAwait(false);
         // The count waits for a row another transaction has locked: a claim that missed a live run would pass the limit.
         var live = await _CountLiveAsync(
-                context.Set<TTimeJob>().AsNoTracking(),
-                context.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking(),
+                context.Set<TimeJobEntity>().AsNoTracking(),
+                context.Set<CronJobOccurrenceEntity>().AsNoTracking(),
                 functions,
                 cancellationToken
             )
@@ -143,18 +138,16 @@ internal static class JobsClusterClaim
     /// out. A count that comes out too low offers a job with no free slot. The claim that follows counts again and waits for
     /// the locked run, so it leases nothing and the scheduler cannot spin on that job while the lock is held.
     /// </remarks>
-    public static async Task<string[]> SaturatedAsync<TTimeJob, TCronJob>(
+    public static async Task<string[]> SaturatedAsync(
         DbContext context,
         JobsClusterConcurrency limits,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         var functions = limits.LimitedFunctions;
         var live = await _CountLiveAsync(
-                JobsSqlDialects.SkippingLocked<TTimeJob>(context),
-                JobsSqlDialects.SkippingLocked<CronJobOccurrenceEntity<TCronJob>>(context),
+                JobsSqlDialects.SkippingLocked<TimeJobEntity>(context),
+                JobsSqlDialects.SkippingLocked<CronJobOccurrenceEntity>(context),
                 functions,
                 cancellationToken
             )
@@ -163,20 +156,18 @@ internal static class JobsClusterClaim
         return [.. limits.FreeSlots(functions, live).Where(x => x.Value == 0).Select(x => x.Key)];
     }
 
-    private static async Task<Dictionary<string, int>> _CountLiveAsync<TTimeJob, TCronJob>(
-        IQueryable<TTimeJob> timeJobs,
-        IQueryable<CronJobOccurrenceEntity<TCronJob>> occurrences,
+    private static async Task<Dictionary<string, int>> _CountLiveAsync(
+        IQueryable<TimeJobEntity> timeJobs,
+        IQueryable<CronJobOccurrenceEntity> occurrences,
         string[] functions,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         // The live test reads the database clock. On PostgreSQL that is the transaction's start, which is no
         // later than now, so a lease that lapsed during the transaction still counts: the error only ever under-claims.
         var timeCounts = await timeJobs
             .Where(
-                JobsLeaseExpressions.Expand<TTimeJob>(x =>
+                JobsLeaseExpressions.Expand<TimeJobEntity>(x =>
                     functions.Contains(x.Function)
                     && (x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
                     && JobsLeaseExpressions.IsLive(x.Lease)
@@ -188,7 +179,7 @@ internal static class JobsClusterClaim
             .ConfigureAwait(false);
         var occurrenceCounts = await occurrences
             .Where(
-                JobsLeaseExpressions.Expand<CronJobOccurrenceEntity<TCronJob>>(x =>
+                JobsLeaseExpressions.Expand<CronJobOccurrenceEntity>(x =>
                     functions.Contains(x.Function)
                     && (x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
                     && JobsLeaseExpressions.IsLive(x.Lease)

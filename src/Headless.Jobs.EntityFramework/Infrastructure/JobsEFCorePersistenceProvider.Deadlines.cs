@@ -11,10 +11,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
 
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     private const int _MaxBackedOffDeadlinePeekScan = 64;
 
@@ -100,7 +98,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     var wfMapping = WorkflowInstanceRelationalMapping.Create(dbContext);
                     var set = JobsRowSet
-                        .For<TTimeJob>(dbContext)
+                        .For<TimeJobEntity>(dbContext)
                         .Value(nameof(TimeJobEntity.Status), JobStatus.Queued)
                         .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                     var statusCol = set.Column(nameof(TimeJobEntity.Status));
@@ -153,8 +151,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         + $" AND wf_exp.{wfMapping.DeadlineAt} <= {wfNowSql})";
 
                     var granted = await JobsLeaseGrant
-                        .GrantAsync<TTimeJob>(
-                            JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                        .GrantAsync<TimeJobEntity>(
+                            JobsLeaseRows.TimeJobs(dbContext),
                             dbContext,
                             set,
                             candidateIds,
@@ -176,10 +174,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var grantedById = granted.ToDictionary(static g => g.Id);
                     var grantedIds = granted.Select(static g => g.Id).ToArray();
                     var rows = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
-                        .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                        .Select(MappingExtensions.ForFlatTimeJob())
                         .ToDictionaryAsync(x => x.Id, ct)
                         .ConfigureAwait(false);
 
@@ -260,7 +258,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     var orderedRows = uniqueRows.Values.OrderBy(static r => r.Key).ToArray();
-                    var table = JobsLeaseRows.TimeJobs<TTimeJob>(dbContext);
+                    var table = JobsLeaseRows.TimeJobs(dbContext);
                     var connection = JobsLeaseRows.Connection(dbContext);
                     var transaction = JobsLeaseRows.Transaction(dbContext);
                     var settledIds = new List<Guid>(orderedRows.Length);
@@ -273,7 +271,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             StringComparison.Ordinal
                         );
                         var set = JobsRowSet
-                            .For<TTimeJob>(dbContext)
+                            .For<TimeJobEntity>(dbContext)
                             .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
                             .Value(nameof(TimeJobEntity.CancelRequested), value: true)
                             .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
@@ -471,7 +469,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
-        var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var tj = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         var connection = JobsLeaseRows.Connection(dbContext);
         var openedHere = false;
 
@@ -569,7 +567,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
-        var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var tj = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         // READPAST skips a workflow, and a completion row, that an open transaction holds, and the seek keeps the lookup off
         // the other jobs' rows. The completion this peek's scheduler has just claimed locks its row and then the workflow's
         // deadline index entry, which the peek holds during the lookup, so a lookup that waits deadlocks with it.
@@ -682,7 +680,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // never starve Idle completions; then probe Queued rows with earlier deadlines for any expired lease.
         var readyDue = await (
             from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
-            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            join comp in dbContext.Set<TimeJobEntity>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
             where
                 wf.Status == JobWorkflowStatus.Running
                 && wf.EndReason == null
@@ -700,7 +698,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             var queuedReady = await (
                 from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
-                join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+                join comp in dbContext.Set<TimeJobEntity>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
                 where
                     wf.Status == JobWorkflowStatus.Running
                     && wf.EndReason == null
@@ -738,7 +736,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var backedOffRows = await (
             from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
-            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            join comp in dbContext.Set<TimeJobEntity>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
             where
                 wf.Status == JobWorkflowStatus.Running
                 && wf.EndReason == null
@@ -818,7 +816,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
-        var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var tj = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         var connection = JobsLeaseRows.Connection(dbContext);
 
         await using var command = connection.CreateCommand();
@@ -864,7 +862,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
-        var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var tj = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         var connection = JobsLeaseRows.Connection(dbContext);
 
         await using var command = connection.CreateCommand();
@@ -913,7 +911,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // ready Idle workflows; merge with any expired-lease Queued completions ordered by (DeadlineAt, WorkflowId).
         var idleRows = await (
             from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
-            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            join comp in dbContext.Set<TimeJobEntity>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
             where
                 wf.Status == JobWorkflowStatus.Running
                 && wf.EndReason == null
@@ -937,7 +935,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var scanLimit = Math.Max(maxBatchSize * 2, _MaxBackedOffDeadlinePeekScan);
         var queuedRows = await (
             from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
-            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            join comp in dbContext.Set<TimeJobEntity>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
             where
                 wf.Status == JobWorkflowStatus.Running
                 && wf.EndReason == null

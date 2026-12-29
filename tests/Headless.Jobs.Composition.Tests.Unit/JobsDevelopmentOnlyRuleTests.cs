@@ -19,7 +19,7 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
+        services.AddHeadlessJobs();
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -61,8 +61,8 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
-        services.AddSingleton(_ => Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>());
+        services.AddHeadlessJobs();
+        services.AddSingleton(_ => Substitute.For<IJobPersistenceProvider>());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -78,7 +78,7 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
+        services.AddHeadlessJobs();
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -99,7 +99,7 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
+        services.AddHeadlessJobs();
         services.ConfigureDevelopmentOnlyRules(static options =>
         {
             options.AllowOutsideDevelopment(DevelopmentOnlyRules.DistributedLocksInMemory);
@@ -119,7 +119,7 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Development);
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
+        services.AddHeadlessJobs();
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -129,8 +129,7 @@ public sealed class JobsDevelopmentOnlyRuleTests : TestBase
         failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
-    private sealed class GuardJobsDbContext(DbContextOptions<GuardJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    private sealed class GuardJobsDbContext(DbContextOptions<GuardJobsDbContext> options) : JobsDbContext(options);
 
     private static ServiceCollection _CreateServices(string environmentName)
     {

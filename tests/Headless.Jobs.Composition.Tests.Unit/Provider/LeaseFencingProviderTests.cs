@@ -18,10 +18,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class LeaseFencingProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
@@ -92,7 +88,7 @@ public sealed class LeaseFencingProviderTests : TestBase
         (
             await provider.UpdateTimeJobsAsync(
                 [
-                    new FakeTimeJob
+                    new TimeJobEntity
                     {
                         Id = job.Id,
                         Function = job.Function,
@@ -174,23 +170,23 @@ public sealed class LeaseFencingProviderTests : TestBase
         await _AssertOccurrenceCompletionRefusedAsync(provider, id, swept);
     }
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider()), time);
+        return (new JobsInMemoryPersistenceProvider(services.BuildServiceProvider()), time);
     }
 
-    private static FakeTimeJob _TimeJob(
+    private static TimeJobEntity _TimeJob(
         JobStatus status,
         DateTimeOffset? lockedUntil,
         NodeDeathPolicy policy = NodeDeathPolicy.Retry
     )
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -202,11 +198,11 @@ public sealed class LeaseFencingProviderTests : TestBase
     }
 
     private async Task<Guid> _SeedLapsedOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        JobsInMemoryPersistenceProvider provider,
         NodeDeathPolicy policy
     )
     {
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.InProgress,
@@ -215,7 +211,7 @@ public sealed class LeaseFencingProviderTests : TestBase
             ScheduledAt = _Now.AddMinutes(-2),
             CronJobId = Guid.NewGuid(),
         };
-        occurrence.CronJob = new FakeCronJob
+        occurrence.CronJob = new CronJobEntity
         {
             Id = occurrence.CronJobId,
             Function = "fn",
@@ -227,7 +223,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     }
 
     private async Task _AssertTimeJobCompletionRefusedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        JobsInMemoryPersistenceProvider provider,
         Guid id,
         JobStatus taken,
         RowLeaseState? expectedLease
@@ -247,7 +243,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     }
 
     private async Task _AssertOccurrenceCompletionRefusedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        JobsInMemoryPersistenceProvider provider,
         Guid id,
         JobStatus swept
     )

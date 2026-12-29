@@ -120,7 +120,7 @@ public sealed class JobsSqliteInstantTests : TestBase
         await host.Store.InsertCronJobsAsync(crons, AbortToken);
         await host.Store.InsertCronJobOccurrencesAsync(
             [
-                .. crons.Select(cron => new CronJobOccurrenceEntity<CronJobEntity>
+                .. crons.Select(cron => new CronJobOccurrenceEntity
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = cron.Id,
@@ -309,7 +309,7 @@ public sealed class JobsSqliteInstantTests : TestBase
             ReconciledThrough = FixedInstants.LongPast,
             NextDueAt = lastUtcDay,
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -360,7 +360,7 @@ public sealed class JobsSqliteInstantTests : TestBase
     private static async Task<(
         TimeJobEntity Job,
         CronJobEntity Cron,
-        CronJobOccurrenceEntity<CronJobEntity> Occurrence
+        CronJobOccurrenceEntity Occurrence
     )> _AddRunsOfADeadNodeAsync(SqliteStore host)
     {
         var job = new TimeJobEntity
@@ -377,7 +377,7 @@ public sealed class JobsSqliteInstantTests : TestBase
             ReconciledThrough = FixedInstants.LongPast,
             NextDueAt = FixedInstants.FarFuture,
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -412,9 +412,7 @@ public sealed class JobsSqliteInstantTests : TestBase
             UpdatedAt = expiresAt,
         };
 
-    private static async Task _RunAsync(
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, DateTimeOffset, CancellationToken, Task> scenario
-    )
+    private static async Task _RunAsync(Func<IJobPersistenceProvider, DateTimeOffset, CancellationToken, Task> scenario)
     {
         await using var host = await _StartAsync();
         // wall-clock: SQLite's own clock decides what is due, and every due time is minutes away from it.
@@ -424,7 +422,7 @@ public sealed class JobsSqliteInstantTests : TestBase
     private static Task<SqliteStore> _StartAsync() => _StartAsync<JobsDbContext>();
 
     private static async Task<SqliteStore> _StartAsync<TDbContext>()
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TDbContext : JobsDbContext
     {
         var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync(AbortToken);
@@ -462,8 +460,7 @@ public sealed class JobsSqliteInstantTests : TestBase
     {
         public SqliteConnection Connection => connection;
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; } =
-            provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        public IJobPersistenceProvider Store { get; } = provider.GetRequiredService<IJobPersistenceProvider>();
 
         public Task<TDbContext> CreateContextAsync<TDbContext>(CancellationToken cancellationToken)
             where TDbContext : DbContext =>
@@ -477,13 +474,12 @@ public sealed class JobsSqliteInstantTests : TestBase
     }
 
     // Maps the reservation table as an application context does.
-    private sealed class ReservationDbContext(DbContextOptions<ReservationDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    private sealed class ReservationDbContext(DbContextOptions<ReservationDbContext> options) : JobsDbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 }

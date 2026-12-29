@@ -21,7 +21,7 @@ namespace Tests;
 /// via recursive CTEs and the timed-descendant claim gate plus the set-based release/skip reconcile, plus the
 /// atomic-persistence contract for the whole tree.
 /// <para>
-/// These scenarios drive the <b>public</b> provider surface (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}" />
+/// These scenarios drive the <b>public</b> provider surface (<see cref="IJobPersistenceProvider" />
 /// claim/reconcile members and <see cref="IJobScheduler.EnqueueAsync(JobWorkflow,System.Threading.CancellationToken)" />)
 /// and assert the resulting durable row transitions — the same "storage-visible transitions are the contract" style as
 /// <see cref="JobsCoordinationConformanceTests{TFixture}" /> and <see cref="JobsClaimConformanceTests{TFixture}" />. The
@@ -764,7 +764,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         await using var dbContext = await factory.CreateDbContextAsync(ct);
 
-        var claimedIdsByRoot = await JobsSubtreeLeaseWalk.LeaseNonTimedDescendantsAsync<TimeJobEntity>(
+        var claimedIdsByRoot = await JobsSubtreeLeaseWalk.LeaseNonTimedDescendantsAsync(
             dbContext,
             [healthyGrant, fencedGrant],
             owner,
@@ -1854,8 +1854,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var persistence = host.Persistence;
         var manager = host.TimeJobs;
-        var treeDeleteProvider =
-            (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)persistence;
+        var treeDeleteProvider = (JobsEfCorePersistenceProvider<JobsDbContext>)persistence;
         var appendStarted = 0;
         var seamCalls = 0;
         treeDeleteProvider.OnTreeDeleteBeforeFirstDelete = async () =>
@@ -1888,7 +1887,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
-    private static EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity> _BuildCas(
+    private static EfCoreCasJobsClaimStrategy<JobsDbContext> _BuildCas(
         StartedJobsHost host,
         string owner,
         Func<Task>? onFrontierBeforeLease = null
@@ -1907,8 +1906,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     private static CoordinatedFacadeRequest _Payload(string tag) => new(Guid.NewGuid(), tag);
 
     private static async Task _AppendChildThroughManagerAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
-        ITimeJobManager<TimeJobEntity> manager,
+        IJobPersistenceProvider persistence,
+        ITimeJobManager manager,
         Guid rootId,
         Guid parentId,
         string description,
@@ -2060,7 +2059,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     private static async Task _MarkTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid id,
         RowLeaseSnapshot claim,
         JobStatus status,
@@ -2080,7 +2079,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     private static async Task<TimeJobEntity?> _PollTimedOutUntilClaimedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid childId,
         CancellationToken ct
     )

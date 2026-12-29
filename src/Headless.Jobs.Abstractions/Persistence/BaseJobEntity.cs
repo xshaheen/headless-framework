@@ -79,7 +79,7 @@ public class BaseJobEntity
     /// <summary>
     /// The row's change marker: a UTC instant the store stamps on every write that changes what an operator sees of
     /// the row, and that only ever moves forward for one row. Change reads
-    /// (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ReadChangesAsync"/>) order rows by it, and
+    /// (<see cref="IJobPersistenceProvider.ReadChangesAsync"/>) order rows by it, and
     /// <see cref="DateTimeOffset.UtcTicks"/> of it is the row's version.
     /// </summary>
     /// <remarks>

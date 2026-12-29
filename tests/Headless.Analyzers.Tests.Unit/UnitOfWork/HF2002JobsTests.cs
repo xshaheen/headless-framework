@@ -20,20 +20,6 @@ public sealed class HF2002JobsTests : TestBase
 
         public sealed record ReindexOrder(int Id);
 
-        public sealed class ReportJob : TimeJobEntity<ReportJob>;
-
-        public sealed class NightlyJob : CronJobEntity;
-
-        public sealed class NoDefaultConstructorJob(int priority) : TimeJobEntity<NoDefaultConstructorJob>
-        {
-            public int Priority { get; } = priority;
-        }
-
-        public sealed class RequiredMemberJob : TimeJobEntity<RequiredMemberJob>
-        {
-            public required string Tag { get; set; }
-        }
-
         """;
 
     [Fact]
@@ -132,20 +118,20 @@ public sealed class HF2002JobsTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_manager_calls_and_keep_the_job_type_in_the_fix()
+    public async Task should_report_manager_calls_and_fix_them_onto_the_unit_managers()
     {
         const string body = """
             public sealed class Handler(
-                ITimeJobManager<ReportJob> timeJobs,
-                ICronJobManager<NightlyJob> cronJobs,
+                ITimeJobManager timeJobs,
+                ICronJobManager cronJobs,
                 IUnitOfWorkFactory factory
             )
             {
                 public Task Handle(DbContext db, CancellationToken ct) =>
                     factory.RunAsync(db, async (unit, token) =>
                     {
-                        await timeJobs.AddAsync(new ReportJob(), token);
-                        await cronJobs.AddAsync(new NightlyJob(), token);
+                        await timeJobs.AddAsync(new TimeJobEntity(), token);
+                        await cronJobs.AddAsync(new CronJobEntity(), token);
                     }, cancellationToken: ct);
             }
             """;
@@ -153,36 +139,13 @@ public sealed class HF2002JobsTests : TestBase
         var diagnostics = await _AnalyzeAsync(body);
 
         diagnostics.Should().HaveCount(2);
-        diagnostics[0].GetMessage(CultureInfo.InvariantCulture).Should().Contain("'unit.TimeJobs<ReportJob>()'");
-        diagnostics[1].GetMessage(CultureInfo.InvariantCulture).Should().Contain("'unit.CronJobs<NightlyJob>()'");
+        diagnostics[0].GetMessage(CultureInfo.InvariantCulture).Should().Contain("'unit.TimeJobs'");
+        diagnostics[1].GetMessage(CultureInfo.InvariantCulture).Should().Contain("'unit.CronJobs'");
 
         var fixedSource = await AnalyzerHarness.FixAllAsync(_Prelude + body, AbortToken);
 
-        fixedSource.Should().Contain("await unit.TimeJobs<ReportJob>().AddAsync(new ReportJob(), token);");
-        fixedSource.Should().Contain("await unit.CronJobs<NightlyJob>().AddAsync(new NightlyJob(), token);");
-    }
-
-    [Theory]
-    [InlineData("NoDefaultConstructorJob", "new NoDefaultConstructorJob(1)")]
-    [InlineData("RequiredMemberJob", "new RequiredMemberJob { Tag = \"x\" }")]
-    public async Task should_offer_no_fix_when_the_job_type_cannot_satisfy_the_accessor(string jobType, string job)
-    {
-        var fixes = await AnalyzerHarness.GetFixesAsync(
-            _Prelude
-                + $$"""
-                public sealed class Handler(ITimeJobManager<{{jobType}}> timeJobs, IUnitOfWorkFactory factory)
-                {
-                    public Task Handle(DbContext db, CancellationToken ct) =>
-                        factory.RunAsync(db, async (unit, token) =>
-                        {
-                            await timeJobs.AddAsync({{job}}, token);
-                        }, cancellationToken: ct);
-                }
-                """,
-            AbortToken
-        );
-
-        fixes.Should().BeEmpty();
+        fixedSource.Should().Contain("await unit.TimeJobs.AddAsync(new TimeJobEntity(), token);");
+        fixedSource.Should().Contain("await unit.CronJobs.AddAsync(new CronJobEntity(), token);");
     }
 
     [Fact]
@@ -206,8 +169,8 @@ public sealed class HF2002JobsTests : TestBase
                             new JobSignalOptions { TenantId = "tenant-a" },
                             token
                         );
-                        await unit.TimeJobs<ReportJob>().AddAsync(new ReportJob(), token);
-                        await unit.CronJobs<NightlyJob>().AddAsync(new NightlyJob(), token);
+                        await unit.TimeJobs.AddAsync(new TimeJobEntity(), token);
+                        await unit.CronJobs.AddAsync(new CronJobEntity(), token);
 
                         var jobs = unit.Jobs;
                         await jobs.EnqueueAsync(new ReindexOrder(2), token);
@@ -235,8 +198,8 @@ public sealed class HF2002JobsTests : TestBase
             """
             public sealed class Handler
             {
-                public Task Handle(IUnitOfWork unit, UnitOfWorkJobs jobs, UnitOfWorkTimeJobs<ReportJob> timeJobs) =>
-                    Task.WhenAll(jobs.EnqueueAsync(new ReindexOrder(1)), timeJobs.AddAsync(new ReportJob()));
+                public Task Handle(IUnitOfWork unit, UnitOfWorkJobs jobs, UnitOfWorkTimeJobs timeJobs) =>
+                    Task.WhenAll(jobs.EnqueueAsync(new ReindexOrder(1)), timeJobs.AddAsync(new TimeJobEntity()));
             }
             """
         );

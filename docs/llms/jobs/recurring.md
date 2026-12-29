@@ -107,7 +107,7 @@ The reconcile runs on every seed, even when the app declares nothing, so removin
 
 ### Imperative seeders
 
-`UseJobsSeeder(Func<ITimeJobManager<TTimeJob>, Task>)` and `UseJobsSeeder(Func<ICronJobManager<TCronJob>, Task>)` run after the reconcile on every seed. The seed does not track what they write, so an `AddAsync` call inside one inserts a new definition on every seed. Use declarations for recurring jobs the app knows at startup.
+`UseJobsSeeder(Func<ITimeJobManager, Task>)` and `UseJobsSeeder(Func<ICronJobManager, Task>)` run after the reconcile on every seed. The seed does not track what they write, so an `AddAsync` call inside one inserts a new definition on every seed. Use declarations for recurring jobs the app knows at startup.
 
 ## Create recurring jobs at run time
 

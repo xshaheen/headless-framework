@@ -33,7 +33,7 @@ public interface IJobsApplicationConfigurationFixture : IJobsCoordinationFixture
 {
     /// <summary>Configures jobs through the application DbContext convenience API.</summary>
     void ConfigureApplicationJobs<TContext>(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> builder,
+        JobsOptionsBuilder builder,
         Action<CoordinationOptions> configureCoordination
     )
         where TContext : DbContext;
@@ -70,7 +70,7 @@ public interface IJobsCoordinationFixture
     ISqlDialect Dialect { get; }
 
     /// <summary>Enables this backend's native claim strategy through the public Jobs EF builder.</summary>
-    void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder);
+    void ConfigureClaims(JobsEfCoreOptionBuilder builder);
 
     /// <summary>Creates a new, unopened provider-specific connection (Npgsql / SqlClient).</summary>
     DbConnection CreateConnection();
@@ -245,7 +245,7 @@ public static partial class JobsCoordinationFixtureExtensions
         TimeSpan? leaseDuration = null,
         bool useNativeClaims = true,
         IInterceptor? interceptor = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        Action<JobsOptionsBuilder>? configureJobs = null,
         bool runBackgroundServices = false,
         bool fastMembership = false,
         Action<IServiceCollection>? configureServices = null
@@ -270,7 +270,7 @@ public static partial class JobsCoordinationFixtureExtensions
     /// scenarios never wait for a node to die, so the host runs on the steady membership profile.
     /// </summary>
     public static IHost BuildMappedHost<TDbContext>(this IJobsCoordinationFixture fixture, string nodeId, string schema)
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity> =>
+        where TDbContext : JobsDbContext =>
         _BuildHost<TDbContext>(
             fixture,
             nodeId,
@@ -314,11 +314,11 @@ public static partial class JobsCoordinationFixtureExtensions
         bool useNativeClaims = true,
         IInterceptor? interceptor = null,
         Action<DbContextOptionsBuilder>? configureDbOptions = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        Action<JobsOptionsBuilder>? configureJobs = null,
         (TimeSpan Heartbeat, TimeSpan Suspicion, TimeSpan Dead, TimeSpan DeadRetention)? membershipTimings = null,
         bool runBackgroundServices = false
     )
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TDbContext : JobsDbContext
     {
         var (heartbeat, suspicion, dead, deadRetention) = membershipTimings
             ?? (HeartbeatInterval, SuspicionThreshold, DeadThreshold, DeadRetentionWindow);
@@ -401,12 +401,12 @@ public static partial class JobsCoordinationFixtureExtensions
         TimeSpan? leaseDuration = null,
         bool useNativeClaims = true,
         IInterceptor? interceptor = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        Action<JobsOptionsBuilder>? configureJobs = null,
         (TimeSpan Heartbeat, TimeSpan Suspicion, TimeSpan Dead, TimeSpan DeadRetention)? membershipTimings = null,
         bool runBackgroundServices = false,
         Action<IServiceCollection>? configureServices = null
     )
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TDbContext : JobsDbContext
     {
         var builder = _CreateBaseHostBuilder<TDbContext>(
             fixture,
@@ -479,7 +479,7 @@ public static partial class JobsCoordinationFixtureExtensions
         TimeProvider? timeProvider = null,
         Action<IServiceCollection>? configureServices = null
     )
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TDbContext : JobsDbContext
     {
         return _BuildCoordinatedEnqueueHost<TDbContext>(
             fixture,
@@ -526,7 +526,7 @@ public static partial class JobsCoordinationFixtureExtensions
         Action<IServiceCollection>? configureServices = null,
         string schema = HeadlessStorageDefaults.Schema
     )
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TDbContext : JobsDbContext
     {
         // No enqueue scenario waits for a node to die, so these hosts run the steady profile: on the second-scale one,
         // a heartbeat stalled past 1.2 s by a loaded run declares the live node Dead, the store rejects its identity,
@@ -602,7 +602,7 @@ public static partial class JobsCoordinationFixtureExtensions
         TimeSpan? leaseDuration = null,
         bool useNativeClaims = true,
         IInterceptor? interceptor = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        Action<JobsOptionsBuilder>? configureJobs = null,
         bool runBackgroundServices = false,
         bool fastMembership = false,
         Action<IServiceCollection>? configureServices = null,
@@ -667,7 +667,7 @@ public static partial class JobsCoordinationFixtureExtensions
         string schema,
         CancellationToken cancellationToken
     )
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity> =>
+        where TDbContext : JobsDbContext =>
         _BootstrapHostAsync<TDbContext>(
             fixture,
             () => fixture.BuildMappedHost<TDbContext>(nodeId, schema),
@@ -1762,12 +1762,11 @@ public sealed class StartedJobsHost(IHost host, bool started = true) : IAsyncDis
 
     public IServiceProvider Services => Host.Services;
 
-    public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence =>
-        Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    public IJobPersistenceProvider Persistence => Services.GetRequiredService<IJobPersistenceProvider>();
 
-    public ITimeJobManager<TimeJobEntity> TimeJobs => Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+    public ITimeJobManager TimeJobs => Services.GetRequiredService<ITimeJobManager>();
 
-    public ICronJobManager<CronJobEntity> CronJobs => Services.GetRequiredService<ICronJobManager<CronJobEntity>>();
+    public ICronJobManager CronJobs => Services.GetRequiredService<ICronJobManager>();
 
     public IJobScheduler Scheduler => Services.GetRequiredService<IJobScheduler>();
 
@@ -1838,7 +1837,7 @@ internal sealed class HarnessFixedOwnerIdentity(string owner) : IJobsOwnerIdenti
 /// built its model with — the scenario passes alone and fails in a full suite. A private type gives it a private model.
 /// </summary>
 public sealed class CustomSchemaJobsDbContext(DbContextOptions<CustomSchemaJobsDbContext> options)
-    : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    : JobsDbContext(options);
 
 /// <summary>Typed payload registered as a generated-equivalent job-function request by the relational harness.</summary>
 public sealed record CoordinatedFacadeRequest(Guid Id, string Value);
@@ -2102,12 +2101,11 @@ internal sealed class JobsSideEffectsProbe : IJobsHostScheduler, IJobsNotificati
 
     Task IJobsNotificationHubSender.UpdateCronOccurrenceAsync(Guid groupId, object occurrence) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState) =>
+    Task IJobsNotificationHubSender.UpdateTimeJobFromExecutionState(JobExecutionState executionState) =>
         Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(
-        JobExecutionState executionState
-    ) => Task.CompletedTask;
+    Task IJobsNotificationHubSender.UpdateCronOccurrenceFromExecutionState(JobExecutionState executionState) =>
+        Task.CompletedTask;
 
     Task IJobsNotificationHubSender.CanceledJobNotifyAsync(Guid id) => Task.CompletedTask;
 

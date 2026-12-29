@@ -16,7 +16,7 @@ public sealed class ApplicationDbContextRegistrationTests : TestBase
     [Fact]
     public void should_accept_application_context_deriving_from_headless_db_context()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
 
         var act = () =>
             builder.UseApplicationDbContext<HeadlessApplicationContext>(ConfigurationType.UseModelCustomizer);
@@ -27,7 +27,7 @@ public sealed class ApplicationDbContextRegistrationTests : TestBase
     [Fact]
     public void should_throw_when_application_context_has_no_options_only_constructor()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
 
         var act = () =>
             builder.UseApplicationDbContext<MissingOptionsCtorContext>(ConfigurationType.UseModelCustomizer);
@@ -40,7 +40,7 @@ public sealed class ApplicationDbContextRegistrationTests : TestBase
     [Fact]
     public void should_accept_application_context_with_options_only_constructor()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
 
         var act = () => builder.UseApplicationDbContext<WellFormedContext>(ConfigurationType.UseModelCustomizer);
 

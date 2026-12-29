@@ -7,7 +7,7 @@ namespace Headless.Jobs;
 /// Its <see cref="Id"/> equals the root time job's identifier.
 /// </summary>
 /// <remarks>
-/// The setters are public so third-party <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can
+/// The setters are public so third-party <see cref="IJobPersistenceProvider"/> implementations can
 /// hydrate and stamp the row without internal access.
 /// </remarks>
 public class JobWorkflowInstanceEntity

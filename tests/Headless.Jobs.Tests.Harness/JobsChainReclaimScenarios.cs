@@ -12,10 +12,10 @@ namespace Tests;
 public interface IChainReclaimScenarioBackend
 {
     /// <summary>The node that claims the chain root and dies mid-chain.</summary>
-    IJobPersistenceProvider<TimeJobEntity, CronJobEntity> DeadNode { get; }
+    IJobPersistenceProvider DeadNode { get; }
 
     /// <summary>The node that survives, reclaims, and claims the stranded descendant.</summary>
-    IJobPersistenceProvider<TimeJobEntity, CronJobEntity> LiveNode { get; }
+    IJobPersistenceProvider LiveNode { get; }
 
     /// <summary>Makes each row's lease lapse on the store's own clock, as a node that stopped renewing leaves it.</summary>
     Task LapseLeasesAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken);
@@ -489,7 +489,7 @@ public static class JobsChainReclaimScenarios
     /// repeats faster than a claim completes keeps the child idle forever.
     /// </summary>
     public static async Task RepeatedReconcileLeavesAReleasedChildClaimableAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Action letTimePass,
         CancellationToken cancellationToken
     )
@@ -529,7 +529,7 @@ public static class JobsChainReclaimScenarios
     // settles makes a past-due descendant due again, so each attempt repeats it. A peek that keeps missing a row it was
     // just handed is a defect, so the attempts are counted, not timed.
     private static async Task<TimeJobEntity> _ClaimThroughPeekAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid parentId,
         Guid id,
         CancellationToken cancellationToken
@@ -565,7 +565,7 @@ public static class JobsChainReclaimScenarios
     }
 
     private static async Task _SettleAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         JobStatus status,
         CancellationToken cancellationToken
@@ -577,7 +577,7 @@ public static class JobsChainReclaimScenarios
 
     // The fenced write the executor issues to start or settle a row it holds.
     private static async Task _WriteAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         RowLeaseSnapshot claim,
         JobStatus status,

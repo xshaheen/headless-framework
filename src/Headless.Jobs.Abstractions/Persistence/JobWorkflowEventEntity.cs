@@ -7,7 +7,7 @@ namespace Headless.Jobs;
 /// <see cref="Revision"/>).
 /// </summary>
 /// <remarks>
-/// Setters are public so third-party <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can
+/// Setters are public so third-party <see cref="IJobPersistenceProvider"/> implementations can
 /// hydrate and persist events without internal access.
 /// </remarks>
 public class JobWorkflowEventEntity

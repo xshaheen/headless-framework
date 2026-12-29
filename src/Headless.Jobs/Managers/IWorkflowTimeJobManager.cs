@@ -3,17 +3,16 @@
 namespace Headless.Jobs.Managers;
 
 /// <summary>
-/// Internal workflow-instance operations implemented by <see cref="JobsManagerFacade{TTimeJob,TCronJob}"/> so
-/// <see cref="JobScheduler{TTimeJob,TCronJob}"/> routes both autonomous and unit-of-work-enlisted workflow enqueues
-/// through the manager without widening the public <see cref="ITimeJobManager{TTimeJob}"/> contract.
+/// Internal workflow-instance operations implemented by <see cref="JobsManagerFacade"/> so
+/// <see cref="JobScheduler"/> routes both autonomous and unit-of-work-enlisted workflow enqueues
+/// through the manager without widening the public <see cref="ITimeJobManager"/> contract.
 /// </summary>
-internal interface IWorkflowTimeJobManager<TTimeJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
+internal interface IWorkflowTimeJobManager
 {
-    Task<TTimeJob> AddWorkflowAsync(
-        TTimeJob root,
+    Task<TimeJobEntity> AddWorkflowAsync(
+        TimeJobEntity root,
         string? workflowName,
-        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        IReadOnlyList<PendingStaticCompensation> staticCompensations,
         TimeSpan? deadlineDuration,
         DateTimeOffset? deadlineAt,
         CancellationToken cancellationToken
@@ -55,8 +54,7 @@ internal interface IWorkflowTimeJobManager<TTimeJob>
 }
 
 /// <summary>Pairs a forward workflow step entity with its unresolved static compensation descriptor before IDs are stamped.</summary>
-internal readonly record struct PendingStaticCompensation<TTimeJob>(
-    TTimeJob Step,
+internal readonly record struct PendingStaticCompensation(
+    TimeJobEntity Step,
     JobCompensationDescriptorEntity Descriptor
-)
-    where TTimeJob : TimeJobEntity<TTimeJob>, new();
+);

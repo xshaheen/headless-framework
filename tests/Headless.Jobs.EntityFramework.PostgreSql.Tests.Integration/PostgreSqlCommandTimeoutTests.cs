@@ -104,12 +104,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         (await host.Persistence.GetCronJobByIdAsync(rows.CronJob.Id, ct))!.Description.Should().Be("edited");
     }
 
-    private static Task _RunAsync(
-        string call,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        SeededRows rows,
-        CancellationToken ct
-    ) =>
+    private static Task _RunAsync(string call, IJobPersistenceProvider store, SeededRows rows, CancellationToken ct) =>
         call switch
         {
             "read a job" => store.GetTimeJobByIdAsync(rows.TimeJob.Id, ct),
@@ -155,10 +150,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
             cancellationToken: cancellationToken
         );
 
-    private static async Task<SeededRows> _SeedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken cancellationToken
-    )
+    private static async Task<SeededRows> _SeedAsync(IJobPersistenceProvider store, CancellationToken cancellationToken)
     {
         var timeJob = new TimeJobEntity
         {
@@ -174,7 +166,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
             Expression = "* * * * *",
         };
         await store.InsertCronJobsAsync([cronJob], cancellationToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJob.Id,

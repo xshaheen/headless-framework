@@ -2,9 +2,7 @@
 
 namespace Headless.Jobs;
 
-internal sealed partial class JobScheduler<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobScheduler
 {
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
     [Obsolete(

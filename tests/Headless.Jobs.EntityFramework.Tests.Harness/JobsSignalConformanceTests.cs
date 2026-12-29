@@ -544,7 +544,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         immediateClaimed.Should().BeEmpty();
 
         // Portable EF CAS claim strategy must NOT claim futureWaitId within the 1s ordinary-job slack window.
-        var casStrategy = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+        var casStrategy = new EfCoreCasJobsClaimStrategy<JobsDbContext>(
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
             host.Services.GetRequiredService<TimeProvider>(),
             host.Services.GetRequiredService<IGuidGenerator>(),
@@ -976,7 +976,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         }
 
         // Race workflow deletion against concurrent owned redeliveries.
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = host.Services.GetRequiredService<ITimeJobManager>();
         var deleteTask = manager.DeleteAsync(delWfId, ct);
         var redeliveryTasks = Enumerable
             .Range(0, 4)

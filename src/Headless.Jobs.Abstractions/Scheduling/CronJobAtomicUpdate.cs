@@ -3,16 +3,14 @@
 namespace Headless.Jobs;
 
 /// <summary>Definition edit plus its optimistic schedule fence and optional replacement occurrence.</summary>
-/// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
 /// <param name="Definition">The requested definition state.</param>
 /// <param name="ExpectedScheduleRevision">The revision observed by the caller.</param>
 /// <param name="NextOccurrenceFactory">
 /// Factory for the replacement occurrence of an active schedule-changing edit. The provider supplies its clock
 /// inside the fenced transition; <see langword="null"/> for metadata/recovery-only or paused-definition edits.
 /// </param>
-public sealed record CronJobAtomicUpdate<TCronJob>(
-    TCronJob Definition,
+public sealed record CronJobAtomicUpdate(
+    CronJobEntity Definition,
     long ExpectedScheduleRevision,
-    Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? NextOccurrenceFactory
-)
-    where TCronJob : CronJobEntity, new();
+    Func<DateTimeOffset, CronJobOccurrenceEntity?>? NextOccurrenceFactory
+);

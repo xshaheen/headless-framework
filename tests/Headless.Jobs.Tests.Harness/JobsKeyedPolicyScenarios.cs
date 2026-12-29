@@ -25,12 +25,7 @@ public static class JobsKeyedPolicyScenarios
     public static void FailurePolicy(int host, FailurePolicyBuilder policy) =>
         policy.Delayed(host + 2, TimeSpan.FromSeconds(host + 3), TimeSpan.FromSeconds(host + 7));
 
-    public static void Configure<TRequest>(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> options,
-        int host,
-        string source,
-        string functionName
-    )
+    public static void Configure<TRequest>(JobsOptionsBuilder options, int host, string source, string functionName)
     {
         var nodeDeath = new JobOptions { OnNodeDeath = Policy(host).OnNodeDeath };
         if (string.Equals(source, "host", StringComparison.Ordinal))
@@ -53,7 +48,7 @@ public static class JobsKeyedPolicyScenarios
     public static async Task RunAsync<TRequest>(
         IJobScheduler first,
         IJobScheduler second,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TRequest request,
         string source,
         CancellationToken cancellationToken

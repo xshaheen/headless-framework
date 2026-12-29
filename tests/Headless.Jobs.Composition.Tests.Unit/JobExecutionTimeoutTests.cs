@@ -1321,13 +1321,13 @@ public sealed class JobExecutionTimeoutTests : TestBase
         services.AddHeadlessGuidGenerator();
         await using var provider = services.BuildServiceProvider();
 
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
-        var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+        var store = new JobsInMemoryPersistenceProvider(provider);
+        var manager = new InternalJobsManager(
             store,
             clock,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             provider.GetRequiredService<IGuidGenerator>(),
             provider,
@@ -2133,18 +2133,18 @@ public sealed class JobExecutionTimeoutTests : TestBase
         services.AddHeadlessGuidGenerator();
         await using var provider = services.BuildServiceProvider();
 
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
+        var store = new JobsInMemoryPersistenceProvider(provider);
         var throwingHub = Substitute.For<IJobsNotificationHubSender>();
         throwingHub
-            .UpdateTimeJobFromExecutionState<TimeJobEntity>(Arg.Any<JobExecutionState>())
+            .UpdateTimeJobFromExecutionState(Arg.Any<JobExecutionState>())
             .Returns(_ => Task.FromException(new InvalidOperationException("dashboard push failed")));
 
-        var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new InternalJobsManager(
             store,
             clock,
             throwingHub,
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             provider.GetRequiredService<IGuidGenerator>(),
             provider,

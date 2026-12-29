@@ -455,7 +455,7 @@ public sealed class JobCulturePropagationTests : TestBase
     public async Task cron_update_validates_explicit_culture_and_never_captures_ambient_culture()
     {
         var (manager, persistence) = _CreateManager();
-        var cronManager = (ICronJobManager<CronJobEntity>)manager;
+        var cronManager = (ICronJobManager)manager;
 
         var invalidCron = new CronJobEntity
         {
@@ -471,14 +471,14 @@ public sealed class JobCulturePropagationTests : TestBase
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
-                Arg.Any<CronJobAtomicUpdate<CronJobEntity>[]>(),
+                Arg.Any<CronJobAtomicUpdate[]>(),
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<CancellationToken>()
             );
 
         // Valid single and batch cron updates with null cultures never capture ambient culture.
-        CronJobAtomicUpdate<CronJobEntity>[]? capturedSingle = null;
-        CronJobAtomicUpdate<CronJobEntity>[]? capturedBatch = null;
+        CronJobAtomicUpdate[]? capturedSingle = null;
+        CronJobAtomicUpdate[]? capturedBatch = null;
         var singleCron = new CronJobEntity
         {
             Id = Guid.NewGuid(),
@@ -500,13 +500,13 @@ public sealed class JobCulturePropagationTests : TestBase
             .Returns([batchCron]);
         persistence
             .UpdateCronJobsAtomicallyAsync(
-                Arg.Any<CronJobAtomicUpdate<CronJobEntity>[]>(),
+                Arg.Any<CronJobAtomicUpdate[]>(),
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>
             {
-                var updates = call.Arg<CronJobAtomicUpdate<CronJobEntity>[]>();
+                var updates = call.Arg<CronJobAtomicUpdate[]>();
                 if (updates.Length == 1 && updates[0].Definition.Id == singleCron.Id)
                 {
                     capturedSingle = updates;
@@ -542,7 +542,7 @@ public sealed class JobCulturePropagationTests : TestBase
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a@incarnation" });
         await using var serviceProvider = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(serviceProvider);
+        var provider = new JobsInMemoryPersistenceProvider(serviceProvider);
 
         // Null-culture seed definition never captures ambient culture.
         var uncultured = CronSeedDefinition.ForCronFunction(
@@ -588,7 +588,7 @@ public sealed class JobCulturePropagationTests : TestBase
         await provider.UpdateCronJobsAsync([stored], AbortToken);
         var revisionBefore = (await provider.GetCronJobByIdAsync(initial.Id, AbortToken))!.ScheduleRevision;
 
-        var pendingOccurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var pendingOccurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = initial.Id,
@@ -639,7 +639,7 @@ public sealed class JobCulturePropagationTests : TestBase
         services.AddHeadlessJobs(options => options.AddModule<WiredCultureJobsModule>());
         await using var sp = services.BuildServiceProvider();
         var scheduler = sp.GetRequiredService<IJobScheduler>();
-        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
 
         Guid jobId;
         using (CultureHelper.Use(ambient))
@@ -672,7 +672,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         await using var sp = services.BuildServiceProvider();
         var scheduler = sp.GetRequiredService<IJobScheduler>();
-        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
         var handler = sp.GetRequiredService<JobsExecutionTaskHandler>();
 
         Guid jobId;
@@ -759,8 +759,8 @@ public sealed class JobCulturePropagationTests : TestBase
         services.AddSingleton<Action<JobContext>>(_ => { });
 
         await using var sp = services.BuildServiceProvider();
-        var manager = sp.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var manager = sp.GetRequiredService<ITimeJobManager>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
 
         var entity = new TimeJobEntity
         {
@@ -811,8 +811,8 @@ public sealed class JobCulturePropagationTests : TestBase
         services.AddSingleton<Action<JobContext>>(_ => { });
 
         await using var sp = services.BuildServiceProvider();
-        var manager = sp.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = sp.GetRequiredService<ICronJobManager<CronJobEntity>>();
+        var manager = sp.GetRequiredService<ITimeJobManager>();
+        var cronManager = sp.GetRequiredService<ICronJobManager>();
 
         var addTime = () =>
             manager.AddAsync(
@@ -1001,12 +1001,9 @@ public sealed class JobCulturePropagationTests : TestBase
         };
     }
 
-    private (
-        ITimeJobManager<TimeJobEntity> Manager,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence
-    ) _CreateManager()
+    private (ITimeJobManager Manager, IJobPersistenceProvider Persistence) _CreateManager()
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         var dispatcher = Substitute.For<IJobsDispatcher>();
         dispatcher.IsEnabled.Returns(false);
 
@@ -1017,7 +1014,7 @@ public sealed class JobCulturePropagationTests : TestBase
         );
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             Substitute.For<IJobsHostScheduler>(),
             TimeProvider.System,
@@ -1044,10 +1041,10 @@ public sealed class JobCulturePropagationTests : TestBase
                 [],
                 []
             ),
-            Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>()
+            Substitute.For<ILogger<JobsManager>>()
         );
 
-        return (new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager), persistence);
+        return (new JobsManagerFacade(manager), persistence);
     }
 
     private sealed class CapturingExceptionHandler(Action onHandle) : IJobExceptionHandler

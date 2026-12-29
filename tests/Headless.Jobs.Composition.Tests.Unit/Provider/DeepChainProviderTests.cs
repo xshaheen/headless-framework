@@ -19,15 +19,11 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class DeepChainProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create(
+    private static JobsInMemoryPersistenceProvider _Create(
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth
     )
     {
@@ -42,12 +38,10 @@ public sealed class DeepChainProviderTests : TestBase
                 MaxChainDepth = maxChainDepth,
             }
         );
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static async Task<TimeJobEntity> _ClaimEarliestSingleAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider
-    )
+    private static async Task<TimeJobEntity> _ClaimEarliestSingleAsync(JobsInMemoryPersistenceProvider provider)
     {
         var roots = (await provider.GetEarliestTimeJobsAsync(AbortToken)).Jobs;
         return (await provider.QueueTimeJobsAsync(roots, AbortToken).ToListAsync(AbortToken))
@@ -61,13 +55,13 @@ public sealed class DeepChainProviderTests : TestBase
     /// main-scheduler window; every descendant is a non-timed <c>OnSuccess</c> child with a distinct
     /// <c>RetryCount</c>/<c>OnNodeDeath</c> so a projection that drops a level or a field is caught.
     /// </summary>
-    private static FakeTimeJob[] _LinearChain(int depth)
+    private static TimeJobEntity[] _LinearChain(int depth)
     {
-        var nodes = new FakeTimeJob[depth];
+        var nodes = new TimeJobEntity[depth];
         for (var level = 0; level < depth; level++)
         {
             var isRoot = level == 0;
-            nodes[level] = new FakeTimeJob
+            nodes[level] = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = $"fn-{level}",
@@ -175,23 +169,23 @@ public sealed class DeepChainProviderTests : TestBase
     public async Task add_time_jobs_rejects_whole_batch_on_any_id_collision(string scenario)
     {
         var provider = _Create();
-        FakeTimeJob? existing = null;
+        TimeJobEntity? existing = null;
         if (scenario is "child-collides-with-existing" or "later-root-collides-with-existing")
         {
-            existing = new FakeTimeJob { Id = Guid.NewGuid(), Function = "existing" };
+            existing = new TimeJobEntity { Id = Guid.NewGuid(), Function = "existing" };
             await provider.AddTimeJobsAsync([existing], AbortToken);
         }
 
-        FakeTimeJob[] batch;
+        TimeJobEntity[] batch;
         Guid[] mustStayAbsent;
         switch (scenario)
         {
             case "duplicate-in-tree":
             {
-                var root = new FakeTimeJob { Id = Guid.NewGuid(), Function = "root" };
+                var root = new TimeJobEntity { Id = Guid.NewGuid(), Function = "root" };
                 root.Children =
                 [
-                    new FakeTimeJob
+                    new TimeJobEntity
                     {
                         Id = root.Id,
                         Function = "child",
@@ -204,13 +198,13 @@ public sealed class DeepChainProviderTests : TestBase
             }
             case "child-collides-with-existing":
             {
-                var root = new FakeTimeJob
+                var root = new TimeJobEntity
                 {
                     Id = Guid.NewGuid(),
                     Function = "root",
                     Children =
                     [
-                        new FakeTimeJob
+                        new TimeJobEntity
                         {
                             Id = existing!.Id,
                             Function = "colliding",
@@ -224,22 +218,22 @@ public sealed class DeepChainProviderTests : TestBase
             }
             case "later-root-collides-with-earlier-child":
             {
-                var firstRoot = new FakeTimeJob { Id = Guid.NewGuid(), Function = "first-root" };
-                var firstChild = new FakeTimeJob
+                var firstRoot = new TimeJobEntity { Id = Guid.NewGuid(), Function = "first-root" };
+                var firstChild = new TimeJobEntity
                 {
                     Id = Guid.NewGuid(),
                     Function = "first-child",
                     RunCondition = RunCondition.OnSuccess,
                 };
                 firstRoot.Children = [firstChild];
-                batch = [firstRoot, new FakeTimeJob { Id = firstChild.Id, Function = "second-root" }];
+                batch = [firstRoot, new TimeJobEntity { Id = firstChild.Id, Function = "second-root" }];
                 mustStayAbsent = [firstRoot.Id, firstChild.Id];
                 break;
             }
             case "later-root-collides-with-existing":
             {
-                var validRoot = new FakeTimeJob { Id = Guid.NewGuid(), Function = "valid-root" };
-                batch = [validRoot, new FakeTimeJob { Id = existing!.Id, Function = "colliding-root" }];
+                var validRoot = new TimeJobEntity { Id = Guid.NewGuid(), Function = "valid-root" };
+                batch = [validRoot, new TimeJobEntity { Id = existing!.Id, Function = "colliding-root" }];
                 mustStayAbsent = [validRoot.Id];
                 break;
             }
@@ -280,10 +274,10 @@ public sealed class DeepChainProviderTests : TestBase
     {
         // Reflection drives the private seam directly because interleaved stale index sync is not reproducible via public API.
         var provider = _Create();
-        var providerType = typeof(JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>);
+        var providerType = typeof(JobsInMemoryPersistenceProvider);
 
         var timeJobs =
-            (ConcurrentDictionary<Guid, FakeTimeJob>)
+            (ConcurrentDictionary<Guid, TimeJobEntity>)
                 providerType
                     .GetField("_timeJobs", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
                     .GetValue(provider)!;
@@ -301,14 +295,14 @@ public sealed class DeepChainProviderTests : TestBase
             "_SyncReconcileCandidate",
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
             null,
-            [typeof(FakeTimeJob)],
+            [typeof(TimeJobEntity)],
             null
         )!;
 
         var id = Guid.NewGuid();
         var parentId = Guid.NewGuid();
 
-        FakeTimeJob Candidate(JobStatus status) =>
+        TimeJobEntity Candidate(JobStatus status) =>
             new()
             {
                 Id = id,

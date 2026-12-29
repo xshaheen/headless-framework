@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class CrashRetryBudgetProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
@@ -48,7 +44,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
         occurrence.RetryCount = 1;
         await provider.InsertCronJobsAsync(
             [
-                new FakeCronJob
+                new CronJobEntity
                 {
                     Id = occurrence.CronJobId,
                     Function = "fn",
@@ -88,7 +84,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
         interrupted.RetryCount.Should().Be(2, "the started attempt lost to node death consumes a budget unit");
     }
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -96,12 +92,12 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = TimeSpan.FromMinutes(5) });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
+    private static TimeJobEntity _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -112,13 +108,9 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
         };
     }
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
-        JobStatus status,
-        string? owner,
-        DateTimeOffset lockedUntil
-    )
+    private static CronJobOccurrenceEntity _Occurrence(JobStatus status, string? owner, DateTimeOffset lockedUntil)
     {
-        return new CronJobOccurrenceEntity<FakeCronJob>
+        return new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = status,
@@ -126,7 +118,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
             ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = Guid.NewGuid(),
-            CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
+            CronJob = new CronJobEntity { Function = "fn", Expression = "* * * * *" },
         };
     }
 }

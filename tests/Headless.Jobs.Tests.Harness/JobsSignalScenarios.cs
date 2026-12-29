@@ -45,8 +45,8 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = SignalTestModule.RegisterRun(correlation);
         var occurrence = $"ord-{correlation}";
@@ -143,7 +143,7 @@ public static class JobsSignalScenarios
     public static async Task SignalTimingMatrixLiveAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1. Signal BEFORE enqueue (Unmatched -> attached on enqueue -> consumed when armed).
         {
@@ -264,7 +264,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var corr = Guid.NewGuid().ToString("N");
         var occurrence = $"overdue-{corr}";
 
@@ -331,7 +331,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // Race 1: Signal vs Timeout (5 iterations with short timeout, host running).
         for (var i = 0; i < 5; i++)
@@ -481,7 +481,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var timeProvider = services.GetRequiredService<TimeProvider>();
 
         // 0. Timeout on a claimed wait with CancelRequested skips timed descendants and releases completion.
@@ -643,8 +643,8 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // 1. Two waits in one chain (including wait 2 signaled early before wait 1 resolves).
         {
@@ -989,7 +989,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var currentTenant = services.GetRequiredService<ICurrentTenant>();
         var corr = Guid.NewGuid().ToString("N");
         var probe = SignalTestModule.RegisterRun(corr);
@@ -1081,8 +1081,8 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
         var internalManager = services.GetRequiredService<IInternalJobManager>();
         var corr = Guid.NewGuid().ToString("N");
         var heldOcc = $"held-long-{corr}";
@@ -1204,7 +1204,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var corr = Guid.NewGuid().ToString("N");
         var armedOcc = $"dash-armed-{corr}";
         var unmatched1 = $"dash-u1-{corr}";
@@ -1264,7 +1264,7 @@ public static class JobsSignalScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var held = new PaymentReceipt("held", 1m);
         var other = new PaymentReceipt("other", 2m);
         // Shorter than any two store calls, and longer than the coarsest stored timestamp.
@@ -1332,7 +1332,7 @@ public static class JobsSignalScenarios
     // Sends a reply before its workflow exists and reads when the store received it.
     private static async Task<DateTimeOffset> _HoldReplyAsync(
         IJobScheduler scheduler,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobSignalKey<PaymentReceipt> key,
         string occurrence,
         PaymentReceipt receipt,
@@ -1349,7 +1349,7 @@ public static class JobsSignalScenarios
 
     // A wait its parent's end should have armed, as a crash between the two writes leaves it.
     private static async Task<TimeJobEntity> _SeedUnarmedWaitAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         string occurrence,
         DateTimeOffset dueAt,
         CancellationToken ct
@@ -1402,7 +1402,7 @@ public static class JobsSignalScenarios
     }
 
     private static async Task _VerifyStrandedWaitRecoveryAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         IJobScheduler scheduler,
         TimeProvider timeProvider,
         bool hasHeldReply,
@@ -1518,7 +1518,7 @@ public static class JobsSignalScenarios
     }
 
     private static async Task<TimeJobEntity> _WaitForWaitArmedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         string stepName,
         CancellationToken ct
@@ -1545,7 +1545,7 @@ public static class JobsSignalScenarios
     }
 
     public static async Task SettleSucceededAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         TimeProvider timeProvider,
         CancellationToken ct
@@ -1566,7 +1566,7 @@ public static class JobsSignalScenarios
     }
 
     public static async Task<IReadOnlyList<TimeJobEntity>> LoadWorkflowStepsAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )

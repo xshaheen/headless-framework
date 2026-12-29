@@ -17,10 +17,8 @@ namespace Headless.Jobs.Infrastructure;
 //   Level 2: non-completion TimeJobs rows of the workflow in ascending Id order (indexed seek under UPDLOCK)
 //   Level 3: completion TimeJobs row(s) in ascending Id order (indexed seek under UPDLOCK)
 //   Level 4: owned details in stable key order (JobCompensationDescriptors by (StepId, Ordinal), JobSignalKeys by (ScopeKey, SignalName, Occurrence))
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     // Test seams: invoked inside RetryWorkflowAsync on each transaction attempt so integration tests can
     // deterministically inject concurrent races, deadlocks, and mid-reset failures. Null in production.
@@ -300,7 +298,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (!selectedSet.Contains(workflowId))
                     {
                         await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(x => x.Id == workflowId)
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct)
                             .ConfigureAwait(false);
@@ -392,7 +390,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var members = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x =>
                 x.WorkflowId != null
@@ -454,7 +452,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var jobs = dbContext.Set<TTimeJob>();
+        var jobs = dbContext.Set<TimeJobEntity>();
 
         foreach (var chunk in ids.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
@@ -498,8 +496,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    private static Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TTimeJob> _SetRetryBaseFields(
-        Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TTimeJob> setters,
+    private static Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TimeJobEntity> _SetRetryBaseFields(
+        Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TimeJobEntity> setters,
         DateTimeOffset now,
         DateTimeOffset? eligibleAt
     ) =>
@@ -538,7 +536,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (!isPostgres && !isSqlServer)
         {
             return await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AsNoTracking()
                 .Where(x =>
                     x.WorkflowId != null
@@ -566,7 +564,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         string sql;
         if (isPostgres)
         {
@@ -686,7 +684,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (!isPostgres && !isSqlServer)
         {
             return await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AsNoTracking()
                 .Where(x =>
                     x.WorkflowId != null
@@ -699,7 +697,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
         string sql;
         if (isPostgres)
         {

@@ -16,14 +16,10 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public sealed class CronJobConfigurations<TCronJob>(
-    string schema,
-    StorageNamingStyle style,
-    string? contractCollation = null
-) : IEntityTypeConfiguration<TCronJob>
-    where TCronJob : CronJobEntity, new()
+public sealed class CronJobConfigurations(string schema, StorageNamingStyle style, string? contractCollation = null)
+    : IEntityTypeConfiguration<CronJobEntity>
 {
-    public void Configure(EntityTypeBuilder<TCronJob> builder)
+    public void Configure(EntityTypeBuilder<CronJobEntity> builder)
     {
         // Scheduler bookkeeping, not business data: an application context that audits by default would otherwise
         // write audit rows for every claim, heartbeat, and sweep.

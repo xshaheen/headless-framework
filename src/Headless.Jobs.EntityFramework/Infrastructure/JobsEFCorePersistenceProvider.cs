@@ -16,14 +16,12 @@ using Polly.Retry;
 #pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock before the DateTimeOffset assignment.
 namespace Headless.Jobs.Infrastructure;
 
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
-    : BasePersistenceProvider<TDbContext, TTimeJob, TCronJob>,
-        IJobPersistenceProvider<TTimeJob, TCronJob>,
-        IJobImmediateAdmission<TCronJob>,
-        ICoordinatedJobWriter<TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
+    : BasePersistenceProvider<TDbContext>,
+        IJobPersistenceProvider,
+        IJobImmediateAdmission,
+        ICoordinatedJobWriter
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     private const int _MaxTreeDeleteRetryAttempts = 3;
 
@@ -62,7 +60,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         IJobsOwnerIdentity ownerIdentity,
         SchedulerOptionsBuilder optionsBuilder,
         ICache? cache,
-        IJobsClaimStrategy<TTimeJob, TCronJob> claimStrategy,
+        IJobsClaimStrategy claimStrategy,
         ILogger logger,
         JobsRunFilter? runFilter = null,
         JobsClusterConcurrency? clusterConcurrency = null,
@@ -105,8 +103,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Coordinated_Write_Implementations
 
-    async Task<TimeJobDueTimeSeedResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteTimeJobsAsync(
-        TTimeJob[] jobs,
+    async Task<TimeJobDueTimeSeedResult> ICoordinatedJobWriter.WriteTimeJobsAsync(
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder? seeder,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken
@@ -126,22 +124,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             ? (DateTimeOffset?)null
             : await _ResolveDueTimesAsync(dbContext, jobs, seeder, cancellationToken).ConfigureAwait(false);
 
-        await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
+        await dbContext.Set<TimeJobEntity>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
         await _GuardTimeJobParentReferencesAsync(
                 dbContext,
-                dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
+                dbContext.ChangeTracker.Entries<TimeJobEntity>().Select(entry => entry.Entity.Id),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var affected = await dbContext
-            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-            .ConfigureAwait(false);
+        var affected = await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
 
         return new TimeJobDueTimeSeedResult { StoreNow = storeNow, AffectedRows = affected };
     }
 
-    async Task<CronSchedulePositionSeedResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteCronJobsAsync(
-        TCronJob[] jobs,
+    async Task<CronSchedulePositionSeedResult> ICoordinatedJobWriter.WriteCronJobsAsync(
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken
@@ -158,10 +154,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var earliestNextDueAt = _ApplySchedulePositionSeed(jobs, seeder, storeNow);
 
-        await dbContext.Set<TCronJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
-        var affected = await dbContext
-            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-            .ConfigureAwait(false);
+        await dbContext.Set<CronJobEntity>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
+        var affected = await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
 
         return new CronSchedulePositionSeedResult
         {
@@ -174,7 +168,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // Stamps each definition with the position the seeder derives from the store's anchor and reports the earliest one
     // written, so the caller arms its scheduler restart from persisted state instead of a node-clock projection.
     private static DateTimeOffset? _ApplySchedulePositionSeed(
-        TCronJob[] jobs,
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         DateTimeOffset storeNow
     )
@@ -199,7 +193,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     // The cron-expressions cache is owned by the base provider (it holds the ICache + key); the manager registers
     // this on OnCommit so the coordinated cron path invalidates only after the caller's transaction commits.
-    Task ICoordinatedJobWriter<TTimeJob, TCronJob>.InvalidateCronExpressionsCacheAsync()
+    Task ICoordinatedJobWriter.InvalidateCronExpressionsCacheAsync()
     {
         return InvalidateCronExpressionsCacheAsync();
     }
@@ -208,14 +202,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Time_Ticker_Implementations
 
-    public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<TimeJobEntity?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         // Reading a row with its children takes shared locks on two index paths, which SQL Server can choose as the
         // deadlock victim against a status write. The read has no side effects, so it runs again.
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
                 dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .WhereVisibleTimeJob()
                     .Include(x => x.Children)
@@ -232,7 +226,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 // The explicit IS NOT NULL repeats the JoinId index's filter, so the engine matches the filtered index
                 // for a parameterized lookup instead of reading the whole table.
                 var branches = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x => x.JoinId != null && x.JoinId == joinId)
                     .OrderBy(x => x.Id)
@@ -249,8 +243,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public Task<TTimeJob[]> GetTimeJobsAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    public Task<TimeJobEntity[]> GetTimeJobsAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
@@ -258,7 +252,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             async (dbContext, ct) =>
             {
                 var baseQuery = dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .WhereVisibleTimeJob()
                     .Include(x => x.Children)
                         .ThenInclude(x => x.Children)
@@ -279,8 +273,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public Task<PaginationResult<TTimeJob>> GetTimeJobsPaginatedAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    public Task<PaginationResult<TimeJobEntity>> GetTimeJobsPaginatedAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -290,7 +284,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             (dbContext, ct) =>
             {
                 var baseQuery = dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .WhereVisibleTimeJob()
                     .Include(x => x.Children)
                         .ThenInclude(x => x.Children)
@@ -321,7 +315,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
-                var timeJobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
+                var timeJobs = dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob();
 
                 var statusRows = await timeJobs
                     .Where(x => x.ParentId == null)
@@ -363,7 +357,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
-                var timeJobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
+                var timeJobs = dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob();
 
                 var scheduledQuery = timeJobs
                     .Where(x => x.ParentId == null)
@@ -432,7 +426,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(string OwnerId, int Count)>>(
             async (dbContext, ct) =>
             {
-                var timeJobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
+                var timeJobs = dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob();
 
                 var ownerRows = await timeJobs
                     .Where(x => x.ParentId == null && x.Lease.State == RowLeaseState.Active && x.Lease.Holder != null)
@@ -457,14 +451,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public async Task<int> AddTimeJobsAsync(TTimeJob[] jobs, CancellationToken cancellationToken = default)
+    public async Task<int> AddTimeJobsAsync(TimeJobEntity[] jobs, CancellationToken cancellationToken = default)
     {
         var result = await _AddTimeJobsAsync(jobs, seeder: null, cancellationToken).ConfigureAwait(false);
         return result.AffectedRows;
     }
 
     public Task<TimeJobDueTimeSeedResult> AddTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder seeder,
         CancellationToken cancellationToken = default
     )
@@ -474,7 +468,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     private async Task<TimeJobDueTimeSeedResult> _AddTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder? seeder,
         CancellationToken cancellationToken
     )
@@ -499,20 +493,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? (DateTimeOffset?)null
                         : await _ResolveDueTimesAsync(dbContext, jobs, seeder, ct).ConfigureAwait(false);
 
-                    await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
+                    await dbContext.Set<TimeJobEntity>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
                     if (hasParentReferences)
                     {
                         await _GuardTimeJobParentReferencesAsync(
                                 dbContext,
-                                dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
+                                dbContext.ChangeTracker.Entries<TimeJobEntity>().Select(entry => entry.Entity.Id),
                                 ct
                             )
                             .ConfigureAwait(false);
                     }
 
-                    var affected = await dbContext
-                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
-                        .ConfigureAwait(false);
+                    var affected = await dbContext.SaveChangesAndStampAsync(ct).ConfigureAwait(false);
 
                     return new TimeJobDueTimeSeedResult { StoreNow = storeNow, AffectedRows = affected };
                 },
@@ -587,7 +579,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private async Task<DateTimeOffset> _ResolveDueTimesAsync(
         TDbContext dbContext,
-        IEnumerable<TTimeJob> roots,
+        IEnumerable<TimeJobEntity> roots,
         TimeJobDueTimeSeeder seeder,
         CancellationToken cancellationToken
     )
@@ -606,15 +598,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             ?? TimeProvider.GetUtcNow();
     }
 
-    public async Task<int> UpdateTimeJobsAsync(TTimeJob[] timeJobs, CancellationToken cancellationToken = default)
+    public async Task<int> UpdateTimeJobsAsync(TimeJobEntity[] timeJobs, CancellationToken cancellationToken = default)
     {
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        dbContext.Set<TTimeJob>().UpdateRange(timeJobs);
+        dbContext.Set<TimeJobEntity>().UpdateRange(timeJobs);
 
-        foreach (var candidate in dbContext.ChangeTracker.Entries<TTimeJob>())
+        foreach (var candidate in dbContext.ChangeTracker.Entries<TimeJobEntity>())
         {
             JobIntentFingerprint.RejectOrdinaryMetadata(candidate.Entity);
             if (JobContract.IsWorkflowCompletionFunction(candidate.Entity.Function))
@@ -639,14 +631,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         // Capture the complete tracked graph after FK fixup, including consumer-mapped properties.
         var intent = dbContext
-            .ChangeTracker.Entries<TTimeJob>()
+            .ChangeTracker.Entries<TimeJobEntity>()
             .Select(entry => (Entry: entry, Values: entry.CurrentValues.Clone()))
             .ToArray();
         var editedIds = timeJobs.Select(job => job.Id).Distinct().ToArray();
         var (affected, persisted) = await _ExecuteKeyedTransactionAsync(
                 async (context, ct) =>
                 {
-                    var candidates = intent.Select(item => ((TTimeJob)item.Values.ToObject()).Clone()).ToArray();
+                    var candidates = intent.Select(item => ((TimeJobEntity)item.Values.ToObject()).Clone()).ToArray();
                     for (var i = 0; i < candidates.Length; i++)
                     {
                         // UpdateRange may mark new children Added and generate their keys during the initial fixup.
@@ -657,7 +649,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     await _GuardTimeJobParentReferencesAsync(context, updatedIds, ct).ConfigureAwait(false);
                     if (
                         await context
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AnyAsync(
                                 row =>
                                     updatedIds.Contains(row.Id)
@@ -672,7 +664,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     if (
                         await context
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AnyAsync(row => updatedIds.Contains(row.Id) && row.WorkflowId != null, ct)
                             .ConfigureAwait(false)
                     )
@@ -682,7 +674,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     if (
                         await context
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AnyAsync(row => updatedIds.Contains(row.Id) && row.BusinessKey != null, ct)
                             .ConfigureAwait(false)
                     )
@@ -701,7 +693,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (JobValuesMapped())
                     {
                         var modifiedCandidates = context
-                            .ChangeTracker.Entries<TTimeJob>()
+                            .ChangeTracker.Entries<TimeJobEntity>()
                             .Where(static entry => entry.State == EntityState.Modified)
                             .Select(static entry => entry.Entity)
                             .ToArray();
@@ -709,7 +701,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         {
                             var modifiedIds = modifiedCandidates.Select(static c => c.Id).ToArray();
                             var storedWork = await context
-                                .Set<TTimeJob>()
+                                .Set<TimeJobEntity>()
                                 .AsNoTracking()
                                 .Where(row => ((IEnumerable<Guid>)modifiedIds).Contains(row.Id))
                                 .Select(row => new
@@ -749,7 +741,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // Ownership, business lineage, and the scheduling trace context are captured at scheduling;
                     // ordinary edits cannot replace them. The run state belongs to the scheduler and the executing
                     // node, and the guard above already wrote the release, so the caller's copy never reaches it.
-                    foreach (var entry in context.ChangeTracker.Entries<TTimeJob>())
+                    foreach (var entry in context.ChangeTracker.Entries<TimeJobEntity>())
                     {
                         entry.Property(nameof(BaseJobEntity.TenantId)).IsModified = false;
                         entry.Property(nameof(BaseJobEntity.Culture)).IsModified = false;
@@ -796,9 +788,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
                     }
 
-                    var savedCount = await context
-                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
-                        .ConfigureAwait(false);
+                    var savedCount = await context.SaveChangesAndStampAsync(ct).ConfigureAwait(false);
 
                     if (workReplacedIds.Length > 0)
                     {
@@ -824,13 +814,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // those columns, and an untimed row would run in-tree with its parent instead of waiting for the group.
     private static async Task _RejectFanOutShapeChangesAsync(
         TDbContext context,
-        TTimeJob[] candidates,
+        TimeJobEntity[] candidates,
         CancellationToken cancellationToken
     )
     {
         var editedIds = candidates.Select(candidate => candidate.Id).ToArray();
         var storedGroupRows = await context
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(row => editedIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
             .ToDictionaryAsync(row => row.Id, cancellationToken)
@@ -856,11 +846,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private async Task _ReleaseEditedTimeJobsAsync(
         TDbContext context,
         Guid[] editedIds,
-        TTimeJob[] candidates,
+        TimeJobEntity[] candidates,
         CancellationToken cancellationToken
     )
     {
-        var jobs = context.Set<TTimeJob>();
+        var jobs = context.Set<TimeJobEntity>();
         var isSqlite = string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
         var storeNow = isSqlite
             ? default
@@ -873,8 +863,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ToDictionaryAsync(static row => row.Id, static row => row.Owner, cancellationToken)
             .ConfigureAwait(false);
 
-        var editableRoots = jobs.Where(row => editedIds.Contains(row.Id))
-            .Where(TimeJobEditGuard.EditableRule<TTimeJob>());
+        var editableRoots = jobs.Where(row => editedIds.Contains(row.Id)).Where(TimeJobEditGuard.EditableRule());
         var released = isSqlite
             ? await editableRoots
                 .ExecuteUpdateAsync(
@@ -998,18 +987,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     // Binds the guard's root-owner parameter to a captured value, so EF sends it as a query parameter.
-    private static Expression<Func<TTimeJob, bool>> _CarriedDescendantEditable(string? rootOwnerBeforeEdit)
+    private static Expression<Func<TimeJobEntity, bool>> _CarriedDescendantEditable(string? rootOwnerBeforeEdit)
     {
-        var rule = TimeJobEditGuard.CarriedDescendantEditableRule<TTimeJob>();
+        var rule = TimeJobEditGuard.CarriedDescendantEditableRule();
         Expression<Func<string?>> rootOwner = () => rootOwnerBeforeEdit;
 
-        return Expression.Lambda<Func<TTimeJob, bool>>(
+        return Expression.Lambda<Func<TimeJobEntity, bool>>(
             ReplacingExpressionVisitor.Replace(rule.Parameters[1], rootOwner.Body, rule.Body),
             rule.Parameters[0]
         );
     }
 
-    private static Guid _EditedRootOf(TTimeJob descendant, Dictionary<Guid, TTimeJob> byId, Guid[] editedIds)
+    private static Guid _EditedRootOf(TimeJobEntity descendant, Dictionary<Guid, TimeJobEntity> byId, Guid[] editedIds)
     {
         var current = descendant;
         while (current.ParentId is { } parentId && byId.TryGetValue(parentId, out var parent))
@@ -1034,7 +1023,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         // Consumer EF code can populate internal FK setters. Fence the stored parent, not just the input metadata.
         var parentIds = context
-            .ChangeTracker.Entries<TTimeJob>()
+            .ChangeTracker.Entries<TimeJobEntity>()
             .Where(entry => entry.Entity.ParentId.HasValue)
             .Select(entry => entry.Entity.ParentId!.Value)
             .Distinct()
@@ -1045,7 +1034,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (
             parentIds.Length > 0
             && await context
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AnyAsync(row => parentIds.Contains(row.Id) && row.BusinessKey != null, cancellationToken)
                 .ConfigureAwait(false)
         )
@@ -1058,7 +1047,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (
             parentIds.Length > 0
             && await context
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AnyAsync(row => parentIds.Contains(row.Id) && row.WorkflowId != null, cancellationToken)
                 .ConfigureAwait(false)
         )
@@ -1069,7 +1058,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // A fan-out group is written whole at enqueue: nothing hangs under a stored branch or join, and a group row
         // written now must have its fan-out node in the same write, not stored, or no join would wait for it.
         var groupParentIds = context
-            .ChangeTracker.Entries<TTimeJob>()
+            .ChangeTracker.Entries<TimeJobEntity>()
             .Where(entry =>
                 entry.State == EntityState.Added
                 && entry.Entity.ParentId.HasValue
@@ -1081,7 +1070,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (
             parentIds.Length > 0
             && await context
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .AnyAsync(
                     row =>
                         (parentIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
@@ -1095,10 +1084,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    private static void _RejectCallerWorkflowMetadata(TTimeJob job)
+    private static void _RejectCallerWorkflowMetadata(TimeJobEntity job)
     {
-        var pending = new Stack<TTimeJob>();
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TimeJobEntity>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         pending.Push(job);
         while (pending.TryPop(out var current))
         {
@@ -1178,7 +1167,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return await ExecuteWriteWithDeadlockRetryAsync(
                         (dbContext, ct) =>
                             dbContext
-                                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                .Set<CronJobOccurrenceEntity>()
                                 .Where(x =>
                                     x.Id == occurrenceId
                                     && x.ChangedAt == expectedChangedAt
@@ -1194,7 +1183,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (attempt, markCommitStarted, ct) =>
                 {
                     var deleted = await attempt
-                        .DbContext.Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .DbContext.Set<CronJobOccurrenceEntity>()
                         .Where(x =>
                             x.Id == occurrenceId && x.ChangedAt == expectedChangedAt && x.Status != JobStatus.InProgress
                         )
@@ -1224,7 +1213,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private async Task<int> _RemoveTimeJobsAsync(
         Guid[] timeJobIds,
-        Expression<Func<TTimeJob, bool>>? rootGuard,
+        Expression<Func<TimeJobEntity, bool>>? rootGuard,
         CancellationToken cancellationToken
     )
     {
@@ -1260,7 +1249,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // the row lock the delete then holds through commit.
     private async ValueTask<int> _RemoveTimeJobsAttemptAsync(
         Guid[] timeJobIds,
-        Expression<Func<TTimeJob, bool>>? rootGuard,
+        Expression<Func<TimeJobEntity, bool>>? rootGuard,
         ResilienceContext resilienceContext
     )
     {
@@ -1282,7 +1271,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // the instance row first (preserving the global instance -> rows lock order) and refuses running
                     // workflows or single-member deletes before taking row locks.
                     var requestedWorkflowRows = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x => ((IEnumerable<Guid>)timeJobIds).Contains(x.Id))
                         .Select(x => new
@@ -1389,7 +1378,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         var parentIds = frontier;
 
                         var childIds = await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AsNoTracking()
                             .Where(x => x.ParentId != null && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value))
                             .Select(x => x.Id)
@@ -1408,7 +1397,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (workflowIds.Length > 0)
                     {
                         var workflowRows = await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AsNoTracking()
                             .Where(x => x.WorkflowId != null && workflowIds.Contains(x.WorkflowId.Value))
                             .Select(x => new { x.Id, x.Function })
@@ -1449,7 +1438,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         // A no-op write takes the root's row lock, so no claim, requeue, or completion can move the
                         // row between this check and the delete.
                         var held = await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(rootGuard)
                             .ExecuteUpdateAsync(
                                 setter => setter.SetProperty(x => x.Status, x => x.Status),
@@ -1464,7 +1453,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
                     if (
                         await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AnyAsync(row => retainedIds.Contains(row.Id) && row.BusinessKey != null, cancellationToken)
                             .ConfigureAwait(false)
                     )
@@ -1476,7 +1465,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     // A branch or join goes only with its fan-out node, whose subtree is the whole group.
                     var groupParentIds = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(row => retainedIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
                         .Select(row => row.ParentId)
@@ -1497,7 +1486,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // a member. Read before the delete, which removes the rows that name the parent.
                     var survivingParentIds = (
                         await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AsNoTracking()
                             .Where(x => ((IEnumerable<Guid>)existingIds).Contains(x.Id) && x.ParentId != null)
                             .Select(x => x.ParentId!.Value)
@@ -1513,7 +1502,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         var ids = levels[level];
 
                         deleted += await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
                             .ExecuteDeleteAsync(cancellationToken)
                             .ConfigureAwait(false);
@@ -1522,7 +1511,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (workflowCompletionIds.Length > 0)
                     {
                         await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(x => ((IEnumerable<Guid>)workflowCompletionIds).Contains(x.Id))
                             .ExecuteDeleteAsync(cancellationToken)
                             .ConfigureAwait(false);
@@ -1577,7 +1566,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (survivingParentIds.Length > 0)
                     {
                         await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(x => ((IEnumerable<Guid>)survivingParentIds).Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                             .ConfigureAwait(false);
@@ -1639,27 +1628,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Cron_Ticker_Implementations
 
-    public Task<TCronJob?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<CronJobEntity?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return ExecuteReadWithDeadlockRetryAsync(
-            (dbContext, ct) => dbContext.Set<TCronJob>().AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct),
+            (dbContext, ct) => dbContext.Set<CronJobEntity>().AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct),
             cancellationToken
         );
     }
 
-    public async Task<TCronJob?> PauseCronJobAsync(
+    public async Task<CronJobEntity?> PauseCronJobAsync(
         Guid cronJobId,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
-        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob?>(
+        return await ExecuteTransactionWithDeadlockRetryAsync<CronJobEntity?>(
                 async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
                     var accepted = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId && !x.IsPaused)
                         .ExecuteUpdateAsync(
                             setter =>
@@ -1678,7 +1667,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     await dbContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .Set<CronJobOccurrenceEntity>()
                         .Where(x =>
                             x.CronJobId == cronJobId && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
                         )
@@ -1700,7 +1689,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
 
                     var result = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .SingleAsync(x => x.Id == cronJobId, cancellationToken)
                         .ConfigureAwait(false);
@@ -1715,15 +1704,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    public async Task<TCronJob?> ResumeCronJobAsync(
+    public async Task<CronJobEntity?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
-        Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
+        Func<DateTimeOffset, CronJobOccurrenceEntity?> nextOccurrenceFactory,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
-        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob?>(
+        return await ExecuteTransactionWithDeadlockRetryAsync<CronJobEntity?>(
                 async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
@@ -1734,7 +1723,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // deliberately not running.
                     //
                     var accepted = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId && x.IsPaused && x.ScheduleRevision == expectedScheduleRevision)
                         .ExecuteUpdateAsync(
                             setter =>
@@ -1754,7 +1743,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     var scheduleAnchor = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == cronJobId)
                         .Select(x => x.ReconciledThrough)
@@ -1769,7 +1758,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var resumeProjection = nextOccurrence.ScheduledAt;
                     var evaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
                     await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId)
                         .ExecuteUpdateAsync(
                             setter =>
@@ -1784,7 +1773,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
 
                     var contractDefinition = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .SingleAsync(x => x.Id == cronJobId, cancellationToken)
                         .ConfigureAwait(false);
@@ -1800,16 +1789,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         nextOccurrence.SnapshotContract(contractDefinition);
                         nextOccurrence.CronJob = null!;
-                        await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
-                            .AddAsync(nextOccurrence, cancellationToken);
-                        await dbContext
-                            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-                            .ConfigureAwait(false);
+                        await dbContext.Set<CronJobOccurrenceEntity>().AddAsync(nextOccurrence, cancellationToken);
+                        await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
                     }
 
                     var result = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .SingleAsync(x => x.Id == cronJobId, cancellationToken)
                         .ConfigureAwait(false);
@@ -1843,13 +1828,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         return CronOverlapRule.ForbidsOverlap(onOverlap)
             && await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
-                .AnyAsync(CronOverlapRule.UnfinishedOccurrenceOf<TCronJob>(cronJobId), cancellationToken)
+                .Set<CronJobOccurrenceEntity>()
+                .AnyAsync(CronOverlapRule.UnfinishedOccurrenceOf(cronJobId), cancellationToken)
                 .ConfigureAwait(false);
     }
 
-    public async Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
-        CronJobAtomicUpdate<TCronJob>[] updates,
+    public async Task<CronJobEntity[]?> UpdateCronJobsAtomicallyAsync(
+        CronJobAtomicUpdate[] updates,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
@@ -1859,20 +1844,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob[]?>(
+        return await ExecuteTransactionWithDeadlockRetryAsync<CronJobEntity[]?>(
                 async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
                     var definitionIds = updates.Select(x => x.Definition.Id).ToArray();
                     var currentById = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .Where(x => definitionIds.Contains(x.Id))
                         .ToDictionaryAsync(x => x.Id, cancellationToken)
                         .ConfigureAwait(false);
                     // The caller's definitions change only after the commit: a rolled-back attempt must leave nothing on
                     // them, because the next attempt reads them again and the caller keeps them when no edit applied.
-                    var applied = new (TCronJob Current, bool RevisionChanged)[updates.Length];
+                    var applied = new (CronJobEntity Current, bool RevisionChanged)[updates.Length];
 
                     foreach (
                         var (update, inputIndex) in updates
@@ -1913,7 +1898,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         var rebasePosition = scheduleChanged && !current.IsPaused;
 
                         var affected = await dbContext
-                            .Set<TCronJob>()
+                            .Set<CronJobEntity>()
                             .Where(x => x.Id == current.Id && x.ScheduleRevision == update.ExpectedScheduleRevision)
                             .ExecuteUpdateAsync(
                                 setter =>
@@ -1978,11 +1963,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             return null;
                         }
 
-                        CronJobOccurrenceEntity<TCronJob>? replacement = null;
+                        CronJobOccurrenceEntity? replacement = null;
                         if (rebasePosition)
                         {
                             var scheduleAnchor = await dbContext
-                                .Set<TCronJob>()
+                                .Set<CronJobEntity>()
                                 .AsNoTracking()
                                 .Where(x => x.Id == current.Id)
                                 .Select(x => x.ReconciledThrough)
@@ -1995,7 +1980,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             }
 
                             await dbContext
-                                .Set<TCronJob>()
+                                .Set<CronJobEntity>()
                                 .Where(x => x.Id == current.Id)
                                 .ExecuteUpdateAsync(
                                     setter =>
@@ -2008,7 +1993,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         if (scheduleChanged)
                         {
                             await dbContext
-                                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                .Set<CronJobOccurrenceEntity>()
                                 .Where(x =>
                                     x.CronJobId == current.Id
                                     && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
@@ -2047,14 +2032,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             {
                                 replacement!.CronJobId = current.Id;
                                 var contractDefinition = await dbContext
-                                    .Set<TCronJob>()
+                                    .Set<CronJobEntity>()
                                     .AsNoTracking()
                                     .SingleAsync(x => x.Id == current.Id, cancellationToken)
                                     .ConfigureAwait(false);
                                 replacement.SnapshotContract(contractDefinition);
                                 replacement.CronJob = null!;
                                 await dbContext
-                                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                    .Set<CronJobOccurrenceEntity>()
                                     .AddAsync(replacement, cancellationToken)
                                     .ConfigureAwait(false);
                             }
@@ -2063,9 +2048,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         applied[inputIndex] = (current, revisionChanged);
                     }
 
-                    await dbContext
-                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-                        .ConfigureAwait(false);
+                    await dbContext.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
 
                     // Read the committed schedule position back for each result, the same way the pause and resume
                     // paths already re-read their definition. The watermark is stamped by the DATABASE clock inside the
@@ -2073,7 +2056,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // whatever this returns, so without this the edit path would broadcast an unset position while the
                     // store holds the rebased one.
                     var committedPositions = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .AsNoTracking()
                         .Where(x => definitionIds.Contains(x.Id))
                         .Select(x => new
@@ -2088,7 +2071,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
-                    var results = new TCronJob[updates.Length];
+                    var results = new CronJobEntity[updates.Length];
                     for (var i = 0; i < updates.Length; i++)
                     {
                         var (current, revisionChanged) = applied[i];
@@ -2124,15 +2107,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    public Task<TCronJob[]> GetCronJobsAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    public Task<CronJobEntity[]> GetCronJobsAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
             {
-                var baseQuery = dbContext.Set<TCronJob>().AsNoTracking();
+                var baseQuery = dbContext.Set<CronJobEntity>().AsNoTracking();
 
                 if (predicate != null)
                 {
@@ -2145,8 +2128,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public Task<PaginationResult<TCronJob>> GetCronJobsPaginatedAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    public Task<PaginationResult<CronJobEntity>> GetCronJobsPaginatedAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -2155,7 +2138,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
             {
-                var baseQuery = dbContext.Set<TCronJob>().AsNoTracking();
+                var baseQuery = dbContext.Set<CronJobEntity>().AsNoTracking();
 
                 if (predicate != null)
                 {
@@ -2171,7 +2154,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public async Task<int> InsertCronJobsAsync(TCronJob[] jobs, CancellationToken cancellationToken = default)
+    public async Task<int> InsertCronJobsAsync(CronJobEntity[] jobs, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(jobs);
 
@@ -2202,7 +2185,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         remaining,
                         async (dbContext, ct) =>
                         {
-                            var existingIds = await _FindExistingIdsAsync<TCronJob>(
+                            var existingIds = await _FindExistingIdsAsync<CronJobEntity>(
                                     dbContext,
                                     [.. remaining.Select(static x => x.Id)],
                                     ct
@@ -2214,11 +2197,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 return 0;
                             }
 
-                            await dbContext.Set<TCronJob>().AddRangeAsync(toInsert, ct).ConfigureAwait(false);
+                            await dbContext.Set<CronJobEntity>().AddRangeAsync(toInsert, ct).ConfigureAwait(false);
 
-                            return await dbContext
-                                .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
-                                .ConfigureAwait(false);
+                            return await dbContext.SaveChangesAndStampAsync(ct).ConfigureAwait(false);
                         },
                         needsTransaction: false,
                         cancellationToken
@@ -2229,7 +2210,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             catch (DbUpdateException ex)
                 when (raceAttempt < _MaxSkipConflictRetries && RelationalFaults.IsUniqueViolation(ex))
             {
-                var nowExisting = await _FindExistingIdsInFreshContextAsync<TCronJob>(
+                var nowExisting = await _FindExistingIdsInFreshContextAsync<CronJobEntity>(
                         [.. remaining.Select(static x => x.Id)],
                         cancellationToken
                     )
@@ -2261,7 +2242,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     public async Task<CronSchedulePositionSeedResult> InsertCronJobsAsync(
-        TCronJob[] jobs,
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         CancellationToken cancellationToken = default
     )
@@ -2303,7 +2284,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .GetStatementUtcNowAsync(dbContext, ct)
                                 .ConfigureAwait(false);
 
-                            var existingIds = await _FindExistingIdsAsync<TCronJob>(
+                            var existingIds = await _FindExistingIdsAsync<CronJobEntity>(
                                     dbContext,
                                     [.. remaining.Select(static x => x.Id)],
                                     ct
@@ -2322,10 +2303,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                             var earliestNextDueAt = _ApplySchedulePositionSeed(toInsert, seeder, storeNow);
 
-                            await dbContext.Set<TCronJob>().AddRangeAsync(toInsert, ct).ConfigureAwait(false);
-                            var affected = await dbContext
-                                .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
-                                .ConfigureAwait(false);
+                            await dbContext.Set<CronJobEntity>().AddRangeAsync(toInsert, ct).ConfigureAwait(false);
+                            var affected = await dbContext.SaveChangesAndStampAsync(ct).ConfigureAwait(false);
 
                             return new CronSchedulePositionSeedResult
                             {
@@ -2343,7 +2322,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             catch (DbUpdateException ex)
                 when (raceAttempt < _MaxSkipConflictRetries && RelationalFaults.IsUniqueViolation(ex))
             {
-                var nowExisting = await _FindExistingIdsInFreshContextAsync<TCronJob>(
+                var nowExisting = await _FindExistingIdsInFreshContextAsync<CronJobEntity>(
                         [.. remaining.Select(static x => x.Id)],
                         cancellationToken
                     )
@@ -2382,7 +2361,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result;
     }
 
-    public async Task<int> UpdateCronJobsAsync(TCronJob[] cronJobs, CancellationToken cancellationToken = default)
+    public async Task<int> UpdateCronJobsAsync(CronJobEntity[] cronJobs, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(cronJobs);
 
@@ -2417,7 +2396,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                             isReplay = true;
                             var dbContext = attempt.DbContext;
-                            var existingIds = await _FindExistingIdsAsync<TCronJob>(
+                            var existingIds = await _FindExistingIdsAsync<CronJobEntity>(
                                     dbContext,
                                     [.. distinctJobs.Select(static x => x.Id)],
                                     ct
@@ -2429,21 +2408,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 return 0;
                             }
 
-                            dbContext.Set<TCronJob>().UpdateRange(existingJobs);
+                            dbContext.Set<CronJobEntity>().UpdateRange(existingJobs);
 
                             // Dashboard forms omit lineage; preserve the original scheduling cause for future
                             // occurrences. They omit the seed marker too, which belongs to the seed: writing it would
                             // strip a seeded row's ownership, and the next seed would then refuse the row at its own id.
-                            foreach (var entry in dbContext.ChangeTracker.Entries<TCronJob>())
+                            foreach (var entry in dbContext.ChangeTracker.Entries<CronJobEntity>())
                             {
                                 entry.Property(nameof(BaseJobEntity.CorrelationId)).IsModified = false;
                                 entry.Property(nameof(BaseJobEntity.CausationId)).IsModified = false;
                                 entry.Property(nameof(BaseJobEntity.InitIdentifier)).IsModified = false;
                             }
 
-                            var updated = await dbContext
-                                .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
-                                .ConfigureAwait(false);
+                            var updated = await dbContext.SaveChangesAndStampAsync(ct).ConfigureAwait(false);
                             await attempt.CommitAsync(ct).ConfigureAwait(false);
 
                             return updated;
@@ -2481,7 +2458,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             result = await ExecuteWriteWithDeadlockRetryAsync(
                     (dbContext, ct) =>
                         dbContext
-                            .Set<TCronJob>()
+                            .Set<CronJobEntity>()
                             .Where(x => ((IEnumerable<Guid>)cronJobIds).Contains(x.Id))
                             .ExecuteDeleteAsync(ct),
                     cancellationToken
@@ -2500,7 +2477,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         foreach (var id in orderedIds)
                         {
                             await dbContext
-                                .Set<TCronJob>()
+                                .Set<CronJobEntity>()
                                 .Where(x => x.Id == id)
                                 .ExecuteUpdateAsync(
                                     setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
@@ -2510,7 +2487,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
 
                         var occurrenceIds = await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Set<CronJobOccurrenceEntity>()
                             .AsNoTracking()
                             .Where(o => ((IEnumerable<Guid>)orderedIds).Contains(o.CronJobId))
                             .Select(o => o.Id)
@@ -2521,7 +2498,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         // SaveJobCheckpointAsync holding an occurrence lock finishes first and cannot insert a fresh
                         // checkpoint after the JobValues sweep. This also matches SaveJobCheckpointAsync's lock order.
                         var deleted = await dbContext
-                            .Set<TCronJob>()
+                            .Set<CronJobEntity>()
                             .Where(x => ((IEnumerable<Guid>)orderedIds).Contains(x.Id))
                             .ExecuteDeleteAsync(ct)
                             .ConfigureAwait(false);
@@ -2553,7 +2530,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // The same no-op write every occurrence insert takes first, so no occurrence is added to this
                     // definition until the delete commits or rolls back.
                     var held = await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId)
                         .ExecuteUpdateAsync(
                             setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
@@ -2568,9 +2545,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     // Locking every stored occurrence makes a start that has not committed wait for this delete, and
                     // the check below sees every start that committed first. The locked count is the cascade's reach.
-                    var occurrences = dbContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .Where(x => x.CronJobId == cronJobId);
+                    var occurrences = dbContext.Set<CronJobOccurrenceEntity>().Where(x => x.CronJobId == cronJobId);
                     var stored = await occurrences
                         .ExecuteUpdateAsync(setter => setter.SetProperty(x => x.Status, x => x.Status), ct)
                         .ConfigureAwait(false);
@@ -2593,7 +2568,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     // The occurrence and attempt keys cascade, so the definition's delete removes its whole history.
                     await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .Where(x => x.Id == cronJobId)
                         .ExecuteDeleteAsync(ct)
                         .ConfigureAwait(false);
@@ -2618,15 +2593,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Cron_TickerOccurrence_Implementations
 
-    public Task<CronJobOccurrenceEntity<TCronJob>[]> GetAllCronJobOccurrencesAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>>? predicate,
+    public Task<CronJobOccurrenceEntity[]> GetAllCronJobOccurrencesAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
             {
-                var cronJobOccurrenceContext = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var cronJobOccurrenceContext = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
 
                 var query =
                     predicate == null
@@ -2648,7 +2623,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
 
                 var scheduled = occurrences
                     .Where(x => x.CronJobId == cronJobId)
@@ -2703,7 +2678,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
 
                 var statusRows = await occurrences
                     .GroupBy(x => x.Status)
@@ -2759,7 +2734,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
                 if (cronJobId is { } definitionId)
                 {
                     occurrences = occurrences.Where(x => x.CronJobId == definitionId);
@@ -2801,7 +2776,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IList<(string OwnerId, int Count)>>(
             async (dbContext, ct) =>
             {
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
 
                 var ownerRows = await occurrences
                     .Where(x => x.Lease.State == RowLeaseState.Active && x.Lease.Holder != null)
@@ -2821,8 +2796,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public Task<PaginationResult<CronJobOccurrenceEntity<TCronJob>>> GetAllCronJobOccurrencesPaginatedAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>>? predicate,
+    public Task<PaginationResult<CronJobOccurrenceEntity>> GetAllCronJobOccurrencesPaginatedAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -2831,10 +2806,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
             {
-                var baseQuery = dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
-                    .Include(x => x.CronJob)
-                    .AsNoTracking();
+                var baseQuery = dbContext.Set<CronJobOccurrenceEntity>().Include(x => x.CronJob).AsNoTracking();
 
                 if (predicate != null)
                 {
@@ -2851,7 +2823,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     public Task<int> InsertCronJobOccurrencesAsync(
-        CronJobOccurrenceEntity<TCronJob>[] cronJobOccurrences,
+        CronJobOccurrenceEntity[] cronJobOccurrences,
         CancellationToken cancellationToken = default
     )
     {
@@ -2859,7 +2831,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     public async Task<DateTimeOffset> InsertRunNowCronJobOccurrenceAsync(
-        CronJobOccurrenceEntity<TCronJob> occurrence,
+        CronJobOccurrenceEntity occurrence,
         CancellationToken cancellationToken = default
     )
     {
@@ -2948,7 +2920,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     private async Task<int> _InsertCronJobOccurrencesAsync(
-        CronJobOccurrenceEntity<TCronJob>[] cronJobOccurrences,
+        CronJobOccurrenceEntity[] cronJobOccurrences,
         bool stampRunNow,
         CancellationToken cancellationToken
     )
@@ -2966,7 +2938,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var intent = cronJobOccurrences.Select(row => dbContext.Entry(row).CurrentValues.Clone()).ToArray();
 
         int inserted;
-        CronJobOccurrenceEntity<TCronJob>[] persisted;
+        CronJobOccurrenceEntity[] persisted;
         bool[] insertedMask;
 
         for (var raceAttempt = 0; ; raceAttempt++)
@@ -2978,7 +2950,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         async (context, ct) =>
                         {
                             var candidates = intent
-                                .Select(values => (CronJobOccurrenceEntity<TCronJob>)values.ToObject())
+                                .Select(values => (CronJobOccurrenceEntity)values.ToObject())
                                 .ToArray();
                             var definitionIds = candidates.Select(x => x.CronJobId).Distinct().Order().ToArray();
                             foreach (var definitionId in definitionIds)
@@ -2987,7 +2959,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 // changes. A set update cannot guarantee the .NET Guid lock order shared with other
                                 // definition writers.
                                 var affected = await context
-                                    .Set<TCronJob>()
+                                    .Set<CronJobEntity>()
                                     .Where(x => x.Id == definitionId)
                                     .ExecuteUpdateAsync(
                                         setters =>
@@ -3004,24 +2976,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             }
 
                             // All definitions stay protected from edits and deletion throughout this single snapshot read.
-                            Dictionary<Guid, TCronJob> definitions =
+                            Dictionary<Guid, CronJobEntity> definitions =
                                 definitionIds.Length == 0
                                     ? []
                                     : await context
-                                        .Set<TCronJob>()
+                                        .Set<CronJobEntity>()
                                         .AsNoTracking()
                                         .Where(x => definitionIds.Contains(x.Id))
                                         .ToDictionaryAsync(x => x.Id, ct)
                                         .ConfigureAwait(false);
 
-                            var existingIds = await _FindExistingIdsAsync<CronJobOccurrenceEntity<TCronJob>>(
+                            var existingIds = await _FindExistingIdsAsync<CronJobOccurrenceEntity>(
                                     context,
                                     [.. candidates.Select(static x => x.Id).Distinct()],
                                     ct
                                 )
                                 .ConfigureAwait(false);
                             var seenIds = new HashSet<Guid>(existingIds);
-                            var toInsert = new List<CronJobOccurrenceEntity<TCronJob>>(candidates.Length);
+                            var toInsert = new List<CronJobOccurrenceEntity>(candidates.Length);
                             var mask = new bool[candidates.Length];
 
                             // Read inside the retried attempt so a retry stamps the instant of the write that lands.
@@ -3056,14 +3028,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                             attemptedIds = [.. toInsert.Select(static x => x.Id)];
                             await context
-                                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                .Set<CronJobOccurrenceEntity>()
                                 .AddRangeAsync(toInsert, ct)
                                 .ConfigureAwait(false);
-                            return (
-                                await context.SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct).ConfigureAwait(false),
-                                candidates,
-                                mask
-                            );
+                            return (await context.SaveChangesAndStampAsync(ct).ConfigureAwait(false), candidates, mask);
                         },
                         cancellationToken
                     )
@@ -3078,7 +3046,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             {
                 // Retry only when a concurrent insert claimed one of our primary-key ids; a (CronJobId, ScheduledAt)
                 // live-occurrence unique conflict must continue to propagate.
-                var nowExisting = await _FindExistingIdsInFreshContextAsync<CronJobOccurrenceEntity<TCronJob>>(
+                var nowExisting = await _FindExistingIdsInFreshContextAsync<CronJobOccurrenceEntity>(
                         attemptedIds,
                         cancellationToken
                     )
@@ -3118,7 +3086,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return await ExecuteWriteWithDeadlockRetryAsync(
                     (dbContext, ct) =>
                         dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Set<CronJobOccurrenceEntity>()
                             .Where(x => ((IEnumerable<Guid>)cronJobOccurrences).Contains(x.Id))
                             .ExecuteDeleteAsync(ct),
                     cancellationToken
@@ -3130,7 +3098,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (attempt, markCommitStarted, ct) =>
                 {
                     var deleted = await attempt
-                        .DbContext.Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .DbContext.Set<CronJobOccurrenceEntity>()
                         .Where(x => ((IEnumerable<Guid>)cronJobOccurrences).Contains(x.Id))
                         .ExecuteDeleteAsync(ct)
                         .ConfigureAwait(false);
@@ -3170,22 +3138,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return left.AsSpan().SequenceEqual(right);
     }
 
-    Task<TimeJobEntity[]> IJobImmediateAdmission<TCronJob>.QueueImmediateTimeJobsAsync(
+    Task<TimeJobEntity[]> IJobImmediateAdmission.QueueImmediateTimeJobsAsync(
         Guid[] ids,
         CancellationToken cancellationToken
     ) => AcquireImmediateTimeJobsAsync(ids, JobStatus.Queued, cancellationToken);
 
-    Task<CronJobOccurrenceEntity<TCronJob>[]> IJobImmediateAdmission<TCronJob>.QueueImmediateCronOccurrencesAsync(
+    Task<CronJobOccurrenceEntity[]> IJobImmediateAdmission.QueueImmediateCronOccurrencesAsync(
         Guid[] occurrenceIds,
         CancellationToken cancellationToken
     ) => _AcquireImmediateCronOccurrencesAsync(occurrenceIds, JobStatus.Queued, cancellationToken);
 
-    public Task<CronJobOccurrenceEntity<TCronJob>[]> AcquireImmediateCronOccurrencesAsync(
+    public Task<CronJobOccurrenceEntity[]> AcquireImmediateCronOccurrencesAsync(
         Guid[]? occurrenceIds,
         CancellationToken cancellationToken = default
     ) => _AcquireImmediateCronOccurrencesAsync(occurrenceIds, JobStatus.InProgress, cancellationToken);
 
-    private async Task<CronJobOccurrenceEntity<TCronJob>[]> _AcquireImmediateCronOccurrencesAsync(
+    private async Task<CronJobOccurrenceEntity[]> _AcquireImmediateCronOccurrencesAsync(
         Guid[]? occurrenceIds,
         JobStatus status,
         CancellationToken cancellationToken
@@ -3233,7 +3201,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             attempt,
                             token =>
                                 loadContext
-                                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                    .Set<CronJobOccurrenceEntity>()
                                     .AsNoTracking()
                                     .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
                                     .Include(x => x.CronJob)
@@ -3257,7 +3225,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
+        var occurrences = dbContext.Set<CronJobOccurrenceEntity>();
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token it was read at, so an occurrence edited or claimed since is left alone.
@@ -3288,20 +3256,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 candidates,
                 chunk =>
                 {
-                    var set = JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(dbContext);
-                    var idColumn = set.Column(nameof(CronJobOccurrenceEntity<>.Id));
-                    var updatedColumn = set.Column(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
+                    var set = JobsRowSet.For<CronJobOccurrenceEntity>(dbContext);
+                    var idColumn = set.Column(nameof(CronJobOccurrenceEntity.Id));
+                    var updatedColumn = set.Column(nameof(CronJobOccurrenceEntity.UpdatedAt));
                     var tokens = string.Join(
                         " OR ",
                         chunk.Select(c =>
-                            $"({idColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity<>.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity<>.UpdatedAt), c.UpdatedAt)})"
+                            $"({idColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(CronJobOccurrenceEntity.UpdatedAt), c.UpdatedAt)})"
                         )
                     );
-                    set.Value(nameof(CronJobOccurrenceEntity<>.Status), status)
-                        .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
+                    set.Value(nameof(CronJobOccurrenceEntity.Status), status)
+                        .DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
 
-                    return JobsLeaseGrant.GrantAsync<CronJobOccurrenceEntity<TCronJob>>(
-                        JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
+                    return JobsLeaseGrant.GrantAsync<CronJobOccurrenceEntity>(
+                        JobsLeaseRows.CronOccurrences(dbContext),
                         dbContext,
                         set,
                         chunk.Select(c => c.Id).ToArray(),

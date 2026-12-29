@@ -53,9 +53,7 @@ public abstract class JobsInstantConformanceTests<TFixture>(TFixture fixture) : 
     public virtual Task a_workflow_becomes_eligible_at_the_instant_it_starts() =>
         _RunAsync((store, _, ct) => JobsInstantScenarios.KeepsTheInstantAWorkflowStartsAtAsync(store, ct));
 
-    private async Task _RunAsync(
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, DateTimeOffset, CancellationToken, Task> scenario
-    )
+    private async Task _RunAsync(Func<IJobPersistenceProvider, DateTimeOffset, CancellationToken, Task> scenario)
     {
         // Joined to the cluster, so a scenario can claim a job; the host runs no background loop that would claim one.
         await using var host = await fixture.StartHostAsync(

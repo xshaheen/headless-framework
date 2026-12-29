@@ -18,10 +18,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class CronDispatchSelectionProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 9, 0, 0, TimeSpan.Zero);
 
@@ -149,7 +145,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
 
         var results = await provider.UpdateCronJobsAtomicallyAsync(
             [
-                new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, _ =>
+                new CronJobAtomicUpdate(edited, definition.ScheduleRevision, _ =>
                     _Occurrence(definition.Id, replacementInstant)
                 ),
             ],
@@ -180,7 +176,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         edited.Retries = 9;
 
         var results = await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, NextOccurrenceFactory: null)],
+            [new CronJobAtomicUpdate(edited, definition.ScheduleRevision, NextOccurrenceFactory: null)],
             _Now,
             AbortToken
         );
@@ -253,16 +249,16 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         after.NextDueAt.Should().Be(result.NextDueAt);
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeCronJob _Definition(DateTimeOffset nextDue, bool isPaused = false) =>
+    private static CronJobEntity _Definition(DateTimeOffset nextDue, bool isPaused = false) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -276,7 +272,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
             UpdatedAt = _Now.AddMinutes(-1),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTimeOffset scheduledAt) =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid definitionId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

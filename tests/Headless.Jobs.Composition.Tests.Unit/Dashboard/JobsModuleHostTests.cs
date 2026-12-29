@@ -27,7 +27,7 @@ public sealed class JobsModuleHostTests : TestBase
     {
         // given
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         await store.AddTimeJobsAsync(
             [JobsModuleNode.FailedJob(_time.GetUtcNow()), JobsModuleNode.FailedJob(_time.GetUtcNow())],
             AbortToken
@@ -62,7 +62,7 @@ public sealed class JobsModuleHostTests : TestBase
     {
         // given
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
         using var client = JobsDashboardHttpHost.Client(app);
@@ -93,7 +93,7 @@ public sealed class JobsModuleHostTests : TestBase
     {
         // given
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var cronJob = JobsModuleNode.CronJob(paused: true);
         await store.InsertCronJobsAsync([cronJob], AbortToken);
         using var client = JobsDashboardHttpHost.Client(app);
@@ -126,7 +126,7 @@ public sealed class JobsModuleHostTests : TestBase
     {
         // given: a failed run of each function, and a filter in the words of the runs list's query string
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         await store.AddTimeJobsAsync(
             [
                 JobsModuleNode.FailedJob(_time.GetUtcNow()),
@@ -237,7 +237,7 @@ public sealed class JobsModuleHostTests : TestBase
     {
         // given: the start time is an argument of Duplicate, sent here one level too high
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
         using var client = JobsDashboardHttpHost.Client(app);
@@ -301,7 +301,7 @@ public sealed class JobsModuleHostTests : TestBase
         refused.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         (await store.GetJobRunAsync(id, AbortToken))!.Description.Should().Be("from the dashboard");
     }
 
@@ -330,7 +330,7 @@ public sealed class JobsModuleHostTests : TestBase
         // then
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = await store.GetTimeJobByIdAsync(id, AbortToken);
         job!.Retries.Should().Be(2);
         job.RetryDelays.Should().Equal(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30));
@@ -362,7 +362,7 @@ public sealed class JobsModuleHostTests : TestBase
         // then
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var cronJob = await store.GetCronJobByIdAsync(id, AbortToken);
         cronJob!.Retries.Should().Be(3);
         cronJob
@@ -522,7 +522,7 @@ public sealed class JobsModuleHostTests : TestBase
         // then: New York is four hours behind UTC once its clocks moved that night
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = await store.GetTimeJobByIdAsync(id, AbortToken);
         job!.ScheduledAt.Should().Be(new DateTimeOffset(2030, 3, 10, 13, 30, 0, TimeSpan.Zero));
         var step = job.Children.Should().ContainSingle().Subject;
@@ -552,7 +552,7 @@ public sealed class JobsModuleHostTests : TestBase
         (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
             .Should()
             .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["executionTime"] = "invalid" });
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
     }
 
@@ -600,7 +600,7 @@ public sealed class JobsModuleHostTests : TestBase
                     ["children[1].executionTime"] = "invalid",
                 }
             );
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
     }
 
@@ -611,7 +611,7 @@ public sealed class JobsModuleHostTests : TestBase
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
         using var client = JobsDashboardHttpHost.Client(app);
         var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var stored = (await store.GetCronJobsAsync(static _ => true, AbortToken)).Length;
 
         // when
@@ -723,7 +723,7 @@ public sealed class JobsModuleHostTests : TestBase
         // then
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var root = (await store.GetTimeJobByIdAsync(id, AbortToken))!;
         root.ScheduledAt.Should().Be(new DateTimeOffset(2030, 1, 10, 14, 0, 0, TimeSpan.Zero));
         var steps = root.Children.ToDictionary(step => step.Description!, StringComparer.Ordinal);
@@ -791,7 +791,7 @@ public sealed class JobsModuleHostTests : TestBase
             .GetString()
             .Should()
             .StartWith("2030-03-31 02:30 does not exist in Europe/Berlin");
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
     }
 

@@ -287,7 +287,7 @@ public sealed class JobProgressProviderTests : TestBase
 
     private static FencedRow<Guid> _Claimed(TimeJobEntity job) => JobsLeaseTables.TimeJob(job.Id, _ClaimGeneration);
 
-    private static FencedRow<Guid> _Claimed(CronJobOccurrenceEntity<CronJobEntity> occurrence) =>
+    private static FencedRow<Guid> _Claimed(CronJobOccurrenceEntity occurrence) =>
         JobsLeaseTables.CronOccurrence(occurrence.Id, _ClaimGeneration);
 
     private sealed class Fixture : IDisposable
@@ -301,12 +301,12 @@ public sealed class JobProgressProviderTests : TestBase
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
             _services = services.BuildServiceProvider();
-            Provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(_services);
+            Provider = new JobsInMemoryPersistenceProvider(_services);
         }
 
         public FakeTimeProvider Time { get; } = new(_Now);
 
-        public JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> Provider { get; }
+        public JobsInMemoryPersistenceProvider Provider { get; }
 
         public async Task<TimeJobEntity> AddTimeJobAsync(JobStatus status, string? owner)
         {
@@ -327,7 +327,7 @@ public sealed class JobProgressProviderTests : TestBase
             return definition;
         }
 
-        public async Task<CronJobOccurrenceEntity<CronJobEntity>> AddOccurrenceAsync(JobStatus status, string ownerId)
+        public async Task<CronJobOccurrenceEntity> AddOccurrenceAsync(JobStatus status, string ownerId)
         {
             var definition = await AddCronJobAsync();
             var occurrence = Occurrence(definition, status, ownerId, _Now);
@@ -335,7 +335,7 @@ public sealed class JobProgressProviderTests : TestBase
             return occurrence;
         }
 
-        public CronJobOccurrenceEntity<CronJobEntity> Occurrence(
+        public CronJobOccurrenceEntity Occurrence(
             CronJobEntity cron,
             JobStatus status,
             string ownerId,

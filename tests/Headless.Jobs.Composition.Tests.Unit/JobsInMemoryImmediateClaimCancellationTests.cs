@@ -101,7 +101,7 @@ public sealed class JobsInMemoryImmediateClaimCancellationTests : TestBase
         var (store, time) = _Create();
         TimeJobEntity[] jobs = [_TimeJob(), _TimeJob()];
         await store.AddTimeJobsAsync(jobs, AbortToken);
-        IJobImmediateAdmission<CronJobEntity> admission = store;
+        IJobImmediateAdmission admission = store;
         using var cts = new CancellationTokenSource();
         time.CancelDuringFirstClaim(cts);
 
@@ -114,7 +114,7 @@ public sealed class JobsInMemoryImmediateClaimCancellationTests : TestBase
 
     private static TimeJobEntity _TimeJob() => new() { Id = Guid.NewGuid(), Function = "immediate-claim" };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(CronJobEntity definition, DateTimeOffset dueAt) =>
+    private static CronJobOccurrenceEntity _Occurrence(CronJobEntity definition, DateTimeOffset dueAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -126,10 +126,7 @@ public sealed class JobsInMemoryImmediateClaimCancellationTests : TestBase
             UpdatedAt = dueAt,
         };
 
-    private static (
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> Store,
-        CancellingTimeProvider Time
-    ) _Create()
+    private static (JobsInMemoryPersistenceProvider Store, CancellingTimeProvider Time) _Create()
     {
         var time = new CancellingTimeProvider();
         var services = new ServiceCollection();
@@ -137,10 +134,7 @@ public sealed class JobsInMemoryImmediateClaimCancellationTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a@incarnation" });
 
-        return (
-            new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider()),
-            time
-        );
+        return (new JobsInMemoryPersistenceProvider(services.BuildServiceProvider()), time);
     }
 
     // The store reads the clock once before its claim loop and again while it judges each row, so the second read after

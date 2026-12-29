@@ -18,11 +18,9 @@ internal interface IJobsNotificationHubSender
     Task AddCronOccurrenceAsync(Guid groupId, object occurrence);
     Task UpdateCronOccurrenceAsync(Guid groupId, object occurrence);
 
-    Task UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState)
-        where TTimeJobEntity : TimeJobEntity<TTimeJobEntity>, new();
+    Task UpdateTimeJobFromExecutionState(JobExecutionState executionState);
 
-    Task UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(JobExecutionState executionState)
-        where TCronJobEntity : CronJobEntity, new();
+    Task UpdateCronOccurrenceFromExecutionState(JobExecutionState executionState);
 
     Task CanceledJobNotifyAsync(Guid id);
 

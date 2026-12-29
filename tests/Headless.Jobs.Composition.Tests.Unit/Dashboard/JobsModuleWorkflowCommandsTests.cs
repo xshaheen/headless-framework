@@ -287,7 +287,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
             }
             case "manager":
             {
-                var manager = node.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+                var manager = node.Services.GetRequiredService<ITimeJobManager>();
                 var deleted = await manager.DeleteAsync(rootId, AbortToken);
                 deleted.IsSucceeded.Should().BeTrue();
                 break;
@@ -617,7 +617,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
     }
 
     private async Task<(Guid WorkflowId, long Revision)> _AddCompensationFailedWorkflowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store
+        IJobPersistenceProvider store
     )
     {
         var now = _time.GetUtcNow();
@@ -719,7 +719,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
     }
 
     private async Task<(Guid WorkflowId, Guid RootId, Guid ChildId, Guid CompletionId)> _AddWorkflowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         bool failed
     )
     {
@@ -775,11 +775,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
         return (rootId, rootId, childId, completionId);
     }
 
-    private async Task _FinishWorkflowMembersAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid rootId,
-        Guid childId
-    )
+    private async Task _FinishWorkflowMembersAsync(IJobPersistenceProvider store, Guid rootId, Guid childId)
     {
         // Make due and claim root + untimed child via immediate acquire, then mark both Succeeded.
         var now = _time.GetUtcNow();
@@ -810,7 +806,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
     }
 
     private async Task _CompleteWorkflowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         Guid completionId,
         bool expectFinalTransition = true

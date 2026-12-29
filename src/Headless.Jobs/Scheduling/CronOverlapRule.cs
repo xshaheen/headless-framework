@@ -36,16 +36,12 @@ internal static class CronOverlapRule
     /// or <c>InProgress</c>, lease state notwithstanding.
     /// </summary>
     /// <param name="cronJobId">The definition whose occurrences are examined.</param>
-    /// <typeparam name="TCronJob">The concrete cron definition type the occurrence belongs to.</typeparam>
     /// <remarks>
     /// An idle row waiting to re-run after its node died, and an in-progress row whose lease lapsed before the
     /// reclaim sweep resolved it, both match: under <see cref="NodeDeathPolicy.Retry" /> either one runs again, so
     /// treating it as finished would start the next occurrence alongside it.
     /// </remarks>
-    internal static Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>> UnfinishedOccurrenceOf<TCronJob>(
-        Guid cronJobId
-    )
-        where TCronJob : CronJobEntity
+    internal static Expression<Func<CronJobOccurrenceEntity, bool>> UnfinishedOccurrenceOf(Guid cronJobId)
     {
         return x =>
             x.CronJobId == cronJobId
@@ -53,7 +49,7 @@ internal static class CronOverlapRule
     }
 
     /// <summary>
-    /// The in-memory form of <see cref="UnfinishedOccurrenceOf{TCronJob}" />'s status test, for providers holding
+    /// The in-memory form of <see cref="UnfinishedOccurrenceOf" />'s status test, for providers holding
     /// materialized entities. Kept beside the expression so the two status sets cannot drift apart.
     /// </summary>
     /// <param name="status">The occurrence's current status.</param>

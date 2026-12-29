@@ -2,9 +2,7 @@
 
 namespace Headless.Jobs.Managers;
 
-internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class InternalJobsManager
 {
     private async Task<JobExecutionState[]> _QueueNextTimeJobsAsync(
         TimeJobEntity[] minTimeJobs,
@@ -253,7 +251,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                 );
 
                 await _NotifyBestEffortAsync(
-                        () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),
+                        () => notificationHubSender.UpdateCronOccurrenceFromExecutionState(functionContext),
                         functionContext.JobId
                     )
                     .ConfigureAwait(false);

@@ -72,7 +72,7 @@ internal static class Program
         try
         {
             await host.StartAsync(timeout.Token).ConfigureAwait(false);
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             await Console.Out.WriteLineAsync("HOST_READY").ConfigureAwait(false);
             await Console.Out.FlushAsync(timeout.Token).ConfigureAwait(false);
 

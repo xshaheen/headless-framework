@@ -392,8 +392,8 @@ public sealed class JobRunOwnershipTests : TestBase
     private sealed class Harness : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
-        private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _store;
-        private readonly InternalJobsManager<TimeJobEntity, CronJobEntity> _manager;
+        private readonly JobsInMemoryPersistenceProvider _store;
+        private readonly InternalJobsManager _manager;
         private readonly SchedulerOptionsBuilder _options;
         private readonly JobsRetryOptions? _retryOptions;
         private readonly TimeJobEntity _job;
@@ -401,8 +401,8 @@ public sealed class JobRunOwnershipTests : TestBase
 
         private Harness(
             ServiceProvider services,
-            JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-            InternalJobsManager<TimeJobEntity, CronJobEntity> manager,
+            JobsInMemoryPersistenceProvider store,
+            InternalJobsManager manager,
             SchedulerOptionsBuilder options,
             JobsRetryOptions? retryOptions,
             TimeJobEntity job,
@@ -439,14 +439,14 @@ public sealed class JobRunOwnershipTests : TestBase
             }
 
             var services = registrations.BuildServiceProvider();
-            var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+            var store = new JobsInMemoryPersistenceProvider(services);
             var options = new SchedulerOptionsBuilder();
-            var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+            var manager = new InternalJobsManager(
                 store,
                 TimeProvider.System,
                 Substitute.For<IJobsNotificationHubSender>(),
                 new CronScheduleCache(TimeZoneInfo.Utc),
-                NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+                NullLogger<InternalJobsManager>.Instance,
                 JobsRequestSerializationOptions.Default,
                 services.GetRequiredService<IGuidGenerator>(),
                 services,

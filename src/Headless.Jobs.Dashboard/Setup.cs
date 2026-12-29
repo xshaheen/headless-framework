@@ -24,9 +24,8 @@ public static class SetupJobsDashboard
         /// live changes from every node, commands, and Operations.
         /// </summary>
         /// <remarks>
-        /// The module reads the entity types <c>AddHeadlessJobs&lt;TTimeJob, TCronJob&gt;</c> registered, so it takes
-        /// none. A host that adds it without calling <c>AddHeadlessJobs</c> fails to start with a message naming that
-        /// call.
+        /// A host that adds this module without calling <c>AddHeadlessJobs</c> fails to start with a message naming
+        /// that call.
         /// </remarks>
         /// <returns>The same builder for chaining.</returns>
         /// <exception cref="InvalidOperationException">A module with the id <c>jobs</c> is already added.</exception>

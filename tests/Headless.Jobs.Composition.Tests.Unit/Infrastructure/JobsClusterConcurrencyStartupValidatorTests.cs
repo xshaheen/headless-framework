@@ -81,11 +81,11 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
     }
 
     private static async Task _ValidateAsync<TContext>(
-        Action<JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>> configureClaims,
+        Action<JobsEfCoreOptionBuilder> configureClaims,
         bool clusterLimit = true,
         bool runBackgroundServices = true
     )
-        where TContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TContext : JobsDbContext
     {
         await using var provider = _Provider<TContext>(configureClaims, clusterLimit, runBackgroundServices);
 
@@ -98,16 +98,16 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
     }
 
     private static ServiceProvider _Provider<TContext>(
-        Action<JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>> configureClaims,
+        Action<JobsEfCoreOptionBuilder> configureClaims,
         bool clusterLimit = true,
         bool runBackgroundServices = true
     )
-        where TContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+        where TContext : JobsDbContext
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Substitute.For<INodeMembership>());
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
         {
             if (!runBackgroundServices)
             {
@@ -131,11 +131,9 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
         return services.BuildServiceProvider();
     }
 
-    private sealed class PlainJobsDbContext(DbContextOptions<PlainJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    private sealed class PlainJobsDbContext(DbContextOptions<PlainJobsDbContext> options) : JobsDbContext(options);
 
-    private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options) : JobsDbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

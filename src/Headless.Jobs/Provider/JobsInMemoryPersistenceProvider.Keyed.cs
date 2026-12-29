@@ -5,15 +5,13 @@ using Headless.Fencing;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     private readonly Lock _keyedOperations = new();
 
     public Task<JobScheduleResult> ScheduleKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration = null,
         CancellationToken cancellationToken = default
     )
@@ -58,9 +56,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 if (current is null)
                 {
-                    return Task.FromResult(
-                        JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound)
-                    );
+                    return Task.FromResult(JobIntentFingerprint.Result(job: null, JobScheduleDisposition.NotFound));
                 }
 
                 if (current.Generation != expectedGeneration)
@@ -122,7 +118,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 // Claims use the same exact-instance CAS. A winning claim prevents replacement.
                 if (!_TryUpdateTimeJob(current.Id, historical, current))
                 {
-                    _TryRemoveTimeJob(new KeyValuePair<Guid, TTimeJob>(row.Id, barrier));
+                    _TryRemoveTimeJob(new KeyValuePair<Guid, TimeJobEntity>(row.Id, barrier));
                     return Task.FromResult(
                         JobIntentFingerprint.Result(
                             _FindCurrent(new JobKeyScope(job.Function, job.TenantId), key),
@@ -171,9 +167,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var current = _FindCurrent(scope, key);
                 if (current is null)
                 {
-                    return Task.FromResult(
-                        JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound)
-                    );
+                    return Task.FromResult(JobIntentFingerprint.Result(job: null, JobScheduleDisposition.NotFound));
                 }
 
                 if (current.Generation != expectedGeneration)
@@ -215,7 +209,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private TTimeJob? _FindCurrent(JobKeyScope scope, JobKey key) =>
+    private TimeJobEntity? _FindCurrent(JobKeyScope scope, JobKey key) =>
         _currentTimeJobIds.TryGetValue((scope.TenantId, scope.Function, key.Value), out var id) ? _timeJobs[id] : null;
 
     private void _RejectKeyedParent(Guid? parentId)
@@ -229,10 +223,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _RejectKeyedTreeUpdates(IEnumerable<TTimeJob> candidates)
+    private void _RejectKeyedTreeUpdates(IEnumerable<TimeJobEntity> candidates)
     {
-        var pending = new Stack<TTimeJob>(candidates);
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TimeJobEntity>(candidates);
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
         while (pending.TryPop(out var candidate))
         {
             if (!visited.Add(candidate))

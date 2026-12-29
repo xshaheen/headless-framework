@@ -29,29 +29,10 @@ namespace Headless.Jobs;
 /// <summary>
 /// Registration entry point for the Jobs subsystem. <c>AddHeadlessJobs</c> composes the scheduler,
 /// managers, background services, and the per-host <see cref="JobsRequestSerializationOptions"/> from a
-/// single <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}"/> callback.
+/// single <see cref="JobsOptionsBuilder"/> callback.
 /// </summary>
 public static class SetupJobs
 {
-    /// <summary>
-    /// Registers the Jobs subsystem using the default <see cref="TimeJobEntity"/> and
-    /// <see cref="CronJobEntity"/> entity types. Equivalent to
-    /// <c>AddHeadlessJobs&lt;TimeJobEntity, CronJobEntity&gt;(optionsBuilder)</c>.
-    /// </summary>
-    /// <param name="services">The service collection to register into.</param>
-    /// <param name="optionsBuilder">
-    /// Optional callback that configures the Jobs subsystem (operational store, scheduler, retries,
-    /// request serialization, dashboard, discovery). When omitted, in-memory defaults are used.
-    /// </param>
-    /// <returns>The same <paramref name="services"/> for chaining.</returns>
-    public static IServiceCollection AddHeadlessJobs(
-        this IServiceCollection services,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? optionsBuilder = null
-    )
-    {
-        return services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(optionsBuilder);
-    }
-
     /// <summary>
     /// Registers an in-memory <see cref="JobStateObserver"/> as both itself and an <see cref="IJobStateObserver"/>,
     /// enabling tests to await committed job status transitions without polling the backing store.
@@ -73,36 +54,27 @@ public static class SetupJobs
     }
 
     /// <summary>
-    /// Registers the Jobs subsystem with application-specific time and cron job entity types: managers,
-    /// the <c>IJobScheduler</c> facade, background services (unless disabled), the in-memory persistence
-    /// default (replaced by durable providers such as <c>UseEntityFramework</c>), and the per-host
-    /// <see cref="JobsRequestSerializationOptions"/> singleton. Generated modules added inside
+    /// Registers the Jobs subsystem: managers, the <c>IJobScheduler</c> facade, background services (unless disabled),
+    /// the in-memory persistence default (replaced by durable providers such as <c>UseEntityFramework</c>), and the
+    /// per-host <see cref="JobsRequestSerializationOptions"/> singleton. Generated modules added inside
     /// <paramref name="optionsBuilder"/> with <c>AddModule</c>, or contributed with <c>services.ConfigureJobs(...)</c>
     /// before or after this call, register into this host's own catalog, which freezes when the host's job registry is
     /// first resolved.
     /// </summary>
-    /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
-    /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
     /// <param name="services">The service collection to register into.</param>
     /// <param name="optionsBuilder">
     /// Optional callback that configures the Jobs subsystem (operational store, scheduler, retries,
     /// request serialization, dashboard, discovery). When omitted, in-memory defaults are used.
     /// </param>
     /// <returns>The same <paramref name="services"/> for chaining.</returns>
-    public static IServiceCollection AddHeadlessJobs<TTimeJob, TCronJob>(
+    public static IServiceCollection AddHeadlessJobs(
         this IServiceCollection services,
-        Action<JobsOptionsBuilder<TTimeJob, TCronJob>>? optionsBuilder = null
+        Action<JobsOptionsBuilder>? optionsBuilder = null
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         var tickerExecutionContext = new JobsExecutionContext();
         var schedulerOptionsBuilder = new SchedulerOptionsBuilder();
-        var optionInstance = new JobsOptionsBuilder<TTimeJob, TCronJob>(
-            tickerExecutionContext,
-            schedulerOptionsBuilder,
-            services
-        );
+        var optionInstance = new JobsOptionsBuilder(tickerExecutionContext, schedulerOptionsBuilder, services);
         optionsBuilder?.Invoke(optionInstance);
         var schedulingPolicies = optionInstance.FreezeSchedulingPolicies();
         var runOnly = optionInstance.FreezeRunOnly();
@@ -320,26 +292,23 @@ public static class SetupJobs
         // Nothing here reads ambient state. AddUnitOfWork() is idempotent — composition with other AddUnitOfWork()
         // callers is safe.
         services.AddUnitOfWork();
-        services.AddSingleton<JobsManager<TTimeJob, TCronJob>>();
-        services.AddSingleton<ITimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
-            provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
+        services.AddSingleton<JobsManager>();
+        services.AddSingleton<ITimeJobManager>(provider => new JobsManagerFacade(
+            provider.GetRequiredService<JobsManager>()
         ));
-        services.AddSingleton<IWorkflowTimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
-            provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
+        services.AddSingleton<IWorkflowTimeJobManager>(provider => new JobsManagerFacade(
+            provider.GetRequiredService<JobsManager>()
         ));
-        services.AddSingleton<ICronJobManager<TCronJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
-            provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
+        services.AddSingleton<ICronJobManager>(provider => new JobsManagerFacade(
+            provider.GetRequiredService<JobsManager>()
         ));
-        services.AddSingleton<IJobScheduler, JobScheduler<TTimeJob, TCronJob>>();
-        services.AddSingleton<IUnitOfWorkJobs, UnitOfWorkJobsFeature<TTimeJob, TCronJob>>();
-        services.AddSingleton<IInternalJobManager, InternalJobsManager<TTimeJob, TCronJob>>();
+        services.AddSingleton<IJobScheduler, JobScheduler>();
+        services.AddSingleton<IUnitOfWorkJobs, UnitOfWorkJobsFeature>();
+        services.AddSingleton<IInternalJobManager, InternalJobsManager>();
         // Default owner identity for the in-memory path + always-on instrumentation; the durable path overrides it.
         services.TryAddSingleton<IJobsOwnerIdentity, DefaultJobsOwnerIdentity>();
         services.AddSingleton(new CronScheduleCache(schedulerOptionsBuilder.SchedulerTimeZone));
-        services.AddSingleton<
-            IJobPersistenceProvider<TTimeJob, TCronJob>,
-            JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-        >();
+        services.AddSingleton<IJobPersistenceProvider, JobsInMemoryPersistenceProvider>();
         // A durable provider adds its registration after this default instead of removing it, so the rule asks which
         // registration resolves when the host starts, not whether the in-memory one was ever added.
         services.AddDevelopmentOnlyRule(
@@ -347,22 +316,15 @@ public static class SetupJobs
             "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store instead.",
             static services =>
                 services
-                    .LastOrDefault(descriptor =>
-                        descriptor.ServiceType == typeof(IJobPersistenceProvider<TTimeJob, TCronJob>)
-                    )
-                    ?.ImplementationType == typeof(JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>)
+                    .LastOrDefault(descriptor => descriptor.ServiceType == typeof(IJobPersistenceProvider))
+                    ?.ImplementationType == typeof(JobsInMemoryPersistenceProvider)
         );
         // TryAdd, so a dashboard registered before AddHeadlessJobs keeps its own sender.
         services.TryAddSingleton<IJobsNotificationHubSender, NoOpJobsNotificationHubSender>();
-        // The dashboard module takes no entity type arguments; this seam carries the host's types to it. One instance
-        // serves as both the reader and the writer.
-        services.TryAddSingleton(provider => new JobsDashboardBackend<TTimeJob, TCronJob>(provider));
-        services.TryAddSingleton<IJobsDashboardReader>(provider =>
-            provider.GetRequiredService<JobsDashboardBackend<TTimeJob, TCronJob>>()
-        );
-        services.TryAddSingleton<IJobsDashboardWriter>(provider =>
-            provider.GetRequiredService<JobsDashboardBackend<TTimeJob, TCronJob>>()
-        );
+        // One instance serves as both the reader and the writer for the dashboard module.
+        services.TryAddSingleton(provider => new JobsDashboardBackend(provider));
+        services.TryAddSingleton<IJobsDashboardReader>(provider => provider.GetRequiredService<JobsDashboardBackend>());
+        services.TryAddSingleton<IJobsDashboardWriter>(provider => provider.GetRequiredService<JobsDashboardBackend>());
         services.TryAddSingleton(TimeProvider.System);
 
         // Per-host tenancy and culture DI (see _AddTenancyServices / _AddCultureServices).

@@ -9,7 +9,7 @@ namespace Headless.Jobs;
 /// <remarks>
 /// Keyed by <c>(OwnerKind, OwnerId, ValueKind, Name)</c>. Each owner type enforces its own ownership, fencing, and
 /// deletion in the same transaction as the owning row's transition. Setters are public so third-party
-/// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can hydrate and write rows without
+/// <see cref="IJobPersistenceProvider"/> implementations can hydrate and write rows without
 /// internal access.
 /// </remarks>
 public class JobValueEntity

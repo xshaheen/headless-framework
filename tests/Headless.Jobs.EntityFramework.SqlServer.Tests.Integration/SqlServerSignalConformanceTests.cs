@@ -103,7 +103,7 @@ public sealed class SqlServerSignalConformanceTests(SqlServerJobsCoordinationFix
         var occ = $"nonkeyed-uow-{corr}";
         var uowFactory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var dbFactory = provider.GetRequiredService<IDbContextFactory<_NonKeyedSignalAppDbContext>>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
 
         var workflowId = Guid.Empty;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
@@ -154,10 +154,10 @@ public sealed class SqlServerSignalConformanceTests(SqlServerJobsCoordinationFix
             var style = HeadlessStorageNaming.ForProvider(Database.ProviderName);
             // Deliberately omit contractCollation on TimeJobConfigurations (non-keyed consumer model);
             // FinalizeJobsModel still configures the signal-key table with ordinal collation.
-            modelBuilder.ApplyConfiguration(new TimeJobConfigurations<TimeJobEntity>("headless", style));
-            modelBuilder.ApplyConfiguration(new CronJobConfigurations<CronJobEntity>("headless", style));
-            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations<CronJobEntity>("headless", style));
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.ApplyConfiguration(new TimeJobConfigurations("headless", style));
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations("headless", style));
+            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations("headless", style));
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 

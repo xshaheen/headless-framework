@@ -440,7 +440,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 )
         );
         await using var provider = services.BuildServiceProvider();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
 
         var act = () => store.GetJoinBranchesAsync(Guid.NewGuid(), AbortToken).Bounded();
 
@@ -867,7 +867,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)harness.Store;
+        var writer = (ICoordinatedJobWriter)harness.Store;
         await writer.RestampChangesAsync(JobChangeKind.TimeJob, [jobId], AbortToken).Bounded();
 
         writes.Should().BeGreaterThan(1, "post-commit change restamp must retry transient deadlocks");
@@ -904,7 +904,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)harness.Store;
+        var writer = (ICoordinatedJobWriter)harness.Store;
         await writer.RestampWorkflowInstanceChangeAsync(workflowId, AbortToken).Bounded();
 
         writes.Should().BeGreaterThan(1, "post-commit workflow instance restamp must retry transient deadlocks");
@@ -964,13 +964,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         var result = await harness
             .Store.UpdateCronJobsAtomicallyAsync(
-                [
-                    new CronJobAtomicUpdate<CronJobEntity>(
-                        edited,
-                        ExpectedScheduleRevision: 0,
-                        NextOccurrenceFactory: null
-                    ),
-                ],
+                [new CronJobAtomicUpdate(edited, ExpectedScheduleRevision: 0, NextOccurrenceFactory: null)],
                 _Now,
                 AbortToken
             )
@@ -1003,7 +997,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 var resumed = await store.ResumeCronJobAsync(
                     cronId,
                     expectedScheduleRevision: 0,
-                    anchor => new CronJobOccurrenceEntity<CronJobEntity>
+                    anchor => new CronJobOccurrenceEntity
                     {
                         Id = Guid.NewGuid(),
                         CronJobId = cronId,
@@ -1017,13 +1011,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 var definition = (await store.GetCronJobByIdAsync(cronId, AbortToken))!;
                 definition.Description = "edited";
                 var edited = await store.UpdateCronJobsAtomicallyAsync(
-                    [
-                        new CronJobAtomicUpdate<CronJobEntity>(
-                            definition,
-                            ExpectedScheduleRevision: 0,
-                            NextOccurrenceFactory: null
-                        ),
-                    ],
+                    [new CronJobAtomicUpdate(definition, ExpectedScheduleRevision: 0, NextOccurrenceFactory: null)],
                     _Now,
                     AbortToken
                 );
@@ -1122,7 +1110,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             _DeadlockDialect dialect,
             _ContextFactory factory,
             _MutableOwnerIdentity owner,
-            JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> store
+            JobsEfCorePersistenceProvider<JobsDbContext> store
         )
         {
             _dbPath = dbPath;
@@ -1137,7 +1125,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         public _MutableOwnerIdentity Owner { get; }
 
-        public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> Store { get; }
+        public JobsEfCorePersistenceProvider<JobsDbContext> Store { get; }
 
         public Action? OnConnectionOpening
         {
@@ -1182,7 +1170,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             var interceptor = new _FaultingInterceptor();
             var services = new ServiceCollection()
                 .AddEntityFrameworkSqlite()
-                .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+                .AddSingleton(new JobsEfCoreOptionBuilder())
                 .AddSingleton(new JobsStorageOptions())
                 .AddSingleton(new JobsSqlDialect(dialect))
                 .BuildServiceProvider();
@@ -1203,7 +1191,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             var opts = schedulerOptions ?? new SchedulerOptionsBuilder();
             var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
             var factory = new _ContextFactory(options);
-            var store = new JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>(
+            var store = new JobsEfCorePersistenceProvider<JobsDbContext>(
                 factory,
                 options,
                 clock,
@@ -1211,13 +1199,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 owner,
                 opts,
                 cache: null,
-                new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                    factory,
-                    clock,
-                    guids,
-                    owner,
-                    opts
-                ),
+                new EfCoreCasJobsClaimStrategy<JobsDbContext>(factory, clock, guids, owner, opts),
                 NullLogger.Instance,
                 autonomousRetryClock: retryClock
             );
@@ -1389,7 +1371,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
         public async Task<DateTimeOffset> ReadOccurrenceChangedAtAsync(Guid occurrenceId, CancellationToken ct)
         {
             await using var ctx = new JobsDbContext(_options);
-            return await ctx.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+            return await ctx.Set<CronJobOccurrenceEntity>()
                 .Where(x => x.Id == occurrenceId)
                 .Select(x => x.ChangedAt)
                 .SingleAsync(ct);
@@ -1411,8 +1393,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             var naming = HeadlessStorageNaming.ForProvider(Database.ProviderName);
-            modelBuilder.ApplyConfiguration(new CronJobConfigurations<CronJobEntity>("jobs", naming));
-            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations<CronJobEntity>("jobs", naming));
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations("jobs", naming));
+            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations("jobs", naming));
         }
     }
 
@@ -1427,8 +1409,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         public _FaultingInterceptor Interceptor { get; } = interceptor;
 
-        public JobsEfCorePersistenceProvider<_PlainContext, TimeJobEntity, CronJobEntity> Store { get; private set; } =
-            null!;
+        public JobsEfCorePersistenceProvider<_PlainContext> Store { get; private set; } = null!;
 
         public static async Task<_PlainContextHarness> CreateAsync(ISqlDialect? dialect, CancellationToken ct)
         {
@@ -1460,13 +1441,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 owner,
                 scheduler,
                 cache: null,
-                new EfCoreCasJobsClaimStrategy<_PlainContext, TimeJobEntity, CronJobEntity>(
-                    harness,
-                    clock,
-                    guids,
-                    owner,
-                    scheduler
-                ),
+                new EfCoreCasJobsClaimStrategy<_PlainContext>(harness, clock, guids, owner, scheduler),
                 NullLogger.Instance
             );
 

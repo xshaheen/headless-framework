@@ -6,25 +6,15 @@ using Headless.Fencing;
 namespace Headless.Jobs;
 
 /// <summary>
-/// Concrete self-referential time job entity for applications that do not need a custom entity type.
-/// Equivalent to <c>TimeJobEntity&lt;TimeJobEntity&gt;</c>.
-/// </summary>
-public class TimeJobEntity : TimeJobEntity<TimeJobEntity>;
-
-/// <summary>
 /// Persistent row for a one-shot scheduled (time) job. A time job runs once at its
 /// <see cref="ScheduledAt"/> and may carry a chain of child jobs that execute based on
 /// the parent's terminal <c>RunCondition</c>.
 /// </summary>
-/// <typeparam name="TTicker">
-/// The concrete derived type used for the self-referential parent/child navigation properties.
-/// </typeparam>
-public class TimeJobEntity<TTicker> : BaseJobEntity
-    where TTicker : TimeJobEntity<TTicker>
+public class TimeJobEntity : BaseJobEntity
 {
-    internal TTicker Clone()
+    internal TimeJobEntity Clone()
     {
-        var clone = (TTicker)MemberwiseClone();
+        var clone = (TimeJobEntity)MemberwiseClone();
         clone.Request = Request?.ToArray();
         clone.RetryDelays = RetryDelays?.ToArray();
         clone.DeclaredDecisionPaths = DeclaredDecisionPaths?.ToArray();
@@ -186,10 +176,10 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
 
     /// <summary>Navigation property to the parent job in the chain. Excluded from serialization.</summary>
     [JsonIgnore]
-    public virtual TTicker? Parent { get; internal set; }
+    public virtual TimeJobEntity? Parent { get; internal set; }
 
     /// <summary>Child jobs in this chain that run after this job reaches a terminal state.</summary>
-    public virtual ICollection<TTicker> Children { get; set; } = [];
+    public virtual ICollection<TimeJobEntity> Children { get; set; } = [];
 
     /// <summary>
     /// Condition under which this child job is eligible to run relative to the parent's terminal status.
@@ -199,7 +189,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
 
     /// <summary>
     /// Identifier of the workflow instance this job belongs to (equal to the root job's identifier), or
-    /// <see langword="null"/> for standalone jobs and trees written directly through <see cref="ITimeJobManager{TTimeJob}"/>.
+    /// <see langword="null"/> for standalone jobs and trees written directly through <see cref="ITimeJobManager"/>.
     /// Stamped at enqueue and never changed afterward.
     /// </summary>
     public virtual Guid? WorkflowId { get; internal set; }

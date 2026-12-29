@@ -255,7 +255,7 @@ public sealed class JobsInMemoryPersistenceEdgeCaseTests : TestBase
         };
         var rows =
             (ConcurrentDictionary<Guid, TimeJobEntity>)
-                typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
+                typeof(JobsInMemoryPersistenceProvider)
                     .GetField("_timeJobs", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
                     .GetValue(store)!;
         rows[stalledUndo.Id] = stalledUndo;
@@ -326,7 +326,7 @@ public sealed class JobsInMemoryPersistenceEdgeCaseTests : TestBase
             Expression = "0 * * * * *",
             CreatedAt = _Now,
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -420,7 +420,7 @@ public sealed class JobsInMemoryPersistenceEdgeCaseTests : TestBase
             AbortToken
         );
 
-        var parentGate = typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>).GetMethod(
+        var parentGate = typeof(JobsInMemoryPersistenceProvider).GetMethod(
             "_ParentGateAllowsClaim",
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
         )!;
@@ -431,13 +431,13 @@ public sealed class JobsInMemoryPersistenceEdgeCaseTests : TestBase
             .BeFalse("an unarmed workflow wait must stay gated until its parent reaches a matching terminal state");
     }
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Create(TimeProvider clock)
+    private static JobsInMemoryPersistenceProvider _Create(TimeProvider clock)
     {
         var services = new ServiceCollection();
         services.AddSingleton(clock);
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner, LeaseDuration = TimeSpan.FromMinutes(5) });
 
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

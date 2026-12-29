@@ -14,11 +14,7 @@ namespace Headless.Jobs;
 /// The schema every Jobs table is mapped into is owned by the feature, not by this provider —
 /// configure it with <c>JobsOptionsBuilder.ConfigureStorage</c>.
 /// </summary>
-/// <typeparam name="TTimeJob">The concrete time job entity type for this application.</typeparam>
-/// <typeparam name="TCronJob">The concrete cron job entity type for this application.</typeparam>
-public sealed class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+public sealed class JobsEfCoreOptionBuilder
 {
     internal Action<IServiceCollection> ConfigureServices { get; set; } = _ => { };
     internal Type? ClaimStrategyTypeDefinition { get; private set; }
@@ -38,7 +34,7 @@ public sealed class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
     /// <param name="dialect">The PostgreSQL, SQL Server, or SQLite dialect matching the Jobs context.</param>
     /// <exception cref="ArgumentNullException"><paramref name="dialect"/> is null.</exception>
     /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
-    public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UsePortableClaims(ISqlDialect dialect)
+    public JobsEfCoreOptionBuilder UsePortableClaims(ISqlDialect dialect)
     {
         _SetDialect(dialect);
         return this;
@@ -66,11 +62,11 @@ public sealed class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
 
         if (
             !openGenericStrategyType.IsGenericTypeDefinition
-            || openGenericStrategyType.GetGenericArguments().Length != 3
+            || openGenericStrategyType.GetGenericArguments().Length != 1
         )
         {
             throw new ArgumentException(
-                "A Jobs EF claim strategy must be an open generic type with DbContext, time-job, and cron-job parameters.",
+                "A Jobs EF claim strategy must be an open generic type with a DbContext parameter.",
                 nameof(openGenericStrategyType)
             );
         }
@@ -95,37 +91,32 @@ public sealed class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
     /// </exception>
     /// <typeparam name="TDbContext">The application <see cref="DbContext"/> that includes the job entities.</typeparam>
     /// <param name="configurationType">Controls how the EF model is registered (pooled or non-pooled).</param>
-    public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UseApplicationDbContext<TDbContext>(
-        ConfigurationType configurationType
-    )
+    public JobsEfCoreOptionBuilder UseApplicationDbContext<TDbContext>(ConfigurationType configurationType)
         where TDbContext : DbContext
     {
         // Fail at the registration call rather than later, when the service collection is configured.
         CoordinatedWriteContextFactory.RequireOptionsConstructor<TDbContext>();
-        ServiceBuilder.UseApplicationDbContext<TDbContext, TTimeJob, TCronJob>(this, configurationType);
+        ServiceBuilder.UseApplicationDbContext<TDbContext>(this, configurationType);
         return this;
     }
 
     /// <summary>
     /// Uses a dedicated <typeparamref name="TDbContext"/> that derives from
-    /// <c>JobsDbContext&lt;TTimeJob, TCronJob&gt;</c> to isolate job storage from the application
-    /// database.
+    /// <see cref="JobsDbContext"/> to isolate job storage from the application database.
     /// </summary>
-    /// <typeparam name="TDbContext">A <c>JobsDbContext</c>-derived context for job-only storage.</typeparam>
+    /// <typeparam name="TDbContext">A <see cref="JobsDbContext"/>-derived context for job-only storage.</typeparam>
     /// <param name="optionsAction">Callback to configure the EF Core <see cref="DbContextOptionsBuilder"/>
     /// (e.g., connection string, provider).</param>
-    public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UseJobsDbContext<TDbContext>(
-        Action<DbContextOptionsBuilder> optionsAction
-    )
-        where TDbContext : JobsDbContext<TTimeJob, TCronJob>
+    public JobsEfCoreOptionBuilder UseJobsDbContext<TDbContext>(Action<DbContextOptionsBuilder> optionsAction)
+        where TDbContext : JobsDbContext
     {
-        ServiceBuilder.UseJobsDbContext<TDbContext, TTimeJob, TCronJob>(this, optionsAction);
+        ServiceBuilder.UseJobsDbContext<TDbContext>(this, optionsAction);
         return this;
     }
 
     /// <summary>Sets the EF Core DbContext pool size. Must be greater than zero. Default is 1024.</summary>
     /// <param name="poolSize">The maximum number of pooled DbContext instances.</param>
-    public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> SetDbContextPoolSize(int poolSize)
+    public JobsEfCoreOptionBuilder SetDbContextPoolSize(int poolSize)
     {
         PoolSize = poolSize;
         return this;

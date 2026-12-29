@@ -29,10 +29,6 @@ namespace Tests.Provider;
 /// </remarks>
 public sealed class CronOccupiedInstantMatrixTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 8, 15, 9, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset _Watermark = _Now.AddMinutes(-5);
@@ -278,10 +274,10 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
         await editProvider.InsertCronJobOccurrencesAsync([editedOccurrence], AbortToken);
 
         var replacementId = Guid.NewGuid();
-        var update = new CronJobAtomicUpdate<FakeCronJob>(
+        var update = new CronJobAtomicUpdate(
             _Definition(edited.Id, "*/5 * * * * *"),
             edited.ScheduleRevision,
-            anchor => new CronJobOccurrenceEntity<FakeCronJob>
+            anchor => new CronJobOccurrenceEntity
             {
                 Id = replacementId,
                 CronJobId = edited.Id,
@@ -310,8 +306,8 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     }
 
     private static async Task<(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeCronJob Definition,
+        JobsInMemoryPersistenceProvider Provider,
+        CronJobEntity Definition,
         Guid SeededId
     )> _SetupCaseAsync(MatrixCase testCase)
     {
@@ -326,10 +322,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
         return (provider, definition, occurrence.Id);
     }
 
-    private static Task _MigrateSeedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        string expression
-    ) =>
+    private static Task _MigrateSeedAsync(JobsInMemoryPersistenceProvider provider, string expression) =>
         provider.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
             [
@@ -345,7 +338,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             AbortToken
         );
 
-    private static CronRecoveryRequest _Recovery(FakeCronJob definition, Guid coalescedId) =>
+    private static CronRecoveryRequest _Recovery(CronJobEntity definition, Guid coalescedId) =>
         new()
         {
             CronJobId = definition.Id,
@@ -365,8 +358,8 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             AuditAt = _Now,
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
-        FakeCronJob definition,
+    private static CronJobOccurrenceEntity _Occurrence(
+        CronJobEntity definition,
         JobStatus status,
         DateTimeOffset scheduledAt,
         DateTimeOffset createdAt
@@ -383,17 +376,17 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             UpdatedAt = createdAt,
         };
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeCronJob _Definition(Guid? id = null, string expression = "0 * * * * *") =>
+    private static CronJobEntity _Definition(Guid? id = null, string expression = "0 * * * * *") =>
         new()
         {
             Id = id ?? Guid.NewGuid(),
@@ -406,7 +399,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             UpdatedAt = _Now.AddMinutes(-1),
         };
 
-    private static CronScheduleMaterialization _Materialization(FakeCronJob definition) =>
+    private static CronScheduleMaterialization _Materialization(CronJobEntity definition) =>
         new()
         {
             Advance = new CronScheduleAdvance

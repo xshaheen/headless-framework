@@ -149,7 +149,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
 
         created.OnOverlap = CronOverlapPolicy.Allow;
         var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<CronJobEntity>(created, created.ScheduleRevision, NextOccurrenceFactory: null)],
+            [new CronJobAtomicUpdate(created, created.ScheduleRevision, NextOccurrenceFactory: null)],
             FixedInstants.LongPast,
             ct
         );
@@ -179,21 +179,15 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         var now = FixedInstants.LongPast;
 
         var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
-            [
-                new CronJobAtomicUpdate<CronJobEntity>(
-                    definition,
-                    definition.ScheduleRevision,
-                    _ => new CronJobOccurrenceEntity<CronJobEntity>
-                    {
-                        Id = Guid.NewGuid(),
-                        CronJobId = cronId,
-                        ScheduledAt = nextAt,
-                        Status = JobStatus.Idle,
-                        CreatedAt = now,
-                        UpdatedAt = now,
-                    }
-                ),
-            ],
+            [new CronJobAtomicUpdate(definition, definition.ScheduleRevision, _ => new CronJobOccurrenceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cronId,
+                    ScheduledAt = nextAt,
+                    Status = JobStatus.Idle,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                })],
             now,
             ct
         );

@@ -82,9 +82,7 @@ public sealed record CronRecoveryRequest
 }
 
 /// <summary>What a recovery actually did, read back from the store.</summary>
-/// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-public sealed record CronRecoveryResult<TCronJob>
-    where TCronJob : CronJobEntity, new()
+public sealed record CronRecoveryResult
 {
     /// <summary>
     /// The single run standing in for the backlog, or <see langword="null"/> under skip — and under coalesce only
@@ -92,7 +90,7 @@ public sealed record CronRecoveryResult<TCronJob>
     /// <c>ScheduledAt</c> is the earliest unaccounted-for instant, which is later than the earliest missed
     /// instant when recovery stepped past occupied ones.
     /// </summary>
-    public CronJobOccurrenceEntity<TCronJob>? CoalescedRun { get; init; }
+    public CronJobOccurrenceEntity? CoalescedRun { get; init; }
 
     /// <summary>Not-yet-executing occurrences in the missed window transitioned to skipped.</summary>
     public required int SkippedOccurrenceCount { get; init; }
@@ -103,7 +101,7 @@ public sealed record CronRecoveryResult<TCronJob>
     /// still unfinished, or <see langword="null"/> when no run was skipped for overlap. <see cref="CoalescedRun"/> is
     /// <see langword="null"/> whenever this is set.
     /// </summary>
-    public CronJobOccurrenceEntity<TCronJob>? OverlapSkippedRun { get; init; }
+    public CronJobOccurrenceEntity? OverlapSkippedRun { get; init; }
 
     /// <summary>The persisted watermark (UTC) after recovery.</summary>
     public required DateTimeOffset ReconciledThrough { get; init; }

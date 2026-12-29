@@ -190,7 +190,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
 
     private static async Task _EnqueueAsync(IHost host, Guid id, string function, CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         await store.AddTimeJobsAsync(
             [
                 new TimeJobEntity
@@ -208,7 +208,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
 
     private static async Task<TimeJobEntity> _ReadAsync(IHost host, Guid id, CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         return (await store.GetTimeJobByIdAsync(id, ct))!;
     }

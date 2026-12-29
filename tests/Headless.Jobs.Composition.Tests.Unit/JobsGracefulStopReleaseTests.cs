@@ -553,7 +553,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
     private static IHost _BuildHost(
         StopProbe probe,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null,
+        IJobPersistenceProvider? store = null,
         int maxConcurrency = 4,
         TimeSpan? stopBudget = null,
         TimeSpan? hostShutdownTimeout = null,
@@ -611,15 +611,15 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
     private static IJobScheduler _Scheduler(IHost host) => host.Services.GetRequiredService<IJobScheduler>();
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 
     // A row the stop is still releasing reads InProgress, or Queued when the scheduler's claim took it; any other status
     // is the settled outcome the test checks.
     private static bool _IsSettled(TimeJobEntity row) => row.Status is not (JobStatus.InProgress or JobStatus.Queued);
 
     private static async Task<TimeJobEntity> _WaitForAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         Func<TimeJobEntity, bool> condition
     ) =>

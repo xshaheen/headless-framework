@@ -90,7 +90,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
                 // real-wait: the transaction's age on the database's clock is the quantity under test (the stamp must be the statement's instant, not the transaction start); a host fake cannot age a database transaction
                 await Task.Delay(TimeSpan.FromSeconds(3), innerCt);
                 beforeWrite = await fixture.ReadStoreUtcNowAsync(innerCt);
-                returned = await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
+                returned = await unitOfWork.TimeJobs.AddAsync(job, innerCt);
                 afterWrite = await fixture.ReadStoreUtcNowAsync(innerCt);
                 // real-wait: the commit has to land seconds after the write on the database's clock, which is what makes the commit slow; a host fake cannot delay a database commit
                 await Task.Delay(TimeSpan.FromSeconds(2), innerCt);
@@ -134,7 +134,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             host.Services,
             async (_, unitOfWork, _, _, innerCt) =>
             {
-                var jobs = unitOfWork.TimeJobs<TimeJobEntity>();
+                var jobs = unitOfWork.TimeJobs;
 
                 foreach (var job in runNow.Append(later))
                 {
@@ -283,9 +283,12 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
                 return (await unitOfWork.Jobs.ScheduleAfterAsync<CoordinatedJob>(_Delay, options, innerCt), null);
             }
 
-            var returned = await unitOfWork
-                .TimeJobs<TimeJobEntity>()
-                .AddIdempotentAsync(_RunNowJob(), key, TimeSpan.FromHours(1), innerCt);
+            var returned = await unitOfWork.TimeJobs.AddIdempotentAsync(
+                _RunNowJob(),
+                key,
+                TimeSpan.FromHours(1),
+                innerCt
+            );
             return (returned.Id, returned.ScheduledAt);
         }
     }
@@ -448,7 +451,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             reconciledThroughOffsetSeconds: -3600,
             nextDueOffsetSeconds: 3600
         );
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity> { Id = Guid.NewGuid(), CronJobId = cronId };
+        var occurrence = new CronJobOccurrenceEntity { Id = Guid.NewGuid(), CronJobId = cronId };
 
         var before = await fixture.ReadStoreUtcNowAsync(ct);
         var returned = await persistence.InsertRunNowCronJobOccurrenceAsync(occurrence, ct);

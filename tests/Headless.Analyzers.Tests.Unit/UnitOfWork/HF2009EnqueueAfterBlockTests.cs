@@ -29,10 +29,6 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
             public static readonly CommittedTopic<OrderPlaced> Committed = new("orders.placed");
         }
 
-        public sealed class ReportJob : TimeJobEntity<ReportJob>;
-
-        public sealed class NightlyJob : CronJobEntity;
-
         """;
 
     private const string _Block = "await factory.RunAsync(db, Save, cancellationToken: ct);";
@@ -48,8 +44,8 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
         "await jobs.ScheduleAfterAsync(new OrderPlaced(1), TimeSpan.Zero, ct);",
         "unit.Jobs.ScheduleAfterAsync"
     )]
-    [InlineData("await timeJobs.AddAsync(new ReportJob(), ct);", "unit.TimeJobs<ReportJob>().AddAsync")]
-    [InlineData("await cronJobs.AddAsync(new NightlyJob(), ct);", "unit.CronJobs<NightlyJob>().AddAsync")]
+    [InlineData("await timeJobs.AddAsync(new TimeJobEntity(), ct);", "unit.TimeJobs.AddAsync")]
+    [InlineData("await cronJobs.AddAsync(new CronJobEntity(), ct);", "unit.CronJobs.AddAsync")]
     public async Task should_report_an_enqueue_after_a_block_and_name_the_enlisted_member(string call, string member)
     {
         var diagnostics = await _AnalyzeAsync(_Block + call);
@@ -217,8 +213,8 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
                     IBus bus,
                     IQueue queue,
                     IJobScheduler jobs,
-                    ITimeJobManager<ReportJob> timeJobs,
-                    ICronJobManager<NightlyJob> cronJobs
+                    ITimeJobManager timeJobs,
+                    ICronJobManager cronJobs
                 )
                 {
                     private Result<OrderPlaced> _last = new OrderPlaced(1);

@@ -245,7 +245,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         var compilation = _Compile(
             _ConfigurationSource(
                 """
-                JobsOptionsBuilder<TimeJobEntity, CronJobEntity> result = jobs
+                JobsOptionsBuilder result = jobs
                     .ConfigureDefaults(p => p.WithRetries(3))
                     .ConfigureJob<Request>(p => p.WithNodeDeathPolicy(Headless.Jobs.NodeDeathPolicy.MarkFailed))
                     .Tune("orders.ship", job => job.Options(p => p.WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))))
@@ -415,7 +415,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         public sealed record Request;
         public static class Consumer
         {
-            public static void Run(JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
+            public static void Run(JobsOptionsBuilder jobs,
                 JobFunctionDescriptor descriptor, Action<JobOptionsBuilder> configure)
             {
                 {{statements}}
@@ -428,11 +428,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         var references = _RuntimeReferences.Value;
         if (core)
         {
-            references = references.Add(
-                MetadataReference.CreateFromFile(
-                    typeof(JobsOptionsBuilder<TimeJobEntity, CronJobEntity>).Assembly.Location
-                )
-            );
+            references = references.Add(MetadataReference.CreateFromFile(typeof(JobsOptionsBuilder).Assembly.Location));
         }
 
         return CSharpCompilation.Create(

@@ -13,8 +13,7 @@ public static class HeadlessJobsQueryExtensions
     /// Keeps only rows whose function this host runs. A no-op on an unfiltered host, so its queries keep claiming rows
     /// of every function, including ones it has not registered.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereRunnable<TTimeJob>(this IQueryable<TTimeJob> q, JobsRunFilter filter)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereRunnable(this IQueryable<TimeJobEntity> q, JobsRunFilter filter)
     {
         return filter.RunnableFunctions is { } runnable
             ? q.Where(e =>
@@ -25,12 +24,11 @@ public static class HeadlessJobsQueryExtensions
             : q;
     }
 
-    /// <inheritdoc cref="WhereRunnable{TTimeJob}(IQueryable{TTimeJob},JobsRunFilter)"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereRunnable<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereRunnable(IQueryable{TimeJobEntity},JobsRunFilter)"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereRunnable(
+        this IQueryable<CronJobOccurrenceEntity> q,
         JobsRunFilter filter
     )
-        where TCronJob : CronJobEntity
     {
         return filter.RunnableFunctions is { } runnable ? q.Where(e => runnable.Contains(e.Function)) : q;
     }
@@ -39,33 +37,30 @@ public static class HeadlessJobsQueryExtensions
     /// Drops rows of cluster-limited functions. Immediate acquisition applies it so a limited run is always leased by
     /// the scheduler's claim, the one path that counts it against the limit.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereNotClusterLimited<TTimeJob>(
-        this IQueryable<TTimeJob> q,
+    internal static IQueryable<TimeJobEntity> WhereNotClusterLimited(
+        this IQueryable<TimeJobEntity> q,
         JobsClusterConcurrency limits
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         var limited = limits.LimitedFunctions;
         return limited.Length != 0 ? q.Where(e => !limited.Contains(e.Function)) : q;
     }
 
-    /// <inheritdoc cref="WhereNotClusterLimited{TTimeJob}(IQueryable{TTimeJob},JobsClusterConcurrency)"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereNotClusterLimited<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereNotClusterLimited(IQueryable{TimeJobEntity},JobsClusterConcurrency)"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereNotClusterLimited(
+        this IQueryable<CronJobOccurrenceEntity> q,
         JobsClusterConcurrency limits
     )
-        where TCronJob : CronJobEntity
     {
         var limited = limits.LimitedFunctions;
         return limited.Length != 0 ? q.Where(e => !limited.Contains(e.Function)) : q;
     }
 
     /// <summary>Keeps only cron definitions whose function this host runs.</summary>
-    internal static IQueryable<TCronJob> WhereDefinitionRunnable<TCronJob>(
-        this IQueryable<TCronJob> q,
+    internal static IQueryable<CronJobEntity> WhereDefinitionRunnable(
+        this IQueryable<CronJobEntity> q,
         JobsRunFilter filter
     )
-        where TCronJob : CronJobEntity
     {
         return filter.RunnableFunctions is { } runnable ? q.Where(e => runnable.Contains(e.Function)) : q;
     }
@@ -80,11 +75,10 @@ public static class HeadlessJobsQueryExtensions
     /// <c>SYSUTCDATETIME()</c> and the second to <c>GETUTCDATE()</c>, which rounds to 3.33 ms and could end a window
     /// early. PostgreSQL translates both to <c>now()</c>.
     /// </remarks>
-    internal static IQueryable<TTimeJob> WhereNotIncompatibleBackedOff<TTimeJob>(
-        this IQueryable<TTimeJob> q,
+    internal static IQueryable<TimeJobEntity> WhereNotIncompatibleBackedOff(
+        this IQueryable<TimeJobEntity> q,
         DateTimeOffset? storeNow
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return storeNow is { } now
             ? q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= now)
@@ -101,14 +95,13 @@ public static class HeadlessJobsQueryExtensions
     /// invoked user code (a run starts only after its fenced admission to <c>InProgress</c>), so reclaiming it starts
     /// the job's first run, and the previous attempt's admission then fails its generation fence.
     /// </remarks>
-    internal static IQueryable<TTimeJob> WhereCanAcquireUsingDatabaseClock<TTimeJob>(
-        this IQueryable<TTimeJob> q,
+    internal static IQueryable<TimeJobEntity> WhereCanAcquireUsingDatabaseClock(
+        this IQueryable<TimeJobEntity> q,
         string ownerId
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<TTimeJob>(e =>
+            JobsLeaseExpressions.Expand<TimeJobEntity>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
                 && !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null))
                 && (
@@ -119,15 +112,14 @@ public static class HeadlessJobsQueryExtensions
         );
     }
 
-    /// <inheritdoc cref="WhereCanAcquireUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob},string)"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereCanAcquireUsingDatabaseClock<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereCanAcquireUsingDatabaseClock(IQueryable{TimeJobEntity},string)"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereCanAcquireUsingDatabaseClock(
+        this IQueryable<CronJobOccurrenceEntity> q,
         string ownerId
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity<TCronJob>>(e =>
+            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
                 && (
                     (e.Lease.State == RowLeaseState.Active && e.Lease.Holder == ownerId)
@@ -143,11 +135,10 @@ public static class HeadlessJobsQueryExtensions
     /// arm so a crashed node still re-claims its own rows. Unlike the fallback predicate, an <c>Idle</c> row with a
     /// live foreign lease stays out, because no claim could take it.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereCanPeekUsingDatabaseClock<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereCanPeekUsingDatabaseClock(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<TTimeJob>(e =>
+            JobsLeaseExpressions.Expand<TimeJobEntity>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
                 && !JobsLeaseExpressions.IsLive(e.Lease)
                 && !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null))
@@ -160,13 +151,12 @@ public static class HeadlessJobsQueryExtensions
     /// node already holds was dispatched by an earlier wake and is waiting for a worker or a concurrency slot, so
     /// peeking it again would re-claim it and admit it to the pool once per scheduler poll.
     /// </summary>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereCanPeekUsingDatabaseClock<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q
+    internal static IQueryable<CronJobOccurrenceEntity> WhereCanPeekUsingDatabaseClock(
+        this IQueryable<CronJobOccurrenceEntity> q
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity<TCronJob>>(e =>
+            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued) && !JobsLeaseExpressions.IsLive(e.Lease)
             )
         );
@@ -176,25 +166,23 @@ public static class HeadlessJobsQueryExtensions
     /// Selects the rows the fallback sweep may claim: <c>Idle</c>, or <c>Queued</c> with no live lease. Unlike the
     /// acquire predicate it is owner-agnostic.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereCanFallbackClaimUsingDatabaseClock<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereCanFallbackClaimUsingDatabaseClock(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<TTimeJob>(e =>
+            JobsLeaseExpressions.Expand<TimeJobEntity>(e =>
                 (e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease)))
                 && !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null))
             )
         );
     }
 
-    /// <inheritdoc cref="WhereCanFallbackClaimUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob})"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereCanFallbackClaimUsingDatabaseClock<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q
+    /// <inheritdoc cref="WhereCanFallbackClaimUsingDatabaseClock(IQueryable{TimeJobEntity})"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereCanFallbackClaimUsingDatabaseClock(
+        this IQueryable<CronJobOccurrenceEntity> q
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity<TCronJob>>(e =>
+            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity>(e =>
                 e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease))
             )
         );
@@ -211,17 +199,16 @@ public static class HeadlessJobsQueryExtensions
     /// no rollback and raises nothing. The projection equality catches the one transition that keeps the watermark: a
     /// fingerprint rebase moves only the projection, and a writer that read the row before it must not commit a
     /// position derived from the replaced rules. Deliberately clock-free: due-ness is a separate, opt-in concern
-    /// (<see cref="WhereProjectionIsDueUsingDatabaseClock{TCronJob}"/>) because the fingerprint sweep must be able to
+    /// (<see cref="WhereProjectionIsDueUsingDatabaseClock"/>) because the fingerprint sweep must be able to
     /// rebase a definition whether or not its stale projection is due.
     /// </remarks>
-    internal static IQueryable<TCronJob> WhereScheduleAdvanceFenceHolds<TCronJob>(
-        this IQueryable<TCronJob> q,
+    internal static IQueryable<CronJobEntity> WhereScheduleAdvanceFenceHolds(
+        this IQueryable<CronJobEntity> q,
         Guid cronJobId,
         DateTimeOffset observedReconciledThrough,
         DateTimeOffset observedNextDueAt,
         long expectedScheduleRevision
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(e =>
             e.Id == cronJobId
@@ -241,8 +228,7 @@ public static class HeadlessJobsQueryExtensions
     /// Never evaluate this into a local variable first: that reintroduces the application clock and adds a round trip
     /// whose latency lands the comparison on a different instant than the store's.
     /// </remarks>
-    internal static IQueryable<TCronJob> WhereProjectionIsDueUsingDatabaseClock<TCronJob>(this IQueryable<TCronJob> q)
-        where TCronJob : CronJobEntity
+    internal static IQueryable<CronJobEntity> WhereProjectionIsDueUsingDatabaseClock(this IQueryable<CronJobEntity> q)
     {
         return q.Where(e => e.NextDueAt <= DateTime.UtcNow);
     }
@@ -256,11 +242,10 @@ public static class HeadlessJobsQueryExtensions
     /// on the database — never a pre-evaluated local. Mirrors the in-memory <c>_ParentGateAllowsClaim</c> and the
     /// native-SQL <c>EXISTS</c> gate; the three must stay in lockstep.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereClaimableUnderParentTerminalGate<TTimeJob>(
-        this IQueryable<TTimeJob> q,
-        IQueryable<TTimeJob> allJobs
+    internal static IQueryable<TimeJobEntity> WhereClaimableUnderParentTerminalGate(
+        this IQueryable<TimeJobEntity> q,
+        IQueryable<TimeJobEntity> allJobs
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(e =>
             e.ParentId == null
@@ -317,11 +302,10 @@ public static class HeadlessJobsQueryExtensions
     /// match and skip split never uses it, so a join whose fan-out node matched is released later, never skipped.
     /// Mirrors the in-memory <c>_JoinGroupComplete</c> and the native-SQL <c>JoinGroupGateSql</c>.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereJoinGroupComplete<TTimeJob>(
-        this IQueryable<TTimeJob> q,
-        IQueryable<TTimeJob> allJobs
+    internal static IQueryable<TimeJobEntity> WhereJoinGroupComplete(
+        this IQueryable<TimeJobEntity> q,
+        IQueryable<TimeJobEntity> allJobs
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(e =>
             e.JoinPolicy == null
@@ -341,11 +325,10 @@ public static class HeadlessJobsQueryExtensions
     /// same <c>WorkflowId</c> is still <c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>. Every other row passes
     /// untouched. Mirrors in-memory <c>_WorkflowCompletionAllowsClaim</c> and native <c>WorkflowCompletionGateSql</c>.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereWorkflowCompletionReady<TTimeJob>(
-        this IQueryable<TTimeJob> q,
-        IQueryable<TTimeJob> allJobs
+    internal static IQueryable<TimeJobEntity> WhereWorkflowCompletionReady(
+        this IQueryable<TimeJobEntity> q,
+        IQueryable<TimeJobEntity> allJobs
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(e =>
             e.Function != JobContract.WorkflowCompletionFunction
@@ -372,14 +355,13 @@ public static class HeadlessJobsQueryExtensions
     /// </summary>
     /// <remarks>
     /// The inline clock is <c>DateTimeOffset.UtcNow</c> for the reason
-    /// <see cref="WhereNotIncompatibleBackedOff{TTimeJob}(IQueryable{TTimeJob},DateTimeOffset?)"/> gives.
+    /// <see cref="WhereNotIncompatibleBackedOff(IQueryable{TimeJobEntity},DateTimeOffset?)"/> gives.
     /// </remarks>
-    internal static IQueryable<TTimeJob> WhereWorkflowDeadlineNotExpired<TTimeJob>(
-        this IQueryable<TTimeJob> q,
+    internal static IQueryable<TimeJobEntity> WhereWorkflowDeadlineNotExpired(
+        this IQueryable<TimeJobEntity> q,
         DbContext dbContext,
         DateTimeOffset? storeNow
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         if (dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity)) is null)
         {
@@ -400,8 +382,7 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>Excludes internal workflow completion rows from public, dashboard, and change-feed reads.</summary>
-    internal static IQueryable<TTimeJob> WhereVisibleTimeJob<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereVisibleTimeJob(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(e => e.Function != JobContract.WorkflowCompletionFunction);
     }
@@ -409,18 +390,17 @@ public static class HeadlessJobsQueryExtensions
     /// <summary>
     /// Bounded-sweep helper: keeps only the rows the skip-only safety net actually mutates — a gated
     /// timed child whose parent reached a terminal state that does NOT satisfy the child's <c>RunCondition</c>. This
-    /// is the exact negation of <see cref="WhereClaimableUnderParentTerminalGate{TTimeJob}"/>'s match arm intersected
+    /// is the exact negation of <see cref="WhereClaimableUnderParentTerminalGate"/>'s match arm intersected
     /// with "parent is terminal", so the poll-time sweep can bound its selection to the mismatched set — a page full
     /// of matching (release-side) children, which this skip path never touches, can never starve it. Assumes the
     /// caller already filtered to gated timed idle candidates (the escape arms — null parent / null time / non-gated
     /// condition — are excluded upstream).
     /// A <c>Skipped</c> parent is terminal and matches no run condition, so its children fall here and are skipped.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereParentTerminalRunConditionMismatched<TTimeJob>(
-        this IQueryable<TTimeJob> q,
-        IQueryable<TTimeJob> allJobs
+    internal static IQueryable<TimeJobEntity> WhereParentTerminalRunConditionMismatched(
+        this IQueryable<TimeJobEntity> q,
+        IQueryable<TimeJobEntity> allJobs
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return q.Where(e =>
             allJobs.Any(parent =>
@@ -470,8 +450,7 @@ public static class HeadlessJobsQueryExtensions
     /// a dead incarnation reclaims only that incarnation's rows, never idle rows nobody holds nor a fast restart's
     /// freshly granted rows. Terminal rows are excluded.
     /// </summary>
-    public static IQueryable<TTimeJob> WhereOwnedBy<TTimeJob>(this IQueryable<TTimeJob> q, string owner)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    public static IQueryable<TimeJobEntity> WhereOwnedBy(this IQueryable<TimeJobEntity> q, string owner)
     {
         return q.Where(e =>
             (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued || e.Status == JobStatus.InProgress)
@@ -480,12 +459,11 @@ public static class HeadlessJobsQueryExtensions
         );
     }
 
-    /// <inheritdoc cref="WhereOwnedBy{TTimeJob}(System.Linq.IQueryable{TTimeJob},string)"/>
-    public static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereOwnedBy<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereOwnedBy(System.Linq.IQueryable{TimeJobEntity},string)"/>
+    public static IQueryable<CronJobOccurrenceEntity> WhereOwnedBy(
+        this IQueryable<CronJobOccurrenceEntity> q,
         string owner
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(e =>
             (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued || e.Status == JobStatus.InProgress)
@@ -498,20 +476,18 @@ public static class HeadlessJobsQueryExtensions
     /// Selects the rows <paramref name="owner"/> is running: <c>InProgress</c> under an active lease that owner holds.
     /// A row a sweep already reclaimed, terminalized, or handed to another owner matches nothing.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereRunningBy<TTimeJob>(this IQueryable<TTimeJob> q, string owner)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereRunningBy(this IQueryable<TimeJobEntity> q, string owner)
     {
         return q.Where(e =>
             e.Status == JobStatus.InProgress && e.Lease.State == RowLeaseState.Active && e.Lease.Holder == owner
         );
     }
 
-    /// <inheritdoc cref="WhereRunningBy{TTimeJob}(System.Linq.IQueryable{TTimeJob},string)"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereRunningBy<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereRunningBy(System.Linq.IQueryable{TimeJobEntity},string)"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereRunningBy(
+        this IQueryable<CronJobOccurrenceEntity> q,
         string owner
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(e =>
             e.Status == JobStatus.InProgress && e.Lease.State == RowLeaseState.Active && e.Lease.Holder == owner
@@ -522,11 +498,10 @@ public static class HeadlessJobsQueryExtensions
     /// Selects the rows whose attempt is still active but whose lease lapsed by the database clock: the attempts a
     /// sweep may end.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereLeaseExpiredUsingDatabaseClock<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereLeaseExpiredUsingDatabaseClock(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<TTimeJob>(e =>
+            JobsLeaseExpressions.Expand<TimeJobEntity>(e =>
                 e.Lease.State == RowLeaseState.Active && !JobsLeaseExpressions.IsLive(e.Lease)
             )
         );
@@ -536,8 +511,7 @@ public static class HeadlessJobsQueryExtensions
     /// Selects workflow or fan-out group rows that carry a cancellation request, which a reclaim ends
     /// <c>Cancelled</c> instead of applying their node-death policy.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereCancelledWorkflowOrGroupMember(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(e => e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null));
     }
@@ -546,20 +520,18 @@ public static class HeadlessJobsQueryExtensions
     /// Excludes workflow or fan-out group rows that carry a cancellation request so competing reclaim/release arms
     /// never overwrite a mid-sweep cancellation with <c>Idle</c>, <c>Failed</c>, or <c>Skipped</c>.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereNotCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    internal static IQueryable<TimeJobEntity> WhereNotCancelledWorkflowOrGroupMember(this IQueryable<TimeJobEntity> q)
     {
         return q.Where(e => !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null)));
     }
 
-    /// <inheritdoc cref="WhereLeaseExpiredUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob})"/>
-    internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereLeaseExpiredUsingDatabaseClock<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q
+    /// <inheritdoc cref="WhereLeaseExpiredUsingDatabaseClock(IQueryable{TimeJobEntity})"/>
+    internal static IQueryable<CronJobOccurrenceEntity> WhereLeaseExpiredUsingDatabaseClock(
+        this IQueryable<CronJobOccurrenceEntity> q
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(
-            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity<TCronJob>>(e =>
+            JobsLeaseExpressions.Expand<CronJobOccurrenceEntity>(e =>
                 e.Lease.State == RowLeaseState.Active && !JobsLeaseExpressions.IsLive(e.Lease)
             )
         );
@@ -572,20 +544,18 @@ public static class HeadlessJobsQueryExtensions
     /// leases would break the running chain's continuations. A released root's still-leased descendants self-heal: the
     /// next root claim grants every idle descendant again.
     /// </summary>
-    public static IQueryable<TTimeJob> WhereReleasableBy<TTimeJob>(this IQueryable<TTimeJob> q, string owner)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    public static IQueryable<TimeJobEntity> WhereReleasableBy(this IQueryable<TimeJobEntity> q, string owner)
     {
         return q.Where(e =>
             e.Status == JobStatus.Queued && e.Lease.State == RowLeaseState.Active && e.Lease.Holder == owner
         );
     }
 
-    /// <inheritdoc cref="WhereReleasableBy{TTimeJob}(System.Linq.IQueryable{TTimeJob},string)"/>
-    public static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereReleasableBy<TCronJob>(
-        this IQueryable<CronJobOccurrenceEntity<TCronJob>> q,
+    /// <inheritdoc cref="WhereReleasableBy(System.Linq.IQueryable{TimeJobEntity},string)"/>
+    public static IQueryable<CronJobOccurrenceEntity> WhereReleasableBy(
+        this IQueryable<CronJobOccurrenceEntity> q,
         string owner
     )
-        where TCronJob : CronJobEntity
     {
         return q.Where(e =>
             e.Status == JobStatus.Queued && e.Lease.State == RowLeaseState.Active && e.Lease.Holder == owner

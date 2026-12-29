@@ -16,7 +16,7 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [Fact]
     public void portable_claims_resolve_the_ef_cas_strategy()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
         builder.UsePortableClaims(SqliteDialect.Instance);
 
         using var provider = _BuildProvider(builder);
@@ -24,15 +24,15 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         provider.GetRequiredService<JobsSqlDialect>().Dialect.Should().BeSameAs(SqliteDialect.Instance);
 
         provider
-            .GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>()
+            .GetRequiredService<IJobsClaimStrategy>()
             .Should()
-            .BeOfType<EfCoreCasJobsClaimStrategy<TestJobsDbContext, TimeJobEntity, CronJobEntity>>();
+            .BeOfType<EfCoreCasJobsClaimStrategy<TestJobsDbContext>>();
     }
 
     [Fact]
     public void a_context_requires_an_explicit_claim_strategy()
     {
-        var build = () => _BuildProvider(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>());
+        var build = () => _BuildProvider(new JobsEfCoreOptionBuilder());
 
         build
             .Should()
@@ -45,7 +45,7 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [InlineData(false)]
     public void portable_and_native_claims_cannot_override_each_other(bool nativeFirst)
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
 
         var configure = () =>
             nativeFirst
@@ -58,35 +58,27 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [Fact]
     public void configured_native_strategy_replaces_the_default()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
         // SqlServer: resolving the pair must also resolve the backend-keyed GUID generator the provider declared.
-        builder.UseClaimStrategy(
-            typeof(FakeJobsClaimStrategy<,,>),
-            SequentialGuidType.SqlServer,
-            SqliteDialect.Instance
-        );
+        builder.UseClaimStrategy(typeof(FakeJobsClaimStrategy<>), SequentialGuidType.SqlServer, SqliteDialect.Instance);
 
         using var provider = _BuildProvider(builder);
 
         provider
-            .GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>()
+            .GetRequiredService<IJobsClaimStrategy>()
             .Should()
-            .BeOfType<CompatibleJobsClaimStrategy<TestJobsDbContext, TimeJobEntity, CronJobEntity>>();
+            .BeOfType<CompatibleJobsClaimStrategy<TestJobsDbContext>>();
     }
 
     [Fact]
     public void configuring_two_native_strategies_fails_deterministically()
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
-        builder.UseClaimStrategy(
-            typeof(FakeJobsClaimStrategy<,,>),
-            SequentialGuidType.SqlServer,
-            SqliteDialect.Instance
-        );
+        var builder = new JobsEfCoreOptionBuilder();
+        builder.UseClaimStrategy(typeof(FakeJobsClaimStrategy<>), SequentialGuidType.SqlServer, SqliteDialect.Instance);
 
         var act = () =>
             builder.UseClaimStrategy(
-                typeof(SecondFakeJobsClaimStrategy<,,>),
+                typeof(SecondFakeJobsClaimStrategy<>),
                 SequentialGuidType.Version7,
                 SqliteDialect.Instance
             );
@@ -99,9 +91,9 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [Fact]
     public async Task filtered_jobs_model_uses_cas_strategy()
     {
-        var native = new CountingJobsClaimStrategy<FilteredTimeJob, CronJobEntity>();
-        var cas = new CountingJobsClaimStrategy<FilteredTimeJob, CronJobEntity>();
-        var strategy = _CreateCompatibleStrategy<FilteredJobsDbContext, FilteredTimeJob>(native, cas);
+        var native = new CountingJobsClaimStrategy();
+        var cas = new CountingJobsClaimStrategy();
+        var strategy = _CreateCompatibleStrategy<FilteredJobsDbContext>(native, cas);
 
         await strategy.ClaimTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
 
@@ -112,9 +104,9 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [Fact]
     public async Task discriminator_sensitive_jobs_model_uses_cas_strategy()
     {
-        var native = new CountingJobsClaimStrategy<DiscriminatedTimeJob, CronJobEntity>();
-        var cas = new CountingJobsClaimStrategy<DiscriminatedTimeJob, CronJobEntity>();
-        var strategy = _CreateCompatibleStrategy<DiscriminatedJobsDbContext, DiscriminatedTimeJob>(native, cas);
+        var native = new CountingJobsClaimStrategy();
+        var cas = new CountingJobsClaimStrategy();
+        var strategy = _CreateCompatibleStrategy<DiscriminatedJobsDbContext>(native, cas);
 
         await strategy.ClaimTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
 
@@ -125,9 +117,9 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     [Fact]
     public async Task unfiltered_jobs_model_uses_native_strategy()
     {
-        var native = new CountingJobsClaimStrategy<TimeJobEntity, CronJobEntity>();
-        var cas = new CountingJobsClaimStrategy<TimeJobEntity, CronJobEntity>();
-        var strategy = _CreateCompatibleStrategy<PlainJobsDbContext, TimeJobEntity>(native, cas);
+        var native = new CountingJobsClaimStrategy();
+        var cas = new CountingJobsClaimStrategy();
+        var strategy = _CreateCompatibleStrategy<PlainJobsDbContext>(native, cas);
 
         await strategy.ClaimTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
 
@@ -135,9 +127,9 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         cas.Calls.Should().Be(0);
     }
 
-    private static ServiceProvider _BuildProvider(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
+    private static ServiceProvider _BuildProvider(JobsEfCoreOptionBuilder builder)
     {
-        ServiceBuilder.UseJobsDbContext<TestJobsDbContext, TimeJobEntity, CronJobEntity>(builder, options =>
+        ServiceBuilder.UseJobsDbContext<TestJobsDbContext>(builder, options =>
             options.UseSqlite("Data Source=:memory:")
         );
 
@@ -150,32 +142,25 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         return services.BuildServiceProvider();
     }
 
-    private static CompatibleJobsClaimStrategy<TDbContext, TTimeJob, CronJobEntity> _CreateCompatibleStrategy<
-        TDbContext,
-        TTimeJob
-    >(IJobsClaimStrategy<TTimeJob, CronJobEntity> native, IJobsClaimStrategy<TTimeJob, CronJobEntity> cas)
+    private static CompatibleJobsClaimStrategy<TDbContext> _CreateCompatibleStrategy<TDbContext>(
+        IJobsClaimStrategy native,
+        IJobsClaimStrategy cas
+    )
         where TDbContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
         var options = new DbContextOptionsBuilder<TDbContext>().UseSqlite("Data Source=:memory:").Options;
         var factory = new TestDbContextFactory<TDbContext>(options);
-        return new(
-            factory,
-            native,
-            cas,
-            NullLogger<CompatibleJobsClaimStrategy<TDbContext, TTimeJob, CronJobEntity>>.Instance
-        );
+        return new(factory, native, cas, NullLogger<CompatibleJobsClaimStrategy<TDbContext>>.Instance);
     }
 
-    private sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    private sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> options) : JobsDbContext(options);
 
     private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            _ConfigureJobsModel<FilteredTimeJob>(modelBuilder);
-            modelBuilder.Entity<FilteredTimeJob>().HasQueryFilter(x => x.Function != "excluded");
+            _ConfigureJobsModel(modelBuilder);
+            modelBuilder.Entity<TimeJobEntity>().HasQueryFilter(x => x.Function != "excluded");
         }
     }
 
@@ -184,11 +169,11 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            _ConfigureJobsModel<DiscriminatedTimeJob>(modelBuilder);
+            _ConfigureJobsModel(modelBuilder);
             modelBuilder
-                .Entity<DiscriminatedTimeJob>()
+                .Entity<TimeJobEntity>()
                 .HasDiscriminator<string>("JobKind")
-                .HasValue<DiscriminatedTimeJob>("standard")
+                .HasValue<TimeJobEntity>("standard")
                 .HasValue<SpecialTimeJob>("special");
         }
     }
@@ -197,27 +182,22 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            _ConfigureJobsModel<TimeJobEntity>(modelBuilder);
+            _ConfigureJobsModel(modelBuilder);
         }
     }
 
-    private static void _ConfigureJobsModel<TTimeJob>(ModelBuilder modelBuilder)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    private static void _ConfigureJobsModel(ModelBuilder modelBuilder)
     {
         // The lease is a complex value EF cannot map by convention, so even a minimal model maps it the way the Jobs
         // configurations do.
-        modelBuilder.Entity<TTimeJob>().HasKey(x => x.Id);
-        modelBuilder.Entity<TTimeJob>().HasRowLease(x => x.Lease);
+        modelBuilder.Entity<TimeJobEntity>().HasKey(x => x.Id);
+        modelBuilder.Entity<TimeJobEntity>().HasRowLease(x => x.Lease);
         modelBuilder.Entity<CronJobEntity>().HasKey(x => x.Id);
-        modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>().HasKey(x => x.Id);
-        modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>().HasRowLease(x => x.Lease);
+        modelBuilder.Entity<CronJobOccurrenceEntity>().HasKey(x => x.Id);
+        modelBuilder.Entity<CronJobOccurrenceEntity>().HasRowLease(x => x.Lease);
     }
 
-    private sealed class FilteredTimeJob : TimeJobEntity<FilteredTimeJob>;
-
-    private class DiscriminatedTimeJob : TimeJobEntity<DiscriminatedTimeJob>;
-
-    private sealed class SpecialTimeJob : DiscriminatedTimeJob;
+    private sealed class SpecialTimeJob : TimeJobEntity;
 
     private sealed class TestDbContextFactory<TDbContext>(DbContextOptions<TDbContext> options)
         : IDbContextFactory<TDbContext>
@@ -229,9 +209,7 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         }
     }
 
-    private sealed class CountingJobsClaimStrategy<TTimeJob, TCronJob> : IJobsClaimStrategy<TTimeJob, TCronJob>
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    private sealed class CountingJobsClaimStrategy : IJobsClaimStrategy
     {
         public int Calls { get; private set; }
 
@@ -248,19 +226,19 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
             return _Count<TimeJobEntity>();
         }
 
-        public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
+        public IAsyncEnumerable<CronJobOccurrenceEntity> ClaimCronJobOccurrencesAsync(
             (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
             CancellationToken cancellationToken
         )
         {
-            return _Count<CronJobOccurrenceEntity<TCronJob>>();
+            return _Count<CronJobOccurrenceEntity>();
         }
 
-        public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimTimedOutCronJobOccurrencesAsync(
+        public IAsyncEnumerable<CronJobOccurrenceEntity> ClaimTimedOutCronJobOccurrencesAsync(
             CancellationToken cancellationToken
         )
         {
-            return _Count<CronJobOccurrenceEntity<TCronJob>>();
+            return _Count<CronJobOccurrenceEntity>();
         }
 
         private async IAsyncEnumerable<T> _Count<T>()
@@ -271,10 +249,8 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         }
     }
 
-    private class FakeJobsClaimStrategy<TDbContext, TTimeJob, TCronJob> : IJobsClaimStrategy<TTimeJob, TCronJob>
+    private class FakeJobsClaimStrategy<TDbContext> : IJobsClaimStrategy
         where TDbContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         public IAsyncEnumerable<TimeJobEntity> ClaimTimeJobsAsync(
             TimeJobEntity[] timeJobs,
@@ -289,19 +265,19 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
             return _Empty<TimeJobEntity>();
         }
 
-        public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
+        public IAsyncEnumerable<CronJobOccurrenceEntity> ClaimCronJobOccurrencesAsync(
             (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
             CancellationToken cancellationToken
         )
         {
-            return _Empty<CronJobOccurrenceEntity<TCronJob>>();
+            return _Empty<CronJobOccurrenceEntity>();
         }
 
-        public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimTimedOutCronJobOccurrencesAsync(
+        public IAsyncEnumerable<CronJobOccurrenceEntity> ClaimTimedOutCronJobOccurrencesAsync(
             CancellationToken cancellationToken
         )
         {
-            return _Empty<CronJobOccurrenceEntity<TCronJob>>();
+            return _Empty<CronJobOccurrenceEntity>();
         }
 
         private static async IAsyncEnumerable<T> _Empty<T>()
@@ -311,9 +287,6 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         }
     }
 
-    private sealed class SecondFakeJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
-        : FakeJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
-        where TDbContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new();
+    private sealed class SecondFakeJobsClaimStrategy<TDbContext> : FakeJobsClaimStrategy<TDbContext>
+        where TDbContext : DbContext;
 }

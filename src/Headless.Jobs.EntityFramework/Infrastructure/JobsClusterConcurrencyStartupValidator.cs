@@ -19,15 +19,13 @@ namespace Headless.Jobs.Infrastructure;
 /// Provider the check resolves from inside <c>ValidateAsync</c>: the job catalog that knows the cluster limits is built
 /// on first resolution, after every contribution has been recorded.
 /// </param>
-internal sealed class JobsClusterConcurrencyStartupValidator<TContext, TTimeJob, TCronJob>(IServiceProvider services)
+internal sealed class JobsClusterConcurrencyStartupValidator<TContext>(IServiceProvider services)
     : IHeadlessStartupValidator
     where TContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public Task ValidateAsync(CancellationToken cancellationToken)
     {
-        if (services.GetService<JobsOptionsBuilder<TTimeJob, TCronJob>>() is { RegisterBackgroundServices: false })
+        if (services.GetService<JobsOptionsBuilder>() is { RegisterBackgroundServices: false })
         {
             return Task.CompletedTask;
         }
@@ -39,10 +37,10 @@ internal sealed class JobsClusterConcurrencyStartupValidator<TContext, TTimeJob,
             return Task.CompletedTask;
         }
 
-        var reason = services.GetRequiredService<IJobsClaimStrategy<TTimeJob, TCronJob>>() switch
+        var reason = services.GetRequiredService<IJobsClaimStrategy>() switch
         {
-            EfCoreCasJobsClaimStrategy<TContext, TTimeJob, TCronJob> => "no native claim provider is configured",
-            CompatibleJobsClaimStrategy<TContext, TTimeJob, TCronJob> compatible => compatible.FindCasFallbackReason(),
+            EfCoreCasJobsClaimStrategy<TContext> => "no native claim provider is configured",
+            CompatibleJobsClaimStrategy<TContext> compatible => compatible.FindCasFallbackReason(),
             _ => null,
         };
 

@@ -35,7 +35,7 @@ public static class JobsWorkflowRetryScenarios
     public static async Task TopologyScenariosAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1a. Failed root -> retry succeeds, clears failure fields, preserves attempt history.
         {
@@ -549,7 +549,7 @@ public static class JobsWorkflowRetryScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 2a. Future authored time inside the reset set is preserved (not promoted to now), then runs when due.
         {
@@ -787,7 +787,7 @@ public static class JobsWorkflowRetryScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 3a. Second failure and second retry -> succeeds on third run.
         {
@@ -1046,7 +1046,7 @@ public static class JobsWorkflowRetryScenarios
         CancellationToken ct
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var storeNow = await _GetStoreUtcNowAsync(store, ct);
 
         async Task AssertRefusedUnchangedAsync(
@@ -1248,7 +1248,7 @@ public static class JobsWorkflowRetryScenarios
         CancellationToken ct
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var storeNow = await _GetStoreUtcNowAsync(store, ct);
 
         // 5a. Two operators retrying concurrently at the same ExpectedRevision -> exactly one wins.
@@ -1533,7 +1533,7 @@ public static class JobsWorkflowRetryScenarios
     /// provider-specific SQL plan and deadlock-retry tests.
     /// </summary>
     public static async Task<Guid> SeedFailedWorkflowForRetryTestAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<Guid, JobWorkflowEndReason?, CancellationToken, Task> setWorkflowEndReasonAsync,
         bool includeWaitAndDescriptor,
         string? waitOccurrence,
@@ -1634,7 +1634,7 @@ public static class JobsWorkflowRetryScenarios
     // -------------------------------------------------------------------------
 
     private static async Task<Guid> _SeedWorkflowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset now,
         JobWorkflowStatus status,
         JobWorkflowEndReason? endReason,
@@ -1766,10 +1766,7 @@ public static class JobsWorkflowRetryScenarios
         return wfId;
     }
 
-    private static async Task<DateTimeOffset> _GetStoreUtcNowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken ct
-    )
+    private static async Task<DateTimeOffset> _GetStoreUtcNowAsync(IJobPersistenceProvider store, CancellationToken ct)
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
         peek.StoreNow.Should().NotBeNull();

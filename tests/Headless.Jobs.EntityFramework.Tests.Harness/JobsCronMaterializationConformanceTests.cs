@@ -202,12 +202,10 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         return factory;
     }
 
-    private static async Task<CronJobOccurrenceEntity<CronJobEntity>[]> _LoadOccurrencesAsync(
-        MaterializationFactory factory
-    )
+    private static async Task<CronJobOccurrenceEntity[]> _LoadOccurrencesAsync(MaterializationFactory factory)
     {
         await using var context = factory.CreateDbContext();
-        return await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().ToArrayAsync(AbortToken);
+        return await context.Set<CronJobOccurrenceEntity>().ToArrayAsync(AbortToken);
     }
 
     private static CronJobEntity[] _Definitions() =>
@@ -229,7 +227,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
                 }),
         ];
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid definitionId, int minute = 0) =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid definitionId, int minute = 0) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -244,12 +242,8 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             var naming = HeadlessStorageNaming.ForProvider(Database.ProviderName);
-            modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>("jobs_bulk_materialization", naming)
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>("jobs_bulk_materialization", naming)
-            );
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations("jobs_bulk_materialization", naming));
+            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations("jobs_bulk_materialization", naming));
         }
     }
 
@@ -271,7 +265,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
                 owner,
                 scheduler,
                 null,
-                new EfCoreCasJobsClaimStrategy<MaterializationContext, TimeJobEntity, CronJobEntity>(
+                new EfCoreCasJobsClaimStrategy<MaterializationContext>(
                     this,
                     TimeProvider.System,
                     guidGenerator,
@@ -284,7 +278,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
 
         public MaterializationContext CreateDbContext() => new(_options);
 
-        public JobsEfCorePersistenceProvider<MaterializationContext, TimeJobEntity, CronJobEntity> Store { get; }
+        public JobsEfCorePersistenceProvider<MaterializationContext> Store { get; }
     }
 
     private sealed class CommandLog : DbCommandInterceptor
@@ -373,10 +367,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             {
                 var context = eventData.Context!;
                 Contexts.Add(context.ContextId);
-                var rows = context
-                    .ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>()
-                    .Select(x => x.Entity)
-                    .ToArray();
+                var rows = context.ChangeTracker.Entries<CronJobOccurrenceEntity>().Select(x => x.Entity).ToArray();
                 Entities.AddRange(rows);
                 if (++Attempts == 1)
                 {

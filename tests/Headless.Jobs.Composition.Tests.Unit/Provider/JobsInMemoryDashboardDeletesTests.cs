@@ -27,7 +27,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [InlineData(false)]
     public async Task should_force_delete_a_running_job_only_when_cancel_was_requested(bool cancelRequested)
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var (job, _) = await _StartAsync(store, cancelRequested);
 
         var deleted = await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken);
@@ -46,7 +46,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [Fact]
     public async Task should_keep_a_job_that_finished_after_it_was_read_as_running_with_cancel_requested()
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var (job, lease) = await _StartAsync(store, cancel: true);
         (await store.GetJobRunAsync(job, AbortToken))!.CancelRequested.Should().BeTrue();
         await _CompleteAsync(store, job, lease);
@@ -60,7 +60,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [Fact]
     public async Task should_keep_a_running_keyed_job_with_cancel_requested()
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var scheduled = await store.ScheduleKeyedTimeJobAsync(
             new JobKey("invoice-42"),
             _Job(),
@@ -78,7 +78,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [InlineData(false)]
     public async Task should_keep_a_running_chain_member_with_cancel_requested(bool cancelRoot)
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var root = _Job();
         var step = _Job();
         step.RunCondition = RunCondition.OnSuccess;
@@ -107,16 +107,16 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     {
         // given: the delete has checked that no occurrence runs and is held before it removes anything
         var provider = _Create();
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = provider;
+        IJobPersistenceProvider store = provider;
         var cron = await _AddCronJobAsync(store);
         await _AddOccurrencesAsync(store, cron, JobStatus.Idle, 1);
         var occurrence = (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cron, AbortToken)).Single().Id;
-        var type = typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>);
+        var type = typeof(JobsInMemoryPersistenceProvider);
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         var removalGate = (Lock)type.GetField("_cronJobIdIndexLock", flags)!.GetValue(provider)!;
         var definitionLock = type.GetMethod("_GetCronDefinitionLock", flags, [typeof(Guid)])!.Invoke(provider, [cron])!;
         int? removed = null;
-        CronJobOccurrenceEntity<CronJobEntity>[] started = [];
+        CronJobOccurrenceEntity[] started = [];
         var delete = new Thread(() =>
             removed = store.RemoveIdleCronJobAsync(cron, AbortToken).GetAwaiter().GetResult()
         );
@@ -160,7 +160,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [Fact]
     public async Task should_delete_a_cron_job_with_its_stored_occurrences_and_not_start_deleted_occurrences()
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var cron = await _AddCronJobAsync(store);
         await _AddOccurrencesAsync(store, cron, JobStatus.Succeeded, 9);
         await _AddOccurrencesAsync(store, cron, JobStatus.Failed, 2);
@@ -186,7 +186,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [Fact]
     public async Task should_keep_a_cron_job_and_its_occurrences_when_an_occurrence_started_after_the_read()
     {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
+        IJobPersistenceProvider store = _Create();
         var cron = await _AddCronJobAsync(store);
         await _AddOccurrencesAsync(store, cron, JobStatus.Succeeded, 3);
         (
@@ -207,7 +207,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     }
 
     private static async Task<(Guid Job, RowLeaseSnapshot Lease)> _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         bool cancel
     )
     {
@@ -258,10 +258,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
             UpdatedAt = _Now.AddMinutes(-2),
         };
 
-    private static async Task _ClaimAndCancelAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid job
-    )
+    private static async Task _ClaimAndCancelAsync(IJobPersistenceProvider store, Guid job)
     {
         (await store.AcquireImmediateTimeJobsAsync([job], AbortToken)).Should().ContainSingle();
         (await store.RequestTimeJobCancellationAsync(job, AbortToken)).Should().BeTrue();
@@ -270,11 +267,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
         running.CancelRequested.Should().BeTrue();
     }
 
-    private static async Task _CompleteAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid job,
-        RowLeaseSnapshot lease
-    )
+    private static async Task _CompleteAsync(IJobPersistenceProvider store, Guid job, RowLeaseSnapshot lease)
     {
         var completion = new JobExecutionState
         {
@@ -287,7 +280,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
         (await store.UpdateTimeJobAsync(completion, AbortToken)).Should().Be(1);
     }
 
-    private static async Task<Guid> _AddCronJobAsync(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store)
+    private static async Task<Guid> _AddCronJobAsync(IJobPersistenceProvider store)
     {
         var cron = new CronJobEntity
         {
@@ -305,7 +298,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     }
 
     private static async Task _AddOccurrencesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid cronJobId,
         JobStatus status,
         int count
@@ -313,7 +306,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     {
         var occurrences = Enumerable
             .Range(0, count)
-            .Select(index => new CronJobOccurrenceEntity<CronJobEntity>
+            .Select(index => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
@@ -327,13 +320,13 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
         (await store.InsertCronJobOccurrencesAsync(occurrences, AbortToken)).Should().Be(count);
     }
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner, LeaseDuration = TimeSpan.FromMinutes(5) });
 
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

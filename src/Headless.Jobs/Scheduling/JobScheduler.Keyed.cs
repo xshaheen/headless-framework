@@ -5,9 +5,7 @@ using Headless.UnitOfWork;
 
 namespace Headless.Jobs;
 
-internal sealed partial class JobScheduler<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobScheduler
 {
     public Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
@@ -155,7 +153,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             );
         }
 
-        var entity = new TTimeJob
+        var entity = new TimeJobEntity
         {
             Function = descriptor.FunctionName,
             ContractVersion = descriptor.ContractVersion,

@@ -325,7 +325,7 @@ public sealed class JobsDurableRetryTests : TestBase
 
     private static IHost _BuildHost(
         RetryProbe probe,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null,
+        IJobPersistenceProvider? store = null,
         Action? onExhausted = null,
         int maxConcurrency = 1,
         IJobExceptionHandler? exceptionHandler = null,
@@ -379,11 +379,11 @@ public sealed class JobsDurableRetryTests : TestBase
             .Build();
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 
     private static async Task<TimeJobEntity> _WaitForAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         Func<TimeJobEntity, bool> condition
     ) =>

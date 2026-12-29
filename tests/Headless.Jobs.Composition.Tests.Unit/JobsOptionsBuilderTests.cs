@@ -21,10 +21,6 @@ public sealed class JobsOptionsBuilderTests
         options.MaxLongRunningConcurrency.Should().Be(7);
     }
 
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private sealed class FakeExceptionHandler : IJobExceptionHandler
     {
         public Task HandleExceptionAsync(
@@ -51,7 +47,7 @@ public sealed class JobsOptionsBuilderTests
     [Fact]
     public void configure_retries_sets_the_exhaustion_notification()
     {
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
+        var builder = new JobsOptionsBuilder(
             new JobsExecutionContext(),
             new SchedulerOptionsBuilder(),
             new ServiceCollection()
@@ -74,11 +70,7 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.ConfigureRequestJsonOptions(options =>
         {
@@ -87,9 +79,9 @@ public sealed class JobsOptionsBuilderTests
         });
 
         var jsonOptions =
-            typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+            typeof(JobsOptionsBuilder)
                 .GetProperty(
-                    nameof(JobsOptionsBuilder<,>.RequestJsonSerializerOptions),
+                    nameof(JobsOptionsBuilder.RequestJsonSerializerOptions),
                     BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
                 )!
                 .GetValue(builder) as JsonSerializerOptions;
@@ -105,17 +97,13 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.UseGZipCompression();
 
-        var flag = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var flag = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.RequestGZipCompressionEnabled),
+                nameof(JobsOptionsBuilder.RequestGZipCompressionEnabled),
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -126,7 +114,7 @@ public sealed class JobsOptionsBuilderTests
     [Fact]
     public void use_g_zip_compression_sets_expanded_size_limit()
     {
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
+        var builder = new JobsOptionsBuilder(
             new JobsExecutionContext(),
             new SchedulerOptionsBuilder(),
             new ServiceCollection()
@@ -134,9 +122,9 @@ public sealed class JobsOptionsBuilderTests
 
         builder.UseGZipCompression(1234);
 
-        var limit = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var limit = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.RequestGZipMaxDecompressedBytes),
+                nameof(JobsOptionsBuilder.RequestGZipMaxDecompressedBytes),
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -152,17 +140,13 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.IgnoreSeedDefinedCronJobs();
 
-        var flag = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var flag = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.SeedDefinedCronJobs),
+                nameof(JobsOptionsBuilder.SeedDefinedCronJobs),
                 BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -176,18 +160,14 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.SetExceptionHandler<FakeExceptionHandler>();
 
         var handlerType =
-            typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+            typeof(JobsOptionsBuilder)
                 .GetProperty(
-                    nameof(JobsOptionsBuilder<,>.JobExceptionHandlerType),
+                    nameof(JobsOptionsBuilder.JobExceptionHandlerType),
                     BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
                 )!
                 .GetValue(builder) as Type;
@@ -201,17 +181,13 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
-        builder.UseJobsSeeder(async (ITimeJobManager<FakeTimeJob> _) => await Task.CompletedTask);
+        builder.UseJobsSeeder(async (ITimeJobManager _) => await Task.CompletedTask);
 
-        var seeder = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var seeder = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.TimeSeederAction),
+                nameof(JobsOptionsBuilder.TimeSeederAction),
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -225,22 +201,18 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.UseJobsSeeder(
-            async (ICronJobManager<FakeCronJob> _) =>
+            async (ICronJobManager _) =>
             {
                 await Task.CompletedTask;
             }
         );
 
-        var seeder = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var seeder = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.CronSeederAction),
+                nameof(JobsOptionsBuilder.CronSeederAction),
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -254,11 +226,7 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         builder.ConfigureScheduler(options =>
         {
@@ -525,16 +493,12 @@ public sealed class JobsOptionsBuilderTests
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder();
 
-        var builder = new JobsOptionsBuilder<FakeTimeJob, FakeCronJob>(
-            executionContext,
-            schedulerOptions,
-            new ServiceCollection()
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, new ServiceCollection());
 
         // Default should be true
-        var defaultFlag = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var defaultFlag = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.RegisterBackgroundServices),
+                nameof(JobsOptionsBuilder.RegisterBackgroundServices),
                 BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);
@@ -543,9 +507,9 @@ public sealed class JobsOptionsBuilderTests
         // After calling DisableBackgroundServices, should be false
         builder.DisableBackgroundServices();
 
-        var flag = typeof(JobsOptionsBuilder<FakeTimeJob, FakeCronJob>)
+        var flag = typeof(JobsOptionsBuilder)
             .GetProperty(
-                nameof(JobsOptionsBuilder<,>.RegisterBackgroundServices),
+                nameof(JobsOptionsBuilder.RegisterBackgroundServices),
                 BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
             )!
             .GetValue(builder);

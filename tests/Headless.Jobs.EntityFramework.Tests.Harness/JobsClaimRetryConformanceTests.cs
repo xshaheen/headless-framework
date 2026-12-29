@@ -392,9 +392,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             cancellationToken: ct
         );
         var id = await SeedTimeJobAsync(host.Persistence, ct);
-        var claimed = (
-            await ((IJobImmediateAdmission<CronJobEntity>)host.Persistence).QueueImmediateTimeJobsAsync([id], ct)
-        )
+        var claimed = (await ((IJobImmediateAdmission)host.Persistence).QueueImmediateTimeJobsAsync([id], ct))
             .Should()
             .ContainSingle()
             .Subject;
@@ -422,10 +420,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     // The peek returns the earliest row however far away it is, so a fixed future time needs no database clock.
     private static readonly DateTimeOffset _FarFuture = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    protected static async Task<Guid> SeedTimeJobAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken ct
-    )
+    protected static async Task<Guid> SeedTimeJobAsync(IJobPersistenceProvider store, CancellationToken ct)
     {
         var job = new TimeJobEntity
         {
@@ -438,10 +433,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         return job.Id;
     }
 
-    protected static async Task<Guid> SeedOccurrenceAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken ct
-    )
+    protected static async Task<Guid> SeedOccurrenceAsync(IJobPersistenceProvider store, CancellationToken ct)
     {
         var definition = new CronJobEntity
         {
@@ -450,7 +442,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             Expression = "* * * * *",
         };
         await store.InsertCronJobsAsync([definition], ct);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
@@ -463,13 +455,8 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
 
     private async Task _AssertClaimSurvivesLoadDeadlockAsync(
         string nodeId,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, CancellationToken, Task<Guid>> seed,
-        Func<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-            Guid,
-            CancellationToken,
-            Task<IEnumerable<Guid>>
-        > claim,
+        Func<IJobPersistenceProvider, CancellationToken, Task<Guid>> seed,
+        Func<IJobPersistenceProvider, Guid, CancellationToken, Task<IEnumerable<Guid>>> claim,
         CancellationToken ct,
         bool callerStopsWaiting = false
     )
@@ -596,7 +583,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         ClaimFaultPoint point,
         int failuresToInject,
         Func<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
+            IJobPersistenceProvider,
             Guid,
             ClaimFaultInterceptor,
             RecordingLoggerProvider,

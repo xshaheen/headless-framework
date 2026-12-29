@@ -87,7 +87,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
                 Expression = _Expression,
                 Request = [],
             };
-            await hosts[0].Services.GetRequiredService<ICronJobManager<CronJobEntity>>().AddAsync(definition, ct);
+            await hosts[0].Services.GetRequiredService<ICronJobManager>().AddAsync(definition, ct);
             var anchor = (await fixture.ReadCronSchedulePositionAsync(definition.Id, ct)).ReconciledThrough;
 
             foreach (var host in hosts)
@@ -211,7 +211,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
     // Null once the definition's projection is past the window end and every occurrence up to it has finished.
     private static async Task<string?> _SettleAsync(IHost host, Guid id, DateTimeOffset windowEnd, CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var pending = string.Empty;
 
         for (var poll = 0; poll < _SettlePolls; poll++)

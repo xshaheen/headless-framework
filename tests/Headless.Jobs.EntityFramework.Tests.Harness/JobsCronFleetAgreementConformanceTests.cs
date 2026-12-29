@@ -57,9 +57,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
 
         try
         {
-            var persistence = nodeA.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
+            var persistence = nodeA.Services.GetRequiredService<IJobPersistenceProvider>();
             var id = Guid.NewGuid();
             await persistence.InsertCronJobsAsync([_StaleDefinition(id, await fixture.ReadStoreUtcNowAsync(ct))], ct);
 

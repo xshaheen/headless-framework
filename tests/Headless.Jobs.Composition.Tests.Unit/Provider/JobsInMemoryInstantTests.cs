@@ -14,7 +14,7 @@ public sealed class JobsInMemoryInstantTests : TestBase
 {
     private static readonly DateTimeOffset _Now = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
 
-    private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _store;
+    private readonly JobsInMemoryPersistenceProvider _store;
 
     public JobsInMemoryInstantTests()
     {
@@ -22,7 +22,7 @@ public sealed class JobsInMemoryInstantTests : TestBase
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
-        _store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+        _store = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
     [Fact]

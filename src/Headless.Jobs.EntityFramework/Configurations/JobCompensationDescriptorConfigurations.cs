@@ -147,7 +147,7 @@ internal static class JobCompensationDescriptorConfigurations
         if (entity is null || entity.GetTableName() is null)
         {
             throw new InvalidOperationException(
-                "Workflow compensation requires the compensation-descriptor mapping. Call modelBuilder.FinalizeJobsModel<TTimeJob>(this) "
+                "Workflow compensation requires the compensation-descriptor mapping. Call modelBuilder.FinalizeJobsModel(this) "
                     + "at the end of OnModelCreating after all consumer mappings, then initialize the database from that model."
             );
         }

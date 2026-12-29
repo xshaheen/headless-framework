@@ -127,7 +127,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         await store.AddTimeJobsAsync(jobs, ct);
         var occurrences = Enumerable
             .Range(0, 6)
-            .Select(index => new CronJobOccurrenceEntity<CronJobEntity>
+            .Select(index => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
@@ -170,7 +170,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
     }
 
     private static async Task<List<JobRunSummary>> _ReadAllPagesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobRunQuery query,
         int pageSize,
         CancellationToken cancellationToken
@@ -190,6 +190,6 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         return runs;
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 }

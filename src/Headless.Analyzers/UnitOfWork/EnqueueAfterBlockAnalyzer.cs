@@ -41,11 +41,11 @@ public sealed class EnqueueAfterBlockAnalyzer : DiagnosticAnalyzer
             "unit.Jobs"
         ),
         new(
-            "Headless.Jobs.ITimeJobManager`1",
+            "Headless.Jobs.ITimeJobManager",
             ["AddAsync", "AddIdempotentAsync", "AddBatchAsync", "ScheduleKeyedAsync"],
             "unit.TimeJobs"
         ),
-        new("Headless.Jobs.ICronJobManager`1", ["AddAsync", "AddBatchAsync"], "unit.CronJobs"),
+        new("Headless.Jobs.ICronJobManager", ["AddAsync", "AddBatchAsync"], "unit.CronJobs"),
     ];
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
@@ -116,17 +116,12 @@ public sealed class EnqueueAfterBlockAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var receiver =
-            type.TypeArguments.Length == 0
-                ? rule.Receiver
-                : rule.Receiver + "<" + type.TypeArguments[0].ToMinimalDisplayString(model, call.SpanStart) + ">()";
-
         context.ReportDiagnostic(
             Diagnostic.Create(
                 DiagnosticDescriptors.EnqueueAfterBlock,
                 call.GetLocation(),
                 method.Name,
-                receiver + "." + method.Name,
+                rule.Receiver + "." + method.Name,
                 rule.Remark
             )
         );

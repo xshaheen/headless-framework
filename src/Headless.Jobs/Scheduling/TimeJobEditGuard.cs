@@ -48,12 +48,10 @@ internal static class TimeJobEditGuard
     /// owner is a descendant inside a claimed tree, and anything running or finished belongs to its run.
     /// </summary>
     /// <remarks>The relational store filters with this expression; the in-memory store runs it compiled.</remarks>
-    internal static Expression<Func<TTimeJob, bool>> EditableRule<TTimeJob>()
-        where TTimeJob : TimeJobEntity<TTimeJob> => Rules<TTimeJob>.Editable;
+    internal static Expression<Func<TimeJobEntity, bool>> EditableRule() => _Editable;
 
-    /// <inheritdoc cref="EditableRule{TTimeJob}"/>
-    internal static bool IsEditable<TTimeJob>(TTimeJob row)
-        where TTimeJob : TimeJobEntity<TTimeJob> => Rules<TTimeJob>.IsEditable(row);
+    /// <inheritdoc cref="EditableRule"/>
+    internal static bool IsEditable(TimeJobEntity row) => _IsEditable(row);
 
     /// <summary>
     /// Whether an existing descendant carried in an edited root's graph may be written, given the root's owner before
@@ -62,21 +60,19 @@ internal static class TimeJobEditGuard
     /// work.
     /// </summary>
     /// <remarks>The relational store filters with this expression; the in-memory store runs it compiled.</remarks>
-    internal static Expression<Func<TTimeJob, string?, bool>> CarriedDescendantEditableRule<TTimeJob>()
-        where TTimeJob : TimeJobEntity<TTimeJob> => Rules<TTimeJob>.CarriedDescendantEditable;
+    internal static Expression<Func<TimeJobEntity, string?, bool>> CarriedDescendantEditableRule() =>
+        _CarriedDescendantEditable;
 
-    /// <inheritdoc cref="CarriedDescendantEditableRule{TTimeJob}"/>
-    internal static bool IsCarriedDescendantEditable<TTimeJob>(TTimeJob row, string? rootOwnerBeforeEdit)
-        where TTimeJob : TimeJobEntity<TTimeJob> =>
-        Rules<TTimeJob>.IsCarriedDescendantEditable(row, rootOwnerBeforeEdit);
+    /// <inheritdoc cref="CarriedDescendantEditableRule"/>
+    internal static bool IsCarriedDescendantEditable(TimeJobEntity row, string? rootOwnerBeforeEdit) =>
+        _IsCarriedDescendantEditable(row, rootOwnerBeforeEdit);
 
     /// <summary>
     /// Whether an edit would change the shape of a fan-out. A branch or a join keeps its parent and run condition and
     /// stays timed, because the join's claim finds its branches by those columns and an untimed row would run in-tree
     /// with its parent instead of waiting for the group.
     /// </summary>
-    internal static bool ChangesFanOutShape<TTimeJob>(TTimeJob stored, TTimeJob edited)
-        where TTimeJob : TimeJobEntity<TTimeJob> =>
+    internal static bool ChangesFanOutShape(TimeJobEntity stored, TimeJobEntity edited) =>
         (stored.JoinId is not null || stored.JoinPolicy is not null)
         && (
             edited.ParentId != stored.ParentId
@@ -138,8 +134,7 @@ internal static class TimeJobEditGuard
             "Callers cannot supply AuthoredScheduledAt, StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
         );
 
-    internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
-        where TTimeJob : TimeJobEntity<TTimeJob> =>
+    internal static bool HasCallerSuppliedWorkflowMetadata(TimeJobEntity job) =>
         job.AuthoredScheduledAt is not null
         || job.StepName is not null
         || job.ResultName is not null
@@ -159,8 +154,7 @@ internal static class TimeJobEditGuard
         || job.RunCondition == RunCondition.OnDecision
         || JobContract.IsWorkflowWaitFunction(job.Function);
 
-    internal static bool HasCallerSuppliedWorkflowMetadataOnCreate<TTimeJob>(TTimeJob job)
-        where TTimeJob : TimeJobEntity<TTimeJob> =>
+    internal static bool HasCallerSuppliedWorkflowMetadataOnCreate(TimeJobEntity job) =>
         HasCallerSuppliedWorkflowMetadata(job) || job.SelectedDecisionPath is not null || job.WaitArmedAt is not null;
 
     internal static InvalidOperationException Refused() =>
@@ -170,28 +164,23 @@ internal static class TimeJobEditGuard
                 + "a failed job goes back to the queue through IJobScheduler.RequeueAsync."
         );
 
-    private static class Rules<TTimeJob>
-        where TTimeJob : TimeJobEntity<TTimeJob>
-    {
-        // String equality in the tree is ordinal when compiled and the column comparison when translated.
-        public static readonly Expression<Func<TTimeJob, bool>> Editable = row =>
-            row.WorkflowId == null
-            && (
-                (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active)
-                || row.Status == JobStatus.Queued
-            );
+    // String equality in the tree is ordinal when compiled and the column comparison when translated.
+    private static readonly Expression<Func<TimeJobEntity, bool>> _Editable = row =>
+        row.WorkflowId == null
+        && (
+            (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active) || row.Status == JobStatus.Queued
+        );
 
-        public static readonly Expression<Func<TTimeJob, string?, bool>> CarriedDescendantEditable = (
-            row,
-            rootOwnerBeforeEdit
-        ) =>
-            row.WorkflowId == null
-            && row.Status == JobStatus.Idle
-            && (row.Lease.State != RowLeaseState.Active || row.Lease.Holder == rootOwnerBeforeEdit);
+    private static readonly Expression<Func<TimeJobEntity, string?, bool>> _CarriedDescendantEditable = (
+        row,
+        rootOwnerBeforeEdit
+    ) =>
+        row.WorkflowId == null
+        && row.Status == JobStatus.Idle
+        && (row.Lease.State != RowLeaseState.Active || row.Lease.Holder == rootOwnerBeforeEdit);
 
-        public static readonly Func<TTimeJob, bool> IsEditable = Editable.Compile();
+    private static readonly Func<TimeJobEntity, bool> _IsEditable = _Editable.Compile();
 
-        public static readonly Func<TTimeJob, string?, bool> IsCarriedDescendantEditable =
-            CarriedDescendantEditable.Compile();
-    }
+    private static readonly Func<TimeJobEntity, string?, bool> _IsCarriedDescendantEditable =
+        _CarriedDescendantEditable.Compile();
 }

@@ -10,13 +10,9 @@ public sealed class JobsQueryPredicateTests
 {
     private static readonly DateTimeOffset _LockedUntil = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@5";
 
-    private static FakeTimeJob _TimeJob(
+    private static TimeJobEntity _TimeJob(
         JobStatus status,
         string? ownerId,
         DateTimeOffset? lockedUntil = null,
@@ -32,7 +28,7 @@ public sealed class JobsQueryPredicateTests
         };
     }
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         JobStatus status,
         string? ownerId,
         DateTimeOffset? lockedUntil = null,

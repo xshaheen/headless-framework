@@ -202,6 +202,6 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
         );
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 }

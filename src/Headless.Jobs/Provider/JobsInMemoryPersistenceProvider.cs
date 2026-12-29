@@ -11,11 +11,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    : IJobPersistenceProvider<TTimeJob, TCronJob>,
-        IJobImmediateAdmission<TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceProvider, IJobImmediateAdmission
 {
     private const int _MaxFallbackClaimBatchSize = 100;
 
@@ -25,7 +21,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // awaits between park and reveal), so no injected clock can advance past it mid-publish.
     private static readonly TimeSpan _PublicationBarrierLease = TimeSpan.FromDays(365);
 
-    private readonly ConcurrentDictionary<Guid, TTimeJob> _timeJobs = new();
+    private readonly ConcurrentDictionary<Guid, TimeJobEntity> _timeJobs = new();
 
     // Index of parent -> child ids for fast hierarchy lookup in memory
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, byte>> _childrenIndex = new();
@@ -41,14 +37,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // FinishInterruptedSkipCascadesAsync returns immediately when empty without locking or scanning _timeJobs.Values.
     private readonly ConcurrentDictionary<Guid, byte> _skippedCascadeParents = new();
 
-    private readonly ConcurrentDictionary<Guid, TCronJob> _cronJobs = new();
+    private readonly ConcurrentDictionary<Guid, CronJobEntity> _cronJobs = new();
     private readonly Lock _cronJobIdIndexLock = new();
     private readonly SortedSet<Guid> _cronJobIds = [];
     private readonly Lock _cronJobDueIndexLock = new();
     private readonly SortedSet<(DateTimeOffset NextDueAt, Guid CronJobId)> _cronJobsByNextDue = [];
     private readonly Dictionary<Guid, (DateTimeOffset NextDueAt, Guid CronJobId)> _cronJobDueEntries = [];
 
-    private readonly ConcurrentDictionary<Guid, CronJobOccurrenceEntity<TCronJob>> _cronOccurrences = new();
+    private readonly ConcurrentDictionary<Guid, CronJobOccurrenceEntity> _cronOccurrences = new();
 
     private readonly object[] _cronDefinitionLocks = [.. Enumerable.Range(0, 256).Select(static _ => new object())];
 
@@ -85,9 +81,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         _workflowCancellationGrace = optionsBuilder?.WorkflowCancellationGrace
             ?? JobValueLimits.DefaultWorkflowCancellationGrace;
         _workflowDispatchGrace = optionsBuilder?.WorkflowDispatchGrace ?? JobValueLimits.DefaultWorkflowDispatchGrace;
-        _logger = serviceProvider
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger<JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>>();
+        _logger = serviceProvider.GetService<ILoggerFactory>()?.CreateLogger<JobsInMemoryPersistenceProvider>();
         _maxChainDepth = optionsBuilder?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth;
         _runFilter = serviceProvider.GetService<JobsRunFilter>() ?? JobsRunFilter.All;
         _clusterConcurrency = serviceProvider.GetService<JobsClusterConcurrency>() ?? JobsClusterConcurrency.None;
@@ -126,7 +120,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return transition.Status is LeaseGrantStatus.Granted or LeaseGrantStatus.Takeover;
     }
 
-    private bool _TryGrantForJob(TTimeJob job, DateTimeOffset now, out RowLeaseSnapshot granted)
+    private bool _TryGrantForJob(TimeJobEntity job, DateTimeOffset now, out RowLeaseSnapshot granted)
     {
         var duration = _leaseDuration;
 
@@ -155,7 +149,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private bool _ClampLeaseForWorkflowLimits(
-        TTimeJob job,
+        TimeJobEntity job,
         RowLeaseSnapshot lease,
         DateTimeOffset now,
         out RowLeaseSnapshot clamped
@@ -203,13 +197,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private static bool _IsUndoAttemptTimedOut(TTimeJob job, DateTimeOffset now) =>
+    private static bool _IsUndoAttemptTimedOut(TimeJobEntity job, DateTimeOffset now) =>
         job.IsCompensationJob
         && job.CompensationAttemptTimeoutTicks is > 0
         && job.AttemptStartedAt is { } started
         && JobContract.SafeAddOffset(started, TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value)) <= now;
 
-    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount) =>
+    private static TimeSpan _GetRetryDelay(TimeJobEntity job, int nextRetryCount) =>
         job.RetryDelays is { Length: > 0 } delays
             ? JobRetryDelayRules.GetDelay(delays, nextRetryCount - 1)
             : TimeSpan.Zero;
@@ -312,7 +306,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // non-timed children (ScheduledAt == null, walked in-tree), and InProgress/null-condition timed children stay
     // ungated. Mirrors the EF WhereClaimableUnderParentTerminalGate correlated-subquery predicate; the coherent
     // single-process map is this provider's authority (no DB clock).
-    private bool _ParentGateAllowsClaim(TTimeJob job)
+    private bool _ParentGateAllowsClaim(TimeJobEntity job)
     {
         if (
             job.ParentId is not { } parentId
@@ -339,7 +333,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // A fan-out's join is claimable only once no branch of its group is still waiting or running. Claim-only: the
     // reconcile's match and skip split leaves it out, so a join whose fan-out node matched is never skipped for it.
-    private bool _JoinGroupComplete(TTimeJob job)
+    private bool _JoinGroupComplete(TimeJobEntity job)
     {
         if (job.JoinPolicy is null)
         {
@@ -362,7 +356,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // gate still holds it until its parent reaches the matching state, and the timed-child reconcile skips it when the
     // parent ends in the other one. Ungated conditions stay untimed, because the gate would not stop them running before
     // their parent. Mirrors the EF StampUntimedChainDescendant setter.
-    private static void _StampUntimedChainDescendant(TTimeJob job, DateTimeOffset now)
+    private static void _StampUntimedChainDescendant(TimeJobEntity job, DateTimeOffset now)
     {
         if (
             job.ParentId is not null
@@ -376,7 +370,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // A started member handed back to run again waits anew, so its dispatch grace restarts. A member that never started
     // keeps its stamp, or the lack of one while its parent still runs.
-    private static void _RestampEligibleAt(TTimeJob job, DateTimeOffset now)
+    private static void _RestampEligibleAt(TimeJobEntity job, DateTimeOffset now)
     {
         if (job.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(job.Function))
         {
@@ -388,7 +382,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // the first filter in _ReconcileTerminalTimedChildren exactly so the index and the reconcile agree on membership.
     // Unarmed workflow wait rows (ScheduledAt == null) are included so parent settlement recovery and non-matching
     // parent reconciliation find them too.
-    private static bool _IsReconcileCandidate(TTimeJob job)
+    private static bool _IsReconcileCandidate(TimeJobEntity job)
     {
         return job.Status == JobStatus.Idle
             && (job.ScheduledAt is not null || JobContract.IsWorkflowWaitFunction(job.Function))
@@ -406,7 +400,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // syncer at live state, and the post-remove re-check re-adds the row if a concurrent writer re-made it a candidate
     // between our read and our remove — so once writes on the id quiesce, the last index operation is an add whenever
     // the live row is a candidate, and no live candidate is ever left out of the index.
-    private void _SyncReconcileCandidate(TTimeJob job)
+    private void _SyncReconcileCandidate(TimeJobEntity job)
     {
         var jobId = job.Id;
 
@@ -584,7 +578,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private static bool _IsDue(TTimeJob timeJob, DateTimeOffset now)
+    private static bool _IsDue(TimeJobEntity timeJob, DateTimeOffset now)
     {
         if (timeJob.ScheduledAt is not { } due)
         {
@@ -703,7 +697,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            TTimeJob? updatedTicker = null;
+            TimeJobEntity? updatedTicker = null;
             RowLeaseSnapshot granted = default;
             HashSet<Guid>? claimedIds = null;
             if (job.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(job.Function))
@@ -739,8 +733,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private TTimeJob? _TryQueueTimedOutSingleTimeJob(
-        TTimeJob job,
+    private TimeJobEntity? _TryQueueTimedOutSingleTimeJob(
+        TimeJobEntity job,
         DateTimeOffset fallbackThreshold,
         DateTimeOffset now,
         out RowLeaseSnapshot granted
@@ -2023,7 +2017,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return false;
     }
 
-    private static bool _IsInterruptedCascadeEligible(TTimeJob job, DateTimeOffset now) =>
+    private static bool _IsInterruptedCascadeEligible(TimeJobEntity job, DateTimeOffset now) =>
         job.Status == JobStatus.Idle
         && (job.ScheduledAt is null || (job.RunCondition is not null and not RunCondition.InProgress))
         && !_IsLeaseLive(job.Lease, now);
@@ -2725,7 +2719,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(acceptedIds.ToArray());
     }
 
-    Task<TimeJobEntity[]> IJobImmediateAdmission<TCronJob>.QueueImmediateTimeJobsAsync(
+    Task<TimeJobEntity[]> IJobImmediateAdmission.QueueImmediateTimeJobsAsync(
         Guid[] ids,
         CancellationToken cancellationToken
     ) => _AcquireImmediateTimeJobsAsync(ids, JobStatus.Queued, cancellationToken);
@@ -2764,7 +2758,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 continue;
             }
 
-            TTimeJob? updatedTicker;
+            TimeJobEntity? updatedTicker;
             RowLeaseSnapshot granted;
             HashSet<Guid>? claimedIds = null;
             if (probeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(probeJob.Function))
@@ -2805,7 +2799,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(acquired.ToArray());
     }
 
-    private TTimeJob? _TryAcquireImmediateSingleTimeJob(
+    private TimeJobEntity? _TryAcquireImmediateSingleTimeJob(
         Guid id,
         JobStatus status,
         DateTimeOffset now,
@@ -3047,7 +3041,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
         // predicate-guarded UPDATE leaves it.
-        bool tryApply(TTimeJob decidedOn, JobAttemptEnd? attemptEnd, Action<TTimeJob> mutate)
+        bool tryApply(TimeJobEntity decidedOn, JobAttemptEnd? attemptEnd, Action<TimeJobEntity> mutate)
         {
             var updated = _CloneTicker(decidedOn);
             mutate(updated);
@@ -3285,18 +3279,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    private static bool _IsCancelledWorkflowOrGroupMember(TTimeJob job) =>
+    private static bool _IsCancelledWorkflowOrGroupMember(TimeJobEntity job) =>
         job.CancelRequested && (job.WorkflowId is not null || job.JoinPolicy is not null || job.JoinId is not null);
 
-    public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<TimeJobEntity?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         if (_timeJobs.TryGetValue(id, out var job) && !JobContract.IsWorkflowCompletionFunction(job.Function))
         {
             var result = _BuildTickerHierarchy(job);
-            return Task.FromResult<TTimeJob?>(result);
+            return Task.FromResult<TimeJobEntity?>(result);
         }
 
-        return Task.FromResult<TTimeJob?>(null);
+        return Task.FromResult<TimeJobEntity?>(null);
     }
 
     public Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default)
@@ -3312,8 +3306,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(branches);
     }
 
-    public Task<TTimeJob[]> GetTimeJobsAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    public Task<TimeJobEntity[]> GetTimeJobsAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
@@ -3335,8 +3329,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(results);
     }
 
-    public Task<PaginationResult<TTimeJob>> GetTimeJobsPaginatedAsync(
-        Expression<Func<TTimeJob, bool>>? predicate,
+    public Task<PaginationResult<TimeJobEntity>> GetTimeJobsPaginatedAsync(
+        Expression<Func<TimeJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -3374,7 +3368,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     .ToArray();
 
         return Task.FromResult(
-            new PaginationResult<TTimeJob>
+            new PaginationResult<TimeJobEntity>
             {
                 Items = items,
                 TotalCount = totalCount,
@@ -3448,13 +3442,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult<IList<(string OwnerId, int Count)>>(counts);
     }
 
-    public Task<int> AddTimeJobsAsync(TTimeJob[] jobs, CancellationToken cancellationToken = default)
+    public Task<int> AddTimeJobsAsync(TimeJobEntity[] jobs, CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_AddTimeJobs(jobs, seeder: null).AffectedRows);
     }
 
     public Task<TimeJobDueTimeSeedResult> AddTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder seeder,
         CancellationToken cancellationToken = default
     )
@@ -3463,7 +3457,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_AddTimeJobs(jobs, seeder));
     }
 
-    private TimeJobDueTimeSeedResult _AddTimeJobs(TTimeJob[] jobs, TimeJobDueTimeSeeder? seeder)
+    private TimeJobDueTimeSeedResult _AddTimeJobs(TimeJobEntity[] jobs, TimeJobDueTimeSeeder? seeder)
     {
         lock (_keyedOperations)
         {
@@ -3472,7 +3466,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // ids (unique within this call — whether in the same or another root's subtree — AND absent from stored state);
             // phase 2 commits. A collision anywhere leaves NOTHING from the call visible, so one bad root can never strand a
             // sibling root's tree (the old per-root loop committed each subtree independently and violated this).
-            var flattened = new List<TTimeJob>();
+            var flattened = new List<TimeJobEntity>();
             foreach (var job in jobs)
             {
                 JobIntentFingerprint.RejectOrdinaryMutation(job);
@@ -3526,7 +3520,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // A fan-out group is written whole at enqueue. A row may not hang under a stored branch or join, and a subtree an
     // edit adds under a stored row may not carry a group of its own, because nothing links it to a join then.
-    private void _RejectFanOutAttach(TTimeJob node, bool addedToStoredParent)
+    private void _RejectFanOutAttach(TimeJobEntity node, bool addedToStoredParent)
     {
         // ReSharper disable once InconsistentlySynchronizedField -- _timeJobs is a ConcurrentDictionary; lock (_keyedOperations) coordinates compound index updates, not dictionary thread-safety.
         if (node.ParentId is { } id && _timeJobs.TryGetValue(id, out var parent))
@@ -3548,13 +3542,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private int _AddTickerWithChildren(TTimeJob job, Guid? parentId = null)
+    private int _AddTickerWithChildren(TimeJobEntity job, Guid? parentId = null)
     {
         JobIntentFingerprint.RejectOrdinaryMutation(job);
         // All-or-nothing: validate the WHOLE subtree — structure and id uniqueness, both within the subtree and
         // against already-stored rows — BEFORE mutating any shared dictionary, so a collision anywhere leaves nothing
         // visible (never a partially-added parent). Flattening also stamps each node's ParentId.
-        var flattened = new List<TTimeJob>();
+        var flattened = new List<TimeJobEntity>();
         _CollectSubtree(job, parentId, flattened);
 
         var seen = new HashSet<Guid>(flattened.Count);
@@ -3606,10 +3600,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // and orphan it). A parked ancestor keeps a gated timed descendant unclaimable (parent not terminal) throughout;
     // an ungated timed descendant becomes independently claimable on its own reveal, after the batch is fully
     // committed, so no rollback can ever strip a row a claimer already took.
-    private int _CommitValidatedSubtrees(List<TTimeJob> flattened)
+    private int _CommitValidatedSubtrees(List<TimeJobEntity> flattened)
     {
         var barrierDeadline = _timeProvider.GetUtcNow().Add(_PublicationBarrierLease);
-        var barriers = new List<TTimeJob>(flattened.Count);
+        var barriers = new List<TimeJobEntity>(flattened.Count);
 
         for (var index = 0; index < flattened.Count; index++)
         {
@@ -3629,7 +3623,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     // Conditional (KeyValuePair) remove: pull the row ONLY while the map still holds the exact barrier
                     // instance we inserted. Unwind the child index only for the rows we actually removed.
-                    if (_TryRemoveTimeJob(new KeyValuePair<Guid, TTimeJob>(installedNode.Id, barriers[installed])))
+                    if (_TryRemoveTimeJob(new KeyValuePair<Guid, TimeJobEntity>(installedNode.Id, barriers[installed])))
                     {
                         if (installedNode.ParentId.HasValue)
                         {
@@ -3665,7 +3659,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return flattened.Count;
     }
 
-    private static void _CollectSubtree(TTimeJob job, Guid? parentId, List<TTimeJob> collector)
+    private static void _CollectSubtree(TimeJobEntity job, Guid? parentId, List<TimeJobEntity> collector)
     {
         // Set the parent ID if this is a child
         if (parentId.HasValue)
@@ -3679,7 +3673,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             foreach (var child in job.Children)
             {
-                // Cast to TTimeJob since Children is ICollection<TTimeJob>
+                // Cast to TimeJobEntity since Children is ICollection<TimeJobEntity>
                 if (child is { } childTicker)
                 {
                     _CollectSubtree(childTicker, job.Id, collector);
@@ -3688,7 +3682,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public Task<int> UpdateTimeJobsAsync(TTimeJob[] jobs, CancellationToken cancellationToken = default)
+    public Task<int> UpdateTimeJobsAsync(TimeJobEntity[] jobs, CancellationToken cancellationToken = default)
     {
         lock (_keyedOperations)
         {
@@ -3737,10 +3731,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _ValidateEditGraphWorkflowAndParentGuards(TTimeJob root)
+    private void _ValidateEditGraphWorkflowAndParentGuards(TimeJobEntity root)
     {
-        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<(TTimeJob Node, Guid? EffectiveParentId, bool AddedToStoredParent)>();
+        var visited = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(TimeJobEntity Node, Guid? EffectiveParentId, bool AddedToStoredParent)>();
         pending.Push((root, root.ParentId, false));
 
         while (pending.TryPop(out var entry))
@@ -3833,9 +3827,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _EnsureCarriedDescendantsEditable(TTimeJob root, string? rootOwnerBeforeEdit)
+    private void _EnsureCarriedDescendantsEditable(TimeJobEntity root, string? rootOwnerBeforeEdit)
     {
-        var pending = new Stack<TTimeJob>(root.Children);
+        var pending = new Stack<TimeJobEntity>(root.Children);
         while (pending.TryPop(out var descendant))
         {
             if (
@@ -3854,7 +3848,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private int _UpdateTickerWithChildren(
-        TTimeJob job,
+        TimeJobEntity job,
         string? rootOwnerBeforeEdit,
         DateTimeOffset now,
         Guid? parentId = null
@@ -3955,7 +3949,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // captured at scheduling, and the run state belongs to the scheduler and the executing node, so they come from the
     // stored row; then the edit revokes any claim, which the rule above only allows on a not-yet-started row, so the
     // claiming node's start on the old generation is refused.
-    private void _KeepStoredStateAndRelease(TTimeJob job, TTimeJob stored, DateTimeOffset now)
+    private void _KeepStoredStateAndRelease(TimeJobEntity job, TimeJobEntity stored, DateTimeOffset now)
     {
         job.TenantId = stored.TenantId;
         job.Culture = stored.Culture;
@@ -4201,7 +4195,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
         // predicate-guarded UPDATE leaves it.
-        bool tryApply(TTimeJob decidedOn, JobAttemptEnd? attemptEnd, Action<TTimeJob> mutate)
+        bool tryApply(TimeJobEntity decidedOn, JobAttemptEnd? attemptEnd, Action<TimeJobEntity> mutate)
         {
             var updated = _CloneTicker(decidedOn);
             mutate(updated);
@@ -4616,7 +4610,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 continue;
             }
 
-            var cronJob = new TCronJob
+            var cronJob = new CronJobEntity
             {
                 Id = entry.Id,
                 Function = entry.Function,
@@ -4660,12 +4654,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<CronJobEntity[]> GetAllCronJobExpressionsAsync(CancellationToken cancellationToken = default)
     {
-        var result = _cronJobs.Values.Cast<CronJobEntity>().ToArray();
+        var result = _cronJobs.Values.Select(_CloneCronJob).ToArray();
 
         return Task.FromResult(result);
     }
 
-    public Task<TCronJob?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<CronJobEntity?> GetCronJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         _cronJobs.TryGetValue(id, out var job);
 
@@ -4788,7 +4782,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         candidates.Add(_FingerprintCandidate(definition));
     }
 
-    private static CronDispatchCandidate _FingerprintCandidate(TCronJob definition) =>
+    private static CronDispatchCandidate _FingerprintCandidate(CronJobEntity definition) =>
         new()
         {
             CronJobId = definition.Id,
@@ -4853,7 +4847,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public Task<CronRecoveryResult<TCronJob>?> ApplyCronRecoveryAsync(
+    public Task<CronRecoveryResult?> ApplyCronRecoveryAsync(
         CronRecoveryRequest request,
         CancellationToken cancellationToken = default
     )
@@ -4873,13 +4867,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 || current.NextDueAt != request.ObservedNextDueAt
             )
             {
-                return Task.FromResult<CronRecoveryResult<TCronJob>?>(null);
+                return Task.FromResult<CronRecoveryResult?>(null);
             }
 
             // KTD1c: the SAME accounting projection the relational providers and the materialization path use,
             // compiled rather than translated. Reading bare Status here is what let the paths disagree.
             var window = CronRecoveryPlanner.GetInspectionWindow(request);
-            var projector = CronOccurrenceAccounting.InstantViewProjector<TCronJob>();
+            var projector = CronOccurrenceAccounting.InstantViewProjector();
             var inWindow = _cronOccurrences
                 .Values.Where(x =>
                     x.CronJobId == request.CronJobId
@@ -4892,14 +4886,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // The decision itself is storage-agnostic and shared with every other provider (#834). What remains below
             // is this backend's mechanics, applied under the per-definition lock already held.
             var plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
-            CronJobOccurrenceEntity<TCronJob>? coalescedRun = null;
+            CronJobOccurrenceEntity? coalescedRun = null;
             var preservedOccurrenceId = Guid.Empty;
 
             foreach (var step in plan.RunSteps)
             {
                 if (step.Kind is CronRecoveryRunStepKind.Create)
                 {
-                    var created = new CronJobOccurrenceEntity<TCronJob>
+                    var created = new CronJobOccurrenceEntity
                     {
                         Id = step.OccurrenceId,
                         CronJobId = request.CronJobId,
@@ -4976,7 +4970,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 skippedCount++;
             }
 
-            CronJobOccurrenceEntity<TCronJob>? overlapSkippedRun = null;
+            CronJobOccurrenceEntity? overlapSkippedRun = null;
 
             // Judged after the backlog is resolved, as in the relational provider: rows just retired no longer count,
             // and whatever is still unfinished was started before this recovery and would overlap the coalesced run.
@@ -5008,8 +5002,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _ApplyEvaluationFingerprint(updated, request.EvaluationFingerprint);
             _SetCronJob(updated);
 
-            return Task.FromResult<CronRecoveryResult<TCronJob>?>(
-                new CronRecoveryResult<TCronJob>
+            return Task.FromResult<CronRecoveryResult?>(
+                new CronRecoveryResult
                 {
                     CoalescedRun = coalescedRun,
                     SkippedOccurrenceCount = skippedCount,
@@ -5201,7 +5195,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // single accounting row takes it.
             var rowsAtInstant = _cronOccurrences
                 .Values.Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAt)
-                .Select(CronOccurrenceAccounting.InstantViewProjector<TCronJob>())
+                .Select(CronOccurrenceAccounting.InstantViewProjector())
                 .ToArray();
 
             // R3a: live-first, THEN CreatedAt/Id, so an older terminal row cannot mask a live one at the instant.
@@ -5225,11 +5219,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     && _cronOccurrences.Values.Any(x =>
                         x.CronJobId == current.Id && CronOverlapRule.IsUnfinished(x.Status)
                     );
-                CronJobOccurrenceEntity<TCronJob> created;
+                CronJobOccurrenceEntity created;
 
                 do
                 {
-                    created = new CronJobOccurrenceEntity<TCronJob>
+                    created = new CronJobOccurrenceEntity
                     {
                         Id = _guidGenerator.Create(),
                         CronJobId = current.Id,
@@ -5318,7 +5312,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public Task<TCronJob?> PauseCronJobAsync(
+    public Task<CronJobEntity?> PauseCronJobAsync(
         Guid cronJobId,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
@@ -5330,7 +5324,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (!_cronJobs.TryGetValue(cronJobId, out var current) || current.IsPaused)
             {
-                return Task.FromResult<TCronJob?>(null);
+                return Task.FromResult<CronJobEntity?>(null);
             }
 
             var updated = _CloneCronJob(current);
@@ -5360,14 +5354,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             _SetCronJob(updated);
-            return Task.FromResult<TCronJob?>(_CloneCronJob(updated));
+            return Task.FromResult<CronJobEntity?>(_CloneCronJob(updated));
         }
     }
 
-    public Task<TCronJob?> ResumeCronJobAsync(
+    public Task<CronJobEntity?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
-        Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
+        Func<DateTimeOffset, CronJobOccurrenceEntity?> nextOccurrenceFactory,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
@@ -5382,7 +5376,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 || current.ScheduleRevision != expectedScheduleRevision
             )
             {
-                return Task.FromResult<TCronJob?>(null);
+                return Task.FromResult<CronJobEntity?>(null);
             }
 
             var scheduleAnchor = _timeProvider.GetUtcNow();
@@ -5393,7 +5387,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 || _cronOccurrences.ContainsKey(nextOccurrence.Id)
             )
             {
-                return Task.FromResult<TCronJob?>(null);
+                return Task.FromResult<CronJobEntity?>(null);
             }
 
             var updated = _CloneCronJob(current);
@@ -5420,12 +5414,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             _SetCronJob(updated);
 
-            return Task.FromResult<TCronJob?>(_CloneCronJob(updated));
+            return Task.FromResult<CronJobEntity?>(_CloneCronJob(updated));
         }
     }
 
-    public Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
-        CronJobAtomicUpdate<TCronJob>[] updates,
+    public Task<CronJobEntity[]?> UpdateCronJobsAtomicallyAsync(
+        CronJobAtomicUpdate[] updates,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
@@ -5434,7 +5428,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         if (updates.Select(x => x.Definition.Id).ToHashSet().Count != updates.Length)
         {
-            return Task.FromResult<TCronJob[]?>(null);
+            return Task.FromResult<CronJobEntity[]?>(null);
         }
 
         var lockIndexes = updates
@@ -5453,8 +5447,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 acquiredLockCount++;
             }
 
-            var prepared =
-                new List<(TCronJob Definition, CronJobOccurrenceEntity<TCronJob>? Replacement, bool Changed)>();
+            var prepared = new List<(CronJobEntity Definition, CronJobOccurrenceEntity? Replacement, bool Changed)>();
 
             foreach (var update in updates)
             {
@@ -5463,7 +5456,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     || current.ScheduleRevision != update.ExpectedScheduleRevision
                 )
                 {
-                    return Task.FromResult<TCronJob[]?>(null);
+                    return Task.FromResult<CronJobEntity[]?>(null);
                 }
 
                 var changed =
@@ -5476,7 +5469,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 if (changed && !current.IsPaused && update.NextOccurrenceFactory is null)
                 {
-                    return Task.FromResult<TCronJob[]?>(null);
+                    return Task.FromResult<CronJobEntity[]?>(null);
                 }
 
                 var definition = _CloneCronJob(update.Definition);
@@ -5496,14 +5489,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 // Rebase the position on a schedule-changing edit so the old expression's projection cannot
                 // survive it; a metadata-only edit leaves the position exactly where it was. The provider supplies
                 // its clock to the factory while every definition lock is held, so the pair is one atomic transition.
-                CronJobOccurrenceEntity<TCronJob>? replacement = null;
+                CronJobOccurrenceEntity? replacement = null;
                 if (changed && !current.IsPaused)
                 {
                     var scheduleAnchor = _timeProvider.GetUtcNow();
                     replacement = update.NextOccurrenceFactory!(scheduleAnchor);
                     if (replacement is null)
                     {
-                        return Task.FromResult<TCronJob[]?>(null);
+                        return Task.FromResult<CronJobEntity[]?>(null);
                     }
 
                     definition.ReconciledThrough = scheduleAnchor;
@@ -5537,7 +5530,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     if (_cronOccurrences.ContainsKey(replacement.Id))
                     {
-                        return Task.FromResult<TCronJob[]?>(null);
+                        return Task.FromResult<CronJobEntity[]?>(null);
                     }
                 }
 
@@ -5584,7 +5577,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _SetCronJob(definition);
             }
 
-            return Task.FromResult<TCronJob[]?>([.. prepared.Select(x => _CloneCronJob(x.Definition))]);
+            return Task.FromResult<CronJobEntity[]?>([.. prepared.Select(x => _CloneCronJob(x.Definition))]);
         }
         finally
         {
@@ -5595,8 +5588,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public Task<TCronJob[]> GetCronJobsAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    public Task<CronJobEntity[]> GetCronJobsAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
@@ -5608,13 +5601,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             query = query.Where(compiledPredicate);
         }
 
-        var results = query.OrderByDescending(x => x.CreatedAt).ToArray();
+        var results = query.OrderByDescending(x => x.CreatedAt).Select(_CloneCronJob).ToArray();
 
         return Task.FromResult(results);
     }
 
-    public Task<PaginationResult<TCronJob>> GetCronJobsPaginatedAsync(
-        Expression<Func<TCronJob, bool>>? predicate,
+    public Task<PaginationResult<CronJobEntity>> GetCronJobsPaginatedAsync(
+        Expression<Func<CronJobEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -5644,10 +5637,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     .ThenByDescending(x => x.Id)
                     .Skip((int)offset)
                     .Take(pageSize)
+                    .Select(_CloneCronJob)
                     .ToArray();
 
         return Task.FromResult(
-            new PaginationResult<TCronJob>
+            new PaginationResult<CronJobEntity>
             {
                 Items = items,
                 TotalCount = totalCount,
@@ -5657,7 +5651,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    public Task<int> InsertCronJobsAsync(TCronJob[] jobs, CancellationToken cancellationToken = default)
+    public Task<int> InsertCronJobsAsync(CronJobEntity[] jobs, CancellationToken cancellationToken = default)
     {
         var count = 0;
         foreach (var job in jobs)
@@ -5676,7 +5670,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     public Task<CronSchedulePositionSeedResult> InsertCronJobsAsync(
-        TCronJob[] jobs,
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         CancellationToken cancellationToken = default
     )
@@ -5730,7 +5724,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    public Task<int> UpdateCronJobsAsync(TCronJob[] cronJob, CancellationToken cancellationToken = default)
+    public Task<int> UpdateCronJobsAsync(CronJobEntity[] cronJob, CancellationToken cancellationToken = default)
     {
         var count = 0;
         foreach (var job in cronJob)
@@ -5780,7 +5774,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     #region Cron Occurrence Methods
 
-    public Task<CronJobOccurrenceEntity<TCronJob>> GetEarliestAvailableCronOccurrenceAsync(
+    public Task<CronJobOccurrenceEntity> GetEarliestAvailableCronOccurrenceAsync(
         Guid[] ids,
         CancellationToken cancellationToken = default
     )
@@ -5814,7 +5808,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // existing occurrences by id; storage-level dedup is the correctness boundary. A coarse lock would add no
     // correctness and only serialize independent occurrences. Revisit only if evidence shows storage dedup is
     // insufficient.
-    public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueCronJobOccurrencesAsync(
+    public async IAsyncEnumerable<CronJobOccurrenceEntity> QueueCronJobOccurrencesAsync(
         (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken = default
     )
@@ -5857,7 +5851,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     && CronOccurrenceAccounting.IsInstantAccountedFor(
                         _cronOccurrences
                             .Values.Where(x => x.CronJobId == context.Id && x.ScheduledAt == cronJobOccurrences.Key)
-                            .Select(CronOccurrenceAccounting.InstantViewProjector<TCronJob>())
+                            .Select(CronOccurrenceAccounting.InstantViewProjector())
                     )
                 )
                 {
@@ -5907,7 +5901,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 else
                 {
                     // Create new occurrence (normal case - each scheduled time gets its own occurrence)
-                    var newOccurrence = new CronJobOccurrenceEntity<TCronJob>
+                    var newOccurrence = new CronJobOccurrenceEntity
                     {
                         Id = occurrenceId,
                         CronJobId = context.Id,
@@ -5953,7 +5947,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueTimedOutCronJobOccurrencesAsync(
+    public async IAsyncEnumerable<CronJobOccurrenceEntity> QueueTimedOutCronJobOccurrencesAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default
     )
     {
@@ -5980,7 +5974,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            CronJobOccurrenceEntity<TCronJob>? claimed = null;
+            CronJobOccurrenceEntity? claimed = null;
             lock (_GetCronDefinitionLock(occurrence.CronJobId))
             {
                 if (
@@ -6216,9 +6210,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Swap against the row the decision was made on, not a fresh read (see the time-job reclaim).
         bool tryApply(
-            CronJobOccurrenceEntity<TCronJob> decidedOn,
+            CronJobOccurrenceEntity decidedOn,
             JobAttemptEnd? attemptEnd,
-            Action<CronJobOccurrenceEntity<TCronJob>> mutate
+            Action<CronJobOccurrenceEntity> mutate
         )
         {
             var updated = _CloneCronOccurrence(decidedOn);
@@ -6555,9 +6549,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Swap against the row the decision was made on, not a fresh read (see the time-job reclaim).
         bool tryApply(
-            CronJobOccurrenceEntity<TCronJob> decidedOn,
+            CronJobOccurrenceEntity decidedOn,
             JobAttemptEnd? attemptEnd,
-            Action<CronJobOccurrenceEntity<TCronJob>> mutate
+            Action<CronJobOccurrenceEntity> mutate
         )
         {
             var updated = _CloneCronOccurrence(decidedOn);
@@ -6678,8 +6672,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    public Task<CronJobOccurrenceEntity<TCronJob>[]> GetAllCronJobOccurrencesAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>>? predicate,
+    public Task<CronJobOccurrenceEntity[]> GetAllCronJobOccurrencesAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
@@ -6797,8 +6791,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult<IList<(string OwnerId, int Count)>>(counts);
     }
 
-    public Task<PaginationResult<CronJobOccurrenceEntity<TCronJob>>> GetAllCronJobOccurrencesPaginatedAsync(
-        Expression<Func<CronJobOccurrenceEntity<TCronJob>, bool>>? predicate,
+    public Task<PaginationResult<CronJobOccurrenceEntity>> GetAllCronJobOccurrencesPaginatedAsync(
+        Expression<Func<CronJobOccurrenceEntity, bool>>? predicate,
         int pageNumber,
         int pageSize,
         CancellationToken cancellationToken = default
@@ -6832,7 +6826,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     .ToArray();
 
         return Task.FromResult(
-            new PaginationResult<CronJobOccurrenceEntity<TCronJob>>
+            new PaginationResult<CronJobOccurrenceEntity>
             {
                 Items = items,
                 TotalCount = totalCount,
@@ -6843,7 +6837,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     public Task<int> InsertCronJobOccurrencesAsync(
-        CronJobOccurrenceEntity<TCronJob>[] cronJobOccurrences,
+        CronJobOccurrenceEntity[] cronJobOccurrences,
         CancellationToken cancellationToken = default
     )
     {
@@ -6871,7 +6865,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     public async Task<DateTimeOffset> InsertRunNowCronJobOccurrenceAsync(
-        CronJobOccurrenceEntity<TCronJob> occurrence,
+        CronJobOccurrenceEntity occurrence,
         CancellationToken cancellationToken = default
     )
     {
@@ -6898,17 +6892,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(count);
     }
 
-    Task<CronJobOccurrenceEntity<TCronJob>[]> IJobImmediateAdmission<TCronJob>.QueueImmediateCronOccurrencesAsync(
+    Task<CronJobOccurrenceEntity[]> IJobImmediateAdmission.QueueImmediateCronOccurrencesAsync(
         Guid[] occurrenceIds,
         CancellationToken cancellationToken
     ) => _AcquireImmediateCronOccurrencesAsync(occurrenceIds, JobStatus.Queued, cancellationToken);
 
-    public Task<CronJobOccurrenceEntity<TCronJob>[]> AcquireImmediateCronOccurrencesAsync(
+    public Task<CronJobOccurrenceEntity[]> AcquireImmediateCronOccurrencesAsync(
         Guid[]? occurrenceIds,
         CancellationToken cancellationToken = default
     ) => _AcquireImmediateCronOccurrencesAsync(occurrenceIds, JobStatus.InProgress, cancellationToken);
 
-    private Task<CronJobOccurrenceEntity<TCronJob>[]> _AcquireImmediateCronOccurrencesAsync(
+    private Task<CronJobOccurrenceEntity[]> _AcquireImmediateCronOccurrencesAsync(
         Guid[]? occurrenceIds,
         JobStatus status,
         CancellationToken cancellationToken
@@ -6916,11 +6910,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (occurrenceIds == null || occurrenceIds.Length == 0)
         {
-            return Task.FromResult(Array.Empty<CronJobOccurrenceEntity<TCronJob>>());
+            return Task.FromResult(Array.Empty<CronJobOccurrenceEntity>());
         }
 
         var now = _timeProvider.GetUtcNow();
-        var acquired = new List<CronJobOccurrenceEntity<TCronJob>>();
+        var acquired = new List<CronJobOccurrenceEntity>();
 
         foreach (var id in occurrenceIds)
         {
@@ -6972,21 +6966,21 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     #region Helper Methods
 
-    private TTimeJob _BuildTickerHierarchy(TTimeJob job)
+    private TimeJobEntity _BuildTickerHierarchy(TimeJobEntity job)
     {
         var root = _CloneTicker(job);
         root.Children = _BuildChildrenHierarchy(job.Id);
         return root;
     }
 
-    private List<TTimeJob> _BuildChildrenHierarchy(Guid parentId)
+    private List<TimeJobEntity> _BuildChildrenHierarchy(Guid parentId)
     {
         if (!_childrenIndex.TryGetValue(parentId, out var children) || children.IsEmpty)
         {
             return [];
         }
 
-        var results = new List<TTimeJob>(children.Count);
+        var results = new List<TimeJobEntity>(children.Count);
 
         foreach (var childId in children.Keys)
         {
@@ -7007,7 +7001,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Hydrate the non-timed in-tree subtree down to MaxChainDepth (root = depth 1), carrying the full field
     // set at every level (dropping RetryCount from any level silently resets the retry budget after restart, a
     // regression that shipped once). Timed descendants (ScheduledAt != null) stay excluded — claimed independently.
-    private TimeJobEntity _ForQueueTimeJobs(TTimeJob job)
+    private TimeJobEntity _ForQueueTimeJobs(TimeJobEntity job)
     {
         var root = new TimeJobEntity
         {
@@ -7180,7 +7174,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return [.. children.Keys];
     }
 
-    private bool _CanAcquire(TTimeJob job)
+    private bool _CanAcquire(TimeJobEntity job)
     {
         // Mirror EF WhereCanAcquire: (Status is Idle OR Queued) AND (mine OR never leased OR lease expired), whatever
         // the row's OnNodeDeath, since such a row never started. `now` comes from the injected TimeProvider
@@ -7194,7 +7188,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             && _CanGrant(job.Lease, _ownerId, now);
     }
 
-    private bool _CanPeek(TTimeJob job, DateTimeOffset now)
+    private bool _CanPeek(TimeJobEntity job, DateTimeOffset now)
     {
         // Mirror EF WhereCanPeekUsingDatabaseClock: the acquire predicate without its owner arm.
         return (job.Status == JobStatus.Idle || job.Status == JobStatus.Queued)
@@ -7204,7 +7198,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             && !_IsLeaseLive(job.Lease, now);
     }
 
-    private bool _CanAcquireCronOccurrence(CronJobOccurrenceEntity<TCronJob> occurrence)
+    private bool _CanAcquireCronOccurrence(CronJobOccurrenceEntity occurrence)
     {
         // Mirror EF WhereCanAcquire: (Status is Idle OR Queued) AND (mine OR never leased OR lease expired).
         var now = _timeProvider.GetUtcNow();
@@ -7216,7 +7210,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             && _CanGrant(occurrence.Lease, _ownerId, now);
     }
 
-    private bool _CanPeekCronOccurrence(CronJobOccurrenceEntity<TCronJob> occurrence, DateTimeOffset now)
+    private bool _CanPeekCronOccurrence(CronJobOccurrenceEntity occurrence, DateTimeOffset now)
     {
         // Mirror EF WhereCanPeekUsingDatabaseClock: the acquire predicate without its owner arm, so an occurrence this
         // node already dispatched is not re-claimed and admitted again on every poll while it waits for a worker.
@@ -7237,12 +7231,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return (int)((uint)cronJobId.GetHashCode() % (uint)_cronDefinitionLocks.Length);
     }
 
-    private static bool _IsCronDispatchSelectable(TCronJob definition)
+    private static bool _IsCronDispatchSelectable(CronJobEntity definition)
     {
         return !definition.IsPaused && definition.FingerprintRetryAfter is null;
     }
 
-    private bool _TryAddCronJob(TCronJob definition)
+    private bool _TryAddCronJob(CronJobEntity definition)
     {
         JobContract.ValidateName(definition.Function);
         JobContract.ValidateVersion(definition.ContractVersion);
@@ -7259,7 +7253,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _TryUpdateCronJob(TCronJob definition, TCronJob comparison)
+    private bool _TryUpdateCronJob(CronJobEntity definition, CronJobEntity comparison)
     {
         JobContract.ValidateName(definition.Function);
         JobContract.ValidateVersion(definition.ContractVersion);
@@ -7276,7 +7270,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _SetCronJob(TCronJob definition)
+    private void _SetCronJob(CronJobEntity definition)
     {
         JobContract.ValidateName(definition.Function);
         JobContract.ValidateVersion(definition.ContractVersion);
@@ -7324,7 +7318,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private void _AddCronJobDueIndexEntry(TCronJob definition)
+    private void _AddCronJobDueIndexEntry(CronJobEntity definition)
     {
         if (_IsCronDispatchSelectable(definition))
         {
@@ -7353,7 +7347,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // Null leaves the persisted fingerprint alone; a value is the rules the new position was derived under, and
     // clears any defer state those rules made obsolete.
-    private static void _ApplyEvaluationFingerprint(TCronJob updated, string? fingerprint)
+    private static void _ApplyEvaluationFingerprint(CronJobEntity updated, string? fingerprint)
     {
         if (fingerprint is null)
         {
@@ -7365,87 +7359,27 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         updated.FingerprintRetryAfter = null;
     }
 
-    private static TCronJob _CloneCronJob(TCronJob job)
+    private static CronJobEntity _CloneCronJob(CronJobEntity job)
     {
-        return (TCronJob)job.Clone();
-    }
-
-    private static TTimeJob _CloneTicker(TTimeJob job)
-    {
-        var cloned = new TTimeJob
-        {
-            Id = job.Id,
-            Function = job.Function,
-            ContractVersion = job.ContractVersion,
-            BusinessKey = job.BusinessKey,
-            IntentFingerprint = job.IntentFingerprint,
-            FingerprintAlgorithm = job.FingerprintAlgorithm,
-            Generation = job.Generation,
-            IsCurrentGeneration = job.IsCurrentGeneration,
-            CorrelationId = job.CorrelationId,
-            CausationId = job.CausationId,
-            TraceParent = job.TraceParent,
-            Status = job.Status,
-            Retries = job.Retries,
-            RetryCount = job.RetryCount,
-            TenantId = job.TenantId,
-            Culture = job.Culture,
-            UICulture = job.UICulture,
-            ScheduledAt = job.ScheduledAt,
-            AuthoredScheduledAt = job.AuthoredScheduledAt,
-            InitIdentifier = job.InitIdentifier,
-            Lease = job.Lease,
-            OnNodeDeath = job.OnNodeDeath,
-            ParentId = job.ParentId,
-            Request = job.Request?.ToArray(),
-            ExceptionMessage = job.ExceptionMessage,
-            FailureFingerprint = job.FailureFingerprint,
-            SkippedReason = job.SkippedReason,
-            ElapsedMilliseconds = job.ElapsedMilliseconds,
-            ProgressPercent = job.ProgressPercent,
-            ProgressMessage = job.ProgressMessage,
-            ProgressUpdatedAt = job.ProgressUpdatedAt,
-            RetryDelays = job.RetryDelays?.ToArray(),
-            RunCondition = job.RunCondition,
-            WorkflowId = job.WorkflowId,
-            JoinId = job.JoinId,
-            JoinPolicy = job.JoinPolicy,
-            StepName = job.StepName,
-            ResultName = job.ResultName,
-            ResultVersion = job.ResultVersion,
-            DecisionPath = job.DecisionPath,
-            DeclaredDecisionPaths = job.DeclaredDecisionPaths?.ToArray(),
-            SelectedDecisionPath = job.SelectedDecisionPath,
-            SignalName = job.SignalName,
-            SignalVersion = job.SignalVersion,
-            SignalOccurrence = job.SignalOccurrence,
-            WaitTimeoutTicks = job.WaitTimeoutTicks,
-            WaitArmedAt = job.WaitArmedAt,
-            HasDirectWaitChild = job.HasDirectWaitChild,
-            HasStaticCompensation = job.HasStaticCompensation,
-            CompensationForStepId = job.CompensationForStepId,
-            CompensationOrdinal = job.CompensationOrdinal,
-            CompensationRound = job.CompensationRound,
-            CompensationAttemptTimeoutTicks = job.CompensationAttemptTimeoutTicks,
-            ExecutedAt = job.ExecutedAt,
-            CancelRequested = job.CancelRequested,
-            CancelRequestedAt = job.CancelRequestedAt,
-            EligibleAt = job.EligibleAt,
-            IncompatibleBackoffUntil = job.IncompatibleBackoffUntil,
-            AttemptStartedAt = job.AttemptStartedAt,
-            CreatedAt = job.CreatedAt,
-            UpdatedAt = job.UpdatedAt,
-            ChangedAt = job.ChangedAt,
-            Description = job.Description,
-            Children = [],
-        };
-
+        var cloned = job.Clone();
+        // Transient schedule-time flag; EF Core ignores it (CronJobConfigurations), so in-memory copies must not retain it.
+        cloned.IsSystemJob = false;
         return cloned;
     }
 
-    private static CronJobOccurrenceEntity<TCronJob> _CloneCronOccurrence(CronJobOccurrenceEntity<TCronJob> occurrence)
+    private static TimeJobEntity _CloneTicker(TimeJobEntity job)
     {
-        return new CronJobOccurrenceEntity<TCronJob>
+        var cloned = job.Clone();
+        cloned.Parent = null;
+        cloned.Children = [];
+        // Transient schedule-time flag; EF Core ignores it (TimeJobConfigurations), so in-memory copies must not retain it.
+        cloned.IsSystemJob = false;
+        return cloned;
+    }
+
+    private static CronJobOccurrenceEntity _CloneCronOccurrence(CronJobOccurrenceEntity occurrence)
+    {
+        return new CronJobOccurrenceEntity
         {
             Id = occurrence.Id,
             Function = occurrence.Function,
@@ -7485,7 +7419,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         };
     }
 
-    private void _ApplyFunctionContextToTicker(TTimeJob job, JobExecutionState context)
+    private void _ApplyFunctionContextToTicker(TimeJobEntity job, JobExecutionState context)
     {
         var propsToUpdate = context.PropertiesToUpdate;
 
@@ -7564,10 +7498,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.ChangedAt = _NextChangeMarker();
     }
 
-    private void _ApplyFunctionContextToCronOccurrence(
-        CronJobOccurrenceEntity<TCronJob> occurrence,
-        JobExecutionState context
-    )
+    private void _ApplyFunctionContextToCronOccurrence(CronJobOccurrenceEntity occurrence, JobExecutionState context)
     {
         var propsToUpdate = context.PropertiesToUpdate;
 

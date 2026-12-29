@@ -76,7 +76,7 @@ public enum WorkflowWaitTimeoutOutcome
     Cancelled = 4,
 }
 
-/// <summary>Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.TimeoutWorkflowWaitAsync"/>.</summary>
+/// <summary>Result of <see cref="IJobPersistenceProvider.TimeoutWorkflowWaitAsync"/>.</summary>
 public sealed record WorkflowWaitTimeoutResult
 {
     /// <summary>What the timeout attempt did.</summary>

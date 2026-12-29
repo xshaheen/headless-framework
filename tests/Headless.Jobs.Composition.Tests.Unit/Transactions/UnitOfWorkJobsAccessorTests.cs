@@ -26,18 +26,18 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
                 {
                     // when
                     var scheduler = unitOfWork.Jobs;
-                    var timeJobs = unitOfWork.TimeJobs<TimeJobEntity>();
-                    var cronJobs = unitOfWork.CronJobs<CronJobEntity>();
+                    var timeJobs = unitOfWork.TimeJobs;
+                    var cronJobs = unitOfWork.CronJobs;
 
                     // then — bound facades, distinct from the injected autonomous singletons.
                     scheduler.Should().NotBeSameAs(provider.GetRequiredService<IJobScheduler>());
-                    timeJobs.Should().NotBeSameAs(provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>());
-                    cronJobs.Should().NotBeSameAs(provider.GetRequiredService<ICronJobManager<CronJobEntity>>());
+                    timeJobs.Should().NotBeSameAs(provider.GetRequiredService<ITimeJobManager>());
+                    cronJobs.Should().NotBeSameAs(provider.GetRequiredService<ICronJobManager>());
 
                     // and — bound once per unit: repeated reads hand back the same receivers.
                     unitOfWork.Jobs.Should().BeSameAs(scheduler);
-                    unitOfWork.TimeJobs<TimeJobEntity>().Should().BeSameAs(timeJobs);
-                    unitOfWork.CronJobs<CronJobEntity>().Should().BeSameAs(cronJobs);
+                    unitOfWork.TimeJobs.Should().BeSameAs(timeJobs);
+                    unitOfWork.CronJobs.Should().BeSameAs(cronJobs);
                     return Task.CompletedTask;
                 },
                 AbortToken
@@ -110,7 +110,7 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
                     };
 
                     // when
-                    var act = () => unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, AbortToken);
+                    var act = () => unitOfWork.TimeJobs.AddAsync(job, AbortToken);
 
                     // then
                     await act.Should()
@@ -122,42 +122,4 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
                 AbortToken
             );
     }
-
-    [Fact]
-    public async Task should_name_both_entity_types_when_the_accessor_asks_for_one_the_host_did_not_register()
-    {
-        // One facade per unit serves the host's entity pair; a receiver for another entity type cannot be bound
-        // to it, and the refusal names the registered and the requested types so the mismatch is obvious.
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await provider
-            .GetRequiredService<IUnitOfWorkFactory>()
-            .RunAsync(
-                (unitOfWork, _) =>
-                {
-                    var timeJobs = () => unitOfWork.TimeJobs<OtherTimeJob>();
-                    var cronJobs = () => unitOfWork.CronJobs<OtherCronJob>();
-
-                    timeJobs
-                        .Should()
-                        .Throw<InvalidOperationException>()
-                        .WithMessage($"*time-job entity '{nameof(TimeJobEntity)}', not '{nameof(OtherTimeJob)}'*");
-                    cronJobs
-                        .Should()
-                        .Throw<InvalidOperationException>()
-                        .WithMessage($"*cron-job entity '{nameof(CronJobEntity)}', not '{nameof(OtherCronJob)}'*");
-                    unitOfWork
-                        .State.Should()
-                        .Be(UnitOfWorkState.Active, "a refused accessor leaves the unit as it was");
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
-    }
-
-    private sealed class OtherTimeJob : TimeJobEntity<OtherTimeJob>;
-
-    private sealed class OtherCronJob : CronJobEntity;
 }

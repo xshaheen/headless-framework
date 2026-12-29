@@ -148,7 +148,7 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         var uowFactory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1. Rolled-back transaction leaves neither workflow nor compensation descriptor behind.
         var rollbackCorrelation = Guid.NewGuid().ToString("N");

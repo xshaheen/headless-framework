@@ -22,7 +22,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests.Transactions;
 
 /// <summary>
-/// Unit coverage for <see cref="JobsManager{TTimeJob,TCronJob}" /> commit-coordination routing: the synchronous
+/// Unit coverage for <see cref="JobsManager" /> commit-coordination routing: the synchronous
 /// capture fork, the fail-loud cases, and the post-commit signal hand-off to the hosted worker. Atomicity itself
 /// (rows committing / discarding with the caller's transaction) is integration-only — see the EF harness conformance
 /// suite; the worker's own bounds are covered by <see cref="JobsPostCommitSignalServiceTests" />.
@@ -843,7 +843,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             .AddSingleton<TimeProvider>(clock)
             .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
             .BuildServiceProvider();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(storeServices);
+        var store = new JobsInMemoryPersistenceProvider(storeServices);
         sut.Persistence.AddTimeJobsAsync([], default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
@@ -1112,7 +1112,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var services = _BuildJobsOnlyServices();
         using var provider = services.BuildServiceProvider();
 
-        provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>().Should().NotBeNull();
+        provider.GetRequiredService<ITimeJobManager>().Should().NotBeNull();
         provider
             .GetServices<IHostedService>()
             .Should()
@@ -1383,8 +1383,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
 
-        var fromRoot = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        scope.ServiceProvider.GetRequiredService<ITimeJobManager<TimeJobEntity>>().Should().BeSameAs(fromRoot);
+        var fromRoot = provider.GetRequiredService<ITimeJobManager>();
+        scope.ServiceProvider.GetRequiredService<ITimeJobManager>().Should().BeSameAs(fromRoot);
         services
             .Single(d => d.ServiceType == typeof(IUnitOfWorkFactory))
             .Lifetime.Should()
@@ -1655,15 +1655,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     )
     {
         var persistence = withWriter
-            ? Substitute.For<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-                ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>,
-                IJobImmediateAdmission<CronJobEntity>
-            >()
-            : Substitute.For<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-                IJobImmediateAdmission<CronJobEntity>
-            >();
+            ? Substitute.For<IJobPersistenceProvider, ICoordinatedJobWriter, IJobImmediateAdmission>()
+            : Substitute.For<IJobPersistenceProvider, IJobImmediateAdmission>();
         var effectiveTimeProvider = timeProvider ?? new FakeTimeProvider(_NodeNow);
 
         // Seeded writes supply the STORE's anchor, never this node's clock, so a manager that quietly fell back
@@ -1681,7 +1674,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         if (withWriter)
         {
-            var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)persistence;
+            var writer = (ICoordinatedJobWriter)persistence;
             writer
                 .WriteTimeJobsAsync(default!, default, default!, AbortToken)
                 .ReturnsForAnyArgs(call =>
@@ -1745,7 +1738,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             unitOfWorkServices.Dispose();
         }
 
-        var logger = new CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>>();
+        var logger = new CapturingLogger<JobsManager>();
         var signalsLogger = new CapturingLogger<JobsPostCommitSignalService>();
         // Not started here: a test that needs the side effects to run calls _StartWorkerAsync, so every test can first
         // assert that the commit callback itself ran nothing.
@@ -1759,7 +1752,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         };
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             scheduler,
             effectiveTimeProvider,
@@ -1948,21 +1941,21 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
     private sealed class Sut
     {
-        public required IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence { get; init; }
+        public required IJobPersistenceProvider Persistence { get; init; }
         public required IJobsHostScheduler Scheduler { get; init; }
         public required IJobsNotificationHubSender Notification { get; init; }
         public required IJobsDispatcher Dispatcher { get; init; }
         public required UnitOfWorkProbe? Coordinator { get; init; }
-        public required JobsManager<TimeJobEntity, CronJobEntity> Manager { get; init; }
+        public required JobsManager Manager { get; init; }
         public required JobFunctionRegistry Registry { get; init; }
-        public required CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> Logger { get; init; }
+        public required CapturingLogger<JobsManager> Logger { get; init; }
         public required JobsPostCommitSignalService Signals { get; init; }
         public required CapturingLogger<JobsPostCommitSignalService> SignalsLogger { get; init; }
 
         // The facade over the singleton core, bound to THIS test's coordinator — the enlisted shape `unit.Jobs`
         // builds in production — or to no unit at all, which is the injected autonomous receiver.
         public IJobScheduler Jobs =>
-            new UnitOfWorkJobsFeature<TimeJobEntity, CronJobEntity>(
+            new UnitOfWorkJobsFeature(
                 Manager,
                 Registry,
                 Substitute.For<IInternalJobManager>(),
@@ -1971,16 +1964,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 JobSchedulingPolicies.Empty
             ).Bind(Coordinator!);
 
-        public ITimeJobManager<TimeJobEntity> Time =>
-            new JobsManagerFacade<TimeJobEntity, CronJobEntity>(Manager, Coordinator);
+        public ITimeJobManager Time => new JobsManagerFacade(Manager, Coordinator);
 
-        public ICronJobManager<CronJobEntity> Cron =>
-            new JobsManagerFacade<TimeJobEntity, CronJobEntity>(Manager, Coordinator);
+        public ICronJobManager Cron => new JobsManagerFacade(Manager, Coordinator);
 
-        public ICoordinatedJobWriter<TimeJobEntity, CronJobEntity> Writer =>
-            (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)Persistence;
+        public ICoordinatedJobWriter Writer => (ICoordinatedJobWriter)Persistence;
 
-        public IJobImmediateAdmission<CronJobEntity> Admission => (IJobImmediateAdmission<CronJobEntity>)Persistence;
+        public IJobImmediateAdmission Admission => (IJobImmediateAdmission)Persistence;
     }
 
     private static DbTransaction _CreateTransaction(ConnectionState state)

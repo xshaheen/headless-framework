@@ -18,10 +18,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class FallbackClaimRescheduleProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     [Theory]
@@ -98,10 +94,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
     }
 
     // The scheduler's peek hands the claim the row's id, function, and the UpdatedAt it read.
-    private static async Task<TimeJobEntity> _ReadCandidateAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        Guid id
-    )
+    private static async Task<TimeJobEntity> _ReadCandidateAsync(JobsInMemoryPersistenceProvider provider, Guid id)
     {
         var stored = await provider.GetTimeJobByIdAsync(id, AbortToken);
         return new TimeJobEntity
@@ -112,7 +105,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         };
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _CreateProvider()
+    private static JobsInMemoryPersistenceProvider _CreateProvider()
     {
         // The clock is never advanced, so an unchanged stamp collides with the read one exactly.
         var time = new FakeTimeProvider(_Now);
@@ -122,12 +115,12 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         services.AddSingleton(
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _DueRoot(DateTimeOffset scheduledAt)
+    private static TimeJobEntity _DueRoot(DateTimeOffset scheduledAt)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",

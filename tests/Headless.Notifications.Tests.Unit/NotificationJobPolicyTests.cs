@@ -33,7 +33,7 @@ public sealed class NotificationJobPolicyTests : TestBase
 
         // then
         var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var message = new NotificationDispatchMessage { SendId = Guid.NewGuid() };
         var dispatch = await scheduler.EnqueueAsync(message, AbortToken);
         var sweep = await scheduler.EnqueueAsync<NotificationAbandonmentSweepJob>(AbortToken);

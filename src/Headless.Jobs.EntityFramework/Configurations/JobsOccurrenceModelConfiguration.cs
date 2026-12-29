@@ -28,13 +28,13 @@ internal static class JobsOccurrenceModelConfiguration
 
         var entity = builder.Entity(occurrenceType);
         var table = StoreObjectIdentifier.Table(entity.Metadata.GetTableName()!, entity.Metadata.GetSchema());
-        var status = entity.Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.Status))!.GetColumnName(table)!;
+        var status = entity.Metadata.FindProperty(nameof(CronJobOccurrenceEntity.Status))!.GetColumnName(table)!;
 
         var executedAt = entity
-            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.ExecutedAt))!
+            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity.ExecutedAt))!
             .GetColumnName(table)!;
         var fingerprint = entity
-            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.FailureFingerprint))!
+            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity.FailureFingerprint))!
             .GetColumnName(table)!;
         var sql = context.GetService<ISqlGenerationHelper>();
 
@@ -67,13 +67,13 @@ internal static class JobsOccurrenceModelConfiguration
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row.
         builder
-            .HasIndex(nameof(CronJobOccurrenceEntity<>.ScheduledAt), nameof(CronJobOccurrenceEntity<>.Id))
+            .HasIndex(nameof(CronJobOccurrenceEntity.ScheduledAt), nameof(CronJobOccurrenceEntity.Id))
             .HasFilter($"{status} IN ('Idle', 'Queued')")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id", "Claimable"));
 
         // One live occurrence per definition and instant; finished rows drop out so a rerun can take the instant again.
         builder
-            .HasIndex(nameof(CronJobOccurrenceEntity<>.CronJobId), nameof(CronJobOccurrenceEntity<>.ScheduledAt))
+            .HasIndex(nameof(CronJobOccurrenceEntity.CronJobId), nameof(CronJobOccurrenceEntity.ScheduledAt))
             .IsUnique()
             .HasFilter($"{status} IN ('Idle', 'Queued', 'InProgress')")
             .HasDatabaseName(JobsStorageNaming.Name(style, "UQ", table, "CronJobId", "ScheduledAt"));
@@ -82,9 +82,9 @@ internal static class JobsOccurrenceModelConfiguration
         // instant, so they stay out of it.
         builder
             .HasIndex(
-                nameof(CronJobOccurrenceEntity<>.Status),
-                nameof(CronJobOccurrenceEntity<>.ExecutedAt),
-                nameof(CronJobOccurrenceEntity<>.Id)
+                nameof(CronJobOccurrenceEntity.Status),
+                nameof(CronJobOccurrenceEntity.ExecutedAt),
+                nameof(CronJobOccurrenceEntity.Id)
             )
             .HasFilter($"{executedAt} IS NOT NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Retention"));
@@ -93,7 +93,7 @@ internal static class JobsOccurrenceModelConfiguration
         // out, so an occurrence that succeeds leaves the index instead of moving inside it. SQL Server uses the index only
         // for a status it can read as a literal in the statement.
         builder
-            .HasIndex(nameof(CronJobOccurrenceEntity<>.Status), nameof(CronJobOccurrenceEntity<>.ScheduledAt))
+            .HasIndex(nameof(CronJobOccurrenceEntity.Status), nameof(CronJobOccurrenceEntity.ScheduledAt))
             .HasFilter($"{status} <> '{nameof(JobStatus.Succeeded)}'")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "ScheduledAt"));
 
@@ -101,9 +101,9 @@ internal static class JobsOccurrenceModelConfiguration
         // has a fingerprint, so an occurrence that never failed adds nothing.
         builder
             .HasIndex(
-                nameof(CronJobOccurrenceEntity<>.Function),
-                nameof(CronJobOccurrenceEntity<>.FailureFingerprint),
-                nameof(CronJobOccurrenceEntity<>.Status)
+                nameof(CronJobOccurrenceEntity.Function),
+                nameof(CronJobOccurrenceEntity.FailureFingerprint),
+                nameof(CronJobOccurrenceEntity.Status)
             )
             .HasFilter($"{fingerprint} IS NOT NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Function", "FailureFingerprint", "Status"));

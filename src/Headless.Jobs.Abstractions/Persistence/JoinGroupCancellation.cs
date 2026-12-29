@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace Headless.Jobs;
 
 /// <summary>
-/// The result of <see cref="IJobPersistenceProvider{TTimeJob, TCronJob}.RequestJoinGroupCancellationAsync"/>: whether
+/// The result of <see cref="IJobPersistenceProvider.RequestJoinGroupCancellationAsync"/>: whether
 /// the cancel recorded anything, and which group rows it ended <c>Cancelled</c>.
 /// </summary>
 [StructLayout(LayoutKind.Auto)]

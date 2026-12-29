@@ -4,15 +4,13 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     // Tuple string equality is ordinal and keeps null tenants distinct from empty tenants.
     // Every change of identity and every indexed lookup holds _keyedOperations, including publication and rollback.
     private readonly Dictionary<(string? TenantId, string Function, string BusinessKey), Guid> _currentTimeJobIds = [];
 
-    private bool _TryAddTimeJob(Guid id, TTimeJob job)
+    private bool _TryAddTimeJob(Guid id, TimeJobEntity job)
     {
         lock (_keyedOperations)
         {
@@ -43,7 +41,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _TryUpdateTimeJob(Guid id, TTimeJob job, TTimeJob expected)
+    private bool _TryUpdateTimeJob(Guid id, TimeJobEntity job, TimeJobEntity expected)
     {
         var previousKey = _CurrentTimeJobKey(expected);
         var key = _CurrentTimeJobKey(job);
@@ -85,7 +83,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _TryReplaceTimeJobRow(Guid id, TTimeJob job, TTimeJob expected) =>
+    private bool _TryReplaceTimeJobRow(Guid id, TimeJobEntity job, TimeJobEntity expected) =>
         _TryUpdateSlotRow(
             _timeJobs,
             _timeJobSlotCandidates,
@@ -96,7 +94,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _IsSlotCandidate(job)
         );
 
-    private bool _TryRemoveTimeJob(Guid id, [NotNullWhen(true)] out TTimeJob? removed)
+    private bool _TryRemoveTimeJob(Guid id, [NotNullWhen(true)] out TimeJobEntity? removed)
     {
         lock (_keyedOperations)
         {
@@ -111,7 +109,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private bool _TryRemoveTimeJobLocked(Guid id, [NotNullWhen(true)] out TTimeJob? removed)
+    private bool _TryRemoveTimeJobLocked(Guid id, [NotNullWhen(true)] out TimeJobEntity? removed)
     {
         if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, id, out removed))
         {
@@ -133,7 +131,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private bool _TryRemoveTimeJob(KeyValuePair<Guid, TTimeJob> expected)
+    private bool _TryRemoveTimeJob(KeyValuePair<Guid, TimeJobEntity> expected)
     {
         lock (_keyedOperations)
         {
@@ -147,7 +145,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private bool _TryRemoveTimeJobLocked(KeyValuePair<Guid, TTimeJob> expected)
+    private bool _TryRemoveTimeJobLocked(KeyValuePair<Guid, TimeJobEntity> expected)
     {
         if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, expected, _IsSlotCandidate(expected.Value)))
         {
@@ -177,6 +175,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private static (string? TenantId, string Function, string BusinessKey)? _CurrentTimeJobKey(TTimeJob job) =>
+    private static (string? TenantId, string Function, string BusinessKey)? _CurrentTimeJobKey(TimeJobEntity job) =>
         job.IsCurrentGeneration == true && job.BusinessKey is { } key ? (job.TenantId, job.Function, key) : null;
 }

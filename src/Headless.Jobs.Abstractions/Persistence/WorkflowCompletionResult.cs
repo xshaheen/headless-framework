@@ -6,7 +6,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Outcome of one fenced workflow-completion transaction executed by
-/// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.CompleteWorkflowAsync"/>.
+/// <see cref="IJobPersistenceProvider.CompleteWorkflowAsync"/>.
 /// </summary>
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowCompletionResult

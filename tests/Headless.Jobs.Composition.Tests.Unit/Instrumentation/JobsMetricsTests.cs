@@ -297,7 +297,7 @@ public sealed class JobsMetricsTests : TestBase
         // given: two definitions whose next occurrence overlaps one still running, one for an unregistered function
         using var recorder = new MetricRecorder();
         await using var host = _Host<AlphaModule>(new FakeTimeProvider(_Now));
-        var store = host.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.GetRequiredService<IJobPersistenceProvider>();
         string[] functions = [AlphaModule.Function, "metrics.not-registered"];
         foreach (var function in functions)
         {
@@ -653,7 +653,7 @@ public sealed class JobsMetricsTests : TestBase
             UpdatedAt = _Now.AddHours(-4),
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _RunningOccurrence(Guid definitionId) =>
+    private static CronJobOccurrenceEntity _RunningOccurrence(Guid definitionId) =>
         new()
         {
             Id = Guid.NewGuid(),

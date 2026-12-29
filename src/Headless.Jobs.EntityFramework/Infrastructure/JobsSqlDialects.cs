@@ -60,17 +60,16 @@ internal static class JobsSqlDialects
     /// <summary>
     /// The untracked rows of the jobs <paramref name="table"/>, pinned on SQL Server to a seek on <paramref name="index"/>.
     /// </summary>
-    internal static IQueryable<TTimeJob> Seeking<TTimeJob>(DbContext context, string table, string? index)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    internal static IQueryable<TimeJobEntity> Seeking(DbContext context, string table, string? index)
     {
-        var jobs = context.Set<TTimeJob>();
+        var jobs = context.Set<TimeJobEntity>();
 
         if (index is null || UsesReturning(context))
         {
             return jobs.AsNoTracking();
         }
 
-        var columns = JobsEntityTable.For<TTimeJob>(context).RawQueryColumns;
+        var columns = JobsEntityTable.For<TimeJobEntity>(context).RawQueryColumns;
         var sql = $"SELECT {columns} FROM {table} {SqlServerSeekHint(index)}";
 
         return jobs.FromSqlRaw(sql).AsNoTracking();

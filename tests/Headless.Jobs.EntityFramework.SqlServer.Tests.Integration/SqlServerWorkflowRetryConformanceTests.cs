@@ -33,8 +33,8 @@ public abstract class SqlServerWorkflowRetryConformanceTestsBase<TFixture>(TFixt
             cancellationToken: ct
         );
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
@@ -172,7 +172,7 @@ public sealed class SqlServerWorkflowRetryConformanceTests(SqlServerJobsCoordina
             cancellationToken: ct
         );
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         // Seed 60 workflows with wait + compensation descriptor so the SQL Server optimizer has multi-workflow cardinality.
         Guid targetWfId = default;
@@ -273,8 +273,8 @@ public sealed class SqlServerWorkflowRetryConformanceTests(SqlServerJobsCoordina
             cancellationToken: ct
         );
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)store;
         var wfId = await JobsWorkflowRetryScenarios.SeedFailedWorkflowForRetryTestAsync(
             store,
             (id, reason, innerCt) => _SetWorkflowEndReasonAsync(host.Services, id, reason, innerCt),

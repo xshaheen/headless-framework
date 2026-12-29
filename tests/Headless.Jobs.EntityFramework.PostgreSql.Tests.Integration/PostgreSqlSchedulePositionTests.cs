@@ -21,7 +21,7 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
         var capture = new LeaseSqlCapture();
         using var host = _fixture.BuildInterceptedHost("materialize-pg-lock", capture);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var cronId = Guid.NewGuid();
         await _fixture.SeedCronJobAsync(
             cronId,

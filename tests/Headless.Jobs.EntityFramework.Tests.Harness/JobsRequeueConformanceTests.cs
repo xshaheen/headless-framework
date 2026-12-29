@@ -355,7 +355,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
 
     /// <summary>Requeues a failed time job and checks that its due time is the store's clock at the requeue.</summary>
     private async Task<TimeJobEntity> _RequeueDueNowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid jobId,
         CancellationToken cancellationToken
     )

@@ -18,20 +18,14 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
 {
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
-    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _Manager(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider
-    )
+    private static InternalJobsManager _Manager(IJobPersistenceProvider provider)
     {
-        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        return new InternalJobsManager(
             provider,
             new FakeTimeProvider(_Now),
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             Substitute.For<IGuidGenerator>(),
             Substitute.For<IServiceProvider>(),
@@ -42,7 +36,7 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
     [Fact]
     public async Task run_timed_out_tickers_builds_the_execution_context_to_full_depth()
     {
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
         var manager = _Manager(provider);
 
         // A five-node linear chain: root -> c1 -> c2 -> c3 -> c4. Each descendant carries a distinct RunCondition
@@ -95,7 +89,7 @@ public sealed class InternalJobsManagerContextDepthTests : TestBase
         provider.QueueTimedOutTimeJobsAsync(Arg.Any<CancellationToken>()).Returns(new[] { root }.ToAsyncEnumerable());
         provider
             .QueueTimedOutCronJobOccurrencesAsync(Arg.Any<CancellationToken>())
-            .Returns(AsyncEnumerable.Empty<CronJobOccurrenceEntity<FakeCronJob>>());
+            .Returns(AsyncEnumerable.Empty<CronJobOccurrenceEntity>());
 
         var contexts = await manager.RunTimedOutTickers(AbortToken);
 

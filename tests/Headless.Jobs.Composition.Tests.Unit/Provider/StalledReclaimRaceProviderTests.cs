@@ -30,11 +30,11 @@ public sealed class StalledReclaimRaceProviderTests : TestBase
         await provider.AddTimeJobsAsync([first, second], AbortToken);
         var completions = new List<Task<int>>();
 
-        // The reclaim's first clone runs after its scan and before any swap. Completing both jobs there lands the
+        // The reclaim's first mutation runs after its scan and before any swap. Completing both jobs there lands the
         // terminal writes inside that window whichever job the sweep visits first.
-        HookedTimeJob.OnConstructed = () =>
+        HookedTimeJob.OnBeforeSwap = () =>
         {
-            HookedTimeJob.OnConstructed = null;
+            HookedTimeJob.OnBeforeSwap = null;
             completions.Add(provider.UpdateTimeJobAsync(_Succeeded(first), AbortToken));
             completions.Add(provider.UpdateTimeJobAsync(_Succeeded(second), AbortToken));
         };
@@ -46,7 +46,7 @@ public sealed class StalledReclaimRaceProviderTests : TestBase
         }
         finally
         {
-            HookedTimeJob.OnConstructed = null;
+            HookedTimeJob.OnBeforeSwap = null;
         }
 
         (await Task.WhenAll(completions)).Should().Equal([0, 0], "a lapsed lease can no longer settle the run");
@@ -60,13 +60,13 @@ public sealed class StalledReclaimRaceProviderTests : TestBase
         }
     }
 
-    private static JobsInMemoryPersistenceProvider<HookedTimeJob, HookedCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = TimeSpan.FromMinutes(5) });
-        return new JobsInMemoryPersistenceProvider<HookedTimeJob, HookedCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
     private static HookedTimeJob _StalledJob()
@@ -97,17 +97,20 @@ public sealed class StalledReclaimRaceProviderTests : TestBase
             .SetProperty(x => x.ReleaseLock, true);
     }
 
-    private sealed class HookedTimeJob : TimeJobEntity<HookedTimeJob>
+    private sealed class HookedTimeJob : TimeJobEntity
     {
         // Thread-static: the in-memory reclaim runs synchronously on the test's thread, and no other test sees it.
         [field: ThreadStatic]
-        public static Action? OnConstructed { get; set; }
+        public static Action? OnBeforeSwap { get; set; }
 
-        public HookedTimeJob()
+        public override DateTimeOffset ChangedAt
         {
-            OnConstructed?.Invoke();
+            get => base.ChangedAt;
+            set
+            {
+                OnBeforeSwap?.Invoke();
+                base.ChangedAt = value;
+            }
         }
     }
-
-    private sealed class HookedCronJob : CronJobEntity;
 }

@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class JobsInMemoryFailureFingerprintTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@1";
     private const string _Carried = "v1:0123456789abcdef";
     private static readonly DateTimeOffset _Now = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
@@ -150,7 +146,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             .Be(executorFirst ? _Carried : "v1:lease-lapsed");
     }
 
-    private JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(_time);
@@ -159,12 +155,12 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _TimeJob(DateTimeOffset lockedUntil, NodeDeathPolicy policy)
+    private static TimeJobEntity _TimeJob(DateTimeOffset lockedUntil, NodeDeathPolicy policy)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -186,18 +182,18 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
         };
     }
 
-    private async Task<CronJobOccurrenceEntity<FakeCronJob>> _AddOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+    private async Task<CronJobOccurrenceEntity> _AddOccurrenceAsync(
+        JobsInMemoryPersistenceProvider store,
         DateTimeOffset lockedUntil
     )
     {
-        var cronJob = new FakeCronJob
+        var cronJob = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
             Expression = "* * * * *",
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.InProgress,
@@ -213,10 +209,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
         return occurrence;
     }
 
-    private static async Task<CronJobOccurrenceEntity<FakeCronJob>> _OccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
-        Guid id
-    )
+    private static async Task<CronJobOccurrenceEntity> _OccurrenceAsync(JobsInMemoryPersistenceProvider store, Guid id)
     {
         var all = await store.GetAllCronJobOccurrencesAsync(predicate: null, AbortToken);
 

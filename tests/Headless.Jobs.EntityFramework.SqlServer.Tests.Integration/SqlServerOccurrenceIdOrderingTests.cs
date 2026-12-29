@@ -30,7 +30,7 @@ public sealed class SqlServerOccurrenceIdOrderingTests(SqlServerJobsCoordination
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildHost("occurrence-id-ordering");
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var cronId = Guid.NewGuid();
 
         // Far enough in the past that every advance below still leaves the projection due (each one moves NextDueAt

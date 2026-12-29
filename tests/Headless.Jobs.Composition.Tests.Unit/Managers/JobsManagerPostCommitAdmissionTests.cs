@@ -108,8 +108,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
     {
         var boom = new InvalidOperationException("transient claim error");
         await using var host = _CreateHost(
-            onQueueImmediateCronOccurrences: (_, _, _) =>
-                Task.FromException<CronJobOccurrenceEntity<CronJobEntity>[]>(boom)
+            onQueueImmediateCronOccurrences: (_, _, _) => Task.FromException<CronJobOccurrenceEntity[]>(boom)
         );
         var cron = _CronJob();
         await host.InnerStore.InsertCronJobsAsync([cron], AbortToken);
@@ -237,8 +236,8 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
         Func<
             Guid[],
             CancellationToken,
-            Func<Task<CronJobOccurrenceEntity<CronJobEntity>[]>>,
-            Task<CronJobOccurrenceEntity<CronJobEntity>[]>
+            Func<Task<CronJobOccurrenceEntity[]>>,
+            Task<CronJobOccurrenceEntity[]>
         >? onQueueImmediateCronOccurrences = null,
         Func<JobExecutionState[], CancellationToken, Task>? onDispatch = null
     )
@@ -248,10 +247,10 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
         services.AddSingleton<TimeProvider>(_time);
         services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().AddModule<AdmissionTestJobs>());
 
-        services.AddSingleton<JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        services.AddSingleton<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(sp =>
+        services.AddSingleton<JobsInMemoryPersistenceProvider>();
+        services.AddSingleton<IJobPersistenceProvider>(sp =>
             InterceptingStoreProxy.Create(
-                sp.GetRequiredService<JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
+                sp.GetRequiredService<JobsInMemoryPersistenceProvider>(),
                 afterTimeJobInsert,
                 afterRunNowInsert,
                 onQueueImmediateTimeJobs,
@@ -276,19 +275,19 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
                 return onDispatch is not null ? onDispatch(states, ct) : Task.CompletedTask;
             });
 
-        var managerLogger = new CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>>();
-        var dashboardLogger = new CapturingLogger<JobsDashboardBackend<TimeJobEntity, CronJobEntity>>();
+        var managerLogger = new CapturingLogger<JobsManager>();
+        var dashboardLogger = new CapturingLogger<JobsDashboardBackend>();
 
         services.AddSingleton(hostScheduler);
         services.AddSingleton(notification);
         services.AddSingleton(dispatcher);
-        services.AddSingleton<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>(managerLogger);
-        services.AddSingleton<ILogger<JobsDashboardBackend<TimeJobEntity, CronJobEntity>>>(dashboardLogger);
+        services.AddSingleton<ILogger<JobsManager>>(managerLogger);
+        services.AddSingleton<ILogger<JobsDashboardBackend>>(dashboardLogger);
 
         var provider = services.BuildServiceProvider();
         return new TestHost(
             provider,
-            provider.GetRequiredService<JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
+            provider.GetRequiredService<JobsInMemoryPersistenceProvider>(),
             hostScheduler,
             notification,
             managerLogger,
@@ -302,22 +301,21 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
 
     private sealed class TestHost(
         ServiceProvider services,
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> innerStore,
+        JobsInMemoryPersistenceProvider innerStore,
         IJobsHostScheduler hostScheduler,
         IJobsNotificationHubSender notification,
-        CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> managerLogger,
-        CapturingLogger<JobsDashboardBackend<TimeJobEntity, CronJobEntity>> dashboardLogger
+        CapturingLogger<JobsManager> managerLogger,
+        CapturingLogger<JobsDashboardBackend> dashboardLogger
     ) : IAsyncDisposable
     {
-        public JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> InnerStore { get; } = innerStore;
+        public JobsInMemoryPersistenceProvider InnerStore { get; } = innerStore;
         public IJobsHostScheduler HostScheduler { get; } = hostScheduler;
         public IJobsNotificationHubSender Notification { get; } = notification;
-        public CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> ManagerLogger { get; } = managerLogger;
-        public CapturingLogger<JobsDashboardBackend<TimeJobEntity, CronJobEntity>> DashboardLogger { get; } =
-            dashboardLogger;
+        public CapturingLogger<JobsManager> ManagerLogger { get; } = managerLogger;
+        public CapturingLogger<JobsDashboardBackend> DashboardLogger { get; } = dashboardLogger;
 
-        public ITimeJobManager<TimeJobEntity> TimeJobs => services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        public ICronJobManager<CronJobEntity> CronJobs => services.GetRequiredService<ICronJobManager<CronJobEntity>>();
+        public ITimeJobManager TimeJobs => services.GetRequiredService<ITimeJobManager>();
+        public ICronJobManager CronJobs => services.GetRequiredService<ICronJobManager>();
         public IJobScheduler Scheduler => services.GetRequiredService<IJobScheduler>();
         public IJobsDashboardWriter DashboardWriter => services.GetRequiredService<IJobsDashboardWriter>();
 
@@ -364,15 +362,13 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
             };
     }
 
-    internal interface IInterceptedJobsStore
-        : IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-            IJobImmediateAdmission<CronJobEntity>;
+    internal interface IInterceptedJobsStore : IJobPersistenceProvider, IJobImmediateAdmission;
 
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.
     internal class InterceptingStoreProxy : DispatchProxy
 #pragma warning restore CA1852
     {
-        private JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _inner = null!;
+        private JobsInMemoryPersistenceProvider _inner = null!;
         private Action? _afterTimeJobInsert;
         private Action? _afterRunNowInsert;
         private Func<
@@ -384,12 +380,12 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
         private Func<
             Guid[],
             CancellationToken,
-            Func<Task<CronJobOccurrenceEntity<CronJobEntity>[]>>,
-            Task<CronJobOccurrenceEntity<CronJobEntity>[]>
+            Func<Task<CronJobOccurrenceEntity[]>>,
+            Task<CronJobOccurrenceEntity[]>
         >? _onQueueImmediateCronOccurrences;
 
         public static IInterceptedJobsStore Create(
-            JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> inner,
+            JobsInMemoryPersistenceProvider inner,
             Action? afterTimeJobInsert,
             Action? afterRunNowInsert,
             Func<
@@ -401,8 +397,8 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
             Func<
                 Guid[],
                 CancellationToken,
-                Func<Task<CronJobOccurrenceEntity<CronJobEntity>[]>>,
-                Task<CronJobOccurrenceEntity<CronJobEntity>[]>
+                Func<Task<CronJobOccurrenceEntity[]>>,
+                Task<CronJobOccurrenceEntity[]>
             >? onQueueImmediateCronOccurrences
         )
         {
@@ -424,7 +420,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
             if (
                 string.Equals(
                     targetMethod.Name,
-                    nameof(IJobImmediateAdmission<>.QueueImmediateTimeJobsAsync),
+                    nameof(IJobImmediateAdmission.QueueImmediateTimeJobsAsync),
                     StringComparison.Ordinal
                 )
             )
@@ -432,7 +428,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
                 var ids = (Guid[])args[0]!;
                 var ct = (CancellationToken)args[1]!;
                 Task<TimeJobEntity[]> proceed() =>
-                    ((IJobImmediateAdmission<CronJobEntity>)_inner).QueueImmediateTimeJobsAsync(ids, ct);
+                    ((IJobImmediateAdmission)_inner).QueueImmediateTimeJobsAsync(ids, ct);
 
                 return _onQueueImmediateTimeJobs is not null ? _onQueueImmediateTimeJobs(ids, ct, proceed) : proceed();
             }
@@ -440,15 +436,15 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
             if (
                 string.Equals(
                     targetMethod.Name,
-                    nameof(IJobImmediateAdmission<>.QueueImmediateCronOccurrencesAsync),
+                    nameof(IJobImmediateAdmission.QueueImmediateCronOccurrencesAsync),
                     StringComparison.Ordinal
                 )
             )
             {
                 var ids = (Guid[])args[0]!;
                 var ct = (CancellationToken)args[1]!;
-                Task<CronJobOccurrenceEntity<CronJobEntity>[]> proceed() =>
-                    ((IJobImmediateAdmission<CronJobEntity>)_inner).QueueImmediateCronOccurrencesAsync(ids, ct);
+                Task<CronJobOccurrenceEntity[]> proceed() =>
+                    ((IJobImmediateAdmission)_inner).QueueImmediateCronOccurrencesAsync(ids, ct);
 
                 return _onQueueImmediateCronOccurrences is not null
                     ? _onQueueImmediateCronOccurrences(ids, ct, proceed)
@@ -461,7 +457,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
                 _afterTimeJobInsert is not null
                 && string.Equals(
                     targetMethod.Name,
-                    nameof(IJobPersistenceProvider<,>.AddTimeJobsAsync),
+                    nameof(IJobPersistenceProvider.AddTimeJobsAsync),
                     StringComparison.Ordinal
                 )
             )
@@ -473,7 +469,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
                 _afterRunNowInsert is not null
                 && string.Equals(
                     targetMethod.Name,
-                    nameof(IJobPersistenceProvider<,>.InsertRunNowCronJobOccurrenceAsync),
+                    nameof(IJobPersistenceProvider.InsertRunNowCronJobOccurrenceAsync),
                     StringComparison.Ordinal
                 )
             )

@@ -59,7 +59,7 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var owner = provider.GetRequiredService<SchedulerOptionsBuilder>().NodeId;
         var job = new TimeJobEntity
         {
