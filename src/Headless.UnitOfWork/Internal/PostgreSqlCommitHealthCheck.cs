@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 namespace Headless.UnitOfWork.Internal;
@@ -91,6 +92,16 @@ internal static class PostgreSqlCommitHealthCheck
 
         public Type ConnectionType { get; } = connectionType;
 
+        [UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2070:UnrecognizedReflectionPattern",
+            Justification = "Best-effort read of Npgsql's internal Connector property; when trimmed or moved, Create returns an inactive reader and Verify falls back to SELECT 1."
+        )]
+        [UnconditionalSuppressMessage(
+            "Trimming",
+            "IL2075:UnrecognizedReflectionPattern",
+            Justification = "Best-effort read of Npgsql's internal TransactionStatus property; when trimmed or moved, Create returns an inactive reader and Verify falls back to SELECT 1."
+        )]
         public static StatusReader Create(Type connectionType)
         {
             var connector = connectionType.GetProperty("Connector", _Instance)?.GetMethod;

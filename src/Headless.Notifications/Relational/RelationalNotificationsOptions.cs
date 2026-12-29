@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using FluentValidation;
+using Headless.Sql;
 
 namespace Headless.Notifications;
 
@@ -12,6 +14,10 @@ public abstract class RelationalNotificationsOptions
 
     /// <summary>Gets or sets the SQL command timeout in seconds. Defaults to 30.</summary>
     public int CommandTimeoutSeconds { get; set; } = 30;
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 /// <summary>Base validator for relational notification storage options.</summary>
@@ -20,7 +26,7 @@ internal abstract class RelationalNotificationsOptionsValidator<TOptions> : Abst
 {
     protected RelationalNotificationsOptionsValidator()
     {
-        RuleFor(x => x.ConnectionString).NotEmpty();
+        RuleFor(x => x.ConnectionString).NotEmpty().When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeoutSeconds).InclusiveBetween(1, 600);
     }
 }

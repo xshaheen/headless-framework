@@ -27,8 +27,10 @@ internal sealed record RelationalFencingStorage(
     FencingTable Table,
     Func<IUnitOfWorkFactory, DbConnection, CancellationToken, ValueTask<IUnitOfWork>> BeginOwnedUnit,
     FencingReadDialect ReadDialect,
-    string? EnlistedGrantRefusal = null
+    string? EnlistedGrantRefusal = null,
+    Func<DbConnection>? CreateConnectionFactory = null
 )
 {
-    public DbConnection CreateConnection() => Dialect.CreateConnection(ConnectionString);
+    public DbConnection CreateConnection() =>
+        CreateConnectionFactory is not null ? CreateConnectionFactory() : Dialect.CreateConnection(ConnectionString);
 }

@@ -3,6 +3,7 @@
     <Description>Contracts and shared abstractions for Headless SQL data access packages.</Description>
     <PackageTags>headless;sql;dotnet</PackageTags>
     <RootNamespace>Headless.Sql</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
     <DefineConstants>$(DefineConstants);HEADLESS_SQL_ABSTRACTIONS_LINK</DefineConstants>
   </PropertyGroup>
   <ItemGroup>

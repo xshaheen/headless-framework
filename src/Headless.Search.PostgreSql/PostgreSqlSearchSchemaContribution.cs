@@ -23,7 +23,7 @@ internal static class PostgreSqlSearchSchemaContribution
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(feature),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(),
             schema: options.Schema,
             steps:
             [

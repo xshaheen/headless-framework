@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 namespace Headless.UnitOfWork.Internal;
@@ -34,10 +35,18 @@ internal static class SqliteTransientFaults
             return false;
         }
 
-        var property = _ErrorCodeProperties.GetOrAdd(type, static t =>
-            t.GetProperty("SqliteErrorCode", BindingFlags.Public | BindingFlags.Instance)
-        );
+        var property = _ErrorCodeProperties.GetOrAdd(type, _GetErrorCodeProperty);
 
         return property?.GetValue(exception) is _Busy or _Locked;
+    }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "SqliteException.SqliteErrorCode is a public property already rooted by Microsoft.Data.Sqlite when SQLite is referenced; if absent, null degrades cleanly."
+    )]
+    private static PropertyInfo? _GetErrorCodeProperty(Type type)
+    {
+        return type.GetProperty("SqliteErrorCode", BindingFlags.Public | BindingFlags.Instance);
     }
 }

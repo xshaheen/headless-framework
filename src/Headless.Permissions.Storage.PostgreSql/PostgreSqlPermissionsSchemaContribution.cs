@@ -121,7 +121,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
                 (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(PostgreSqlDialect.Instance),
             schema: tables.Schema,
             steps:
             [

@@ -30,8 +30,10 @@ internal sealed record RelationalIdempotencyStorage(
     IdempotencyTable Table,
     Func<IUnitOfWorkFactory, DbConnection, CancellationToken, ValueTask<IUnitOfWork>> BeginOwnedUnit,
     string ByteLengthFunction,
-    string? EnlistedAdmissionRefusal = null
+    string? EnlistedAdmissionRefusal = null,
+    Func<DbConnection>? CreateConnectionFactory = null
 )
 {
-    public DbConnection CreateConnection() => Dialect.CreateConnection(ConnectionString);
+    public DbConnection CreateConnection() =>
+        CreateConnectionFactory is not null ? CreateConnectionFactory() : Dialect.CreateConnection(ConnectionString);
 }

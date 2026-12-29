@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>SQLite integration for Headless SQL data access.</Description>
     <PackageTags>headless;sql;sqlite;dotnet</PackageTags>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />

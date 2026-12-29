@@ -454,13 +454,7 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
     )
     {
         return await SqlAutonomousRead
-            .RunAsync(
-                operation,
-                () => _dialect.CreateConnection(_options.ConnectionString),
-                body,
-                _timeProvider,
-                cancellationToken
-            )
+            .RunAsync(operation, () => _options.CreateConnection(_dialect), body, _timeProvider, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -471,13 +465,7 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
     )
     {
         return await SqlAutonomousTransaction
-            .RunAsync(
-                operation,
-                () => _dialect.CreateConnection(_options.ConnectionString),
-                body,
-                _timeProvider,
-                cancellationToken
-            )
+            .RunAsync(operation, () => _options.CreateConnection(_dialect), body, _timeProvider, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using FluentValidation;
 using Headless.Hosting.Schema;
 using Headless.Sql;
@@ -16,8 +17,11 @@ namespace Headless.Fencing;
 /// Registers a relational provider: its options and validators, the one relational lease store over its dialect, and
 /// the one storage initializer.
 /// </summary>
-internal sealed class RelationalFencingProviderExtension<TOptions, TOptionsValidator, TStorageValidator>
-    : IFencingProviderOptionsExtension
+internal sealed class RelationalFencingProviderExtension<
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TOptionsValidator,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStorageValidator
+> : IFencingProviderOptionsExtension
     where TOptions : RelationalFencingOptions
     where TOptionsValidator : class, IValidator<TOptions>
     where TStorageValidator : class, IValidator<FencingStorageOptions>
@@ -28,6 +32,12 @@ internal sealed class RelationalFencingProviderExtension<TOptions, TOptionsValid
     private readonly Action<TOptions, IServiceProvider>? _configureWithServices;
     private readonly string? _sectionPath;
 
+    [RequiresUnreferencedCode(
+        "Binding configuration reflects over the bound type, and trimming can remove the members it sets."
+    )]
+    [RequiresDynamicCode(
+        "Binding configuration to a generic or collection type can require code generated at runtime."
+    )]
     public RelationalFencingProviderExtension(RelationalFencingProvider provider, IConfiguration configuration)
     {
         _provider = provider;
@@ -55,7 +65,7 @@ internal sealed class RelationalFencingProviderExtension<TOptions, TOptionsValid
     {
         if (_configuration is not null)
         {
-            services.Configure<TOptions, TOptionsValidator>(_configuration);
+            _ConfigureFromSection(services, _configuration);
         }
         else if (_configure is not null)
         {
@@ -92,7 +102,8 @@ internal sealed class RelationalFencingProviderExtension<TOptions, TOptionsValid
                 new FencingTable(provider.Dialect, schema),
                 provider.BeginOwnedUnit,
                 provider.ReadDialect,
-                provider.EnlistedGrantRefusal
+                provider.EnlistedGrantRefusal,
+                () => options.CreateConnection(provider.Dialect)
             );
         });
 
@@ -106,6 +117,21 @@ internal sealed class RelationalFencingProviderExtension<TOptions, TOptionsValid
         // The store waits between deadlock retries on this clock.
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<ILeaseStore, RelationalLeaseStore>();
+    }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2026:RequiresUnreferencedCode",
+        Justification = "The IConfiguration constructor that populates _configuration is annotated with RequiresUnreferencedCode."
+    )]
+    [UnconditionalSuppressMessage(
+        "AOT",
+        "IL3050:RequiresDynamicCode",
+        Justification = "The IConfiguration constructor that populates _configuration is annotated with RequiresDynamicCode."
+    )]
+    private static void _ConfigureFromSection(IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<TOptions, TOptionsValidator>(configuration);
     }
 }
 

@@ -83,7 +83,8 @@ internal sealed class RelationalNotificationsProviderExtension<TOptions, TOption
                 provider.PackageName,
                 options.ConnectionString,
                 options.CommandTimeoutSeconds,
-                new NotificationLedgerTable(provider.Dialect, schema)
+                new NotificationLedgerTable(provider.Dialect, schema),
+                () => options.CreateConnection(provider.Dialect)
             );
         });
 

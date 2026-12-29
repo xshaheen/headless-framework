@@ -11,7 +11,8 @@ internal sealed class RelationalNotificationsStorage(
     string packageName,
     string connectionString,
     int commandTimeoutSeconds,
-    NotificationLedgerTable table
+    NotificationLedgerTable table,
+    Func<DbConnection>? createConnectionFactory = null
 )
 {
     public ISqlDialect Dialect { get; } = dialect;
@@ -24,5 +25,6 @@ internal sealed class RelationalNotificationsStorage(
 
     public NotificationLedgerTable Table { get; } = table;
 
-    public DbConnection CreateConnection() => Dialect.CreateConnection(ConnectionString);
+    public DbConnection CreateConnection() =>
+        createConnectionFactory is not null ? createConnectionFactory() : Dialect.CreateConnection(ConnectionString);
 }

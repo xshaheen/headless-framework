@@ -3,6 +3,7 @@
     <Description>The one relational lease store shared by the Headless PostgreSQL, SQL Server, and SQLite fencing providers, written against the Headless SQL dialect kit.</Description>
     <PackageTags>headless;fencing;lease;fencing-token;database;dotnet</PackageTags>
     <RootNamespace>Headless.Fencing</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Fencing.PostgreSql" />

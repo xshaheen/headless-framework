@@ -92,7 +92,8 @@ internal sealed class RelationalIdempotencyProviderExtension<TOptions, TOptionsV
                 new IdempotencyTable(provider.Dialect, schema),
                 provider.BeginOwnedUnit,
                 provider.ByteLengthFunction,
-                provider.EnlistedAdmissionRefusal
+                provider.EnlistedAdmissionRefusal,
+                () => options.CreateConnection(provider.Dialect)
             );
         });
 

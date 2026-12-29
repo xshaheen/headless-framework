@@ -1,5 +1,9 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tests.TestSetup;
 
 namespace Tests;
@@ -38,5 +42,28 @@ public sealed class NpgsqlConnectionFactoryTests(NpgsqlTestFixture fixture) : Sq
         command.CommandText = "SELECT COUNT(*) FROM test";
         var result = await command.ExecuteScalarAsync(AbortToken);
         result.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_open_connections_from_password_stripped_datasource_without_owning_disposal()
+    {
+        var csb = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { PersistSecurityInfo = false };
+        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+        var services = new ServiceCollection();
+        services.AddPostgreSqlSql(dataSource);
+
+        await using (var provider = services.BuildServiceProvider())
+        {
+            var factory = provider.GetRequiredService<ISqlConnectionFactory>();
+            await factory.PingAsync(AbortToken);
+
+            await using var conn = await factory.CreateNewConnectionAsync(AbortToken);
+            conn.State.Should().Be(System.Data.ConnectionState.Open);
+        }
+
+        // Disposing the service provider must not dispose the caller-owned NpgsqlDataSource.
+        await using var afterDispose = await dataSource.OpenConnectionAsync(AbortToken);
+        afterDispose.State.Should().Be(System.Data.ConnectionState.Open);
     }
 }

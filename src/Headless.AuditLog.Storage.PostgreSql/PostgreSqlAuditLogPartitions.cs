@@ -46,7 +46,7 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
             PostgreSqlAuditLogSql.DropPartitionsFunction(table.Name)
         );
 
-        await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
+        await using var connection = table.Options.CreateConnection(table.Dialect);
         await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
@@ -85,7 +85,7 @@ internal static class PostgreSqlAuditLogPartitionCommands
             PostgreSqlAuditLogSql.EnsurePartitionsFunction(table.Name)
         );
 
-        await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
+        await using var connection = table.Options.CreateConnection(table.Dialect);
         await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
@@ -105,7 +105,7 @@ internal static class PostgreSqlAuditLogPartitionCommands
         CancellationToken cancellationToken
     )
     {
-        await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
+        await using var connection = table.Options.CreateConnection(table.Dialect);
         await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;

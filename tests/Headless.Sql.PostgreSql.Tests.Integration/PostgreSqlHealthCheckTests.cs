@@ -5,6 +5,7 @@ using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Npgsql;
 using Tests.TestSetup;
 
 namespace Tests;
@@ -19,6 +20,26 @@ public sealed class PostgreSqlHealthCheckTests(NpgsqlTestFixture fixture) : Test
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddPostgreSqlSql(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync(AbortToken);
+
+        // then
+        var entry = report.Entries["sql-postgresql"];
+        entry.Status.Should().Be(HealthStatus.Healthy);
+        entry.Tags.Should().Contain([HeadlessHealthCheckTags.Ready, HeadlessHealthCheckTags.Database]);
+    }
+
+    [Fact]
+    public async Task should_report_healthy_when_backed_by_password_stripped_datasource()
+    {
+        // given
+        var csb = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { PersistSecurityInfo = false };
+        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPostgreSqlSql(dataSource);
         await using var provider = services.BuildServiceProvider();
 
         // when

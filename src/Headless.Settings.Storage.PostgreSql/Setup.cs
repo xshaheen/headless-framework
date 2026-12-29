@@ -45,15 +45,24 @@ public static class SetupSettingsPostgreSql
                         var hasConnectionStringKey =
                             section?.GetSection(nameof(PostgreSqlSettingsOptions.ConnectionString)).Value is not null;
 
-                        if (!hasConnectionStringKey && string.IsNullOrWhiteSpace(options.ConnectionString))
+                        if (
+                            options.DataSource is null
+                            && !hasConnectionStringKey
+                            && string.IsNullOrWhiteSpace(options.ConnectionString)
+                        )
                         {
-                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
+                            if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
                             {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
-                            {
-                                options.ConnectionString = services.GetPostgreSqlConnectionString();
+                                var shared = services.GetPostgreSqlDataSourceOrConnectionString();
+
+                                if (shared.DataSource is { } dataSource)
+                                {
+                                    options.DataSource = dataSource;
+                                }
+                                else
+                                {
+                                    options.ConnectionString = shared.ConnectionString!;
+                                }
                             }
                         }
                     },

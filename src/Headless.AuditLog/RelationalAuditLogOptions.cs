@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using FluentValidation;
+using Headless.Sql;
 
 namespace Headless.AuditLog;
 
@@ -17,6 +19,10 @@ public abstract class RelationalAuditLogOptions
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     internal int CommandTimeoutSeconds => (int)CommandTimeout.TotalSeconds;
+
+    internal virtual bool HasExternalConnection => false;
+
+    internal virtual DbConnection CreateConnection(ISqlDialect dialect) => dialect.CreateConnection(ConnectionString);
 }
 
 internal abstract class RelationalAuditLogOptionsValidator<TOptions> : AbstractValidator<TOptions>
@@ -24,7 +30,7 @@ internal abstract class RelationalAuditLogOptionsValidator<TOptions> : AbstractV
 {
     protected RelationalAuditLogOptionsValidator()
     {
-        RuleFor(x => x.ConnectionString).NotEmpty();
+        RuleFor(x => x.ConnectionString).NotEmpty().When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromSeconds(int.MaxValue));
     }
 }

@@ -21,6 +21,10 @@ One `Add{Provider}Sql` call registers the connection factory, the connection-str
 builder.Services.AddPostgreSqlSql(connectionString);
 // or resolve the connection string from the service provider:
 builder.Services.AddPostgreSqlSql(sp => sp.GetRequiredService<IConfiguration>().GetConnectionString("Default")!);
+// or share one caller-owned NpgsqlDataSource across EF Core, raw SQL, and Headless storage features:
+builder.Services.AddPostgreSqlSql(dataSource);
+// or resolve the NpgsqlDataSource already registered in DI (for example via AddNpgsqlDataSource):
+builder.Services.AddPostgreSqlSqlFromContainer();
 ```
 
 Inject `ISqlConnectionFactory` and call `CreateNewConnectionAsync()` to get an open `DbConnection`. Query it with Dapper or ADO.NET. This layer has no query helpers.
@@ -72,7 +76,7 @@ The provider registrations bind it to `DefaultSqlCurrentConnection` (`Headless.S
 
 ### Connection string checker
 
-`IConnectionStringChecker.CheckAsync(connectionString, cancellationToken)` returns a `ConnectionCheckResult` (`Connected`, `DatabaseExists`). `Connected` says the server is reachable. `DatabaseExists` says the target database exists. A cancelled token throws `OperationCanceledException`. Every other connection error is logged and reported through the result. Use it for startup validation or a custom health check.
+`IConnectionStringChecker.CheckAsync(connectionString, cancellationToken)` returns a `ConnectionCheckResult` (`Connected`, `DatabaseExists`). `Connected` says the server is reachable. `DatabaseExists` says the target database exists. A cancelled token throws `OperationCanceledException`. Every other connection error is logged and reported through the result. Use it for startup validation or a custom health check. It requires a raw connection string; do not pass `NpgsqlDataSource.ConnectionString` when `Persist Security Info=false` or a dynamic password/token callback is used.
 
 | Provider | How it checks |
 | --- | --- |
@@ -82,15 +86,19 @@ The provider registrations bind it to `DefaultSqlCurrentConnection` (`Headless.S
 
 ### Shared connection and schema for storage features
 
-The raw PostgreSQL and SQL Server providers of Messaging storage, Coordination, DistributedLocks, AuditLog, Sequences, Features, Permissions, Settings, Fencing, and Idempotency each have a parameterless `UsePostgreSql()` and `UseSqlServer()`. The SQLite providers of Sequences, Idempotency, Fencing, and Coordination have a parameterless `UseSqlite()`. These overloads read the connection string that `AddPostgreSqlSql`, `AddSqlServerSql`, or `AddSqliteSql` registered, so one registration serves every feature:
+The raw PostgreSQL and SQL Server providers of Messaging storage, Coordination, DistributedLocks, AuditLog, Authentication, Encryption, Notifications, Tabular Imports, Sequences, Features, Permissions, Settings, Fencing, Idempotency, and PostgreSQL Search each have a parameterless `UsePostgreSql()` and (where shipped) `UseSqlServer()`. The SQLite providers of Sequences, Idempotency, Fencing, and Coordination have a parameterless `UseSqlite()`. These overloads read the connection string or shared `NpgsqlDataSource` that `AddPostgreSqlSql`, `AddSqlServerSql`, or `AddSqliteSql` registered, so one registration serves every feature:
 
 ```csharp
-builder.Services.AddPostgreSqlSql(builder.Configuration.GetConnectionString("Default")!);
+builder.Services.AddPostgreSqlSql(dataSource); // or AddPostgreSqlSql(connectionString) / AddPostgreSqlSqlFromContainer()
 
 builder.Services.AddHeadlessFencing(setup => setup.UsePostgreSql());
 builder.Services.AddHeadlessIdempotency(setup => setup.UsePostgreSql());
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UsePostgreSql());
 ```
+
+When `AddPostgreSqlSql` is backed by a caller-owned `NpgsqlDataSource`, every PostgreSQL provider's parameterless `UsePostgreSql()` inherits that `NpgsqlDataSource` directly (never copying a password-stripped connection string), and `AddPostgreSqlSql` never disposes it. You can also pass a data source to an individual provider via `UsePostgreSql(options => options.DataSource = dataSource)`.
+
+**Shared pool headroom:** When EF Core (`UseNpgsql(dataSource)`), raw-SQL stores, and long-lived connection-scoped features share one `NpgsqlDataSource`, size `Max Pool Size` for concurrent request units plus background workers and held advisory locks. If `DistributedLocks` (session advisory locks plus `LISTEN` signal connections) or heavy background workers can hold connections long enough to starve request traffic, isolate them on a dedicated `NpgsqlDataSource` via `UsePostgreSql(options => options.DataSource = dedicatedDataSource)`.
 
 Every relational feature creates its tables in the `headless` schema (`HeadlessStorageDefaults.Schema` in `Headless.Hosting`) unless you configure another. Each feature prefixes its object names with the feature name, such as `fencing_leases` and `idempotency_records` on PostgreSQL or `FencingLeases` and `IdempotencyRecords` on SQL Server, so all features fit in one schema.
 
@@ -103,7 +111,7 @@ Precedence, per feature:
 
 The parameterless overloads read the connection string when the feature's options are first resolved, so `AddPostgreSqlSql` can come before or after the feature. Resolution throws `InvalidOperationException` when no `ISqlConnectionFactory` is registered, or when the registered factory belongs to another provider, such as `UsePostgreSql()` with `AddSqlServerSql`.
 
-Your own code reads the shared connection string with `IServiceProvider.GetPostgreSqlConnectionString()`, `GetSqlServerConnectionString()`, or `GetSqliteConnectionString()`, which throw the same `InvalidOperationException`.
+Your own code reads the shared connection with `IServiceProvider.GetPostgreSqlDataSourceOrConnectionString()` (returning `PostgreSqlSharedConnection` with `DataSource` or `ConnectionString`), or reads a raw connection string with `IServiceProvider.GetPostgreSqlConnectionString()`, `GetSqlServerConnectionString()`, or `GetSqliteConnectionString()`. `GetPostgreSqlConnectionString()` and `NpgsqlConnectionFactory.GetConnectionString()` throw `InvalidOperationException` when `AddPostgreSqlSql` was registered with an `NpgsqlDataSource`, because a data source may strip passwords (`Persist Security Info=false`) or use dynamic authentication callbacks.
 
 The EF Core storage variants and Jobs take their connection from the `DbContext` and have no parameterless overload.
 
@@ -475,11 +483,24 @@ services.AddPostgreSqlSql(sp =>
 });
 ```
 
+Or share one caller-owned `NpgsqlDataSource` across EF Core, Dapper/raw SQL, and every PostgreSQL storage feature:
+
+```csharp
+// Pass a pre-built NpgsqlDataSource directly (caller owns disposal):
+services.AddPostgreSqlSql(dataSource);
+
+// Or resolve one from DI (or use AddPostgreSqlSqlFromContainer() when NpgsqlDataSource is already registered):
+services.AddPostgreSqlSql(sp => sp.GetRequiredService<NpgsqlDataSource>());
+services.AddPostgreSqlSqlFromContainer();
+```
+
 ### Design and runtime behavior
 
 - `AddPostgreSqlSql` registers `ISqlConnectionFactory` and `IConnectionStringChecker` as singletons and `ISqlCurrentConnection` as scoped.
-- It adds the `sql-postgresql` readiness health check, which runs `PingAsync` on a new connection each time health is checked. Storage features that reuse the shared connection are covered by it. Remove it with `services.RemoveHealthChecks(...)`.
-- `IServiceProvider.GetPostgreSqlConnectionString()` returns the registered connection string. The storage features' parameterless `UsePostgreSql()` calls it.
+- When configured with an `NpgsqlDataSource`, `NpgsqlConnectionFactory` does not own or dispose it (`NpgsqlConnectionFactory.DataSource` exposes the instance, and `CreateUnopenedConnection()` returns an unopened `NpgsqlConnection` bound to it). `GetConnectionString()` throws `InvalidOperationException`; use `CreateNewConnectionAsync()`, `CreateUnopenedConnection()`, or `DataSource` instead.
+- It adds the `sql-postgresql` readiness health check, which runs `PingAsync` on a new connection each time health is checked (working with both connection-string and password-stripped `NpgsqlDataSource` registrations). Storage features that reuse the shared connection are covered by it. Remove it with `services.RemoveHealthChecks(...)`.
+- `IServiceProvider.GetPostgreSqlDataSourceOrConnectionString()` returns the registered `NpgsqlDataSource` or raw connection string; `IServiceProvider.GetPostgreSqlConnectionString()` returns the raw connection string only (and throws when backed by an `NpgsqlDataSource`). Every PostgreSQL storage feature's parameterless `UsePostgreSql()` resolves both forms.
+- `Headless.Sql.Abstractions`, `Headless.Sql`, `Headless.Sql.PostgreSql`, `Headless.Sql.SqlServer`, and `Headless.Sql.Sqlite` are marked `IsAotCompatible` for Native AOT publishing.
 - `UnitOfWorkFactoryPostgreSqlExtensions` (namespace `Headless.UnitOfWork`) adds raw-ADO unit-of-work overloads on `IUnitOfWorkFactory`: `Enlist(NpgsqlConnection, transaction)`, `RunAsync(NpgsqlConnection, …)`, and the replaying `RunAsync(NpgsqlDataSource, …)`. Register the factory with `AddUnitOfWork()`. See [Raw ADO on PostgreSQL](unit-of-work.md#raw-ado-on-postgresql).
 - `PostgreSqlSchemaDialect.Instance` is the schema runner's PostgreSQL dialect. Pass it to `SchemaRunner.ExportScript` for a `psql` script.
 

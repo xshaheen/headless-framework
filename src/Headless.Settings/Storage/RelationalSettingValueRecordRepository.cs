@@ -278,7 +278,7 @@ internal sealed class RelationalSettingValueRecordRepository(
             .ExecuteAsync(
                 async (attempt, _) =>
                 {
-                    await using var connection = _dialect.CreateConnection(options.ConnectionString);
+                    await using var connection = options.CreateConnection(_dialect);
                     await RelationalSqlCancellation
                         .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
                         .ConfigureAwait(false);
@@ -476,7 +476,7 @@ internal sealed class RelationalSettingValueRecordRepository(
             return;
         }
 
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -738,7 +738,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         return enlisted;
     }
 
-    private DbConnection _CreateConfiguredConnection() => _dialect.CreateConnection(options.ConnectionString);
+    private DbConnection _CreateConfiguredConnection() => options.CreateConnection(_dialect);
 
     private (string Sql, Action<DbCommand> Bind) _ByNames(
         HashSet<string> names,
@@ -773,7 +773,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken
     )
     {
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);

@@ -26,7 +26,19 @@ public static class SetupAuthenticationPostgreSql
         public HeadlessAuthenticationSetupBuilder UsePostgreSql()
         {
             return setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
+                (options, services) =>
+                {
+                    var shared = services.GetPostgreSqlDataSourceOrConnectionString();
+
+                    if (shared.DataSource is { } dataSource)
+                    {
+                        options.DataSource = dataSource;
+                    }
+                    else
+                    {
+                        options.ConnectionString = shared.ConnectionString!;
+                    }
+                }
             );
         }
 

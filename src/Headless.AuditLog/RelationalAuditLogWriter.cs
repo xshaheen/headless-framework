@@ -74,7 +74,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
             return;
         }
 
-        await using var connection = _dialect.CreateConnection(table.Options.ConnectionString);
+        await using var connection = table.Options.CreateConnection(_dialect);
         await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
@@ -106,7 +106,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
             return;
         }
 
-        using var connection = _dialect.CreateConnection(table.Options.ConnectionString);
+        using var connection = table.Options.CreateConnection(_dialect);
         connection.OpenAutonomous();
         using var transaction = connection.BeginTransaction();
 

@@ -3,6 +3,7 @@
     <Description>Scoped unit-of-work manager and in-process engine for Headless packages.</Description>
     <PackageTags>headless;unit-of-work;transactions;dotnet</PackageTags>
     <RootNamespace>Headless.UnitOfWork</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Authentication.InMemory" />

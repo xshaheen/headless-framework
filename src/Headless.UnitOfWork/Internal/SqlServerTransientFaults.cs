@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 using System.Reflection;
 
@@ -286,9 +287,7 @@ internal static class SqlServerTransientFaults
         var any = false;
 
         if (
-            _ErrorsProperties
-                .GetOrAdd(exception.GetType(), static type => type.GetProperty("Errors"))
-                ?.GetValue(exception)
+            _ErrorsProperties.GetOrAdd(exception.GetType(), _GetErrorsProperty)?.GetValue(exception)
             is IEnumerable errors
         )
         {
@@ -374,13 +373,32 @@ internal static class SqlServerTransientFaults
 
     private static int? _ReadNumber(object source)
     {
-        return _NumberProperties.GetOrAdd(source.GetType(), static type => type.GetProperty("Number"))?.GetValue(source)
-            as int?;
+        return _NumberProperties.GetOrAdd(source.GetType(), _GetNumberProperty)?.GetValue(source) as int?;
     }
 
     private static byte? _ReadClass(object source)
     {
-        return _ClassProperties.GetOrAdd(source.GetType(), static type => type.GetProperty("Class"))?.GetValue(source)
-            as byte?;
+        return _ClassProperties.GetOrAdd(source.GetType(), _GetClassProperty)?.GetValue(source) as byte?;
     }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "SqlException.Errors is a public property already rooted by SqlClient when SQL Server is referenced; if absent, classification degrades to the exception's own Number."
+    )]
+    private static PropertyInfo? _GetErrorsProperty(Type type) => type.GetProperty("Errors");
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "SqlException.Number and SqlError.Number are public properties already rooted by SqlClient when SQL Server is referenced; if absent, null degrades safely."
+    )]
+    private static PropertyInfo? _GetNumberProperty(Type type) => type.GetProperty("Number");
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2070:UnrecognizedReflectionPattern",
+        Justification = "SqlException.Class and SqlError.Class are public properties already rooted by SqlClient when SQL Server is referenced; if absent, null degrades safely."
+    )]
+    private static PropertyInfo? _GetClassProperty(Type type) => type.GetProperty("Class");
 }

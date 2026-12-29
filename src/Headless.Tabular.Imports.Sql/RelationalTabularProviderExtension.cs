@@ -73,7 +73,8 @@ internal sealed class RelationalTabularProviderExtension<TOptions, TOptionsValid
                 provider.PackageName,
                 options.ConnectionString,
                 options.CommandTimeoutSeconds,
-                new TabularImportRunTable(provider.Dialect, schema)
+                new TabularImportRunTable(provider.Dialect, schema),
+                () => options.CreateConnection(provider.Dialect)
             );
         });
 
@@ -94,7 +95,8 @@ internal sealed class RelationalTabularStorage(
     string packageName,
     string connectionString,
     int commandTimeoutSeconds,
-    TabularImportRunTable table
+    TabularImportRunTable table,
+    Func<DbConnection>? createConnectionFactory = null
 )
 {
     public ISqlDialect Dialect { get; } = dialect;
@@ -103,7 +105,8 @@ internal sealed class RelationalTabularStorage(
     public int CommandTimeoutSeconds { get; } = commandTimeoutSeconds;
     public TabularImportRunTable Table { get; } = table;
 
-    public DbConnection CreateConnection() => Dialect.CreateConnection(ConnectionString);
+    public DbConnection CreateConnection() =>
+        createConnectionFactory is not null ? createConnectionFactory() : Dialect.CreateConnection(ConnectionString);
 }
 
 internal sealed record RelationalTabularProvider(

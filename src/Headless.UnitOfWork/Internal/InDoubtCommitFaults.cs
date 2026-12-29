@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 
 namespace Headless.UnitOfWork.Internal;
@@ -89,6 +90,11 @@ internal static class InDoubtCommitFaults
         return false;
     }
 
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2075:UnrecognizedReflectionPattern",
+        Justification = "SqlException.Class is a public property on SqlClient exceptions already rooted by the SQL Server driver; if trimmed or absent, null degrades safely."
+    )]
     private static byte? _GetSqlClientSeverity(DbException exception)
     {
         return exception.GetType().GetProperty("Class")?.GetValue(exception) as byte?;

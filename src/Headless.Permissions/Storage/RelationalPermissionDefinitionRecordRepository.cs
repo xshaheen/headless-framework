@@ -51,7 +51,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     )
     {
         var result = new List<PermissionDefinitionRecord>();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -102,7 +102,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     )
     {
         var result = new List<PermissionGroupDefinitionRecord>();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
@@ -139,7 +139,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await using var connection = options.CreateConnection(_dialect);
         await RelationalSqlCancellation
             .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);

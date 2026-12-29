@@ -14,7 +14,7 @@
               "properties": {
                 "ConnectionString": {
                   "type": "string",
-                  "description": "Gets or sets the connection string of the database that receives the search functions. Required; the parameterless UsePostgreSql() takes the one AddPostgreSqlSql registered.",
+                  "description": "Gets or sets the connection string of the database that receives the search functions. Required unless DataSource is set; the parameterless UsePostgreSql() takes the connection registered by AddPostgreSqlSql.",
                   "default": ""
                 },
                 "Schema": {

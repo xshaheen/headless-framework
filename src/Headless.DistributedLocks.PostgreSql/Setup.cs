@@ -121,7 +121,8 @@ public static class SetupDistributedLocksPostgreSql
                                 o.ConnectionString = connectionString;
                                 o.UseSharedConnectionPool = true;
                             },
-                            static (o, sp) =>
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource,
+                            tryResolveFallback: static (o, sp) =>
                             {
                                 // The application's own data source wins, so locks draw from the pool (and the
                                 // settings) the application already configured instead of opening a second one against

@@ -3,6 +3,7 @@
 using Headless.Sql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Tests;
 
@@ -11,6 +12,8 @@ public sealed class SharedConnectionSectionBindingTests
     private sealed class TestSqlOptions
     {
         public string ConnectionString { get; set; } = "";
+
+        public NpgsqlDataSource? DataSource { get; set; }
 
         public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
     }
@@ -160,6 +163,79 @@ public sealed class SharedConnectionSectionBindingTests
                     static (o, cs) => o.ConnectionString = cs
                 );
             act.Should().Throw<InvalidOperationException>().WithMessage("*AddSqliteSql*");
+        }
+    }
+
+    [Fact]
+    public async Task postgresql_helper_inherits_shared_datasource_and_respects_section_override()
+    {
+        await using var dataSource = NpgsqlDataSource.Create(
+            "Host=shared;Database=db;Username=app;Password=secret;Persist Security Info=false"
+        );
+
+        // Partial section merges with shared NpgsqlDataSource when setDataSource is provided.
+        var partialConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Test:PostgreSql:CommandTimeout"] = "00:00:25",
+                }
+            )
+            .Build();
+
+        var partialServices = new ServiceCollection();
+        partialServices.AddSingleton<IConfiguration>(partialConfig);
+        partialServices.AddPostgreSqlSql(dataSource);
+        await using (var sp = partialServices.BuildServiceProvider())
+        {
+            var opts = new TestSqlOptions();
+            sp.BindSectionOrSharedPostgreSqlConnection(
+                opts,
+                "Test:PostgreSql",
+                static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                static (o, cs) => o.ConnectionString = cs,
+                setDataSource: static (o, ds) => o.DataSource = ds
+            );
+            opts.DataSource.Should().BeSameAs(dataSource);
+            opts.ConnectionString.Should().BeEmpty();
+            opts.CommandTimeout.Should().Be(TimeSpan.FromSeconds(25));
+
+            // Omitting setDataSource fails fast instead of reading a stripped connection string.
+            var withoutSetter = () =>
+                sp.BindSectionOrSharedPostgreSqlConnection(
+                    new TestSqlOptions(),
+                    "Test:PostgreSql",
+                    static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                    static (o, cs) => o.ConnectionString = cs
+                );
+            withoutSetter.Should().Throw<InvalidOperationException>().WithMessage("*NpgsqlDataSource*");
+        }
+
+        // Section ConnectionString overrides shared NpgsqlDataSource.
+        var overrideConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Test:PostgreSql:ConnectionString"] = "Host=override;Database=db",
+                }
+            )
+            .Build();
+
+        var overrideServices = new ServiceCollection();
+        overrideServices.AddSingleton<IConfiguration>(overrideConfig);
+        overrideServices.AddPostgreSqlSql(dataSource);
+        await using (var sp = overrideServices.BuildServiceProvider())
+        {
+            var opts = new TestSqlOptions();
+            sp.BindSectionOrSharedPostgreSqlConnection(
+                opts,
+                "Test:PostgreSql",
+                static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                static (o, cs) => o.ConnectionString = cs,
+                setDataSource: static (o, ds) => o.DataSource = ds
+            );
+            opts.DataSource.Should().BeNull();
+            opts.ConnectionString.Should().Be("Host=override;Database=db");
         }
     }
 }

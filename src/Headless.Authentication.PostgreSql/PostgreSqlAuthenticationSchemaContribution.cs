@@ -176,7 +176,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         return new SchemaContribution(
             feature: options.SchemaHistoryFeatureId(),
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: options.Schema,
             steps:
             [

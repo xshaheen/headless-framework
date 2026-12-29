@@ -72,7 +72,7 @@ internal sealed class RelationalSequenceStore(
         // use into a serialization failure.
         return SqlAutonomousTransaction.RunAsync(
             "sequences.increment",
-            () => _dialect.CreateConnection(_options.ConnectionString),
+            () => _options.CreateConnection(_dialect),
             (connection, transaction, ct) =>
                 _ExecuteAsync(connection, transaction, _incrementSql, key, insertValue, delta, ct),
             _timeProvider,
@@ -89,7 +89,7 @@ internal sealed class RelationalSequenceStore(
         CancellationToken cancellationToken
     )
     {
-        await using var connection = _dialect.CreateConnection(_options.ConnectionString);
+        await using var connection = _options.CreateConnection(_dialect);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         attempt.MarkConnectionOpened();
 
@@ -104,7 +104,7 @@ internal sealed class RelationalSequenceStore(
         RelationalEnlistment.RequireSameDatabase(
             unitOfWork,
             this,
-            static store => store._dialect.CreateConnection(store._options.ConnectionString),
+            static store => store._options.CreateConnection(store._dialect),
             connection,
             _packageName,
             _Operation

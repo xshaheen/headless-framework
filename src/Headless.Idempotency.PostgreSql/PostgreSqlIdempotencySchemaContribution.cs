@@ -104,7 +104,7 @@ internal static class PostgreSqlIdempotencySchemaContribution
         return new SchemaContribution(
             feature: "Idempotency",
             dialect: PostgreSqlSchemaDialect.Instance,
-            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            createConnection: () => options.CreateConnection(dialect),
             schema: storageOptions.Schema,
             steps:
             [

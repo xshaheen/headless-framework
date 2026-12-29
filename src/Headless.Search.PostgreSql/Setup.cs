@@ -229,12 +229,21 @@ public static class SetupSearchPostgreSql
                                 ?.GetSection(PostgreSqlSearchOptions.SectionPath);
                             section?.Bind(options);
 
-                            if (string.IsNullOrWhiteSpace(options.ConnectionString))
+                            if (options.DataSource is null && string.IsNullOrWhiteSpace(options.ConnectionString))
                             {
                                 var hasSharedFactory = sp.GetService<ISqlConnectionFactory>() is not null;
                                 if (hasSharedFactory || section is null || !section.Exists())
                                 {
-                                    options.ConnectionString = sp.GetPostgreSqlConnectionString();
+                                    var shared = sp.GetPostgreSqlDataSourceOrConnectionString();
+
+                                    if (shared.DataSource is { } dataSource)
+                                    {
+                                        options.DataSource = dataSource;
+                                    }
+                                    else
+                                    {
+                                        options.ConnectionString = shared.ConnectionString!;
+                                    }
                                 }
                             }
                         }
