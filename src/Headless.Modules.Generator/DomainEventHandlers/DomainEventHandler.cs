@@ -39,7 +39,7 @@ internal sealed record DomainEventHandler(
         // event that reaches no handler makes it useless however it is registered.
         var (kind, culprit) = _Wraps(type, candidate.Interface)
             ? (_ProblemOf(payload) ?? DomainEventHandlerKind.Decorator, payload)
-            : _KindOf(type, payload);
+            : _KindOf(candidate.Compilation, type, payload);
 
         return new DomainEventHandler(
             RoleTypeNames.Of(type),
@@ -52,6 +52,7 @@ internal sealed record DomainEventHandler(
     }
 
     private static (DomainEventHandlerKind Kind, ITypeSymbol Culprit) _KindOf(
+        Compilation compilation,
         INamedTypeSymbol type,
         ITypeSymbol payload
     )
@@ -77,9 +78,12 @@ internal sealed record DomainEventHandler(
         // A type that does not resolve yet is not inaccessible: the generated call names it, so it compiles or fails there.
         foreach (var named in new[] { type, payload })
         {
-            if (!GeneratedCodeAccessibility.IsAccessible(named) && !UnresolvedDependency.HasErrorType(named))
+            if (
+                !GeneratedCodeAccessibility.IsAccessible(compilation, named)
+                && !UnresolvedDependency.HasErrorType(named)
+            )
             {
-                return (DomainEventHandlerKind.Inaccessible, RoleTypeNames.InaccessiblePartOf(named));
+                return (DomainEventHandlerKind.Inaccessible, RoleTypeNames.InaccessiblePartOf(compilation, named));
             }
         }
 

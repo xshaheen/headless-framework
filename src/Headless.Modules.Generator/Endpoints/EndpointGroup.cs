@@ -26,9 +26,10 @@ internal sealed record EndpointGroup(
 {
     public static EndpointGroup Parse(RoleCandidate candidate, CancellationToken _)
     {
+        var compilation = candidate.Compilation;
         var type = candidate.Type;
         var typeName = _NameOf(type);
-        var kind = _KindOf(type);
+        var kind = _KindOf(compilation, type);
 
         // Null only while the source does not compile, because the type must implement the method.
         var map = candidate
@@ -43,21 +44,23 @@ internal sealed record EndpointGroup(
             inheritsMap ? _NameOf(map!.ContainingType) : typeName,
             inheritsMap
                 && map!.ContainingType.AllInterfaces.Contains(candidate.Interface, SymbolEqualityComparer.Default)
-                && _KindOf(map.ContainingType) is EndpointGroupKind.Mappable or EndpointGroupKind.Inaccessible,
+                && _KindOf(compilation, map.ContainingType)
+                    is EndpointGroupKind.Mappable
+                        or EndpointGroupKind.Inaccessible,
             inheritsMap && _HidesMap(type, (IMethodSymbol)map!),
             _BasesOf(type, candidate.Interface).ToEquatableArray(),
             kind is EndpointGroupKind.Mappable && !inheritsMap ? null : LocationInfo.From(candidate.Location)
         );
     }
 
-    private static EndpointGroupKind _KindOf(INamedTypeSymbol type) =>
+    private static EndpointGroupKind _KindOf(Compilation compilation, INamedTypeSymbol type) =>
         type switch
         {
             // An interface is abstract too.
             { IsAbstract: true } => EndpointGroupKind.Abstract,
             // So is a type nested in a generic one generic.
             { IsGenericType: true } => EndpointGroupKind.Generic,
-            _ when !GeneratedCodeAccessibility.IsAccessible(type) => EndpointGroupKind.Inaccessible,
+            _ when !GeneratedCodeAccessibility.IsAccessible(compilation, type) => EndpointGroupKind.Inaccessible,
             _ => EndpointGroupKind.Mappable,
         };
 
@@ -104,6 +107,5 @@ internal sealed record EndpointGroup(
         }
     }
 
-    private static string _NameOf(INamedTypeSymbol type) =>
-        type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    private static string _NameOf(INamedTypeSymbol type) => RoleTypeNames.Of(type);
 }

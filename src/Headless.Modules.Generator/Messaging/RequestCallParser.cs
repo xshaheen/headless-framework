@@ -111,10 +111,11 @@ internal static class RequestCallParser
         type switch
         {
             ITypeParameterSymbol => false,
+            IDynamicTypeSymbol => true,
             IArrayTypeSymbol array => _IsConcrete(array.ElementType),
             INamedTypeSymbol named => named.TypeKind != TypeKind.Error && named.TypeArguments.All(_IsConcrete),
             _ => false,
         };
 
-    private static string _Name(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    private static string _Name(ITypeSymbol type) => RoleTypeNames.Of(type);
 }

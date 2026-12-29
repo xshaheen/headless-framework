@@ -240,13 +240,11 @@ internal static class HandRegistrationScan
                 null => [],
                 AnonymousFunctionExpressionSyntax { ExpressionBody: { } body } => _ResultsOf(body),
                 AnonymousFunctionExpressionSyntax { Block: { } block } => block
-                    .DescendantNodes(static node =>
-                        node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
-                    )
+                    .DescendantNodes(_DescendInBlock)
                     .OfType<ReturnStatementSyntax>()
                     .SelectMany(statement =>
                         statement.Expression is IdentifierNameSyntax local
-                            ? _ResultsOf(_InitializerOf(block, local.Identifier.ValueText))
+                            ? _ResultsOfLocal(block, local)
                             : _ResultsOf(statement.Expression)
                     ),
                 ParenthesizedExpressionSyntax parenthesized => _ResultsOf(parenthesized.Expression),
@@ -263,9 +261,36 @@ internal static class HandRegistrationScan
                 _ => [expression],
             };
 
+        private static bool _DescendInBlock(SyntaxNode node) =>
+            node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+
+        private static IEnumerable<ExpressionSyntax> _ResultsOfLocal(BlockSyntax block, IdentifierNameSyntax local)
+        {
+            var name = local.Identifier.ValueText;
+            if (_InitializerOf(block, name) is { } initializer)
+            {
+                return _ResultsOf(initializer);
+            }
+
+            var assigned = block
+                .DescendantNodes(_DescendInBlock)
+                .OfType<AssignmentExpressionSyntax>()
+                .Where(assignment =>
+                    assignment.RawKind == (int)SyntaxKind.SimpleAssignmentExpression
+                    && assignment.Left is IdentifierNameSyntax target
+                    && string.Equals(target.Identifier.ValueText, name, StringComparison.Ordinal)
+                )
+                .Select(assignment => assignment.Right)
+                .ToList();
+
+            // When the identifier is not initialized or assigned in the block (e.g. a field, parameter, or outer
+            // local), keep the identifier itself so _ReadMade binds its type.
+            return assigned.Count > 0 ? assigned.SelectMany(_ResultsOf) : [local];
+        }
+
         private static ExpressionSyntax? _InitializerOf(BlockSyntax block, string local) =>
             block
-                .DescendantNodes()
+                .DescendantNodes(_DescendInBlock)
                 .OfType<VariableDeclaratorSyntax>()
                 .FirstOrDefault(variable =>
                     string.Equals(variable.Identifier.ValueText, local, StringComparison.Ordinal)

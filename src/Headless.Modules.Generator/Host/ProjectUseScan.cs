@@ -241,7 +241,7 @@ internal static class ProjectUseScan
 
     /// <summary>Whether generated code can write <see langword="typeof"/> of <paramref name="type"/> after <c>global::</c>.</summary>
     private static bool _CanWrite(ITypeSymbol type, Compilation compilation) =>
-        GeneratedCodeAccessibility.IsAccessible(type)
+        GeneratedCodeAccessibility.IsAccessible(compilation, type)
         && !UnresolvedDependency.HasErrorType(type)
         && HostType.UnreachablePartOf(type, compilation) is null;
 

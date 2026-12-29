@@ -9,42 +9,14 @@ internal static class GeneratedCodeAccessibility
 {
     /// <summary>
     /// Determines whether the specified type, its containing types, and its generic type arguments
-    /// are accessible to generated code and not file-local.
-    /// </summary>
-    public static bool IsAccessible(ITypeSymbol type)
-    {
-        switch (type)
-        {
-            case IArrayTypeSymbol array:
-                return IsAccessible(array.ElementType);
-            case INamedTypeSymbol named:
-                if (!IsDeclarationAccessible(named))
-                {
-                    return false;
-                }
-
-                for (INamedTypeSymbol? current = named; current is not null; current = current.ContainingType)
-                {
-                    if (current.TypeArguments.Any(argument => !IsAccessible(argument)))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>
-    /// Determines whether the specified type, its containing types, and its generic type arguments
     /// are accessible to generated code in <paramref name="compilation"/> and not file-local.
     /// </summary>
     public static bool IsAccessible(Compilation compilation, ITypeSymbol type)
     {
         switch (type)
         {
+            case IDynamicTypeSymbol:
+                return true;
             case IArrayTypeSymbol array:
                 return IsAccessible(compilation, array.ElementType);
             case INamedTypeSymbol named:

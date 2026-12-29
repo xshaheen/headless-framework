@@ -139,10 +139,11 @@ internal static class MiddlewareParser
             isSchedule,
             function,
             priority,
-            middlewareType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            RoleTypeNames.Of(middlewareType),
             middlewareType.ToDisplayString(),
             _GetMetadataName(middlewareType),
             middlewareType.TypeKind is TypeKind.Class
+                && !middlewareType.IsAbstract
                 && SymbolEqualityComparer.Default.Equals(middlewareType.ContainingAssembly, compilation.Assembly),
             GeneratedCodeAccessibility.IsAccessible(compilation, middlewareType),
             _ImplementsMiddlewareInterface(compilation, middlewareType, isSchedule),
@@ -254,6 +255,6 @@ internal static class MiddlewareParser
             INamedTypeSymbol namedType => $"{namedType.ContainingAssembly.Name}:{_GetMetadataName(namedType)}",
             IArrayTypeSymbol arrayType =>
                 $"{_GetTypeIdentity(arrayType.ElementType)}[{new string(',', arrayType.Rank - 1)}]",
-            _ => symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            _ => RoleTypeNames.Of(symbol),
         };
 }

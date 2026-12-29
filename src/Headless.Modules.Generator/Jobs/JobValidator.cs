@@ -27,7 +27,12 @@ internal static class JobValidator
         )
         {
             diagnostics.Add(
-                DiagnosticInfo.Create(DiagnosticDescriptors.ClassAccessibility, location, classIdentifier.Text)
+                DiagnosticInfo.Create(
+                    DiagnosticDescriptors.ClassAccessibility,
+                    location,
+                    classSymbol.ToDisplayString(),
+                    classIdentifier.Text
+                )
             );
         }
 

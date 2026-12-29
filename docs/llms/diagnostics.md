@@ -1304,7 +1304,7 @@ The [standard middleware order](api.md#standard-middleware-order) is right for e
 
 ## HF001
 
-**Error.** A `[Job]` class is `private`, `protected`, or `file`-local. The [generated module](core.md#generated-module) cannot name it.
+**Error.** A `[Job]` class or its `IJob<TArgs>` argument type (or a type that contains it) is `private`, `protected`, or `file`-local, or otherwise inaccessible to generated code. The [generated module](core.md#generated-module) cannot name it.
 
 **Wrong**
 

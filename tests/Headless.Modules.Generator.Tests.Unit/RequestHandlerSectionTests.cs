@@ -327,6 +327,126 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             .Equal(error is null ? [] : [error]);
     }
 
+    [Fact]
+    public void should_report_ha005_for_cross_assembly_protected_internal_request_and_response()
+    {
+        var sharedCompilation = GeneratorTestHelper.CreateCompilation(
+            "SharedContracts",
+            [
+                (
+                    "Shared.cs",
+                    """
+                    using Headless.Mediator;
+
+                    namespace SharedContracts;
+
+                    public class Outer
+                    {
+                        protected internal sealed record SecretRequest : IRequest<string>;
+                        protected internal sealed record SecretResponse;
+                        public sealed record PublicRequest : IRequest<SecretResponse>;
+                    }
+                    """
+                ),
+            ],
+            module: ""
+        );
+        using var stream = new MemoryStream();
+        sharedCompilation.Emit(stream, cancellationToken: AbortToken).Success.Should().BeTrue();
+        var sharedReference = MetadataReference.CreateFromImage(stream.ToArray());
+
+        var compilation = GeneratorTestHelper
+            .CreateCompilation(
+                "Orders.Api",
+                [
+                    (
+                        "Orders.Api.cs",
+                        """
+                        using System.Threading;
+                        using System.Threading.Tasks;
+                        using Headless.Mediator;
+                        using SharedContracts;
+
+                        namespace Shop;
+
+                        public sealed class Derived : Outer
+                        {
+                            public sealed class RequestHandler : IRequestHandler<SecretRequest, string>
+                            {
+                                ValueTask<string> IRequestHandler<SecretRequest, string>.Handle(
+                                    SecretRequest request,
+                                    CancellationToken ct
+                                ) => ValueTask.FromResult(string.Empty);
+                            }
+
+                            public sealed class ResponseHandler : IRequestHandler<PublicRequest, SecretResponse>
+                            {
+                                ValueTask<SecretResponse> IRequestHandler<PublicRequest, SecretResponse>.Handle(
+                                    PublicRequest request,
+                                    CancellationToken ct
+                                ) => ValueTask.FromResult(new SecretResponse());
+                            }
+                        }
+                        """
+                    ),
+                ]
+            )
+            .AddReferences(sharedReference);
+
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
+
+        _Reported(driver)
+            .Should()
+            .Contain(message => message.StartsWith("HA005 RequestHandler:", StringComparison.Ordinal))
+            .And.Contain(message => message.StartsWith("HA005 ResponseHandler:", StringComparison.Ordinal));
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_register_a_handler_with_dynamic_response_type()
+    {
+        var driver = _Run(
+            """
+            public sealed record AskDynamicList : IRequest<System.Collections.Generic.List<dynamic>>;
+            public sealed class AskDynamicListHandler : IRequestHandler<AskDynamicList, System.Collections.Generic.List<dynamic>>
+            {
+                public ValueTask<System.Collections.Generic.List<dynamic>> Handle(
+                    AskDynamicList request,
+                    CancellationToken ct
+                ) => ValueTask.FromResult(new System.Collections.Generic.List<dynamic>());
+            }
+
+            public sealed record AskDynamicMap : IRequest<System.Collections.Generic.Dictionary<string, dynamic[]>>;
+            public sealed class AskDynamicMapHandler
+                : IRequestHandler<AskDynamicMap, System.Collections.Generic.Dictionary<string, dynamic[]>>
+            {
+                public ValueTask<System.Collections.Generic.Dictionary<string, dynamic[]>> Handle(
+                    AskDynamicMap request,
+                    CancellationToken ct
+                ) => ValueTask.FromResult(new System.Collections.Generic.Dictionary<string, dynamic[]>());
+            }
+            """,
+            out var compilation
+        );
+
+        _Reported(driver).Should().BeEmpty();
+        GeneratorTestHelper
+            .Errors(compilation)
+            .Should()
+            .NotContain(diagnostic =>
+                diagnostic.Location.SourceTree != null
+                && diagnostic.Location.SourceTree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)
+            );
+        _Registered(driver)
+            .Should()
+            .Contain(
+                "global::Shop.AskDynamicList, global::System.Collections.Generic.List<object>, global::Shop.AskDynamicListHandler"
+            )
+            .And.Contain(
+                "global::Shop.AskDynamicMap, global::System.Collections.Generic.Dictionary<string, object[]>, global::Shop.AskDynamicMapHandler"
+            );
+    }
+
     private static GeneratorDriver _Run(string declaration, out ImmutableArray<Diagnostic> compilation) =>
         GeneratorTestHelper.Run(
             $"""

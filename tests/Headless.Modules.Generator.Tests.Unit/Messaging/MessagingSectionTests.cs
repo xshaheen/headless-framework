@@ -1138,6 +1138,92 @@ public sealed class MessagingSectionTests : TestBase
     }
 
     [Fact]
+    public void should_expand_named_value_tuples_in_consumer_facts_request_calls_and_duplicate_checks()
+    {
+        // given — consumer, responder, and request call using named ValueTuples with different element names
+        const string source =
+            _Usings
+            + """
+                using System.Collections.Generic;
+
+                namespace Billing;
+
+                public sealed record GetUsers;
+
+                public static class Topics
+                {
+                    public static readonly CommittedTopic<List<(int Id, string Name)>> Users =
+                        new("billing.users");
+                    public static readonly SignalTopic<GetUsers> GetUsers =
+                        new("billing.get-users");
+                }
+
+                [BusConsumer("billing.users-consumer")]
+                public sealed class UsersConsumer : IConsume<List<(int Id, string Name)>>
+                {
+                    public ValueTask ConsumeAsync(
+                        ConsumeContext<List<(int Id, string Name)>> context,
+                        CancellationToken cancellationToken
+                    ) => default;
+                }
+
+                [QueueConsumer("billing.users-responder")]
+                public sealed class UsersResponder : IRespond<GetUsers, List<(int Id, string Name)>>
+                {
+                    public ValueTask<List<(int Id, string Name)>> RespondAsync(
+                        ConsumeContext<GetUsers> context,
+                        CancellationToken cancellationToken
+                    ) => ValueTask.FromResult(new List<(int Id, string Name)>());
+                }
+
+                public static class Caller
+                {
+                    public static Task CallAsync(IRequestClient client, CancellationToken ct) =>
+                        client.RequestAsync<GetUsers, List<(int UserId, string FullName)>>(
+                            Topics.GetUsers,
+                            new GetUsers(),
+                            cancellationToken: ct
+                        );
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source, out var compilationDiagnostics);
+
+        // then — Facts.g.cs compiles cleanly (no tuple element names inside typeof) and no false HM014
+        GeneratorTestHelper.GeneratorDiagnostics(driver).Should().BeEmpty();
+        Tests.GeneratorTestHelper.Errors(compilationDiagnostics).Should().BeEmpty();
+
+        // and — two queue consumers handling the same tuple type with different element names trigger HM004
+        const string duplicateSource =
+            _Usings
+            + """
+                namespace Billing;
+
+                [QueueConsumer("billing.first")]
+                public sealed class FirstConsumer : IConsume<(int Id, string Name)>
+                {
+                    public ValueTask ConsumeAsync(
+                        ConsumeContext<(int Id, string Name)> context,
+                        CancellationToken cancellationToken
+                    ) => default;
+                }
+
+                [QueueConsumer("billing.second")]
+                public sealed class SecondConsumer : IConsume<(int UserId, string FullName)>
+                {
+                    public ValueTask ConsumeAsync(
+                        ConsumeContext<(int UserId, string FullName)> context,
+                        CancellationToken cancellationToken
+                    ) => default;
+                }
+                """;
+
+        var duplicateDriver = GeneratorTestHelper.Run(duplicateSource, out _);
+        _Single(duplicateDriver, "HM004");
+    }
+
+    [Fact]
     public void should_keep_the_id_of_every_messaging_rule()
     {
         typeof(DiagnosticDescriptors)

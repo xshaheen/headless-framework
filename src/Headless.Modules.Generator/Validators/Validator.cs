@@ -34,6 +34,7 @@ internal sealed record Validator(
     /// </summary>
     public static Validator? Parse(RoleCandidate candidate, CancellationToken _)
     {
+        var compilation = candidate.Compilation;
         var type = candidate.Type;
         var validated = candidate.Interface.TypeArguments[0];
 
@@ -43,14 +44,14 @@ internal sealed record Validator(
         }
 
         // Its handler is in this project too, and HA005 reports the request there. Once is enough for one mistake.
-        if (_IsHidden(validated))
+        if (_IsHidden(compilation, validated))
         {
             return null;
         }
 
         var problem = _Wraps(candidate.Constructors, candidate.Interface)
             ? "it takes another validator of the same type, and both would run"
-            : _ProblemOf(type, candidate.Constructors);
+            : _ProblemOf(compilation, type, candidate.Constructors);
 
         // Nothing but the module can run the validator of a request, so a request without it is one nobody validates.
         // Any other class is validated by whoever makes the validator.
@@ -70,14 +71,14 @@ internal sealed record Validator(
         );
     }
 
-    private static string? _ProblemOf(INamedTypeSymbol type, ClassConstructors constructors) =>
-        _IsHidden(type)
-            ? $"generated code cannot name '{RoleTypeNames.InaccessiblePartOf(type).ToDisplayString()}'"
+    private static string? _ProblemOf(Compilation compilation, INamedTypeSymbol type, ClassConstructors constructors) =>
+        _IsHidden(compilation, type)
+            ? $"generated code cannot name '{RoleTypeNames.InaccessiblePartOf(compilation, type).ToDisplayString()}'"
             : constructors.WhyNeverConstructed();
 
     // A type that does not resolve yet is not inaccessible: the generated call names it, and compiles or fails.
-    private static bool _IsHidden(ITypeSymbol type) =>
-        !GeneratedCodeAccessibility.IsAccessible(type) && !UnresolvedDependency.HasErrorType(type);
+    private static bool _IsHidden(Compilation compilation, ITypeSymbol type) =>
+        !GeneratedCodeAccessibility.IsAccessible(compilation, type) && !UnresolvedDependency.HasErrorType(type);
 
     // A decorator takes the contract or the class behind it, and a composite takes all of them.
     private static bool _Wraps(ClassConstructors constructors, INamedTypeSymbol contract) =>
@@ -85,10 +86,12 @@ internal sealed record Validator(
             .All.SelectMany(constructor => constructor.Parameters)
             .Any(parameter =>
                 _Is(parameter.Type, contract)
-                || (
-                    parameter.Type is INamedTypeSymbol named
-                    && named.TypeArguments.Any(argument => _Is(argument, contract))
-                )
+                || parameter.Type switch
+                {
+                    IArrayTypeSymbol array => _Is(array.ElementType, contract),
+                    INamedTypeSymbol named => named.TypeArguments.Any(argument => _Is(argument, contract)),
+                    _ => false,
+                }
             );
 
     private static bool _Is(ITypeSymbol type, INamedTypeSymbol contract) =>

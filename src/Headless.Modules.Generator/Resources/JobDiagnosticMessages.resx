@@ -13,10 +13,10 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="ClassAccessibilityTitle" xml:space="preserve">
-    <value>Job class accessibility issue</value>
+    <value>Job class or argument type is inaccessible to generated code</value>
   </data>
   <data name="ClassAccessibilityMessage" xml:space="preserve">
-    <value>The job class '{0}' must be public or internal and must not be file-local</value>
+    <value>The type '{0}' used by job class '{1}' must be public or internal to this assembly, like every type that contains it, and must not be file-local</value>
   </data>
   <data name="InvalidCronExpressionTitle" xml:space="preserve">
     <value>Invalid cron expression</value>

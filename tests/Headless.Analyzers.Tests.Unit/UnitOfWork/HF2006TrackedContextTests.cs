@@ -201,6 +201,71 @@ public sealed class HF2006TrackedContextTests : TestBase
         diagnostics[1].GetMessage().Should().Contain("'_db.ChangeTracker.Clear()'");
     }
 
+    [Theory]
+    [InlineData(
+        "db.Orders.Add(new Order()); try { GC.KeepAlive(db); } catch { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); } catch { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); GC.KeepAlive(db); db.ChangeTracker.Clear(); } catch { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); } catch (Exception) when (flag) { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); } finally { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "db.Orders.Add(new Order()); try { GC.KeepAlive(db); } finally { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    public async Task should_report_a_unit_inside_catch_filter_or_finally_after_tracking(string body)
+    {
+        var diagnostics = await _AnalyzeAsync(body);
+
+        _ShouldReport(diagnostics);
+    }
+
+    [Theory]
+    [InlineData(
+        "try { GC.KeepAlive(db); } catch { await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); } catch { db.ChangeTracker.Clear(); await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    [InlineData(
+        "try { db.Orders.Add(new Order()); } finally { db.ChangeTracker.Clear(); await factory.RunAsync(db, (unit, token) => Task.CompletedTask, ct); }"
+    )]
+    public async Task should_not_report_a_unit_inside_catch_or_finally_when_context_tracks_nothing(string body)
+    {
+        var diagnostics = await _AnalyzeAsync(body);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("try { db.Orders.Add(new Order()); } finally { if (flag) { db.ChangeTracker.Clear(); } }")]
+    [InlineData(
+        "try { GC.KeepAlive(db); } finally { if (flag) { db.Orders.Add(new Order()); } else { db.ChangeTracker.Clear(); } }"
+    )]
+    public async Task should_report_a_unit_after_a_finally_that_only_clears_on_one_branch(string before)
+    {
+        var diagnostics = await _AnalyzeAsync($"{before}\n{_Run}");
+
+        _ShouldReport(diagnostics);
+    }
+
+    [Fact]
+    public async Task should_not_report_a_unit_after_a_finally_that_clears_on_every_branch()
+    {
+        var diagnostics = await _AnalyzeAsync(
+            $"try {{ db.Orders.Add(new Order()); }} finally {{ if (flag) {{ db.ChangeTracker.Clear(); }} else {{ db.ChangeTracker.Clear(); }} }}\n{_Run}"
+        );
+
+        diagnostics.Should().BeEmpty();
+    }
+
     private const string _Usings = """
         using System;
         using System.Collections.Generic;

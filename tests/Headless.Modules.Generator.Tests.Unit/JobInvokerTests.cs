@@ -164,6 +164,104 @@ public sealed class JobInvokerTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Unable to resolve service*");
     }
 
+    [Fact]
+    public async Task should_resolve_own_middleware_when_host_registers_it_only_by_interface()
+    {
+        // given — the host registers Audit under an interface before AddModule; the generated pipeline still resolves Audit
+        const string source = """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<Demo.Audit>]
+
+            namespace Demo;
+
+            public interface IAudit : IJobExecuteMiddleware;
+
+            public sealed class Audit(List<string> calls) : IAudit
+            {
+                public Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+                {
+                    calls.Add("audit");
+                    return next(cancellationToken);
+                }
+            }
+
+            [Job("ledger.close")]
+            public sealed class CloseLedger : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+            }
+            """;
+
+        var compilation = JobGeneratorTestHelper.CreateCompilation(
+            "Jobs.SourceGenerator.Tests",
+            [("Jobs.SourceGenerator.Tests.cs", source)],
+            []
+        );
+        JobGeneratorTestHelper.Run(compilation, out var output, out _);
+
+        using var stream = new MemoryStream();
+        var emit = output.Emit(stream, cancellationToken: AbortToken);
+        emit.Success.Should().BeTrue(string.Join(Environment.NewLine, emit.Diagnostics));
+        stream.Position = 0;
+
+        var assembly = new AssemblyLoadContext(name: null, isCollectible: true).LoadFromStream(stream);
+        var auditInterface = assembly.GetType("Demo.IAudit", throwOnError: true)!;
+        var auditType = assembly.GetType("Demo.Audit", throwOnError: true)!;
+        var moduleType = assembly.GetType("Jobs.SourceGenerator.Tests.AppModule", throwOnError: true)!;
+
+        var calls = new List<string>();
+        var services = new ServiceCollection();
+        services.AddSingleton(calls);
+        services.AddScoped(auditInterface, auditType);
+
+        var registerModule = moduleType.GetInterfaceMap(typeof(Headless.Hosting.IModule)).TargetMethods.Single();
+        registerModule.Invoke(null, [services]);
+
+        var registerJobs = moduleType.GetInterfaceMap(typeof(IJobsModule)).TargetMethods.Single();
+        var catalog = new JobsCatalogBuilder();
+        catalog.AddModule(moduleType, builder => registerJobs.Invoke(null, [builder]));
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }
+        );
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        var middleware = catalog.ExecuteMiddleware.Should().ContainSingle().Which;
+        var descriptor = catalog.Descriptors.Should().ContainSingle().Which.Descriptor;
+        var executeContext = new JobExecuteContext(
+            descriptor,
+            new JobExecutionState { FunctionName = "ledger.close" },
+            _Context(),
+            attempt: 0,
+            scope.ServiceProvider
+        );
+        await middleware.Dispatch(executeContext, _ => Task.CompletedTask, AbortToken);
+
+        // then
+        calls.Should().Equal("audit");
+
+        // and — an explicit concrete registration keeps its chosen lifetime
+        var singletonServices = new ServiceCollection();
+        singletonServices.AddSingleton(calls);
+        singletonServices.AddSingleton(auditType);
+        registerModule.Invoke(null, [singletonServices]);
+
+        await using var singletonProvider = singletonServices.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }
+        );
+        await using var firstScope = singletonProvider.CreateAsyncScope();
+        await using var secondScope = singletonProvider.CreateAsyncScope();
+        firstScope
+            .ServiceProvider.GetRequiredService(auditType)
+            .Should()
+            .BeSameAs(secondScope.ServiceProvider.GetRequiredService(auditType));
+    }
+
     private static JobContext _Context() => new() { FunctionName = "ledger.close" };
 
     private static JobFunctionDelegate _GeneratedInvoker(string source, out Type clockType)

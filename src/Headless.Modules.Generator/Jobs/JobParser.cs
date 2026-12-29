@@ -45,6 +45,21 @@ internal static class JobParser
                 DiagnosticInfo.Create(DiagnosticDescriptors.MissingJobInterface, attributeLocation, classSymbol.Name)
             );
         }
+        else if (
+            argsType is not null
+            && !GeneratedCodeAccessibility.IsAccessible(compilation, argsType)
+            && !UnresolvedDependency.HasErrorType(argsType)
+        )
+        {
+            diagnostics.Add(
+                DiagnosticInfo.Create(
+                    DiagnosticDescriptors.ClassAccessibility,
+                    attributeLocation,
+                    RoleTypeNames.InaccessiblePartOf(compilation, argsType).ToDisplayString(),
+                    classSymbol.Name
+                )
+            );
+        }
 
         var values = JobAttributeValues.Read(attribute);
         JobValidator.ValidateAttribute(values, classSymbol.Name, attributeLocation, diagnostics);
@@ -59,7 +74,7 @@ internal static class JobParser
             );
         }
 
-        var argsTypeName = argsType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var argsTypeName = argsType is null ? null : RoleTypeNames.Of(argsType);
         var (schema, example) = _DescribeRequest(
             argsType,
             classSymbol.Name,
@@ -71,7 +86,7 @@ internal static class JobParser
         var job = diagnostics.Exists(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error)
             ? null
             : new JobModel(
-                classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                RoleTypeNames.Of(classSymbol),
                 // Jobs are top-level classes, so the namespace-qualified name keeps the invoker unique among the
                 // jobs of the assembly, and the prefix keeps it apart from the members of the other sections.
                 HandlerSymbols.ToMemberName("InvokeJob_", classSymbol.ToDisplayString()),
@@ -90,7 +105,7 @@ internal static class JobParser
                 values.OnOverlap,
                 values.TimeoutSeconds,
                 values.ContractVersion,
-                values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                values.FailurePolicy is null ? null : RoleTypeNames.Of(values.FailurePolicy),
                 schema,
                 example
             );

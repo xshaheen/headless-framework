@@ -37,9 +37,10 @@ internal sealed record RequestHandler(
             return null;
         }
 
+        var compilation = candidate.Compilation;
         var request = candidate.Interface.TypeArguments[0];
         var response = candidate.Interface.TypeArguments.Skip(1).FirstOrDefault();
-        var (kind, culprit) = _KindOf(type, request, response);
+        var (kind, culprit) = _KindOf(compilation, type, request, response);
 
         return new RequestHandler(
             RoleTypeNames.Of(type),
@@ -48,7 +49,7 @@ internal sealed record RequestHandler(
             kind,
             RoleTypeNames.Of(culprit),
             kind is not RequestHandlerKind.Generic
-                && GeneratedCodeAccessibility.IsAccessible(request)
+                && GeneratedCodeAccessibility.IsAccessible(compilation, request)
                 && !UnresolvedDependency.HasErrorType(request),
             RoleTypeNames.GenericBasesOf(type).ToEquatableArray(),
             LocationInfo.From(candidate.Location)
@@ -56,6 +57,7 @@ internal sealed record RequestHandler(
     }
 
     private static (RequestHandlerKind Kind, ITypeSymbol Culprit) _KindOf(
+        Compilation compilation,
         INamedTypeSymbol type,
         ITypeSymbol request,
         ITypeSymbol? response
@@ -77,11 +79,11 @@ internal sealed record RequestHandler(
         {
             if (
                 named is not null
-                && !GeneratedCodeAccessibility.IsAccessible(named)
+                && !GeneratedCodeAccessibility.IsAccessible(compilation, named)
                 && !UnresolvedDependency.HasErrorType(named)
             )
             {
-                return (RequestHandlerKind.Inaccessible, RoleTypeNames.InaccessiblePartOf(named));
+                return (RequestHandlerKind.Inaccessible, RoleTypeNames.InaccessiblePartOf(compilation, named));
             }
         }
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.Generators;
 using Microsoft.CodeAnalysis;
 
@@ -14,8 +15,26 @@ internal static class RoleTypeNames
             SymbolDisplayMiscellaneousOptions.ExpandValueTuple
         );
 
-    /// <summary>The fully qualified name of <paramref name="type"/>. A generic definition keeps its type parameters.</summary>
-    public static string Of(ITypeSymbol type) => type.ToDisplayString(_Format);
+    /// <summary>
+    /// The fully qualified name of <paramref name="type"/>. A generic definition keeps its type parameters, and
+    /// <see langword="dynamic"/> is written as <see langword="object"/> so generated <see langword="typeof"/>
+    /// expressions compile and match the CLR type.
+    /// </summary>
+    public static string Of(ITypeSymbol type)
+    {
+        if (!_HasDynamic(type))
+        {
+            return type.ToDisplayString(_Format);
+        }
+
+        var text = new StringBuilder();
+        foreach (var part in type.ToDisplayParts(_Format))
+        {
+            text.Append(part.Symbol is IDynamicTypeSymbol ? "object" : part.ToString());
+        }
+
+        return text.ToString();
+    }
 
     /// <summary>The generic definitions of the generic base classes of <paramref name="type"/>.</summary>
     public static IEnumerable<string> GenericBasesOf(INamedTypeSymbol type)
@@ -45,25 +64,35 @@ internal static class RoleTypeNames
     /// The type to change: for <c>List&lt;Hidden&gt;</c> and <c>Outer&lt;Hidden&gt;.Inner</c> that is Hidden, because
     /// changing the rest does not help.
     /// </summary>
-    public static ITypeSymbol InaccessiblePartOf(ITypeSymbol type)
+    public static ITypeSymbol InaccessiblePartOf(Compilation compilation, ITypeSymbol type)
     {
         if (type is IArrayTypeSymbol array)
         {
-            return InaccessiblePartOf(array.ElementType);
+            return InaccessiblePartOf(compilation, array.ElementType);
         }
 
         for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
         {
             var argument = current.TypeArguments.FirstOrDefault(argument =>
-                !GeneratedCodeAccessibility.IsAccessible(argument)
+                !GeneratedCodeAccessibility.IsAccessible(compilation, argument)
             );
 
             if (argument is not null)
             {
-                return InaccessiblePartOf(argument);
+                return InaccessiblePartOf(compilation, argument);
             }
         }
 
         return type;
     }
+
+    private static bool _HasDynamic(ITypeSymbol type) =>
+        type switch
+        {
+            IDynamicTypeSymbol => true,
+            IArrayTypeSymbol array => _HasDynamic(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(_HasDynamic)
+                || (named.ContainingType is { } container && _HasDynamic(container)),
+            _ => false,
+        };
 }

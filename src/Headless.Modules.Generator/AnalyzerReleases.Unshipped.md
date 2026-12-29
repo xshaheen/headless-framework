@@ -28,7 +28,7 @@ HE001   | Headless.Modules.Generator | Error | Abstract type or interface as an 
 HE002   | Headless.Modules.Generator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.Generator | Error | Endpoint group is inaccessible to generated code
 HE005   | Headless.Modules.Generator | Warning | Endpoint group runs the Map method of another type
-HF001   | Headless.Modules.Generator | Error | Job class should be public or internal
+HF001   | Headless.Modules.Generator | Error | Job class or argument type is inaccessible to generated code
 HF003   | Headless.Modules.Generator | Error | Invalid cron expression
 HF004   | Headless.Modules.Generator | Error | Invalid job identity
 HF005   | Headless.Modules.Generator | Error | Duplicate job identity

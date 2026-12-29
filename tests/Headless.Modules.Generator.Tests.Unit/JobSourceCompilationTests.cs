@@ -281,6 +281,67 @@ public sealed class JobSourceCompilationTests
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_compile_and_deduplicate_jobs_with_named_value_tuple_arguments()
+    {
+        var (singleDiagnostics, _) = _Generate(
+            "Demo",
+            """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace Demo;
+
+            [Job("tuple.run")]
+            public sealed class TupleJob : IJob<List<(int Id, string Name)>>
+            {
+                public ValueTask ExecuteAsync(
+                    JobContext<List<(int Id, string Name)>> context,
+                    CancellationToken cancellationToken
+                ) => default;
+            }
+            """
+        );
+
+        singleDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+        var (duplicateDiagnostics, _) = _Generate(
+            "Demo",
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace Demo;
+
+            [Job("tuple.first")]
+            public sealed class FirstTupleJob : IJob<(int Id, string Name)>
+            {
+                public ValueTask ExecuteAsync(
+                    JobContext<(int Id, string Name)> context,
+                    CancellationToken cancellationToken
+                ) => default;
+            }
+
+            [Job("tuple.second")]
+            public sealed class SecondTupleJob : IJob<(int UserId, string FullName)>
+            {
+                public ValueTask ExecuteAsync(
+                    JobContext<(int UserId, string FullName)> context,
+                    CancellationToken cancellationToken
+                ) => default;
+            }
+            """
+        );
+
+        duplicateDiagnostics
+            .Where(diagnostic => string.Equals(diagnostic.Id, "HF011", StringComparison.Ordinal))
+            .Should()
+            .ContainSingle();
+    }
+
     private static (ImmutableArray<Diagnostic> Diagnostics, string Generated) _Generate(
         string assemblyName,
         string source
