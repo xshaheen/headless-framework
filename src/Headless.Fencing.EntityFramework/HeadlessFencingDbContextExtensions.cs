@@ -28,7 +28,8 @@ public static class HeadlessFencingDbContextExtensions
     /// <param name="dialect">The dialect of the context's database.</param>
     /// <param name="key">
     /// How the key maps to columns, or <see langword="null" /> to take it from a single-column primary key, bound in
-    /// the type its value converter stores, if it has one.
+    /// the type its value converter stores, if it has one. On SQL Server, the key columns must lead a primary key or an
+    /// unfiltered index (with text keys stored as <c>nvarchar</c>), or transitions fail with error 8622.
     /// </param>
     /// <param name="generationSequence">
     /// The name, unquoted and in the table's schema, of a sequence that issues generations across the whole store, or
