@@ -52,13 +52,16 @@ internal sealed partial class IdempotencyRetentionService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                // Read on every round, so an interval or runner delegation change through options reload applies next.
-                var current = options.CurrentValue;
-                var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
+                var waited = false;
 
                 try
                 {
-                    if (interval is null)
+                    // Read inside try on every round so an invalid runtime config reload logs and backs off instead of
+                    // crashing the hosted service.
+                    var current = options.CurrentValue;
+                    var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
+
+                    if (interval is null || interval.Value <= TimeSpan.Zero)
                     {
                         duty?.Dispose();
                         duty = null;
@@ -73,12 +76,16 @@ internal sealed partial class IdempotencyRetentionService(
                     if (duty is null || dutyInterval != interval.Value)
                     {
                         duty?.Dispose();
+                        duty = null;
+                        dutyInterval = null;
                         duty = _dutyElection.Declare(RetentionDuty, interval.Value);
                         dutyInterval = interval.Value;
                     }
 
                     // Waits first: at startup the provider's storage initializer may not have created the table yet.
-                    await Task.Delay(interval.Value, timeProvider, stoppingToken).ConfigureAwait(false);
+                    // Chunked so an unvalidated runtime reload above the .NET timer ceiling (~49.71 days) never throws.
+                    await _DelayAsync(interval.Value, timeProvider, stoppingToken).ConfigureAwait(false);
+                    waited = true;
 
                     if (!duty.ShouldRun())
                     {
@@ -99,12 +106,44 @@ internal sealed partial class IdempotencyRetentionService(
 #pragma warning restore CA1031
                 {
                     LogPurgeFailed(logger, e);
+
+                    if (!waited)
+                    {
+                        try
+                        {
+                            await Task.Delay(_DisabledRecheckInterval, timeProvider, stoppingToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                    }
                 }
             }
         }
         finally
         {
             duty?.Dispose();
+        }
+    }
+
+    private static async Task _DelayAsync(
+        TimeSpan duration,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken
+    )
+    {
+        var remaining = duration;
+
+        while (remaining > TimeSpan.Zero)
+        {
+            var chunk =
+                remaining > IdempotentOperationsOptions.MaxPurgeInterval
+                    ? IdempotentOperationsOptions.MaxPurgeInterval
+                    : remaining;
+            await Task.Delay(chunk, timeProvider, cancellationToken).ConfigureAwait(false);
+            remaining -= chunk;
         }
     }
 

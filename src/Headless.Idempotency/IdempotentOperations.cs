@@ -130,7 +130,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -172,7 +172,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -203,7 +203,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -231,7 +231,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -349,7 +349,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -380,7 +380,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -420,7 +420,7 @@ internal sealed class IdempotentOperations(
             }
             catch
             {
-                await unit.RollbackAsync().ConfigureAwait(false);
+                await _RollbackBestEffortAsync(unit).ConfigureAwait(false);
 
                 throw;
             }
@@ -436,5 +436,19 @@ internal sealed class IdempotentOperations(
 
             return replaced;
         }
+    }
+
+    private static async ValueTask _RollbackBestEffortAsync(IUnitOfWork unit)
+    {
+        try
+        {
+            await unit.RollbackAsync().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031, ERP022 // Unwinding a primary exception; a rollback fault on a broken connection must not mask it.
+        catch (Exception)
+        {
+            // Intentionally suppressed so the caller receives the primary failure.
+        }
+#pragma warning restore CA1031, ERP022
     }
 }

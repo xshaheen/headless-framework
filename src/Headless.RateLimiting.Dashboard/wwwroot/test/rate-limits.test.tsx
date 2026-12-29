@@ -398,6 +398,43 @@ describe('rate limits', () => {
     expect(screen.getByText(/window shown has closed/)).toBeTruthy()
   })
 
+  it('arms the stale-window timer from server closesInSeconds regardless of browser clock skew', async () => {
+    // Browser clock 1 hour ahead of server: lookup must stay active until server closesInSeconds elapses.
+    vi.setSystemTime(new Date(now.getTime() + 60 * 60 * 1000))
+    const actorAhead = user()
+    open({ lookups: [window(5)] })
+
+    await lookUp(actorAhead)
+    await screen.findByRole('region', { name: 'Lookup result' })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+
+    expect(screen.queryByText(/window shown has closed/)).toBeNull()
+    expect(resetButton().getAttribute('aria-disabled')).not.toBe('true')
+
+    act(() => {
+      vi.advanceTimersByTime(569 * 1000)
+    })
+    expect(screen.getByText(/window shown has closed/)).toBeTruthy()
+    expect(resetButton().getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('closes a window on server closesInSeconds even when the browser clock lags behind the server', async () => {
+    vi.setSystemTime(new Date(now.getTime() - 60 * 60 * 1000))
+    const actorBehind = user()
+    open({ lookups: [window(5)] })
+
+    await lookUp(actorBehind)
+    await screen.findByRole('region', { name: 'Lookup result' })
+
+    act(() => {
+      vi.advanceTimersByTime(569 * 1000)
+    })
+    expect(screen.getByText(/window shown has closed/)).toBeTruthy()
+    expect(resetButton().getAttribute('aria-disabled')).toBe('true')
+  })
+
   it('blocks a lookup with a blank subject', async () => {
     const actor = user()
     const { requests } = open()

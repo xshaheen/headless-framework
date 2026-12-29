@@ -758,6 +758,63 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         (await _ReadResultAsync(operations, key)).Should().Be("scrubbed");
     }
 
+    [Fact]
+    public async Task should_not_restart_and_undercount_replace_results_by_tag_after_a_partial_batch_conflict()
+    {
+        // given - two settled records share a tag under contract v1; the second record suffers 8 concurrent updates
+        // during ReplaceResultsByTagAsync so its per-key CAS loop exhausts after the first record is already replaced.
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var baseCache = services.GetRequiredService<ICache>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var key1 = _Key();
+        var key2 = _Key();
+        const string tag = "subject:partial-conflict";
+
+        foreach (var key in (string[])[key1, key2])
+        {
+            var admitted = await _AdmitAsync(operations, key);
+            await operations.AddTagAsync(admitted, tag, AbortToken);
+            await _CompleteAsync(operations, admitted, "original");
+        }
+
+        var key2CacheKey = CacheIdempotencyRecordStore.RecordKey(_Prefix, new IdempotencyRecordKey("", key2));
+        var conflictsRemaining = 8;
+        var (conflictingCache, control) = InterleavedCache.Wrap(baseCache);
+        control.BeforeEachReplace(async cacheKey =>
+        {
+            if (!string.Equals(cacheKey, key2CacheKey, StringComparison.Ordinal) || conflictsRemaining <= 0)
+            {
+                return;
+            }
+
+            conflictsRemaining--;
+            await operations.ReplaceResultAsync(
+                key2,
+                _Bytes($"concurrent-{conflictsRemaining}"),
+                _Contract,
+                cancellationToken: AbortToken
+            );
+        });
+
+        await using var scrubbingServices = _CreateServices(time, conflictingCache);
+        var scrubbing = scrubbingServices.GetRequiredService<IIdempotentOperations>();
+
+        // when
+        var act = async () =>
+            await scrubbing.ReplaceResultsByTagAsync(
+                tag,
+                _Bytes("scrubbed"),
+                "scrubbed.v1",
+                expectedContract: _Contract,
+                cancellationToken: AbortToken
+            );
+
+        // then - must not silently restart the whole batch via IdempotencyRecordConflictException and return 1
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Should().NotBeOfType<IdempotencyRecordConflictException>();
+    }
+
     private static ServiceProvider _CreateServices(FakeTimeProvider? time = null, ICache? sharedCache = null)
     {
         var services = new ServiceCollection();

@@ -426,7 +426,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                     insertedRow.RetentionUntil,
                     // Lease and retention are positive and run from the database clock.
                     IsRetentionElapsed: false,
-                    IsLeaseLive: true
+                    IsLeaseLive: true,
+                    LastGeneration: insertedRow.Generation
                 );
             }
 
@@ -498,6 +499,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             row.RetentionUntil,
             IsRetentionElapsed: row.RetentionUntil <= now,
             IsLeaseLive: leaseExpiresAt > now,
+            LastGeneration: row.Generation,
             row.RecoveryPoint
         );
     }
@@ -764,8 +766,11 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 var state = (RowLeaseState)reader.GetInt16(0);
                 var retentionUntil = await reader.GetFieldValueAsync<DateTimeOffset>(1, ct).ConfigureAwait(false);
                 var now = await reader.GetFieldValueAsync<DateTimeOffset>(2, ct).ConfigureAwait(false);
+                var isLive = reader.GetInt32(3) == 1;
 
-                if (retentionUntil <= now)
+                // A live attempt keeps its record active past retention (matching AdmitAsync, InspectAsync, and
+                // PurgeAsync), so it stays Pending until its lease ends.
+                if (retentionUntil <= now && !isLive)
                 {
                     return IdempotencyPeekStatus.Absent;
                 }
@@ -777,7 +782,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
                 // A waiter polls this to learn when it may take the key, so a record no attempt holds (never admitted,
                 // released, or its lease expired) must read differently from one an attempt is still running under.
-                return reader.GetInt32(3) == 1 ? IdempotencyPeekStatus.Pending : IdempotencyPeekStatus.Released;
+                return isLive ? IdempotencyPeekStatus.Pending : IdempotencyPeekStatus.Released;
             },
             cancellationToken
         );

@@ -40,9 +40,9 @@ internal sealed class InMemoryIdempotencyRecordStore(
     // No holder: an admission is granted only to a record no live attempt holds, so no retried grant needs matching.
     private static readonly LeaseGrantOptions _AdmitOptions = new();
 
-    // Tracks keys staged inside each active unit so ReplaceResultsByTagAsync observes writes made earlier in the same
-    // unit alongside committed rows without widening UnitRowTransaction's API surface.
-    private readonly ConditionalWeakTable<IUnitOfWork, UnitStagedKeys> _unitStagedKeys = [];
+    // Tracks keys locked and staged inside each active unit so ReplaceResultsByTagAsync observes writes made earlier
+    // in the same unit and never unlocks a key the unit already locked (such as a FenceAsync lock).
+    private readonly ConditionalWeakTable<IUnitOfWork, UnitTrackedKeys> _unitTrackedKeys = [];
 
     private InMemoryRowTable<IdempotencyRecordKey, InMemoryIdempotencyRecord> Table => storage.Table;
 
@@ -323,7 +323,15 @@ internal sealed class InMemoryIdempotencyRecordStore(
         // and a unit's uncommitted writes are invisible to it.
         var now = timeProvider.GetUtcNow();
 
-        if (Table.Read(key) is not { } record || record.RetentionUntil <= now)
+        if (Table.Read(key) is not { } record)
+        {
+            return ValueTask.FromResult(IdempotencyPeekStatus.Absent);
+        }
+
+        var isLive = _IsLive(record.Lease, now);
+
+        // A live attempt keeps its record active past retention (matching AdmitAsync, InspectAsync, and PurgeAsync).
+        if (record.RetentionUntil <= now && !isLive)
         {
             return ValueTask.FromResult(IdempotencyPeekStatus.Absent);
         }
@@ -333,9 +341,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
             return ValueTask.FromResult(IdempotencyPeekStatus.Completed);
         }
 
-        return ValueTask.FromResult(
-            _IsLive(record.Lease, now) ? IdempotencyPeekStatus.Pending : IdempotencyPeekStatus.Released
-        );
+        return ValueTask.FromResult(isLive ? IdempotencyPeekStatus.Pending : IdempotencyPeekStatus.Released);
     }
 
     public ValueTask<IdempotentResult?> GetResultAsync(
@@ -549,22 +555,20 @@ internal sealed class InMemoryIdempotencyRecordStore(
         Argument.IsNotNull(contract);
 
         var transaction = Table.Join(unitOfWork);
+        var tracked = _unitTrackedKeys.GetOrCreateValue(unitOfWork);
         var candidates = new HashSet<IdempotencyRecordKey>();
         var stagedKeys = new HashSet<IdempotencyRecordKey>();
 
-        if (_unitStagedKeys.TryGetValue(unitOfWork, out var unitKeys))
+        foreach (var key in tracked.SnapshotStaged())
         {
-            foreach (var key in unitKeys.Snapshot())
-            {
-                stagedKeys.Add(key);
+            stagedKeys.Add(key);
 
-                if (
-                    string.Equals(key.TenantId, tenantId, StringComparison.Ordinal)
-                    && _HasCandidateTag(transaction.Read(key), tag)
-                )
-                {
-                    candidates.Add(key);
-                }
+            if (
+                string.Equals(key.TenantId, tenantId, StringComparison.Ordinal)
+                && _HasCandidateTag(transaction.Read(key), tag)
+            )
+            {
+                candidates.Add(key);
             }
         }
 
@@ -595,6 +599,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
 
         foreach (var key in ordered)
         {
+            var alreadyHeld = tracked.IsLocked(key);
             await transaction.LockAsync(key, cancellationToken).ConfigureAwait(false);
             var current = transaction.Read(key);
 
@@ -609,9 +614,10 @@ internal sealed class InMemoryIdempotencyRecordStore(
                         Result = new IdempotentResult(result.Span, contract),
                     }
                 );
+                tracked.AddLocked(key);
                 replaced++;
             }
-            else
+            else if (!alreadyHeld)
             {
                 transaction.Unlock(key);
             }
@@ -628,7 +634,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
     )
     {
         transaction.Stage(key, record);
-        _unitStagedKeys.GetOrCreateValue(unitOfWork).Add(key);
+        _unitTrackedKeys.GetOrCreateValue(unitOfWork).AddStaged(key);
     }
 
     private static bool _HasCandidateTag(InMemoryIdempotencyRecord? record, string tag)
@@ -647,24 +653,41 @@ internal sealed class InMemoryIdempotencyRecordStore(
             );
     }
 
-    private sealed class UnitStagedKeys
+    private sealed class UnitTrackedKeys
     {
         private readonly Lock _gate = new();
-        private readonly HashSet<IdempotencyRecordKey> _keys = [];
+        private readonly HashSet<IdempotencyRecordKey> _locked = [];
+        private readonly HashSet<IdempotencyRecordKey> _staged = [];
 
-        public void Add(IdempotencyRecordKey key)
+        public void AddLocked(IdempotencyRecordKey key)
         {
             lock (_gate)
             {
-                _keys.Add(key);
+                _locked.Add(key);
             }
         }
 
-        public IdempotencyRecordKey[] Snapshot()
+        public bool IsLocked(IdempotencyRecordKey key)
         {
             lock (_gate)
             {
-                return [.. _keys];
+                return _locked.Contains(key);
+            }
+        }
+
+        public void AddStaged(IdempotencyRecordKey key)
+        {
+            lock (_gate)
+            {
+                _staged.Add(key);
+            }
+        }
+
+        public IdempotencyRecordKey[] SnapshotStaged()
+        {
+            lock (_gate)
+            {
+                return [.. _staged];
             }
         }
     }
@@ -683,6 +706,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
 
         var transaction = Table.Join(unitOfWork);
         await transaction.LockAsync(key, cancellationToken).ConfigureAwait(false);
+        _unitTrackedKeys.GetOrCreateValue(unitOfWork).AddLocked(key);
 
         return transaction;
     }
@@ -705,6 +729,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
             record.RetentionUntil,
             IsRetentionElapsed: record.RetentionUntil <= now,
             IsLeaseLive: leaseExpiresAt > now,
+            LastGeneration: lease.Generation,
             record.RecoveryPoint
         );
     }

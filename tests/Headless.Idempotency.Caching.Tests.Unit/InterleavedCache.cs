@@ -20,6 +20,7 @@ internal class InterleavedCache : DispatchProxy
     private int _writesLeft;
     private Func<Task>? _after;
     private string? _afterMethod;
+    private Func<string, Task>? _beforeEachReplace;
 
     /// <summary>Wraps <paramref name="inner" />; every call passes straight through until an action is set.</summary>
     public static (ICache Cache, InterleavedCache Control) Wrap(ICache inner)
@@ -48,9 +49,24 @@ internal class InterleavedCache : DispatchProxy
         _after = action;
     }
 
+    /// <summary>Runs <paramref name="action" /> before every <see cref="ICache.TryReplaceIfEqualAsync{T}" /> call.</summary>
+    public void BeforeEachReplace(Func<string, Task> action)
+    {
+        _beforeEachReplace = action;
+    }
+
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         var method = targetMethod ?? throw new InvalidOperationException("The proxy was called with no method.");
+
+        if (
+            _beforeEachReplace is { } beforeEachReplace
+            && string.Equals(method.Name, nameof(ICache.TryReplaceIfEqualAsync), StringComparison.Ordinal)
+            && args is [string cacheKey, ..]
+        )
+        {
+            return _Interleave(() => beforeEachReplace(cacheKey), method, args, after: null);
+        }
 
         if (_after is { } after && string.Equals(method.Name, _afterMethod, StringComparison.Ordinal))
         {

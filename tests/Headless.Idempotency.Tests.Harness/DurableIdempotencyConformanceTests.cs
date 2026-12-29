@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Idempotency;
+using Headless.UnitOfWork;
+
 namespace Tests;
 
 /// <summary>
@@ -30,9 +33,28 @@ public abstract class DurableIdempotencyConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
-    public override Task should_answer_stale_to_an_older_attempt_renewing_after_a_newer_one_released()
+    public virtual async Task should_answer_stale_to_an_older_attempt_fencing_after_a_newer_one_released()
     {
-        return base.should_answer_stale_to_an_older_attempt_renewing_after_a_newer_one_released();
+        var key = CreateKey();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var older = await AdmitAsync(host, key);
+        await Fixture.ShiftLeaseIntoPastAsync(HostKey(key), LongLease + TimeSpan.FromMinutes(1), AbortToken);
+        var newer = await AdmitAsync(host, key);
+        newer.IsTakeover.Should().BeTrue();
+        (await host.Operations.ReleaseAsync(newer, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
+
+        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+
+        var fenceOlder = async () => await unit.Unit.Idempotency.FenceAsync(older, AbortToken);
+        (await fenceOlder.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        var fenceNewer = async () => await unit.Unit.Idempotency.FenceAsync(newer, AbortToken);
+        (await fenceNewer.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Released);
     }
 
     [Fact]

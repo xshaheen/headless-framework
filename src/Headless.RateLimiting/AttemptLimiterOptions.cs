@@ -68,16 +68,13 @@ internal sealed class AttemptLimiterOptionsValidator : AbstractValidator<Attempt
         RuleForEach(x => x.Purposes)
             .ChildRules(entry =>
             {
-                entry
-                    .RuleFor(x => x.Key)
-                    .NotEmpty()
-                    .Must(static name => !string.IsNullOrWhiteSpace(name))
-                    .WithMessage("A declared attempt purpose must not be blank.");
+                entry.RuleFor(x => x.Key).NotEmpty().WithMessage("A declared attempt purpose must not be blank.");
 
                 entry.RuleFor(x => x.Value).NotNull().WithMessage("A declared attempt purpose needs a quota.");
             });
 
         RuleFor(x => x.SubjectKey)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(_HasMinimumLength)
             .WithMessage(
@@ -86,8 +83,13 @@ internal sealed class AttemptLimiterOptionsValidator : AbstractValidator<Attempt
             );
     }
 
-    private static bool _HasMinimumLength(string value)
+    private static bool _HasMinimumLength(string? value)
     {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
         var buffer = new byte[(value.Length * 3 / 4) + 3];
 
         return Convert.TryFromBase64String(value, buffer, out var written)

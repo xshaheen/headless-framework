@@ -101,7 +101,7 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
         });
 
         seen.Should().Equal((string?)null);
-        idempotency!.Scope.Should().Be("idem::POST:/v1/test:k1");
+        idempotency!.Scope.Should().Be("idem:v2:0::4:POST:8:/v1/test:0::2:k1");
     }
 
     [Fact]

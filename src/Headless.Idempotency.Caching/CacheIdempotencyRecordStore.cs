@@ -333,8 +333,7 @@ internal sealed class CacheIdempotencyRecordStore(
             }
 
             var now = timeProvider.GetUtcNow();
-            var isLive = record.LeaseExpiresAt > now;
-            var status = IdempotencyLeaseClassifier.Classify(record.Status, record.Generation, isLive, generation);
+            var status = _Classify(record, now, generation);
 
             switch (status)
             {
@@ -372,7 +371,16 @@ internal sealed class CacheIdempotencyRecordStore(
         var (_, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
 
-        if (record is null || record.RetentionUntil <= now)
+        if (record is null)
+        {
+            return IdempotencyPeekStatus.Absent;
+        }
+
+        var isLive =
+            record is { Status: IdempotencyRecordStatus.Pending, Generation: not null } && record.LeaseExpiresAt > now;
+
+        // A live attempt keeps its record active past retention (matching AdmitAsync, InspectAsync, and PurgeAsync).
+        if (record.RetentionUntil <= now && !isLive)
         {
             return IdempotencyPeekStatus.Absent;
         }
@@ -382,9 +390,7 @@ internal sealed class CacheIdempotencyRecordStore(
             return IdempotencyPeekStatus.Completed;
         }
 
-        return record.Generation is not null && record.LeaseExpiresAt > now
-            ? IdempotencyPeekStatus.Pending
-            : IdempotencyPeekStatus.Released;
+        return isLive ? IdempotencyPeekStatus.Pending : IdempotencyPeekStatus.Released;
     }
 
     public async ValueTask<IdempotentResult?> GetResultAsync(
@@ -604,7 +610,13 @@ internal sealed class CacheIdempotencyRecordStore(
 
                 if (attempt >= _MaxRenewAttempts)
                 {
-                    throw new IdempotencyRecordConflictException(recordKey);
+                    // Earlier keys in the batch may already be committed in the cache, so never throw
+                    // IdempotencyRecordConflictException (which signals a rolled-back whole-unit retry to
+                    // IdempotentOperations and would re-run the batch from zero and under-report replaced keys).
+                    throw new InvalidOperationException(
+                        $"Could not replace the idempotency record for key '{recordKey.Key}' after {_MaxRenewAttempts} "
+                            + "concurrent modifications; retry the tag replacement to finish any remaining keys."
+                    );
                 }
             }
         }
@@ -812,6 +824,7 @@ internal sealed class CacheIdempotencyRecordStore(
             record.RetentionUntil,
             IsRetentionElapsed: record.RetentionUntil <= now,
             IsLeaseLive: record.LeaseExpiresAt > now,
+            LastGeneration: record.HighestGeneration,
             record.RecoveryPoint is null
                 ? null
                 : new IdempotentRecoveryPoint(

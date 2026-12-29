@@ -450,6 +450,218 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         duty.DidNotReceive().RecordProgress();
     }
 
+    [Fact]
+    public async Task should_wait_without_spinning_when_purge_interval_reloads_above_max_timer_duration()
+    {
+        // given - runtime options reload sets PurgeInterval above uint.MaxValue - 1 ms (~49.71 days)
+        _options.PurgeInterval = TimeSpan.FromDays(60);
+        var purged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                purged.TrySetResult();
+                return ValueTask.FromResult(0);
+            });
+        using var service = _Service();
+
+        // when - service arms a chunked timer instead of throwing ArgumentOutOfRangeException in a tight loop
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var firstDelay = await _time.WaitForTimerAsync(AbortToken);
+            firstDelay.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+            _time.Advance(firstDelay);
+
+            var secondDelay = await _time.WaitForTimerAsync(AbortToken);
+            _time.Advance(secondDelay);
+
+            await purged.Task.Bounded();
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then
+        await _store.Received(1).PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_log_and_recover_when_options_current_value_throws_on_invalid_reload()
+    {
+        // given - first CurrentValue read throws OptionsValidationException, subsequent reads return valid options
+        var reads = 0;
+        var purged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                purged.TrySetResult();
+                return ValueTask.FromResult(0);
+            });
+        var monitor = Substitute.For<IOptionsMonitor<IdempotentOperationsOptions>>();
+        monitor.CurrentValue.Returns(_ =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                throw new OptionsValidationException(
+                    string.Empty,
+                    typeof(IdempotentOperationsOptions),
+                    ["Invalid reload"]
+                );
+            }
+
+            return _options;
+        });
+        using var service = new IdempotencyRetentionService(
+            _store,
+            monitor,
+            _time,
+            NullLogger<IdempotencyRetentionService>.Instance
+        );
+
+        // when
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var backoff = await _time.WaitForTimerAsync(AbortToken);
+            backoff.Should().Be(TimeSpan.FromMinutes(1));
+            _time.Advance(backoff);
+
+            var interval = await _time.WaitForTimerAsync(AbortToken);
+            interval.Should().Be(_Interval);
+            _time.Advance(interval);
+
+            await purged.Task.Bounded();
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then
+        await _store.Received(1).PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_back_off_without_purging_when_purge_interval_reloads_to_non_positive()
+    {
+        // given
+        _options.PurgeInterval = TimeSpan.Zero;
+        var purged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                purged.TrySetResult();
+                return ValueTask.FromResult(0);
+            });
+        using var service = _Service();
+
+        // when
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var backoff = await _time.WaitForTimerAsync(AbortToken);
+            backoff.Should().Be(TimeSpan.FromMinutes(1));
+            _options.PurgeInterval = _Interval;
+            _time.Advance(backoff);
+
+            var interval = await _time.WaitForTimerAsync(AbortToken);
+            interval.Should().Be(_Interval);
+            _time.Advance(interval);
+
+            await purged.Task.Bounded();
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then
+        await _store.Received(1).PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_redeclare_live_duty_when_declare_fails_and_interval_reverts()
+    {
+        // given - shared store with cluster duty election whose Declare throws on a bad reloaded interval
+        _store.Info.Returns(new IdempotencyStoreInfo("postgres", "db", PurgeDeletesRecords: true));
+        var firstDutyDisposed = false;
+        var firstDuty = Substitute.For<IClusterDuty>();
+        firstDuty.ShouldRun().Returns(_ => firstDutyDisposed ? throw new ObjectDisposedException("duty") : true);
+        firstDuty.When(x => x.Dispose()).Do(_ => firstDutyDisposed = true);
+
+        var secondDuty = Substitute.For<IClusterDuty>();
+        secondDuty.ShouldRun().Returns(true);
+
+        var declareCalls = 0;
+        var election = Substitute.For<IClusterDutyElection>();
+        election
+            .Declare(IdempotencyRetentionService.RetentionDuty, Arg.Any<TimeSpan>())
+            .Returns(call =>
+            {
+                var iv = call.ArgAt<TimeSpan>(1);
+                var count = Interlocked.Increment(ref declareCalls);
+                if (count == 1)
+                {
+                    return firstDuty;
+                }
+
+                if (iv == TimeSpan.FromHours(2))
+                {
+                    throw new OverflowException("simulated declare overflow");
+                }
+
+                return secondDuty;
+            });
+
+        var purgeCount = 0;
+        var secondPurged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref purgeCount) == 2)
+                {
+                    secondPurged.TrySetResult();
+                }
+
+                return ValueTask.FromResult(0);
+            });
+        using var service = _Service(election);
+
+        // when - first purge succeeds, reload changes interval so Declare throws after disposing firstDuty, then reverts
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var firstDelay = await _time.WaitForTimerAsync(AbortToken);
+            _options.PurgeInterval = TimeSpan.FromHours(2);
+            _time.Advance(firstDelay);
+
+            var backoff = await _time.WaitForTimerAsync(AbortToken);
+            backoff.Should().Be(TimeSpan.FromMinutes(1));
+            _options.PurgeInterval = _Interval;
+            _time.Advance(backoff);
+
+            var recoveredDelay = await _time.WaitForTimerAsync(AbortToken);
+            recoveredDelay.Should().Be(_Interval);
+            _time.Advance(recoveredDelay);
+
+            await secondPurged.Task.Bounded();
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then - service re-declared a fresh duty instead of reusing the disposed firstDuty
+        firstDutyDisposed.Should().BeTrue();
+        declareCalls.Should().Be(3);
+        secondDuty.Received(1).RecordProgress();
+    }
+
     private IdempotencyRetentionService _Service(IClusterDutyElection? dutyElection = null)
     {
         var monitor = Substitute.For<IOptionsMonitor<IdempotentOperationsOptions>>();

@@ -78,6 +78,7 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
         // then
         state.Inserted.Should().BeTrue();
         state.Generation.Should().BePositive();
+        state.LastGeneration.Should().Be(state.Generation);
         state.LeaseExpiresAt.Should().NotBeNull();
         state.IsLeaseLive.Should().BeTrue();
         admitCommands.Should().Be(1, "first-time admission inserts and grants the lease in one SQL command");

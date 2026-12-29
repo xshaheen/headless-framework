@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Context;
+using Headless.Hosting;
 using Headless.Http;
 using Microsoft.AspNetCore.Http;
 
@@ -120,8 +121,8 @@ public sealed class HttpIdempotencyOptions
     /// <remarks>
     /// <para>
     /// Set to <see langword="false"/> for endpoints that legitimately accept anonymous traffic
-    /// (webhook receivers, OAuth callbacks). The key scope falls back to
-    /// <c>idem::{method}:{path}{?query}:{key}</c>, and the store keys every anonymous record under
+    /// (webhook receivers, OAuth callbacks). The key scope falls back to the length-prefixed
+    /// <c>idem:v2:0::...</c> format (empty user segment), and the store keys every anonymous record under
     /// the host scope (no tenant), whatever tenant pre-auth resolution routed the request to: a
     /// caller-controlled host or header must not choose a tenant's namespace.
     /// </para>
@@ -189,9 +190,10 @@ public sealed class HttpIdempotencyOptions
 
     /// <summary>
     /// Derives the key scope from the <see cref="HttpContext"/> and the raw idempotency key header value.
-    /// When <see langword="null"/>, the default <c>idem:{userId}:{method}:{path}{?query}:{key}</c>
-    /// derivation is used (query string is included so endpoints that branch on query parameters
-    /// don't cross-replay when the same key is reused across sub-modes). Returning an empty string
+    /// When <see langword="null"/>, the default length-prefixed
+    /// <c>idem:v2:{userLen}:{user}:{methodLen}:{method}:{pathLen}:{path}:{queryLen}:{?query}:{keyLen}:{key}</c>
+    /// derivation is used (query string is a separate segment so endpoints that branch on query parameters
+    /// don't cross-replay and colons or query characters in segments never collide). Returning an empty string
     /// skips idempotency for the request.
     /// </summary>
     /// <remarks>
@@ -328,7 +330,9 @@ internal sealed class HttpIdempotencyOptionsValidator : AbstractValidator<HttpId
 
     public HttpIdempotencyOptionsValidator()
     {
-        RuleFor(x => x.Retention).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.Retention)
+            .GreaterThanOrEqualTo(TimeSpan.FromMicroseconds(1))
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
         RuleFor(x => x.MaxBodySizeForHashing)
             .GreaterThan(0)
             .LessThanOrEqualTo(_MaxBodySizeForHashingCap)

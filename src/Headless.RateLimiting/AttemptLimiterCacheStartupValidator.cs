@@ -21,47 +21,17 @@ internal sealed class AttemptLimiterCacheStartupValidator(
     string? limiterName = null
 ) : IHeadlessStartupValidator
 {
-    private readonly string _requiredBy = limiterName is null
-        ? "Headless attempt limiter counters"
-        : $"Headless attempt limiter '{limiterName}' counters";
-
     /// <inheritdoc/>
-    /// <exception cref="MissingRequiredServiceException">The selected cache has no registration.</exception>
-    /// <exception cref="InvalidOperationException">The selected cache is neither an <see cref="IRemoteCache"/> nor an <see cref="IInMemoryCache"/>.</exception>
+    /// <exception cref="MissingRequiredServiceException">The built-in limiter's selected cache has no registration.</exception>
+    /// <exception cref="InvalidOperationException">The built-in limiter's selected cache is neither an <see cref="IRemoteCache"/> nor an <see cref="IInMemoryCache"/>.</exception>
     public Task ValidateAsync(CancellationToken cancellationToken)
     {
-        // Probe the registration before resolving anything, so a missing cache is reported as missing rather than as
-        // whatever the container throws for it.
-        var cacheName = options.Value.CacheName;
+        // Trigger options validation eagerly so invalid options fail startup even under a custom IAttemptLimiter.
+        _ = options.Value;
 
-        if (cacheName is null)
-        {
-            var isService = services.GetRequiredService<IServiceProviderIsService>();
-
-            if (!isService.IsService(typeof(IRemoteCache)) && !isService.IsService(typeof(ICache)))
-            {
-                _Throw(
-                    "ICache",
-                    "Call AddHeadlessCaching(...) with a shared provider (UseRedis, or UseHybrid with AddRedisTier); "
-                        + "UseInMemory counts per process."
-                );
-            }
-        }
-        else if (
-            !services.GetRequiredService<IServiceProviderIsKeyedService>().IsKeyedService(typeof(ICache), cacheName)
-        )
-        {
-            _Throw(
-                $"attempt limiter cache '{cacheName}'",
-                $"Add setup.AddNamed(\"{cacheName}\", ...) inside AddHeadlessCaching(...), or leave "
-                    + $"{nameof(AttemptLimiterOptions)}.{nameof(AttemptLimiterOptions.CacheName)} null to use the "
-                    + "default cache."
-            );
-        }
-
-        // A cache's tier is only known from the instance, so resolve it, through the limiter: the built-in limiter's
-        // factory refuses a multi-tier cache, and a custom limiter keeps its counters wherever it chooses. Resolving
-        // makes no call to the store.
+        // Resolve the active limiter first: a custom IAttemptLimiter keeps its counters wherever it chooses and does
+        // not require ICache; the built-in CacheAttemptLimiter resolves IAttemptLimiterStore -> ResolveCache, which
+        // validates both registration and single-tier constraints without calling the store.
         _ = limiterName is null
             ? services.GetRequiredService<IAttemptLimiter>()
             : services.GetRequiredKeyedService<IAttemptLimiter>(limiterName);
@@ -71,32 +41,61 @@ internal sealed class AttemptLimiterCacheStartupValidator(
 
     /// <summary>
     /// The cache the built-in limiter counts in: the one <see cref="AttemptLimiterOptions.CacheName"/> names, else the
-    /// remote tier when one is registered, else the default cache. It must be single-tier.
+    /// remote tier when one is registered, else the default cache. It must be registered and single-tier.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The selected cache is missing or is not single-tier.</exception>
-    internal static ICache ResolveCache(IServiceProvider provider, AttemptLimiterOptions options)
+    /// <exception cref="MissingRequiredServiceException">The selected cache has no registration.</exception>
+    /// <exception cref="InvalidOperationException">The selected cache is not single-tier.</exception>
+    internal static ICache ResolveCache(
+        IServiceProvider provider,
+        AttemptLimiterOptions options,
+        string? limiterName = null
+    )
     {
+        var requiredBy = limiterName is null
+            ? "Headless attempt limiter counters"
+            : $"Headless attempt limiter '{limiterName}' counters";
+
+        ICache cache;
+        string selection;
+
+        if (options.CacheName is { } name)
+        {
+            cache = provider.GetKeyedService<ICache>(name)
+                ?? throw _MissingCache(
+                    $"attempt limiter cache '{name}'",
+                    requiredBy,
+                    $"Add setup.AddNamed(\"{name}\", ...) inside AddHeadlessCaching(...), or leave "
+                        + $"{_CacheNameOption} null to use the default cache."
+                );
+            selection = $"The cache registered under the name '{name}' that {_CacheNameOption} names";
+        }
+        else
+        {
+            cache = provider.GetService<IRemoteCache>()
+                ?? provider.GetService<ICache>()
+                ?? throw _MissingCache(
+                    "ICache",
+                    requiredBy,
+                    "Call AddHeadlessCaching(...) with a shared provider (UseRedis, or UseHybrid with AddRedisTier); "
+                        + "UseInMemory counts per process."
+                );
+            selection = "The default cache";
+        }
+
         // Peek reads and operator resets must reach the shared counter. A hybrid answers a failed remote read as a
         // miss (count 0, not locked out) and reports a removal it only queued for replay as done. The remote tier also
         // spares each attempt the hybrid's local write and invalidation broadcast.
-        var (cache, selection) = options.CacheName is { } name
-            ? (
-                provider.GetRequiredKeyedService<ICache>(name),
-                $"The cache registered under the name '{name}' that {_CacheNameOption} names"
-            )
-            : (provider.GetRemoteOrDefaultCache(), "The default cache");
-
         return cache.RequireSingleTier(selection, "Attempt limiter counters", _CacheNameOption);
     }
 
     private const string _CacheNameOption =
         $"{nameof(AttemptLimiterOptions)}.{nameof(AttemptLimiterOptions.CacheName)}";
 
-    private void _Throw(string service, string remedy)
+    private static MissingRequiredServiceException _MissingCache(string service, string requiredBy, string remedy)
     {
-        throw new MissingRequiredServiceException(
-            $"Headless startup validation failed: {service} is not registered (required by {_requiredBy}). {remedy}",
-            [new RequiredServiceRegistration(typeof(ICache), _requiredBy, remedy)]
+        return new MissingRequiredServiceException(
+            $"Headless startup validation failed: {service} is not registered (required by {requiredBy}). {remedy}",
+            [new RequiredServiceRegistration(typeof(ICache), requiredBy, remedy)]
         );
     }
 }

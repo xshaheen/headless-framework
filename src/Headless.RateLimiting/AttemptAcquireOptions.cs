@@ -69,12 +69,29 @@ public sealed class AttemptAcquireOptions
                 exception
                 is TimeoutException
                     or AttemptLimiterUnavailableException { InnerException: TimeoutException };
-            OnStoreUnavailable?.Invoke(new AttemptStoreFailureContext(purpose, timedOut, exception));
             logger?.LogAttemptStoreUnavailable(
                 timedOut ? "timeout" : "error",
                 purpose,
                 exception.GetType().FullName ?? exception.GetType().Name
             );
+
+            if (OnStoreUnavailable is { } onStoreUnavailable)
+            {
+                try
+                {
+                    onStoreUnavailable(new AttemptStoreFailureContext(purpose, timedOut, exception));
+                }
+#pragma warning disable CA1031 // Observational callback must never defeat FailOpen or replace AttemptLimiterUnavailableException.
+                catch (Exception callbackException)
+#pragma warning restore CA1031
+                {
+                    logger?.LogAttemptStoreUnavailableCallbackFailed(
+                        purpose,
+                        callbackException.GetType().FullName ?? callbackException.GetType().Name,
+                        callbackException
+                    );
+                }
+            }
 
             if (StoreFailureBehavior == AttemptStoreFailureBehavior.FailOpen)
             {

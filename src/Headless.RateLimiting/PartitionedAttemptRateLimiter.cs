@@ -203,4 +203,17 @@ internal static partial class PartitionedAttemptRateLimiterLoggerExtensions
         string purpose,
         string exceptionType
     );
+
+    [LoggerMessage(
+        EventId = 2,
+        EventName = "AttemptStoreUnavailableCallbackFailed",
+        Level = LogLevel.Warning,
+        Message = "OnStoreUnavailable callback failed for purpose '{Purpose}' ({ExceptionType})."
+    )]
+    internal static partial void LogAttemptStoreUnavailableCallbackFailed(
+        this ILogger logger,
+        string purpose,
+        string exceptionType,
+        Exception exception
+    );
 }

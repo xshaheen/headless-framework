@@ -376,6 +376,55 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
             .Be("race-scrubbed");
     }
 
+    [Fact]
+    public async Task should_keep_fence_lock_when_replace_results_by_tag_skips_the_fenced_active_key_in_the_same_unit()
+    {
+        // given - an active record tagged with subject:fenced
+        await using var services = _CreateServices();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var factory = services.GetRequiredService<IUnitOfWorkFactory>();
+        var admitted = await _AdmitAsync(operations, _Fingerprint);
+        await operations.AddTagAsync(admitted, "subject:fenced", AbortToken);
+
+        // when - one unit fences the active key and then scrubs the same tag (skipping the active key)
+        Task<IdempotentLeaseStatus>? concurrentRelease = null;
+
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                (
+                    await unit.Idempotency.ReplaceResultsByTagAsync(
+                        "subject:fenced",
+                        Encoding.UTF8.GetBytes("scrubbed"),
+                        _Contract,
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .Should()
+                    .Be(0);
+
+                // then - the fence lock must stay held until the unit ends, blocking a concurrent release
+#pragma warning disable HF2005 // The rival release runs outside the unit on purpose, to wait on the record that the unit holds.
+                concurrentRelease = operations.ReleaseAsync(admitted, AbortToken).AsTask();
+#pragma warning restore HF2005
+                concurrentRelease.IsCompleted.Should().BeFalse("the unit still holds the fence lock on the active key");
+
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Encoding.UTF8.GetBytes("committed"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                );
+            },
+            AbortToken
+        );
+
+        (await concurrentRelease!.WaitAsync(_Returns, AbortToken))
+            .Should()
+            .Be(IdempotentLeaseStatus.Completed, "the blocked release resumes only after the fenced unit completes");
+    }
+
     private Task<IdempotentAdmission> _AdmitAsync(IIdempotentOperations operations, IdempotencyFingerprint fingerprint)
     {
         return operations

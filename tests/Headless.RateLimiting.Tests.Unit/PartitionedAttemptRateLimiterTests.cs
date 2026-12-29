@@ -265,4 +265,68 @@ public sealed class PartitionedAttemptRateLimiterTests : TestBase
             .DidNotReceiveWithAnyArgs()
             .AcquireAsync(default!, default!, default!, Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task should_log_and_preserve_failure_policy_when_on_store_unavailable_callback_throws()
+    {
+        using var logs = new RecordingLoggerProvider();
+        var limiter = Substitute.For<IAttemptLimiter>();
+        var storeFailure = new AttemptLimiterUnavailableException("http:api", new InvalidOperationException("down"));
+        limiter
+            .AcquireAsync("http:api", "user-1", _Quota, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<AttemptResult>>(_ => throw storeFailure);
+
+        // FailOpen: a throwing observational callback must not turn load shedding into a 500 or skip the warning log.
+        await using var failOpen = new PartitionedAttemptRateLimiter<string>(
+            limiter,
+            subject => new AttemptPartition("http:api", subject, _Quota),
+            new PartitionedAttemptRateLimiterOptions
+            {
+                StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+                OnStoreUnavailable = static _ => throw new InvalidOperationException("telemetry sink failed"),
+            },
+            logs.CreateLogger<PartitionedAttemptRateLimiter<string>>()
+        );
+
+        using var openLease = await failOpen.AcquireAsync("user-1", cancellationToken: AbortToken);
+        openLease.IsAcquired.Should().BeTrue();
+
+        // FailClosed: a throwing callback must not replace AttemptLimiterUnavailableException.
+        await using var failClosed = new PartitionedAttemptRateLimiter<string>(
+            limiter,
+            subject => new AttemptPartition("http:api", subject, _Quota),
+            new PartitionedAttemptRateLimiterOptions
+            {
+                StoreFailureBehavior = AttemptStoreFailureBehavior.FailClosed,
+                OnStoreUnavailable = static _ => throw new InvalidOperationException("telemetry sink failed"),
+            },
+            logs.CreateLogger<PartitionedAttemptRateLimiter<string>>()
+        );
+
+        var closedAct = async () => await failClosed.AcquireAsync("user-1", cancellationToken: AbortToken);
+        (await closedAct.Should().ThrowAsync<AttemptLimiterUnavailableException>())
+            .Which.Should()
+            .BeSameAs(storeFailure);
+
+        // Direct AcquireAsync with AttemptAcquireOptions also preserves FailOpen / FailClosed.
+        var directOpen = await limiter.AcquireAsync(
+            "http:api",
+            "user-1",
+            _Quota,
+            new AttemptAcquireOptions
+            {
+                StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen,
+                OnStoreUnavailable = static _ => throw new InvalidOperationException("sink failed"),
+            },
+            AbortToken
+        );
+        directOpen.IsAllowed.Should().BeTrue();
+        directOpen.IsFailOpen.Should().BeTrue();
+
+        logs.Entries.Where(static e =>
+                e.Message.Contains("Attempt rate-limiter counter store failed", StringComparison.Ordinal)
+            )
+            .Should()
+            .HaveCount(2);
+    }
 }

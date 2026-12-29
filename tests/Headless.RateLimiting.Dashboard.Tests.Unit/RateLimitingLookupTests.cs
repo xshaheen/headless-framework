@@ -340,6 +340,39 @@ public sealed class RateLimitingLookupTests : TestBase
         body.GetProperty("quota").GetProperty("windowSeconds").GetInt64().Should().Be(60);
     }
 
+    [Fact]
+    public async Task should_report_at_least_one_second_remaining_during_the_final_sub_second_of_a_rolling_window()
+    {
+        // given - declared rolling lockout with 500 ms remaining before EndsAt
+        const string rollingPurpose = "otp.rolling";
+        var rollingQuota = new AttemptQuota(2, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromSeconds(10) };
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, limiter: options =>
+            options.Purposes[rollingPurpose] = rollingQuota
+        );
+        var limiter = app.Services.GetRequiredService<IAttemptLimiter>();
+        await limiter.AcquireAsync(rollingPurpose, _Subject, rollingQuota, AbortToken);
+        await limiter.AcquireAsync(rollingPurpose, _Subject, rollingQuota, AbortToken);
+        _time.Advance(TimeSpan.FromMilliseconds(9_500));
+
+        using var client = RateLimitingHost.Client(app);
+        var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await RateLimitingHost.PostAsync(
+            client,
+            _Lookup,
+            new { purpose = rollingPurpose, subject = _Subject },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await RateLimitingHost.ReadAsync(response, AbortToken);
+        body.GetProperty("isLockedOut").GetBoolean().Should().BeTrue();
+        body.GetProperty("closesInSeconds").GetInt64().Should().Be(1);
+    }
+
     private static Task<HttpResponseMessage> _PostRawAsync(HttpClient client, string json, string cookie) =>
         RateLimitingHost.PostAsync(
             client,

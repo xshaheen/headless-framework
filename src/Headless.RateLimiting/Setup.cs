@@ -255,7 +255,7 @@ public static class SetupAttemptLimiter
                 var options = _GetOptions(provider, name).Value;
 
                 return new AttemptLimiterStore(
-                    AttemptLimiterCacheStartupValidator.ResolveCache(provider, options),
+                    AttemptLimiterCacheStartupValidator.ResolveCache(provider, options, name),
                     options.KeyPrefix,
                     provider.GetRequiredKeyedService<AttemptSubjectFingerprinter>(name)
                 );

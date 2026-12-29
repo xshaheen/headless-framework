@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Hosting;
 using Headless.Idempotency;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
@@ -168,6 +169,99 @@ public sealed class IdempotencySetupTests : TestBase
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage($"*{nameof(IdempotentOperationsOptions.DefaultLeaseDuration)}*");
+    }
+
+    [Fact]
+    public void should_reject_purge_interval_exceeding_max_timer_duration()
+    {
+        var tooLong = _Options(setup => setup.ConfigureOptions(o => o.PurgeInterval = TimeSpan.FromDays(50)));
+        var atLimit = _Options(setup =>
+            setup.ConfigureOptions(o => o.PurgeInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+        );
+
+        tooLong
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage($"*{nameof(IdempotentOperationsOptions.PurgeInterval)}*");
+        atLimit.Value.PurgeInterval.Should().Be(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+    }
+
+    [Theory]
+    [InlineData(nameof(IdempotentOperationsOptions.DefaultRetention))]
+    [InlineData(nameof(IdempotentOperationsOptions.MinimumLeaseDuration))]
+    public void should_reject_sub_microsecond_retention_and_minimum_lease_duration(string setting)
+    {
+        var options = _Options(setup =>
+            setup.ConfigureOptions(o =>
+            {
+                if (
+                    string.Equals(
+                        setting,
+                        nameof(IdempotentOperationsOptions.DefaultRetention),
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    o.DefaultRetention = TimeSpan.FromTicks(5);
+                }
+                else
+                {
+                    o.MinimumLeaseDuration = TimeSpan.FromTicks(5);
+                    o.DefaultLeaseDuration = TimeSpan.FromTicks(5);
+                }
+            })
+        );
+
+        options.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage($"*{setting}*");
+    }
+
+    [Theory]
+    [InlineData(nameof(IdempotentOperationsOptions.DefaultRetention))]
+    [InlineData(nameof(IdempotentOperationsOptions.MaximumLeaseDuration))]
+    public void should_reject_retention_and_maximum_lease_duration_exceeding_max_retention_window(string setting)
+    {
+        var tooLong = _Options(setup =>
+            setup.ConfigureOptions(o =>
+            {
+                if (
+                    string.Equals(
+                        setting,
+                        nameof(IdempotentOperationsOptions.DefaultRetention),
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    o.DefaultRetention = TimeSpan.MaxValue;
+                }
+                else
+                {
+                    o.MaximumLeaseDuration = TimeSpan.MaxValue;
+                }
+            })
+        );
+        var atLimit = _Options(setup =>
+            setup.ConfigureOptions(o =>
+            {
+                if (
+                    string.Equals(
+                        setting,
+                        nameof(IdempotentOperationsOptions.DefaultRetention),
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    o.DefaultRetention = RetentionBatchOptions.MaxRetentionWindow;
+                }
+                else
+                {
+                    o.MaximumLeaseDuration = RetentionBatchOptions.MaxRetentionWindow;
+                }
+            })
+        );
+
+        tooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage($"*{setting}*");
+        _ = atLimit.Value;
     }
 
     [Fact]

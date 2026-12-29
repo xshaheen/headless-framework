@@ -45,12 +45,18 @@ internal static class IdempotencyRequestScope
             return string.Empty;
         }
 
-        // QueryString participates so endpoints that branch on query parameters (e.g., ?action=void vs
-        // ?action=capture, ?dry_run=true vs ?dry_run=false) don't cross-replay when the client reuses the same
-        // idempotency key. The tenant is not part of the scope: the store keys every record by the request's store
-        // tenant. Anonymous-user fallback uses an empty segment rather than a literal "anon" so a real UserId equal to
-        // the string "anon" cannot collide with the anonymous bucket.
-        return $"idem:{user ?? string.Empty}:{CanonicalMethod(method)}:{path}{query}:{key}";
+        // Length-prefix every segment so colons or query characters inside user ids, paths, queries, or keys can never
+        // make two distinct requests produce the same scope string. Path and query are distinct segments so an escaped
+        // '?' in a path never collides with a query string. The tenant is not part of the scope: the store keys every
+        // record by the request's store tenant. Anonymous-user fallback uses an empty segment (length 0) so a real
+        // UserId cannot collide with the anonymous bucket.
+        var userSegment = user ?? string.Empty;
+        var canonicalMethod = CanonicalMethod(method);
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"idem:v2:{userSegment.Length}:{userSegment}:{canonicalMethod.Length}:{canonicalMethod}:{path.Length}:{path}:{query.Length}:{query}:{key.Length}:{key}"
+        );
     }
 
     /// <summary>
@@ -140,6 +146,14 @@ internal static class IdempotencyRequestScope
             throw new InvalidOperationException(
                 "Cannot replay idempotent response: HttpResponse has already started. "
                     + "Ensure UseHeadlessHttpIdempotency() is registered before any middleware that writes to the response body."
+            );
+        }
+
+        if (!string.Equals(result.Contract, IdempotencyResponseSnapshot.Contract, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Cannot replay idempotent response: stored contract '{result.Contract}' does not match "
+                    + $"expected contract '{IdempotencyResponseSnapshot.Contract}'."
             );
         }
 

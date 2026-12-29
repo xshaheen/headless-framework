@@ -6,6 +6,7 @@ using Headless.Primitives;
 using Headless.RateLimiting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -542,6 +543,165 @@ public sealed class CacheAttemptLimiterTests : TestBase
                 stopped.SetResult();
             });
             return await pending.Task;
+        }
+    }
+
+    [Fact]
+    public async Task should_store_rolling_attempts_as_primitive_cache_values_without_custom_type_serialization()
+    {
+        // given - a cache refusing non-primitive types, matching MessagePack ContractlessStandardResolver and AOT JSON
+        var primitiveOnlyCache = PrimitiveOnlyCacheProxy.Wrap(_cache);
+        var limiter = _CreateLimiter(cache: primitiveOnlyCache);
+        var quota = new AttemptQuota(2, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+
+        // when
+        var first = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        var second = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        var third = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        var peeked = await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken);
+
+        // then
+        first.IsAllowed.Should().BeTrue();
+        first.Count.Should().Be(1);
+        second.IsAllowed.Should().BeTrue();
+        second.Count.Should().Be(2);
+        second.RetryAfter.Should().Be(TimeSpan.FromMinutes(5));
+        third.IsAllowed.Should().BeFalse();
+        third.Count.Should().Be(3);
+        peeked.IsLockedOut.Should().BeTrue();
+        peeked.Count.Should().Be(3);
+
+        // Targeted reset of earlier attempt leaves the newer attempt intact; reset of latest clears the budget.
+        await limiter.ResetAsync(first, AbortToken);
+        (await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(3);
+        await limiter.ResetAsync(third, AbortToken);
+        (await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken)).Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_handle_large_fixed_windows_and_pre_epoch_clocks_without_overflow_or_skew()
+    {
+        // given - a valid large fixed window exceeding DateTimeOffset.MaxValue when added to current Unix time
+        var limiter = _CreateLimiter();
+        var hugeQuota = new AttemptQuota(5, TimeSpan.FromDays(3_000_000));
+
+        // when
+        var hugeAttempt = await limiter.AcquireAsync(_Purpose, _Subject, hugeQuota, AbortToken);
+        var hugePeek = await limiter.PeekAsync(_Purpose, _Subject, hugeQuota, AbortToken);
+        var hugeReset = await limiter.ResetAsync(_Purpose, _Subject, hugeQuota, AbortToken);
+
+        // then
+        hugeAttempt.IsAllowed.Should().BeTrue();
+        hugeAttempt.Count.Should().Be(1);
+        hugeAttempt.RetryAfter.Should().BeGreaterThan(TimeSpan.Zero);
+        hugePeek.Count.Should().Be(1);
+        hugePeek.WindowEndsAt.Should().Be(DateTimeOffset.MaxValue);
+        hugeReset.Should().BeTrue();
+
+        // given - a clock before the Unix epoch (1969-12-31T23:59:59Z, Unix = -1) with a 60s fixed window
+        var preEpochTime = new FakeTimeProvider(new DateTimeOffset(1969, 12, 31, 23, 59, 59, TimeSpan.Zero));
+        using var preEpochCache = new InMemoryCache(preEpochTime, new InMemoryCacheOptions());
+        var services = new ServiceCollection();
+        services.AddSingleton<ICache>(preEpochCache);
+        services.AddSingleton<TimeProvider>(preEpochTime);
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+        await using var provider = services.BuildServiceProvider();
+        var preEpochLimiter = provider.GetRequiredService<IAttemptLimiter>();
+
+        // when
+        var beforeEpoch = await preEpochLimiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, AbortToken);
+        var beforePeek = await preEpochLimiter.PeekAsync(_Purpose, _Subject, _FivePerMinute, AbortToken);
+        preEpochTime.Advance(TimeSpan.FromSeconds(2)); // 1970-01-01T00:00:01Z (new window 0)
+        var afterEpoch = await preEpochLimiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, AbortToken);
+
+        // then - pre-epoch window [-60, 0) must not collapse into post-epoch window [0, 60)
+        beforePeek.WindowStartsAt.Should().Be(new DateTimeOffset(1969, 12, 31, 23, 59, 0, TimeSpan.Zero));
+        beforePeek.WindowEndsAt.Should().Be(DateTimeOffset.UnixEpoch);
+        beforeEpoch.RetryAfter.Should().Be(TimeSpan.FromSeconds(1));
+        afterEpoch.Count.Should().Be(1, "the post-epoch window is a distinct bucket from the pre-epoch window");
+    }
+
+    [Fact]
+    public async Task should_surface_unavailable_when_rolling_attempt_cache_payload_is_corrupted()
+    {
+        // given - seed a rolling attempt key and overwrite its cache value with a corrupted payload
+        var rollingQuota = new AttemptQuota(3, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+        var limiter = _CreateLimiter();
+        var seeded = await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var cacheKey = seeded.RollingReset!.Value.Key;
+        cacheKey.Should().Contain(":rolling-v2:");
+        await _cache.UpsertAsync(cacheKey, "corrupted-payload", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var acquireAct = async () => await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var peekAct = async () => await limiter.PeekAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+
+        // then
+        (
+            await acquireAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()
+        ).WithInnerException<FormatException>();
+        (await peekAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()).WithInnerException<FormatException>();
+    }
+
+    [Fact]
+    public async Task should_miss_cleanly_on_legacy_rolling_key_and_charge_under_rolling_v2_key()
+    {
+        // given - a pre-deploy serialized RollingAttempt living under the legacy :rolling: key segment
+        var rollingQuota = new AttemptQuota(3, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+        var limiter = _CreateLimiter();
+        var fingerprinter = new AttemptSubjectFingerprinter(
+            Options.Create(new AttemptLimiterOptions { SubjectKey = _SubjectKey })
+        );
+        var fingerprint = fingerprinter.Compute(_Purpose, _Subject);
+        var legacyKey = $"attempts:{AttemptSubjectFingerprinter.KeyVersion}:{_Purpose}:60:rolling:{fingerprint}";
+        await _cache.UpsertAsync(legacyKey, "{\"Count\":2}", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var peek = await limiter.PeekAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var acquired = await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+
+        // then - legacy payload is ignored cleanly and new writes use the :rolling-v2: key
+        peek.Count.Should().Be(0);
+        acquired.IsAllowed.Should().BeTrue();
+        acquired.Count.Should().Be(1);
+        acquired.RollingReset!.Value.Key.Should().Contain(":rolling-v2:");
+    }
+
+#pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.
+    private class PrimitiveOnlyCacheProxy : System.Reflection.DispatchProxy
+#pragma warning restore CA1852
+    {
+        private ICache _inner = null!;
+
+        public static IRemoteCache Wrap(ICache inner)
+        {
+            var proxy = Create<IRemoteCache, PrimitiveOnlyCacheProxy>();
+            ((PrimitiveOnlyCacheProxy)(object)proxy)._inner = inner;
+            return proxy;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            var method = targetMethod ?? throw new InvalidOperationException("No target method.");
+            if (method.IsGenericMethod)
+            {
+                foreach (var typeArg in method.GetGenericArguments())
+                {
+                    if (
+                        typeArg != typeof(string)
+                        && typeArg != typeof(byte[])
+                        && typeArg != typeof(long)
+                        && typeArg != typeof(double)
+                    )
+                    {
+                        throw new NotSupportedException(
+                            $"Type '{typeArg.Name}' is not a primitive cache value and cannot be serialized."
+                        );
+                    }
+                }
+            }
+
+            return method.Invoke(_inner, System.Reflection.BindingFlags.DoNotWrapExceptions, null, args, null);
         }
     }
 
