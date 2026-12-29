@@ -197,8 +197,8 @@ internal static class HeadlessDataAnnotationsLocalization
             return (arityIndex < 0 ? typeName : typeName[..arityIndex]) + "_";
         }
 
-        // True when the failing member is a property whose only attribute of that name is the built-in one, which
-        // makes another assembly's attribute of the same name irrelevant. A handler parameter has no such property.
+        // True when every attribute of that name on the failing member is the built-in one, which makes another
+        // assembly's attribute of the same name irrelevant. A handler parameter has no member to look at.
         private bool _IsOnBuiltInMember(string key, Type builtIn)
         {
             // The member key is {Type}_{Member}_{Attribute}_Error, and the key asked for here is its last part.
@@ -209,15 +209,29 @@ internal static class HeadlessDataAnnotationsLocalization
                 return false;
             }
 
-            var member = _firstConventionKey[prefixLength..^(key.Length + 1)];
-            var attributes = (Nullable.GetUnderlyingType(declaringType) ?? declaringType)
-                .GetProperties()
-                .Where(property => string.Equals(property.Name, member, StringComparison.Ordinal))
-                .SelectMany(property => Attribute.GetCustomAttributes(property, typeof(ValidationAttribute)))
+            var attributes = _GetMemberAttributes(_firstConventionKey[prefixLength..^(key.Length + 1)])
                 .Where(attribute => string.Equals(attribute.GetType().Name + _KeySuffix, key, StringComparison.Ordinal))
                 .ToArray();
 
             return attributes.Length > 0 && Array.TrueForAll(attributes, builtIn.IsInstanceOfType);
+        }
+
+        // ASP.NET Core's generated resolver validates a member with the attributes of the property and of the
+        // constructor parameter named like it, so a positional record can carry them on either.
+        private IEnumerable<Attribute> _GetMemberAttributes(string member)
+        {
+            var type = Nullable.GetUnderlyingType(declaringType) ?? declaringType;
+
+            var onProperties = type.GetProperties()
+                .Where(property => string.Equals(property.Name, member, StringComparison.Ordinal))
+                .SelectMany(property => Attribute.GetCustomAttributes(property, typeof(ValidationAttribute)));
+
+            var onParameters = type.GetConstructors()
+                .SelectMany(constructor => constructor.GetParameters())
+                .Where(parameter => string.Equals(parameter.Name, member, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(parameter => Attribute.GetCustomAttributes(parameter, typeof(ValidationAttribute)));
+
+            return onProperties.Concat(onParameters);
         }
     }
 }

@@ -210,6 +210,31 @@ namespace Tests
         [Theory]
         [InlineData("ar")]
         [InlineData("en")]
+        public async Task should_not_give_a_shadowing_constructor_parameter_attribute_the_built_in_message(
+            string language
+        )
+        {
+            // given - the generated resolver reads a member's attributes from its constructor parameter too
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.PostAsJsonAsync("/mixed", new { tag = "1" }, AbortToken);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var (errors, _) = await _ReadProblemAsync(response);
+            errors["tag"]
+                .Should()
+                .BeEquivalentTo(
+                    "The Tag value has the wrong size.",
+                    "The field Tag must be a string or collection type with a minimum length of '2' and maximum length of '5'."
+                );
+        }
+
+        [Theory]
+        [InlineData("ar")]
+        [InlineData("en")]
         public async Task should_leave_mvc_model_validation_in_english(string language)
         {
             // MVC validates with its own pipeline, which does not read ValidationOptions.
@@ -253,6 +278,7 @@ namespace Tests
             app.MapPost("/page", (LocalizedPage<string> page) => TypedResults.Ok(page.Cursor));
             app.MapPost("/custom", (LocalizedCustomRequest request) => TypedResults.Ok(request.Literal));
             app.MapGet("/shadowed", ([ShadowedAttributes.Length] string value) => TypedResults.Ok(value));
+            app.MapPost("/mixed", (LocalizedMixedRequest request) => TypedResults.Ok(request.Tag));
             await app.StartAsync(AbortToken);
 
             return app;
@@ -360,6 +386,10 @@ namespace Tests
         public static ValidationResult? Reject(string? value) => new("Rejected by the custom method");
 #pragma warning restore IDE0060
     }
+
+    public sealed record LocalizedMixedRequest(
+        [ShadowedAttributes.Length] [property: System.ComponentModel.DataAnnotations.Length(2, 5)] string? Tag
+    );
 
     public sealed record LocalizedMvcRequest
     {
