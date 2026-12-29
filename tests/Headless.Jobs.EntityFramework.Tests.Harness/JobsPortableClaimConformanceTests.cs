@@ -525,10 +525,11 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
     public virtual async Task aborted_portable_claim_of_cancel_requested_workflow_or_fan_out_root_expires_lease_without_reclaim_and_sweep_cancels_it(
-        bool isWorkflow
+        int rootShape
     )
     {
         var ct = AbortToken;
@@ -557,7 +558,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
             Children = [child],
         };
 
-        if (isWorkflow)
+        if (rootShape == 0)
         {
             root.WorkflowId = root.Id;
             child.WorkflowId = root.Id;
@@ -587,7 +588,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
                 ct
             );
         }
-        else
+        else if (rootShape == 1)
         {
             var join = new TimeJobEntity
             {
@@ -607,6 +608,31 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
                 ScheduledAt = storeNow.AddMinutes(-5),
                 ExecutedAt = storeNow.AddMinutes(-5),
                 Children = [root, join],
+            };
+            await host.Persistence.AddTimeJobsAsync([fanOut], ct);
+        }
+        else
+        {
+            root.JoinPolicy = JoinPolicy.AllSucceeded;
+            root.RunCondition = RunCondition.OnSuccess;
+            var completedBranch = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                JoinId = root.Id,
+                RunCondition = RunCondition.OnSuccess,
+                Status = JobStatus.Succeeded,
+                ScheduledAt = storeNow.AddMinutes(-5),
+                ExecutedAt = storeNow.AddMinutes(-5),
+            };
+            var fanOut = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                Status = JobStatus.Succeeded,
+                ScheduledAt = storeNow.AddMinutes(-6),
+                ExecutedAt = storeNow.AddMinutes(-6),
+                Children = [completedBranch, root],
             };
             await host.Persistence.AddTimeJobsAsync([fanOut], ct);
         }
@@ -678,6 +704,94 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
 
         var (settledRootStatus, _, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
         settledRootStatus.Should().Be((int)JobStatus.Cancelled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task native_claim_does_not_reclaim_expired_queued_cancel_requested_fan_out_branch_or_join_and_sweep_cancels_it(
+        bool targetJoin
+    )
+    {
+        var ct = AbortToken;
+        await using var hostA = await fixture.StartHostAsync(
+            "native-cancel-guard-a",
+            waitForStampOwner: true,
+            leaseDuration: TimeSpan.FromMinutes(5),
+            useNativeClaims: true,
+            cancellationToken: ct
+        );
+        await using var hostB = await fixture.StartHostAsync(
+            "native-cancel-guard-b",
+            waitForStampOwner: true,
+            leaseDuration: TimeSpan.FromMinutes(5),
+            useNativeClaims: true,
+            cancellationToken: ct
+        );
+
+        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
+        var joinId = Guid.NewGuid();
+        var branch = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            JoinId = joinId,
+            RunCondition = RunCondition.OnSuccess,
+            Status = targetJoin ? JobStatus.Succeeded : JobStatus.Idle,
+            ScheduledAt = targetJoin ? storeNow.AddMinutes(-5) : FixedInstants.LongPast,
+            ExecutedAt = targetJoin ? storeNow.AddMinutes(-5) : null,
+        };
+        var join = new TimeJobEntity
+        {
+            Id = joinId,
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            JoinPolicy = JoinPolicy.AllSucceeded,
+            RunCondition = RunCondition.OnSuccess,
+            ScheduledAt = targetJoin ? FixedInstants.LongPast : FixedInstants.FarFuture,
+        };
+        var fanOut = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Status = JobStatus.Succeeded,
+            ScheduledAt = storeNow.AddMinutes(-6),
+            ExecutedAt = storeNow.AddMinutes(-6),
+            Children = [branch, join],
+        };
+        await hostA.Persistence.AddTimeJobsAsync([fanOut], ct);
+
+        var targetId = targetJoin ? join.Id : branch.Id;
+        var initialClaim = await hostA.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        initialClaim.Select(x => x.Id).Should().Equal(targetId);
+
+        (await hostA.Persistence.RequestTimeJobCancellationAsync(targetId, ct)).Should().BeTrue();
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", targetId)
+        );
+
+        // Overdue fallback sweep, scheduled peek, direct claim, and immediate acquire under native claims must all refuse.
+        (await hostB.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .NotContain(x => x.Id == targetId);
+
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", targetId)
+        );
+        (await hostB.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().NotContain(x => x.Id == targetId);
+
+        var snapshot = (await hostB.Persistence.GetTimeJobByIdAsync(targetId, ct))!;
+        (await hostB.Persistence.QueueTimeJobsAsync([snapshot], ct).ToArrayAsync(ct)).Should().BeEmpty();
+        (await hostB.Persistence.AcquireImmediateTimeJobsAsync([targetId], ct)).Should().BeEmpty();
+
+        var swept = await hostB.Persistence.ReclaimStalledTimeJobsAsync(ct);
+        swept.Cancelled.Should().BeGreaterThanOrEqualTo(1);
+
+        var (settledStatus, _, _, _) = await fixture.ReadTimeJobDetailAsync(targetId, ct);
+        settledStatus.Should().Be((int)JobStatus.Cancelled);
     }
 
     private async Task<(
