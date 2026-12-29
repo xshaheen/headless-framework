@@ -421,6 +421,67 @@ public sealed class RetentionRunnerTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_dispose_factory_created_direct_targets_and_leave_registered_instances_undisposed()
+    {
+        var scopedDisposals = 0;
+        var singletonDisposals = 0;
+        var instanceTarget = new DisposableDirectTarget("instance.store", onDispose: null);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddRetentionTarget<HealthyTarget>();
+        services.AddScoped<IRetentionTarget>(_ => new DisposableDirectTarget("scoped.factory", () =>
+            Interlocked.Increment(ref scopedDisposals)
+        ));
+        services.AddSingleton<IRetentionTarget>(_ => new DisposableDirectTarget("singleton.factory", () =>
+            Interlocked.Increment(ref singletonDisposals)
+        ));
+        services.AddSingleton<IRetentionTarget>(instanceTarget);
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        var runner = (RetentionRunner)provider.GetRequiredService<IRetentionRunner>();
+
+        var listed = await runner.ListTargetsAsync(AbortToken);
+        listed
+            .Select(static t => t.Name)
+            .Should()
+            .BeEquivalentTo("healthy.store", "scoped.factory", "singleton.factory", "instance.store");
+        scopedDisposals.Should().Be(1);
+        singletonDisposals.Should().Be(0);
+        instanceTarget.Disposed.Should().BeFalse();
+
+        var summary = await runner.RunAllAsync(AbortToken);
+        summary.Outcomes.Should().HaveCount(4);
+        scopedDisposals.Should().Be(2);
+        singletonDisposals.Should().Be(0);
+        instanceTarget.Disposed.Should().BeFalse();
+
+        await runner.DisposeAsync();
+        singletonDisposals.Should().Be(1);
+        instanceTarget.Disposed.Should().BeFalse();
+    }
+
+    private sealed class DisposableDirectTarget(string name, Action? onDispose) : IRetentionTarget, IAsyncDisposable
+    {
+        public string Name => name;
+        public bool IsEnabled => true;
+        public bool Disposed { get; private set; }
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty);
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            onDispose?.Invoke();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class DirectTarget(string name, int deletedCount) : IRetentionTarget
     {
         public string Name => name;

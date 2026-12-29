@@ -47,6 +47,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             var autoDescriptors = _FindDefaultValidatorDescriptors(services);
 
+            var updatedIface = new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime);
+
             // Replace a default descriptor that AddOptions<TOptions, TValidator> added earlier so calling
             // AddOptionValidator(..., Scoped/Transient/Singleton) after AddOptions matches the reverse order.
             if (
@@ -54,19 +56,20 @@ public static class HeadlessOptionsServiceCollectionExtensions
                 && autoDescriptors.Entries.Remove((typeof(IValidator<TOptions>), typeof(TValidator)), out var autoIface)
             )
             {
-                var updated = new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime);
                 var index = services.IndexOf(autoIface);
 
                 if (index >= 0)
                 {
-                    services[index] = updated;
+                    services[index] = updatedIface;
+                }
+                else
+                {
+                    services.TryAddEnumerable(updatedIface);
                 }
             }
             else
             {
-                services.TryAddEnumerable(
-                    new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime)
-                );
+                services.TryAddEnumerable(updatedIface);
             }
 
             if (
@@ -271,9 +274,17 @@ public static class HeadlessOptionsServiceCollectionExtensions
                     .ValidateOnStart();
             }
 
+            var existingAuto = _FindDefaultValidatorDescriptors(services);
+            ServiceDescriptor? autoIface = null;
+            _ = existingAuto?.Entries.TryGetValue(
+                (typeof(IValidator<TOptions>), typeof(TOptionValidator)),
+                out autoIface
+            );
+
             var registeredLifetime = services
-                .LastOrDefault(static d =>
+                .LastOrDefault(d =>
                     !d.IsKeyedService
+                    && !ReferenceEquals(d, autoIface)
                     && d.ServiceType == typeof(IValidator<TOptions>)
                     && d.ImplementationType == typeof(TOptionValidator)
                 )
@@ -284,28 +295,36 @@ public static class HeadlessOptionsServiceCollectionExtensions
             // after AddOptions.
             var validatorLifetime = registeredLifetime ?? ServiceLifetime.Transient;
             var concreteKey = (typeof(TOptionValidator), typeof(TOptionValidator));
-            var existingAuto = _FindDefaultValidatorDescriptors(services);
+            var hasActiveAutoConcrete = false;
 
             if (existingAuto is not null && existingAuto.Entries.TryGetValue(concreteKey, out var autoConcrete))
             {
-                if (registeredLifetime is { } explicitLifetime && autoConcrete.Lifetime != explicitLifetime)
+                var index = services.IndexOf(autoConcrete);
+
+                if (index >= 0)
                 {
-                    var updated = new ServiceDescriptor(
-                        typeof(TOptionValidator),
-                        typeof(TOptionValidator),
-                        explicitLifetime
-                    );
-                    var index = services.IndexOf(autoConcrete);
+                    hasActiveAutoConcrete = true;
 
-                    if (index >= 0)
+                    if (registeredLifetime is { } explicitLifetime && autoConcrete.Lifetime != explicitLifetime)
                     {
-                        services[index] = updated;
+                        services[index] = new ServiceDescriptor(
+                            typeof(TOptionValidator),
+                            typeof(TOptionValidator),
+                            explicitLifetime
+                        );
+                        existingAuto.Entries.Remove(concreteKey);
                     }
-
+                }
+                else
+                {
                     existingAuto.Entries.Remove(concreteKey);
                 }
             }
-            else if (!services.Any(static d => !d.IsKeyedService && d.ServiceType == typeof(TOptionValidator)))
+
+            if (
+                !hasActiveAutoConcrete
+                && !services.Any(static d => !d.IsKeyedService && d.ServiceType == typeof(TOptionValidator))
+            )
             {
                 var descriptor = new ServiceDescriptor(
                     typeof(TOptionValidator),

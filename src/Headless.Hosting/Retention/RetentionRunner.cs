@@ -520,7 +520,7 @@ internal sealed class RetentionRunner : IRetentionRunner, IAsyncDisposable, IDis
 
         if (descriptor.ImplementationFactory is { } factory)
         {
-            return ((IRetentionTarget)factory(scopedServices), false);
+            return ((IRetentionTarget)factory(scopedServices), true);
         }
 
         if (descriptor.ImplementationType is { } implementationType)
@@ -546,6 +546,7 @@ internal sealed class RetentionRunner : IRetentionRunner, IAsyncDisposable, IDis
             if (descriptor.ImplementationFactory is { } factory)
             {
                 created = (IRetentionTarget)factory(_rootServices);
+                ownsDisposal = true;
             }
             else if (descriptor.ImplementationType is { } implementationType)
             {
