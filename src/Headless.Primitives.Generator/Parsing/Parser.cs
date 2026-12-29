@@ -281,20 +281,23 @@ internal static class Parser
 
         foreach (var attr in typeSymbol.GetAttributes())
         {
-            var name = attr.AttributeClass?.Name;
-
-            switch (name)
+            if (!attr.AttributeClass.IsInPrimitivesGeneratorNamespace())
             {
-                case "SupportedOperationsAttribute":
+                continue;
+            }
+
+            switch (attr.AttributeClass?.Name)
+            {
+                case AbstractionConstants.SupportedOperationsAttribute:
                     supportedOpsAttr = attr;
                     break;
-                case "SerializationFormatAttribute":
+                case AbstractionConstants.SerializationFormatAttribute:
                     serializationAttr = attr;
                     break;
                 case AbstractionConstants.PrimitiveLengthAttribute:
                     stringLengthAttr = attr;
                     break;
-                case "IdPrefixAttribute":
+                case AbstractionConstants.IdPrefixAttribute:
                     idPrefixAttr = attr;
                     break;
             }
@@ -345,12 +348,14 @@ internal static class Parser
         // PrimitiveLengthAttribute
         StringLengthInfo? stringLengthInfo = null;
 
-        if (underlyingType == PrimitiveUnderlyingType.String && stringLengthAttr?.ConstructorArguments.Length >= 3)
+        if (
+            underlyingType == PrimitiveUnderlyingType.String
+            && stringLengthAttr?.ConstructorArguments.Length >= 3
+            && stringLengthAttr.ConstructorArguments[0].Value is int minValue
+            && stringLengthAttr.ConstructorArguments[1].Value is int maxValue
+            && stringLengthAttr.ConstructorArguments[2].Value is bool validate
+        )
         {
-            var minValue = (int)stringLengthAttr.ConstructorArguments[0].Value!;
-            var maxValue = (int)stringLengthAttr.ConstructorArguments[1].Value!;
-            var validate = (bool)stringLengthAttr.ConstructorArguments[2].Value!;
-
             stringLengthInfo = new StringLengthInfo(minValue, maxValue, validate);
         }
 
@@ -547,7 +552,14 @@ internal static class Parser
 
             foreach (var a in parentSymbol.GetAttributes())
             {
-                if (string.Equals(a.AttributeClass?.Name, "SupportedOperationsAttribute", StringComparison.Ordinal))
+                if (
+                    a.AttributeClass.IsInPrimitivesGeneratorNamespace()
+                    && string.Equals(
+                        a.AttributeClass?.Name,
+                        AbstractionConstants.SupportedOperationsAttribute,
+                        StringComparison.Ordinal
+                    )
+                )
                 {
                     parentAttrData = a;
                     break;

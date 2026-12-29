@@ -446,6 +446,117 @@ public sealed class DiagnosticReportingTests : TestBase
         compilationErrors.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_not_crash_when_primitive_length_attribute_has_unbound_argument()
+    {
+        const string source = """
+            using Headless.Primitives.Generator;
+
+            namespace Demo;
+
+            public static class Bounds
+            {
+                public static readonly int Min = 1;
+            }
+
+            [PrimitiveLength(Bounds.Min, 50)]
+            public sealed partial class NonConstNote : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            [PrimitiveLength(MissingConst, 50)]
+            public sealed partial class BrokenNote : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class OrderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, generated, _) = _Run(source);
+
+        diagnostics.Should().BeEmpty();
+        generated.Should().Contain(text => text.Contains("partial class OrderId", StringComparison.Ordinal));
+        generated.Should().Contain(text => text.Contains("partial class NonConstNote", StringComparison.Ordinal));
+        generated.Should().Contain(text => text.Contains("partial class BrokenNote", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_ignore_foreign_attributes_with_same_simple_names_as_primitive_attributes()
+    {
+        const string source = """
+            using System;
+            using Headless.Primitives.Generator;
+
+            namespace Other.Attributes
+            {
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+                public sealed class SerializationFormatAttribute(string format) : Attribute
+                {
+                    public string Format { get; } = format;
+                }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+                public sealed class SupportedOperationsAttribute : Attribute
+                {
+                    public bool Addition { get; set; }
+                }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+                public sealed class PrimitiveLengthAttribute(string a, string b, string c) : Attribute
+                {
+                    public string A { get; } = a;
+                    public string B { get; } = b;
+                    public string C { get; } = c;
+                }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+                public sealed class IdPrefixAttribute(string prefix) : Attribute
+                {
+                    public string Prefix { get; } = prefix;
+                }
+            }
+
+            namespace Demo
+            {
+                [Other.Attributes.SerializationFormat("N2")]
+                [Other.Attributes.SupportedOperations(Addition = true)]
+                [Other.Attributes.PrimitiveLength("a", "b", "c")]
+                public sealed partial class Label : IPrimitive<string>
+                {
+                    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+                }
+
+                [Other.Attributes.IdPrefix("cnt-")]
+                [Other.Attributes.SupportedOperations(Addition = false)]
+                public readonly partial struct BaseCount : IPrimitive<int>
+                {
+                    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+                }
+
+                public readonly partial struct ChildCount : IPrimitive<BaseCount>
+                {
+                    public static PrimitiveValidationResult Validate(BaseCount value) => PrimitiveValidationResult.Ok;
+                }
+            }
+            """;
+
+        var (diagnostics, generated, compilationErrors) = _Run(source);
+
+        diagnostics.Should().BeEmpty();
+        compilationErrors.Should().BeEmpty();
+        generated
+            .Should()
+            .Contain(text =>
+                text.Contains("partial struct ChildCount", StringComparison.Ordinal)
+                && text.Contains("operator +", StringComparison.Ordinal)
+            );
+    }
+
     private static (ImmutableArray<Diagnostic> Diagnostics, string[] Generated, Diagnostic[] CompilationErrors) _Run(
         string source
     )

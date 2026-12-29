@@ -234,8 +234,9 @@ internal sealed class GeneratorData
             (isNumeric || info.UnderlyingType == PrimitiveUnderlyingType.Char || isDateOrTime)
             && !info.ImplementsIComparisonOperators;
 
-        // An interpolated string prefers ISpanFormattable to ToString(), so a number whose type declares its own text, such
-        // as a mask, must not implement it.
+        // Interpolated strings prefer ISpanFormattable and IUtf8SpanFormattable over ToString(), so a primitive that
+        // declares its own text (such as a mask) must not emit them. Date/time types keep ISpanFormattable because
+        // SerializationFormat converters call ToString(format, provider).
         var generateSpanFormattable =
             (
                 (isNumeric && !info.HasExplicitToStringMethod)
@@ -244,7 +245,9 @@ internal sealed class GeneratorData
             ) && !info.ImplementsISpanFormattable;
 
         var generateUtf8SpanFormattable =
-            info.UnderlyingImplementsIUtf8SpanFormattable && !info.ImplementsIUtf8SpanFormattable;
+            info.UnderlyingImplementsIUtf8SpanFormattable
+            && !info.HasExplicitToStringMethod
+            && !info.ImplementsIUtf8SpanFormattable;
 
         // Guid, DateTimeOffset, and TimeSpan do not implement IConvertible, so there is nothing to forward to.
         var generateConvertibles =

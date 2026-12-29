@@ -14,21 +14,27 @@ internal static class CompilationExtensions
     /// <returns>True if the type implements the IPrimitive interface; otherwise, false.</returns>
     public static bool IsImplementIPrimitive(this INamedTypeSymbol x)
     {
-        if (!x.IsGenericType || !string.Equals(x.Name, AbstractionConstants.Interface, StringComparison.Ordinal))
-        {
-            return false;
-        }
+        return x.IsGenericType
+            && string.Equals(x.Name, AbstractionConstants.Interface, StringComparison.Ordinal)
+            && x.IsInPrimitivesGeneratorNamespace();
+    }
 
+    /// <summary>Checks if a top-level symbol is declared in the <c>Headless.Primitives.Generator</c> namespace.</summary>
+    public static bool IsInPrimitivesGeneratorNamespace(this INamedTypeSymbol? symbol)
+    {
         // Compare namespace parts directly (cheap) instead of ToDisplayString (expensive)
-        var ns = x.ContainingNamespace;
-        return ns
+        return symbol
             is {
-                Name: AbstractionConstants.NamespacePart3,
+                ContainingType: null,
                 ContainingNamespace:
                 {
-                    Name: AbstractionConstants.NamespacePart2,
+                    Name: AbstractionConstants.NamespacePart3,
                     ContainingNamespace:
-                    { Name: AbstractionConstants.NamespacePart1, ContainingNamespace.IsGlobalNamespace: true },
+                    {
+                        Name: AbstractionConstants.NamespacePart2,
+                        ContainingNamespace:
+                        { Name: AbstractionConstants.NamespacePart1, ContainingNamespace.IsGlobalNamespace: true },
+                    },
                 },
             };
     }

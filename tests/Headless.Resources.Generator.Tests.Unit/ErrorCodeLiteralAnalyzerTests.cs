@@ -138,6 +138,43 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_HRESX010_for_duplicate_wire_code_in_internal_nested_error_codes_class()
+    {
+        const string catalogJson = """
+            {
+              "name": "Order",
+              "prefix": "order",
+              "namespace": "Demo",
+              "errors": {
+                "conflict": {
+                  "already_cancelled": "Order is already cancelled."
+                }
+              }
+            }
+            """;
+
+        const string handwrittenCodes = """
+            namespace Demo;
+
+            internal static class LegacyOrderErrorCodes
+            {
+                internal static class Payment
+                {
+                    internal const string AlreadyCancelled = "order:already_cancelled";
+                }
+            }
+            """;
+
+        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+            csharpSources: [("/proj/LegacyOrderErrorCodes.cs", handwrittenCodes)],
+            additionalFiles: [("/proj/Order.res.json", catalogJson)],
+            cancellationToken: AbortToken
+        );
+
+        diagnostics.Should().ContainSingle(d => d.Id == "HRESX010");
+    }
+
+    [Fact]
     public async Task should_report_HRESX100_on_concatenated_string_literals_and_allow_constant_expressions()
     {
         const string source = """

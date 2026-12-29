@@ -277,7 +277,10 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                     codeOwners.Add(code, (qualifiedName, location, isGenerated));
                 }
             }
-            else if (member is INamedTypeSymbol nested && nested.DeclaredAccessibility == Accessibility.Public)
+            else if (
+                member is INamedTypeSymbol nested
+                && nested.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal
+            )
             {
                 _CollectConstantsRecursive(nested, isGenerated, codeOwners, context);
             }

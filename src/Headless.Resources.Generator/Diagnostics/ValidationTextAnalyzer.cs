@@ -117,15 +117,37 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
                     _uses.Add((member, method.OriginalDefinition));
                 }
             }
+            else if (_IsFluentValidation(method.ContainingType))
+            {
+                if (
+                    string.Equals(method.Name, "WithMessage", StringComparison.Ordinal)
+                    && call.Arguments.Length > 0
+                    && _TextOf(call.Arguments[call.Arguments.Length - 1].Value) is { } text
+                    && !_HasErrorCode(call)
+                )
+                {
+                    _texts.Add((member, text));
+                }
+                else if (method.Name is "SetValidator" or "Include")
+                {
+                    _RecordValidatorArguments(member, call);
+                }
+            }
             else if (
-                string.Equals(method.Name, "WithMessage", StringComparison.Ordinal)
-                && _IsFluentValidation(method.ContainingType)
-                && call.Arguments.Length > 0
-                && _TextOf(call.Arguments[call.Arguments.Length - 1].Value) is { } text
-                && !_HasErrorCode(call)
+                string.Equals(method.Name, "Add", StringComparison.Ordinal)
+                && method.ContainingType
+                    is {
+                        Name: "PolymorphicValidator",
+                        ContainingNamespace:
+                        {
+                            Name: "Validators",
+                            ContainingNamespace:
+                            { Name: "FluentValidation", ContainingNamespace.IsGlobalNamespace: true },
+                        },
+                    }
             )
             {
-                _texts.Add((member, text));
+                _RecordValidatorArguments(member, call);
             }
         }
 
@@ -224,6 +246,41 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
 
         private static bool _IsFluentValidation(ITypeSymbol type) =>
             type.ContainingNamespace is { Name: "FluentValidation", ContainingNamespace.IsGlobalNamespace: true };
+
+        private void _RecordValidatorArguments(ISymbol member, IInvocationOperation call)
+        {
+            foreach (var argument in call.Arguments)
+            {
+                _RecordValidatorsFromOperation(member, argument.Value);
+            }
+        }
+
+        private void _RecordValidatorsFromOperation(ISymbol member, IOperation value)
+        {
+            while (value is IConversionOperation or IDelegateCreationOperation)
+            {
+                value = value is IConversionOperation conversion
+                    ? conversion.Operand
+                    : ((IDelegateCreationOperation)value).Target;
+            }
+
+            if (value.Type is INamedTypeSymbol type && _IsHere(type) && _IsValidator(type))
+            {
+                _uses.Add((member, type.OriginalDefinition));
+                return;
+            }
+
+            if (value is IAnonymousFunctionOperation lambda)
+            {
+                foreach (var result in lambda.Body.Descendants().OfType<IReturnOperation>())
+                {
+                    if (ReferenceEquals(_FunctionAround(result), lambda) && result.ReturnedValue is { } returned)
+                    {
+                        _RecordValidatorsFromOperation(member, returned);
+                    }
+                }
+            }
+        }
 
         /// <summary>
         /// Whether the options of the same rule set an error code, by which an <c>IErrorDescriptionLocalizer</c> can

@@ -188,7 +188,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static Price Parse(string s, global::System.IFormatProvider? provider) => Parse(s.AsSpan(), provider);
+    public static Price Parse(string s, global::System.IFormatProvider? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : Parse(s.AsSpan(), provider);
 
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Price result)
@@ -210,7 +210,16 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     }
 
     /// <inheritdoc/>
-    public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Price result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+    public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Price result)
+    {
+        if (s is null)
+        {
+            result = default;
+            return false;
+        }
+
+        return TryParse(s.AsSpan(), provider, out result);
+    }
 
     #endregion
 

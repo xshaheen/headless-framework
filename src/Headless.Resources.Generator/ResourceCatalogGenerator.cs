@@ -338,10 +338,13 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         var selectedCatalogs = new List<string>();
         foreach (var attr in context.Attributes)
         {
-            if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Kind == TypedConstantKind.Array)
+            if (
+                attr.ConstructorArguments.Length == 1
+                && attr.ConstructorArguments[0] is { Kind: TypedConstantKind.Array, IsNull: false } catalogArg
+            )
             {
                 var syntaxTypeArgs = _ExtractTypeOfSyntaxes(attr);
-                var values = attr.ConstructorArguments[0].Values;
+                var values = catalogArg.Values;
 
                 for (var i = 0; i < values.Length; i++)
                 {
@@ -382,9 +385,9 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         );
     }
 
-    private static List<TypeSyntax> _ExtractTypeOfSyntaxes(AttributeData attr)
+    private static List<TypeSyntax?> _ExtractTypeOfSyntaxes(AttributeData attr)
     {
-        var result = new List<TypeSyntax>();
+        var result = new List<TypeSyntax?>();
         if (attr.ApplicationSyntaxReference?.GetSyntax() is not AttributeSyntax { ArgumentList: { } argList })
         {
             return result;
@@ -392,7 +395,13 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
 
         foreach (var arg in argList.Arguments)
         {
-            if (arg.NameEquals is not null || arg.NameColon is not null)
+            if (
+                arg.NameEquals is not null
+                || (
+                    arg.NameColon is not null
+                    && !string.Equals(arg.NameColon.Name.Identifier.ValueText, "catalogTypes", StringComparison.Ordinal)
+                )
+            )
             {
                 continue;
             }
@@ -403,8 +412,28 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         return result;
     }
 
-    private static void _CollectTypeOfSyntaxes(ExpressionSyntax expr, List<TypeSyntax> result)
+    private static void _CollectTypeOfSyntaxes(ExpressionSyntax expr, List<TypeSyntax?> result)
     {
+        while (expr is ParenthesizedExpressionSyntax paren)
+        {
+            expr = paren.Expression;
+        }
+
+        if (
+            expr is PostfixUnaryExpressionSyntax postfix
+            && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+        )
+        {
+            _CollectTypeOfSyntaxes(postfix.Operand, result);
+            return;
+        }
+
+        if (expr is CastExpressionSyntax cast)
+        {
+            _CollectTypeOfSyntaxes(cast.Expression, result);
+            return;
+        }
+
         switch (expr)
         {
             case TypeOfExpressionSyntax typeOfExpr:
@@ -416,6 +445,8 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
                     _CollectTypeOfSyntaxes(item, result);
                 }
 
+                break;
+            case ArrayCreationExpressionSyntax { Initializer: null }:
                 break;
             case ImplicitArrayCreationExpressionSyntax { Initializer: { } init }:
                 foreach (var item in init.Expressions)
@@ -431,8 +462,16 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
                     {
                         _CollectTypeOfSyntaxes(exprElem.Expression, result);
                     }
+                    else
+                    {
+                        result.Add(null);
+                    }
                 }
 
+                break;
+            default:
+                // Keep syntax indices aligned with ConstructorArguments[0].Values when an element is null or non-typeof.
+                result.Add(null);
                 break;
         }
     }

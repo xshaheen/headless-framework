@@ -13,6 +13,7 @@ internal static class AbstractionConstants
     internal const string SerializationFormatAttribute = "SerializationFormatAttribute";
     internal const string SupportedOperationsAttribute = "SupportedOperationsAttribute";
     internal const string PrimitiveLengthAttribute = "PrimitiveLengthAttribute";
+    internal const string IdPrefixAttribute = "IdPrefixAttribute";
 
     internal const string PrimitiveAssemblyAttribute = "PrimitiveAssemblyAttribute";
     internal const string PrimitiveAssemblyAttributeFullName = $"{Namespace}.{PrimitiveAssemblyAttribute}";

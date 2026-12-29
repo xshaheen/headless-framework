@@ -112,6 +112,95 @@ public sealed class ValidationTextAnalyzerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_HRESX101_for_injected_child_validators_attached_via_set_validator_or_include()
+    {
+        // given
+        const string source = """
+            public record Line(string Sku);
+
+            public sealed record SpecialLine(string Sku, string Note) : Line(Sku);
+
+            public sealed record Tag(string Label);
+
+            public sealed class LineValidator : AbstractValidator<Line>
+            {
+                public LineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("injected child validator");
+            }
+
+            public sealed class ExtraLineValidator : AbstractValidator<Line>
+            {
+                public ExtraLineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("factory child validator");
+            }
+
+            public sealed class SpecialLineValidator : AbstractValidator<SpecialLine>
+            {
+                public SpecialLineValidator() => RuleFor(x => x.Note).NotEmpty().WithMessage("polymorphic child validator");
+            }
+
+            public sealed class TagValidator : AbstractValidator<Tag>
+            {
+                public static readonly TagValidator Instance = new();
+
+                public TagValidator() => RuleFor(x => x.Label).NotEmpty().WithMessage("singleton child validator");
+            }
+
+            public interface INamedOrder { string Name { get; } }
+
+            public sealed record CreateOrder(string Name, Line Line, Line ExtraLine, Line PolymorphicLine, Tag[] Tags) : INamedOrder, IRequest;
+
+            public sealed class SharedNameValidator : AbstractValidator<INamedOrder>
+            {
+                public SharedNameValidator() => RuleFor(x => x.Name).NotEmpty().WithMessage("included validator");
+            }
+
+            public sealed class CreateOrderValidator : AbstractValidator<CreateOrder>
+            {
+                public CreateOrderValidator(
+                    LineValidator lineValidator,
+                    ExtraLineValidator extraLineValidator,
+                    SpecialLineValidator specialLineValidator,
+                    SharedNameValidator sharedNameValidator
+                )
+                {
+                    Include(sharedNameValidator);
+                    RuleFor(x => x.Line).SetValidator(lineValidator);
+                    RuleFor(x => x.ExtraLine).SetValidator(_ => extraLineValidator);
+                    RuleFor(x => x.PolymorphicLine).SetInheritanceValidator(v => v.Add(specialLineValidator));
+                    RuleForEach(x => x.Tags).SetValidator(TagValidator.Instance);
+                }
+            }
+
+            public sealed class OrderOptions { public Line Line { get; set; } = new(""); }
+
+            public sealed class OptionsLineValidator : AbstractValidator<Line>
+            {
+                public OptionsLineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("options child validator");
+            }
+
+            public sealed class OrderOptionsValidator : AbstractValidator<OrderOptions>
+            {
+                public OrderOptionsValidator(OptionsLineValidator optionsLineValidator) =>
+                    RuleFor(x => x.Line).SetValidator(optionsLineValidator);
+            }
+            """;
+
+        // when
+        var diagnostics = await _AnalyzeAsync(source);
+
+        // then
+        diagnostics
+            .Select(_TextAt)
+            .Should()
+            .BeEquivalentTo(
+                "\"injected child validator\"",
+                "\"factory child validator\"",
+                "\"polymorphic child validator\"",
+                "\"singleton child validator\"",
+                "\"included validator\""
+            );
+    }
+
+    [Fact]
     public async Task should_report_the_text_of_a_rule_whose_code_belongs_to_another_rule()
     {
         // given
