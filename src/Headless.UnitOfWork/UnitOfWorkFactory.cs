@@ -204,7 +204,10 @@ internal sealed partial class UnitOfWorkFactory(
             {
                 // A commit that may have reached the database is reported as in-doubt, with its own exception type,
                 // because a caller that treats it as a certain rollback and retries can apply the operation twice.
-                var inDoubt = commitStarted ? InDoubtCommitFaults.Classify(ex, cancelledBeforeCommit) : null;
+                var cancelledDuringCommit = !cancelledBeforeCommit && cancellationToken.IsCancellationRequested;
+                var inDoubt = commitStarted
+                    ? InDoubtCommitFaults.Classify(ex, cancelledBeforeCommit, cancelledDuringCommit)
+                    : null;
                 var failure = inDoubt is null
                     ? new UnitOfWorkFailure(UnitOfWorkFailureReason.Faulted, ex)
                     : new UnitOfWorkFailure(UnitOfWorkFailureReason.InDoubt, inDoubt);
@@ -271,10 +274,11 @@ internal sealed partial class UnitOfWorkFactory(
     internal async ValueTask<Exception> FailObservedCommitAsync(
         Internal.UnitOfWork unit,
         Exception commitFault,
-        bool cancelledBeforeCommit
+        bool cancelledBeforeCommit,
+        bool cancelledDuringCommit = false
     )
     {
-        var inDoubt = InDoubtCommitFaults.Classify(commitFault, cancelledBeforeCommit);
+        var inDoubt = InDoubtCommitFaults.Classify(commitFault, cancelledBeforeCommit, cancelledDuringCommit);
         var failure = inDoubt is null
             ? new UnitOfWorkFailure(UnitOfWorkFailureReason.Faulted, commitFault)
             : new UnitOfWorkFailure(UnitOfWorkFailureReason.InDoubt, inDoubt);

@@ -16,7 +16,10 @@ internal static class RelationalAuditLogCancellation
 
         return cancellationToken.IsCancellationRequested
             && exception is not OperationCanceledException
-            && RelationalFaults.FindDatabaseException(exception) is not null;
+            && (
+                exception.GetType() == typeof(InvalidOperationException)
+                || RelationalFaults.FindDatabaseException(exception) is not null
+            );
     }
 
     public static OperationCanceledException ToOperationCanceled(

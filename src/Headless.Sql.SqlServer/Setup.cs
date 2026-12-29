@@ -34,9 +34,10 @@ public static class SetupSqlSqlServer
         /// <exception cref="ArgumentException"><paramref name="connectionString"/> is empty or whitespace.</exception>
         public IServiceCollection AddSqlServerSql(string connectionString)
         {
+            Argument.IsNotNull(services);
             Argument.IsNotNullOrWhiteSpace(connectionString);
 
-            services.AddSingleton<ISqlConnectionFactory>(new SqlServerConnectionFactory(connectionString));
+            services.AddSingleton(new SqlServerConnectionFactory(connectionString));
 
             return _AddSqlServerSqlCore(services);
         }
@@ -54,11 +55,10 @@ public static class SetupSqlSqlServer
         /// <exception cref="ArgumentNullException"><paramref name="connectionStringFactory"/> is <see langword="null"/>.</exception>
         public IServiceCollection AddSqlServerSql(Func<IServiceProvider, string> connectionStringFactory)
         {
+            Argument.IsNotNull(services);
             Argument.IsNotNull(connectionStringFactory);
 
-            services.AddSingleton<ISqlConnectionFactory>(sp => new SqlServerConnectionFactory(
-                connectionStringFactory(sp)
-            ));
+            services.AddSingleton(sp => new SqlServerConnectionFactory(connectionStringFactory(sp)));
 
             return _AddSqlServerSqlCore(services);
         }
@@ -66,6 +66,7 @@ public static class SetupSqlSqlServer
 
     private static IServiceCollection _AddSqlServerSqlCore(IServiceCollection services)
     {
+        services.AddSingleton<ISqlConnectionFactory>(static sp => sp.GetRequiredService<SqlServerConnectionFactory>());
         services.TryAddSingleton<IConnectionStringChecker, SqlServerConnectionStringChecker>();
         services.TryAddScoped<ISqlCurrentConnection, DefaultSqlCurrentConnection>();
         services.AddHeadlessHealthCheck(

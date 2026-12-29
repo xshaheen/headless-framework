@@ -155,11 +155,13 @@ internal sealed class EfUnitOfWorkResource
         }
         catch (Exception exception)
         {
+            var cancelledDuringCommit = !cancelledBeforeCommit && cancellationToken.IsCancellationRequested;
             var reported = ClassifyCommitFault(
                 providerTransaction,
                 exception,
                 cancelledBeforeCommit,
-                subscription is null ? null : Volatile.Read(ref transactionCommitted)
+                subscription is null ? null : Volatile.Read(ref transactionCommitted),
+                cancelledDuringCommit
             );
             if (ReferenceEquals(reported, exception))
             {
@@ -190,7 +192,8 @@ internal sealed class EfUnitOfWorkResource
         DbTransaction providerTransaction,
         Exception exception,
         bool cancelledBeforeCommit,
-        bool? transactionCommitted = null
+        bool? transactionCommitted = null,
+        bool cancelledDuringCommit = false
     )
     {
         if (
@@ -206,7 +209,7 @@ internal sealed class EfUnitOfWorkResource
             return new UnitOfWorkInDoubtException(exception);
         }
 
-        if (InDoubtCommitFaults.Classify(exception, cancelledBeforeCommit) is { } inDoubt)
+        if (InDoubtCommitFaults.Classify(exception, cancelledBeforeCommit, cancelledDuringCommit) is { } inDoubt)
         {
             return inDoubt;
         }

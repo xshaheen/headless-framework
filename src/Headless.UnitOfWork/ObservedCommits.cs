@@ -18,20 +18,22 @@ internal static class ObservedCommits
     /// <param name="unitOfWork">The observed unit enlisted over the transaction whose commit faulted.</param>
     /// <param name="commitFault">The exception the commit raised.</param>
     /// <param name="cancelledBeforeCommit">Whether the commit's token was already cancelled when the commit began.</param>
+    /// <param name="cancelledDuringCommit">Whether the commit's token became cancelled while the commit was in flight.</param>
     public static ValueTask<Exception> FailAsync(
         IUnitOfWork unitOfWork,
         Exception commitFault,
-        bool cancelledBeforeCommit
+        bool cancelledBeforeCommit,
+        bool cancelledDuringCommit = false
     )
     {
         if (unitOfWork is UnitOfWorkHandle handle)
         {
-            return handle.FailObservedCommitAsync(commitFault, cancelledBeforeCommit);
+            return handle.FailObservedCommitAsync(commitFault, cancelledBeforeCommit, cancelledDuringCommit);
         }
 
         // A unit from another factory cannot be failed from here; the caller still throws the classified exception.
         return ValueTask.FromResult<Exception>(
-            InDoubtCommitFaults.Classify(commitFault, cancelledBeforeCommit) ?? commitFault
+            InDoubtCommitFaults.Classify(commitFault, cancelledBeforeCommit, cancelledDuringCommit) ?? commitFault
         );
     }
 }

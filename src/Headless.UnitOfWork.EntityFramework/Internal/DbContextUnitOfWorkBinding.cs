@@ -143,7 +143,8 @@ internal static class DbContextUnitOfWorkBinding
         }
 
         if (
-            !DbConnectionUnitOfWorkBinding.TryGet(db.Database.GetDbConnection(), out var connectionUnit)
+            !db.Database.IsRelational()
+            || !DbConnectionUnitOfWorkBinding.TryGet(db.Database.GetDbConnection(), out var connectionUnit)
             || connectionUnit.Resource is not EfUnitOfWorkResource { IsTransactionCompleted: false } resource
         )
         {
@@ -173,6 +174,11 @@ internal static class DbContextUnitOfWorkBinding
         if (await _Binding.TryGetAsync(db).ConfigureAwait(false) is { } own)
         {
             return own;
+        }
+
+        if (!db.Database.IsRelational())
+        {
+            return null;
         }
 
         var connectionUnit = await DbConnectionUnitOfWorkBinding
@@ -210,7 +216,8 @@ internal static class DbContextUnitOfWorkBinding
     /// </summary>
     public static bool IsJoinedThroughConnection(DbContext db)
     {
-        return !_Binding.TryGet(db, out _)
+        return db.Database.IsRelational()
+            && !_Binding.TryGet(db, out _)
             && DbConnectionUnitOfWorkBinding.TryGet(db.Database.GetDbConnection(), out var connectionUnit)
             && connectionUnit.Resource is EfUnitOfWorkResource;
     }
@@ -232,7 +239,7 @@ internal static class DbContextUnitOfWorkBinding
     /// </remarks>
     public static IUnitOfWork? RegisterTrackingContext(DbContext db)
     {
-        if (Volatile.Read(ref _bindGeneration) == 0)
+        if (Volatile.Read(ref _bindGeneration) == 0 || !db.Database.IsRelational())
         {
             return null;
         }
@@ -297,7 +304,10 @@ internal static class DbContextUnitOfWorkBinding
             throw new InvalidOperationException(AlreadyBoundMessage);
         }
 
-        if (DbConnectionUnitOfWorkBinding.TryGet(db.Database.GetDbConnection(), out var connectionUnit))
+        if (
+            db.Database.IsRelational()
+            && DbConnectionUnitOfWorkBinding.TryGet(db.Database.GetDbConnection(), out var connectionUnit)
+        )
         {
             throw new InvalidOperationException(_BoundConnectionMessage(connectionUnit));
         }
@@ -312,8 +322,9 @@ internal static class DbContextUnitOfWorkBinding
         }
 
         if (
-            await DbConnectionUnitOfWorkBinding.TryGetAsync(db.Database.GetDbConnection()).ConfigureAwait(false) is
-            { } connectionUnit
+            db.Database.IsRelational()
+            && await DbConnectionUnitOfWorkBinding.TryGetAsync(db.Database.GetDbConnection()).ConfigureAwait(false)
+                is { } connectionUnit
         )
         {
             throw new InvalidOperationException(_BoundConnectionMessage(connectionUnit));
@@ -344,12 +355,11 @@ internal static class DbContextUnitOfWorkBinding
 /// </summary>
 internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDisposable
 {
+    private readonly record struct SiblingEntry(DbContextId ContextId, IDbContextTransaction? Adopted);
+
     private readonly Lock _gate = new();
 
-    private readonly Dictionary<DbContext, IDbContextTransaction?> _contexts =
-    [
-        with(ReferenceEqualityComparer.Instance),
-    ];
+    private readonly Dictionary<DbContext, SiblingEntry> _contexts = [with(ReferenceEqualityComparer.Instance)];
 
     private bool _disposed;
 
@@ -359,14 +369,20 @@ internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDis
         {
             Ensure.NotDisposed(_disposed, this);
 
+            var contextId = db.ContextId;
+
             if (current is null)
             {
-                _contexts[db] = db.Database.UseTransaction(transaction);
+                _contexts[db] = new SiblingEntry(contextId, db.Database.UseTransaction(transaction));
+            }
+            else if (_contexts.TryGetValue(db, out var existing) && existing.ContextId == contextId)
+            {
+                // A pre-existing wrapper belongs to the caller. Keep any framework-owned wrapper from an earlier join
+                // on this same lease.
             }
             else
             {
-                // A pre-existing wrapper belongs to the caller. Keep any framework-owned wrapper from an earlier join.
-                _contexts.TryAdd(db, value: null);
+                _contexts[db] = new SiblingEntry(contextId, Adopted: null);
             }
 
             DbContextUnitOfWorkBinding.TrackSiblingOwner(db, this);
@@ -384,7 +400,13 @@ internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDis
             // A unit that is ending replays nothing, so a late registration has nothing to stop.
             if (!_disposed)
             {
-                _contexts.TryAdd(db, value: null);
+                var contextId = db.ContextId;
+
+                if (!_contexts.TryGetValue(db, out var existing) || existing.ContextId != contextId)
+                {
+                    _contexts[db] = new SiblingEntry(contextId, Adopted: null);
+                }
+
                 DbContextUnitOfWorkBinding.TrackSiblingOwner(db, this);
             }
         }
@@ -402,29 +424,43 @@ internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDis
 
     public bool AnyTracksEntities()
     {
-        DbContext[] contexts;
-
+        // Hold _gate while inspecting siblings so Unregister(db) cannot return a pooled context to another
+        // request mid-inspection. Copy to a snapshot first because Entries() can trigger DetectChanges -> Register.
         lock (_gate)
         {
-            contexts = [.. _contexts.Keys];
-        }
-
-        foreach (var db in contexts)
-        {
-            try
+            if (_disposed || _contexts.Count == 0)
             {
-                if (db.ChangeTracker.Entries().Any())
+                return false;
+            }
+
+            KeyValuePair<DbContext, SiblingEntry>[] snapshot = [.. _contexts];
+
+            foreach (var (db, entry) in snapshot)
+            {
+                if (db.ContextId != entry.ContextId)
                 {
-                    return true;
+                    continue;
+                }
+
+                try
+                {
+                    // Probe db.Database first: ContextId does not check disposal, whereas Database throws
+                    // ObjectDisposedException for both disposed and idle-in-pool contexts.
+                    _ = db.Database;
+
+                    if (db.ChangeTracker.Entries().Any())
+                    {
+                        return true;
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // A context disposed or returned to its pool cannot serve the replay, which builds its own.
                 }
             }
-            catch (ObjectDisposedException)
-            {
-                // A context disposed inside the attempt cannot serve the replay, which builds its own.
-            }
-        }
 
-        return false;
+            return false;
+        }
     }
 
     public void Dispose()
@@ -440,11 +476,11 @@ internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDis
 
             _disposed = true;
 
-            foreach (var (db, adopted) in _contexts)
+            foreach (var (db, entry) in _contexts)
             {
                 DbContextUnitOfWorkBinding.UntrackSiblingOwner(db, this);
 
-                if (adopted is null)
+                if (entry.Adopted is null || db.ContextId != entry.ContextId)
                 {
                     continue;
                 }
@@ -452,7 +488,7 @@ internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDis
                 try
                 {
                     // The context may have replaced the wrapper while keeping the same underlying transaction.
-                    if (ReferenceEquals(db.Database.CurrentTransaction, adopted))
+                    if (ReferenceEquals(db.Database.CurrentTransaction, entry.Adopted))
                     {
                         db.Database.UseTransaction(transaction: null);
                     }

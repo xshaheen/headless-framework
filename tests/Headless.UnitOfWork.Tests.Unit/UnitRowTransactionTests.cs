@@ -92,4 +92,73 @@ public sealed class UnitRowTransactionTests : TestBase
         tx.Unlock("k");
         table.Join(other).TryLock("k").Should().BeTrue();
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_release_row_locks_before_on_failed_callbacks_run(bool registerCallbackBeforeJoin)
+    {
+        var factory = new UnitOfWorkFactory();
+        using var table = new InMemoryRowTable<string, string>(static key => key);
+        var lockReleasedForCallback = false;
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+
+        async ValueTask onFailed(UnitOfWorkFailure _)
+        {
+            if (table.TryLock("k") is { } tryLock)
+            {
+                tryLock.Dispose();
+                lockReleasedForCallback = true;
+
+                using var asyncLock = await table.LockAsync("k", AbortToken);
+            }
+        }
+
+        if (registerCallbackBeforeJoin)
+        {
+            unit.OnFailed(onFailed);
+        }
+
+        var tx = table.Join(unit);
+        await tx.LockAsync("k", AbortToken);
+        tx.Stage("k", "uncommitted");
+
+        if (!registerCallbackBeforeJoin)
+        {
+            unit.OnFailed(onFailed);
+        }
+
+        await unit.RollbackAsync();
+
+        lockReleasedForCallback
+            .Should()
+            .BeTrue("in-memory row locks must be released before OnFailed callbacks run, matching relational rollback");
+        table.Read("k").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_throw_operation_canceled_when_locking_an_already_held_key_with_a_cancelled_token()
+    {
+        var factory = new UnitOfWorkFactory();
+        using var table = new InMemoryRowTable<string, string>(static key => key);
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+        var tx = table.Join(unit);
+        await tx.LockAsync("k", AbortToken);
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await FluentActions
+            .Awaiting(() => tx.LockAsync("k", cts.Token).AsTask())
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        // The cancelled call must not have incremented the lock depth, so one unlock releases the key.
+        tx.Unlock("k");
+
+        await using var other = await factory.BeginAsync(AbortToken);
+        table.Join(other).TryLock("k").Should().BeTrue();
+    }
 }

@@ -303,6 +303,25 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
         run.RepeatFailures.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_replay_when_the_rehearsal_rollback_meets_a_transient_fault()
+    {
+        var rollbackAttempts = 0;
+        var run = new Run
+        {
+            RollbackFaultFactory = () => ++rollbackAttempts == 1 ? new TransientFaultException() : null,
+        };
+        var passes = 0;
+
+        var result = await run.ExecuteAsync((_, _) => Task.FromResult(++passes), AbortToken);
+
+        result.Should().Be(3, "pass 1 faulted on rollback, pass 2 rehearsed cleanly, and pass 3 committed");
+        passes.Should().Be(3);
+        run.Resources.Select(resource => resource.CommitCalls).Should().Equal(0, 0, 1);
+        run.Resources.Select(resource => resource.RollbackCalls).Should().Equal(1, 1, 0);
+        run.RepeatFailures.Should().BeEmpty();
+    }
+
     private sealed class ThrowingState : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => throw new BlockFaultException();
@@ -319,6 +338,8 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
         public Exception? CommitFault { get; init; }
 
         public Exception? RollbackFault { get; init; }
+
+        public Func<Exception?>? RollbackFaultFactory { get; init; }
 
         public bool ReplaysEveryFault { get; init; }
 
@@ -337,7 +358,7 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
                     var resource = new FakeUnitOfWorkResource
                     {
                         CommitFault = CommitFault,
-                        RollbackFault = RollbackFault,
+                        RollbackFault = RollbackFaultFactory is not null ? RollbackFaultFactory() : RollbackFault,
                     };
                     Resources.Add(resource);
 

@@ -241,6 +241,37 @@ public sealed class RelationalAuditLogRuntimeTests : TestBase
     }
 
     [Fact]
+    public async Task should_translate_bare_invalid_operation_exception_after_cancel_on_relational_audit_paths()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var sqlCancelFault = new InvalidOperationException("Operation cancelled by user.");
+
+        RelationalAuditLogCancellation.IsCancellation(sqlCancelFault, cts.Token).Should().BeTrue();
+        RelationalAuditLogCancellation.IsCancellation(sqlCancelFault, AbortToken).Should().BeFalse();
+        RelationalAuditLogCancellation
+            .IsCancellation(new ObjectDisposedException("connection"), cts.Token)
+            .Should()
+            .BeFalse();
+
+        var dialect = _CreateDialect(() => new FakeDbConnection(onReader: (_, _) => throw sqlCancelFault));
+        var table = new RelationalAuditLogTable(
+            dialect,
+            new FakeRelationalOptions { ConnectionString = "Server=localhost" },
+            new AuditLogStorageOptions(),
+            AuditLogJsonColumnType.NvarcharMax
+        );
+        var reader = new RelationalReadAuditLog<object>(table);
+
+        var readAct = () => reader.QueryAsync(new AuditLogQuery(), cts.Token);
+
+        (await readAct.Should().ThrowAsync<OperationCanceledException>())
+            .Which.InnerException.Should()
+            .BeSameAs(sqlCancelFault);
+    }
+
+    [Fact]
     public async Task should_return_zero_without_underflow_when_purge_older_than_exceeds_clock_range()
     {
         var opened = false;

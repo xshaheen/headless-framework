@@ -6,7 +6,9 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Tests;
@@ -288,6 +290,100 @@ public sealed class EfUnitOfWorkOwnedModeTests : TestBase
             .ClassifyCommitFault(endedTransaction, dbFault, cancelledBeforeCommit: false, transactionCommitted: false)
             .Should()
             .BeSameAs(dbFault);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_classify_mid_commit_sql_client_cancellation_as_in_doubt_on_ef_commit(bool throwDbException)
+    {
+        using var cts = new CancellationTokenSource();
+        Exception fault = throwDbException
+            ? new Microsoft.Data.Sqlite.SqliteException("Operation cancelled by user.", 0)
+            : new InvalidOperationException("Operation cancelled by user.");
+        var interceptor = new MidCommitCancellingInterceptor(cts, fault);
+
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: builder =>
+            builder.AddInterceptors(interceptor)
+        );
+        await using var session = host.CreateSession();
+        await using var unit = await session.Factory.BeginAsync(session.Db, AbortToken);
+        interceptor.Armed = true;
+
+        var act = () => unit.CompleteAsync(cts.Token).AsTask();
+
+        var thrown = (await act.Should().ThrowAsync<UnitOfWorkInDoubtException>()).Which;
+        thrown.InnerException.Should().BeSameAs(fault);
+        unit.Failure!.Reason.Should().Be(UnitOfWorkFailureReason.InDoubt);
+    }
+
+    [Fact]
+    public async Task should_return_null_from_unit_of_work_and_not_throw_on_non_relational_dbcontext()
+    {
+        await using var db = new NonRelationalDbContext();
+
+        db.Database.IsRelational().Should().BeFalse();
+        FluentActions
+            .Invoking(() => db.Database.GetDbConnection())
+            .Should()
+            .Throw<InvalidOperationException>("non-relational providers throw on GetDbConnection()");
+
+        db.UnitOfWork().Should().BeNull();
+        DbContextUnitOfWorkBinding.IsJoinedThroughConnection(db).Should().BeFalse();
+    }
+
+    private sealed class MidCommitCancellingInterceptor(CancellationTokenSource cts, Exception fault)
+        : DbTransactionInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!Armed)
+            {
+                return result;
+            }
+
+            await cts.CancelAsync();
+
+            throw fault;
+        }
+    }
+
+    private sealed class NonRelationalDbContext : DbContext, IInfrastructure<IServiceProvider>
+    {
+        private readonly ServiceProvider _services;
+        private readonly DatabaseFacade _database;
+
+        public NonRelationalDbContext()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<IDbContextOptions>(new DbContextOptionsBuilder<NonRelationalDbContext>().Options);
+            services.AddSingleton(Substitute.For<IDatabaseFacadeDependencies>());
+            _services = services.BuildServiceProvider();
+            _database = new DatabaseFacade(this);
+        }
+
+        public override DatabaseFacade Database => _database;
+
+        IServiceProvider IInfrastructure<IServiceProvider>.Instance => _services;
+
+        public override void Dispose()
+        {
+            _services.Dispose();
+            base.Dispose();
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await _services.DisposeAsync();
+            await base.DisposeAsync();
+        }
     }
 
     private sealed class EndedDbTransaction : DbTransaction

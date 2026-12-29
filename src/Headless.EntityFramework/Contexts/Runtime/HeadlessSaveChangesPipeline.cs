@@ -601,13 +601,16 @@ internal sealed class HeadlessSaveChangesPipeline(
                     // The pipeline commits its observed unit's transaction itself, so it reports the outcome the way
                     // an owned unit's CompleteAsync does: the unit fails as in-doubt or faulted, not abandoned, and a
                     // commit that may have landed surfaces as UnitOfWorkInDoubtException.
+                    var cancelledDuringCommit =
+                        !cancelledBeforeCommit && state.CancellationToken.IsCancellationRequested;
                     var classified = EfUnitOfWorkResource.ClassifyCommitFault(
                         providerTransaction,
                         commitFault,
-                        cancelledBeforeCommit
+                        cancelledBeforeCommit,
+                        cancelledDuringCommit: cancelledDuringCommit
                     );
                     var reported = await ObservedCommits
-                        .FailAsync(unitOfWork!, classified, cancelledBeforeCommit)
+                        .FailAsync(unitOfWork!, classified, cancelledBeforeCommit, cancelledDuringCommit)
                         .ConfigureAwait(false);
                     state.SaveContext.NonRetryableFailure = ExceptionDispatchInfo.Capture(reported);
 

@@ -28,9 +28,10 @@ public static class SetupSqlSqlite
         /// <exception cref="ArgumentException"><paramref name="connectionString"/> is empty or whitespace.</exception>
         public IServiceCollection AddSqliteSql(string connectionString)
         {
+            Argument.IsNotNull(services);
             Argument.IsNotNullOrWhiteSpace(connectionString);
 
-            services.AddSingleton<ISqlConnectionFactory>(new SqliteConnectionFactory(connectionString));
+            services.AddSingleton(new SqliteConnectionFactory(connectionString));
 
             return _AddSqliteSqlCore(services);
         }
@@ -48,11 +49,10 @@ public static class SetupSqlSqlite
         /// <exception cref="ArgumentNullException"><paramref name="connectionStringFactory"/> is <see langword="null"/>.</exception>
         public IServiceCollection AddSqliteSql(Func<IServiceProvider, string> connectionStringFactory)
         {
+            Argument.IsNotNull(services);
             Argument.IsNotNull(connectionStringFactory);
 
-            services.AddSingleton<ISqlConnectionFactory>(sp => new SqliteConnectionFactory(
-                connectionStringFactory(sp)
-            ));
+            services.AddSingleton(sp => new SqliteConnectionFactory(connectionStringFactory(sp)));
 
             return _AddSqliteSqlCore(services);
         }
@@ -60,6 +60,7 @@ public static class SetupSqlSqlite
 
     private static IServiceCollection _AddSqliteSqlCore(IServiceCollection services)
     {
+        services.AddSingleton<ISqlConnectionFactory>(static sp => sp.GetRequiredService<SqliteConnectionFactory>());
         services.TryAddSingleton<IConnectionStringChecker, SqliteConnectionStringChecker>();
         services.TryAddScoped<ISqlCurrentConnection, DefaultSqlCurrentConnection>();
 
