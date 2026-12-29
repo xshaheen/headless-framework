@@ -10,5 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Jobs.Testing\Headless.Jobs.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+    <ProjectReference Include="..\..\test-assets\Headless.Jobs.GeneratedDiscoveryFixture\Headless.Jobs.GeneratedDiscoveryFixture.csproj" />
   </ItemGroup>
 </Project>

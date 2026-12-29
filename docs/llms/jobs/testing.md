@@ -56,6 +56,7 @@ public static class WorkflowHarnessExample
 }
 ```
 
+- **Startup checks.** The harness starts no host. `await harness.ValidateStartupAsync(ct)` validates the `ValidateOnStart` options and then runs the startup checks, as a host start does, so a test catches an invalid option or a job argument type with no JSON metadata. It throws what host startup throws.
 - **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
 - **Failure policies.** An `AddJob` call without a `failurePolicy` takes the `DefaultFailurePolicy` you set in `ConfigureJobs(...)`, and otherwise the job does not retry. A job from a generated module follows the host rule: with no policy from its attribute, `Tune`, or `DefaultFailurePolicy`, `Build()` throws. Set the same default as your real host.
 - **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.

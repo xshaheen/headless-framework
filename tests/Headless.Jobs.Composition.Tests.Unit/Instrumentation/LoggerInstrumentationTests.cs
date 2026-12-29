@@ -233,6 +233,37 @@ public sealed class LoggerInstrumentationTests : TestBase
         activity.StatusDescription.Should().HaveLength(JobExceptionText.TagMaxLength);
     }
 
+    [Fact]
+    public void log_job_failed_leaves_the_dispatch_frames_out_of_the_stack_tag()
+    {
+        // given
+        var instrumentation = new LoggerInstrumentation(
+            Substitute.For<ILogger<LoggerInstrumentation>>(),
+            new StubOwnerIdentity()
+        );
+        var activities = new ConcurrentBag<Activity>();
+        using var listener = _StartListener(activities.Add);
+        var exception = new TracedException(
+            "   at Shop.ShipOrder.ExecuteAsync()" + Environment.NewLine + "   at Headless.Jobs.JobsThreadPool.Run()"
+        );
+        var jobId = Guid.NewGuid();
+
+        // when
+        instrumentation.LogJobFailed(jobId, "SendEmail", exception, retryCount: 0);
+
+        // then
+        var activity = activities
+            .Should()
+            .ContainSingle(a => Equals(a.GetTagItem("headless.job.id"), jobId.ToString()))
+            .Subject;
+        activity.GetTagItem("exception.stacktrace").Should().Be("   at Shop.ShipOrder.ExecuteAsync()");
+    }
+
+    private sealed class TracedException(string stackTrace) : Exception("boom")
+    {
+        public override string StackTrace => stackTrace;
+    }
+
     private static ActivityListener _StartListener(Action<Activity>? onStopped = null)
     {
         var listener = new ActivityListener

@@ -16,7 +16,18 @@ public sealed class DiscoveryProbe
 
     public int Disposals => Volatile.Read(ref _disposals);
 
-    public void RecordExecution(object value) => _executions.Add(value);
+    /// <summary>When set, the job throws it in place of recording the execution.</summary>
+    public Exception? Failure { get; set; }
+
+    public void RecordExecution(object value)
+    {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
+        _executions.Add(value);
+    }
 
     public void RecordDisposal() => Interlocked.Increment(ref _disposals);
 }

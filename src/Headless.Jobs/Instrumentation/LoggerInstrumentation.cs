@@ -89,7 +89,10 @@ internal sealed class LoggerInstrumentation(
             // Record exception information in tags instead of RecordException (not available in all .NET versions)
             if (exception.StackTrace != null)
             {
-                activity.SetTag("exception.stacktrace", JobExceptionText.ForTag(exception.StackTrace));
+                activity.SetTag(
+                    "exception.stacktrace",
+                    JobExceptionText.ForTag(JobExceptionText.StripDispatchFrames(exception.StackTrace))
+                );
             }
         }
 

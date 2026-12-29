@@ -1,11 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.Metrics;
+using System.Text.Json.Serialization.Metadata;
 using Headless.Jobs;
 using Headless.Jobs.Testing;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -100,6 +102,74 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     }
 
     [Fact]
+    public async Task should_pass_startup_validation_when_every_argument_type_has_json_metadata()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        await validate.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_name_every_argument_type_that_has_no_json_metadata()
+    {
+        // An empty resolver is what a trimmed or native AOT host has for a type no context declares.
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureJobs(jobs =>
+                jobs.ConfigureRequestJsonOptions(json => json.TypeInfoResolver = JsonTypeInfoResolver.Combine())
+            )
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        var error = (await validate.Should().ThrowExactlyAsync<InvalidOperationException>()).Which;
+        error
+            .Message.Should()
+            .ContainAll(
+                nameof(ReserveArgs),
+                "orders.reserve",
+                nameof(CaptureArgs),
+                "orders.capture",
+                "ConfigureRequestJsonOptions",
+                "JsonSerializerContext"
+            );
+    }
+
+    [Fact]
+    public async Task should_fail_startup_validation_for_an_option_validated_on_start()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureServices(services =>
+                services.AddOptions<CarrierOptions>().Validate(_ => false, "carrier is required").ValidateOnStart()
+            )
+            .Build();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        var error = (await validate.Should().ThrowExactlyAsync<OptionsValidationException>()).Which;
+        error.OptionsType.Should().Be<CarrierOptions>();
+    }
+
+    [Fact]
+    public async Task should_refuse_startup_validation_on_a_disposed_harness()
+    {
+        var harness = JobWorkflowTestHarness.Create().Build();
+        await harness.DisposeAsync();
+
+        var validate = () => harness.ValidateStartupAsync(AbortToken);
+
+        await validate.Should().ThrowExactlyAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
     public void should_refuse_a_module_job_that_states_no_policy()
     {
         var builder = JobWorkflowTestHarness.Create().ConfigureJobs(jobs => jobs.AddModule<UndecidedJobsModule>());
@@ -108,6 +178,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         build.Should().Throw<InvalidOperationException>().WithMessage("*no failure policy: 'orders.undecided'*");
     }
+
+    private sealed class CarrierOptions;
 
     private sealed class UndecidedJobsModule : IJobsModule
     {

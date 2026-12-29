@@ -205,7 +205,8 @@ builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 
 `Headless.Jobs.Abstractions` and `Headless.Jobs` are AOT-compatible. Generated modules call job classes and middleware directly. A trimmed or native AOT host must still:
 
-- Supply JSON metadata for every job argument type. Without a `JsonSerializerContext`, the first enqueue or execution of a typed job throws `NotSupportedException` naming the type. When reflection-based serialization is allowed (the default outside trimmed and AOT publishing), a missing resolver falls back to reflection.
+- Supply JSON metadata for every job argument type. The host does not start without it: startup throws one `InvalidOperationException` that names every argument type with no metadata. The check covers typed jobs, including compensation jobs, and runs with background services or startup initialization disabled. When reflection-based serialization is allowed (the default outside trimmed and AOT publishing), a missing resolver falls back to reflection, also on options that `ConfigureRequestJsonOptions` changes.
+- The startup check does not cover step result, checkpoint, or signal payload types. Add them to the same `JsonSerializerContext`.
 
   ```csharp no-compile
   [JsonSerializable(typeof(CreateInvoice))]
@@ -217,4 +218,4 @@ builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 - Use a store other than `Headless.Jobs.EntityFramework`. The EF package and its PostgreSQL and SQL Server packages are not AOT-compatible, because EF Core generates query code at run time.
 - Leave `Headless.Jobs.Dashboard` out. Its endpoints rely on reflection.
 
-**Verify:** a native AOT publish reports no trim or AOT warning from the Jobs packages, and the first enqueue of each argument type succeeds.
+**Verify:** a native AOT publish reports no trim or AOT warning from the Jobs packages, and the published host starts.

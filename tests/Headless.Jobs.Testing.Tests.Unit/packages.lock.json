@@ -494,6 +494,12 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.jobs.generateddiscoveryfixture": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Jobs.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.jobs.testing": {
         "type": "Project",
         "dependencies": {
