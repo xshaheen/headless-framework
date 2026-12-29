@@ -113,6 +113,8 @@ internal sealed class ExceptionDetailClassForSerialization
                     )
                 );
 
+        stackTrace = JobExceptionText.StripDispatchFrames(stackTrace);
+
         // Masked before the fields are cut, so a value the cut would split is still found whole.
         var message = masker?.Mask(exception.Message) ?? exception.Message;
         var fullStackTrace = stackTrace.Length == 0 ? null : masker?.Mask(stackTrace) ?? stackTrace;

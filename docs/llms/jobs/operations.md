@@ -155,7 +155,7 @@ Execution span tags:
 | `headless.job.contract_version_error` | Set when this node does not register the stored contract version; the row is released for another node |
 | `exception.type` | Short type name of the last exception, on a failed run |
 
-Exception messages, stacks, and reasons on spans hold at most 1,024 characters.
+Exception messages, stacks, and reasons on spans hold at most 1,024 characters. `exception.stacktrace` leaves out the dispatch frames, as [stored exception text](#failure-fingerprints) does.
 
 ### Metrics
 
@@ -284,7 +284,7 @@ A failed time job or cron occurrence stores `FailureFingerprint`, a versioned ke
 - **Stored with the failure.** The row keeps the fingerprint of its most recent failed attempt, even after a later attempt succeeds. A requeue clears it.
 - **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout), `v1:compensation-attempt-timed-out` (`JobFailureFingerprints.CompensationAttemptTimedOut`, undo attempt exceeded `AttemptTimeout`), `v1:dispatch-grace-expired` (`JobFailureFingerprints.DispatchGraceExpired`, workflow member unclaimed past `WorkflowDispatchGrace`), or `v1:execution-timed-out` (`JobFailureFingerprints.ExecutionTimedOut`, per-job execution timeout elapsed).
 - **Versioned.** A change to the algorithm is a new prefix. Rows under an older version keep their groups until they age out.
-- **Bounds.** The column holds at most `JobFailureFingerprints.MaxLength` (64) characters. The stored exception text is JSON with the outer exception's type and message, its frames, and up to five inner exceptions, at most 4,096 characters, with the message capped at 1,024. Cut text ends with `… [truncated]`. When `AddHeadlessRedaction()` registers a text redactor, the message and frames are masked before they are stored and truncated, and so are a terminated run's reason and the node's host exception that the dashboard shows.
+- **Bounds.** The column holds at most `JobFailureFingerprints.MaxLength` (64) characters. The stored exception text is JSON with the outer exception's type and message, its frames, and up to five inner exceptions, at most 4,096 characters, with the message capped at 1,024. The frames leave out the calls that only carry a run to the handler: the generated job invoker and the Jobs executor, retry, and middleware pipeline. Handler frames, your own middleware, and `Headless.Jobs` methods the handler calls stay. The fingerprint does not change. Cut text ends with `… [truncated]`. When `AddHeadlessRedaction()` registers a text redactor, the message and frames are masked before they are stored and truncated, and so are a terminated run's reason and the node's host exception that the dashboard shows.
 
 ---
 
