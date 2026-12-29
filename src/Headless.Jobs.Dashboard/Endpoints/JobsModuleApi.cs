@@ -726,7 +726,9 @@ internal sealed class JobsModuleApi(
                                 )
                                 .Select(static cronJob => cronJob.Id),
                         ],
-                        function.TimeoutMilliseconds
+                        function.TimeoutMilliseconds,
+                        function.RequestSchema,
+                        function.RequestExample
                     );
                 }),
             ]),

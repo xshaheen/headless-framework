@@ -455,7 +455,12 @@ public static class SetupJobs
         var runsJobs = optionInstance.RegisterBackgroundServices;
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IHostManifestSection, JobsHostManifestSection>(provider =>
-                new(provider.GetRequiredService<JobFunctionRegistry>(), schedulerOptionsBuilder, runsJobs)
+                new(
+                    provider.GetRequiredService<JobFunctionRegistry>(),
+                    schedulerOptionsBuilder,
+                    provider.GetRequiredService<JobsRequestSerializationOptions>(),
+                    runsJobs
+                )
             )
         );
 

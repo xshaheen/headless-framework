@@ -185,6 +185,16 @@ internal static class JobsSourceEmitter
             registration.Append(", FailurePolicy = static () => new ").Append(policyTypeName).Append("()");
         }
 
+        if (job.RequestJsonSchema is { } schema)
+        {
+            registration.Append(", RequestJsonSchema = ").Append(HandlerSource.Literal(schema));
+        }
+
+        if (job.RequestExampleJson is { } example)
+        {
+            registration.Append(", RequestExampleJson = ").Append(HandlerSource.Literal(example));
+        }
+
         registration.Append(" });");
         writer.AppendLine(registration.ToString());
     }

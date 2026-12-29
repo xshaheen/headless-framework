@@ -278,6 +278,30 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor CustomRequestConverter = new(
+        "HF026",
+        _Resource("CustomRequestConverterTitle"),
+        _Resource("CustomRequestConverterMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("CustomRequestConverterMessage"),
+        helpLinkUri: _HelpLinkBase + "hf026",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor UnrepresentableRequest = new(
+        "HF027",
+        _Resource("UnrepresentableRequestTitle"),
+        _Resource("UnrepresentableRequestMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("UnrepresentableRequestMessage"),
+        helpLinkUri: _HelpLinkBase + "hf027",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

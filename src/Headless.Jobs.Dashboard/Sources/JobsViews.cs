@@ -509,7 +509,9 @@ internal sealed record JobsFunctionView(
     int Waiting,
     DateTimeOffset? LastExecutedAt,
     IReadOnlyList<Guid> CronJobs,
-    long? TimeoutMilliseconds = null
+    long? TimeoutMilliseconds = null,
+    JsonElement? RequestSchema = null,
+    JsonElement? RequestExample = null
 );
 
 internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);

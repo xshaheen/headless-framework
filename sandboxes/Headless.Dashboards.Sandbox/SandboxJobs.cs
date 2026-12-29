@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Reliability;
@@ -36,6 +38,39 @@ public sealed class ProgressJob : IJob<ProgressJobArgs>
             }
         }
     }
+}
+
+/// <summary>The file a <see cref="ReportExportJob"/> run writes.</summary>
+public enum ReportFormat
+{
+    Csv,
+    Excel,
+}
+
+/// <summary>
+/// A request with a required value, an enum, a list, and a dictionary, so the add forms show each kind of field.
+/// </summary>
+/// <param name="Folder">Where the export is written.</param>
+/// <param name="Format">The file to write.</param>
+/// <param name="Accounts">The accounts to export.</param>
+/// <param name="Labels">Labels copied onto the file.</param>
+/// <param name="BatchSize">Rows read at a time.</param>
+/// <param name="Compress">Whether the file is compressed.</param>
+public sealed record ReportExportArgs(
+    [property: JsonRequired] string Folder,
+    [property: JsonRequired] ReportFormat Format,
+    int[] Accounts,
+    Dictionary<string, string>? Labels = null,
+    [property: Range(1, 500)] int BatchSize = 100,
+    bool Compress = false
+);
+
+/// <summary>Does nothing; it exists to show the form its request draws.</summary>
+[Job(SandboxJobIds.ReportExport)]
+public sealed class ReportExportJob : IJob<ReportExportArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ReportExportArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 }
 
 /// <summary>Runs briefly without reporting progress, the baseline a row with no progress must keep.</summary>
@@ -289,6 +324,7 @@ public static class SandboxJobIds
 {
     public const string Progress = "sandbox.progress";
     public const string Quiet = "sandbox.quiet";
+    public const string ReportExport = "sandbox.report-export";
     public const string AlwaysFails = "sandbox.always-fails";
     public const string TimesOut = "sandbox.times-out";
     public const string HungTimeout = "sandbox.hung-timeout";

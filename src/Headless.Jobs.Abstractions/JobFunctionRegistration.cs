@@ -119,4 +119,17 @@ public readonly record struct JobFunctionRegistration
     /// positive duration. Optional by the additive-only policy above.
     /// </summary>
     public TimeSpan? ExecutionTimeout { get; init; }
+
+    /// <summary>
+    /// The JSON Schema 2020-12 of the request, generated at compile time, or <see langword="null"/> when the job takes
+    /// no request, its shape cannot be told, or the registration is hand-written. Optional by the additive-only policy
+    /// above.
+    /// </summary>
+    public string? RequestJsonSchema { get; init; }
+
+    /// <summary>
+    /// One example request of the shape, generated beside <see cref="RequestJsonSchema"/>. It honors no pattern and
+    /// ends a self-reference empty. Optional by the additive-only policy above.
+    /// </summary>
+    public string? RequestExampleJson { get; init; }
 }

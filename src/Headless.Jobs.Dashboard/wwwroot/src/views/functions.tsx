@@ -11,6 +11,7 @@ import {
   Mono,
   PageFrame,
   PageHeader,
+  PayloadView,
   Skeleton,
   Tag,
   Text,
@@ -311,6 +312,34 @@ function FunctionRuns({ name }: { name: string }) {
   )
 }
 
+/** What a caller of this function sends. Absent when the server has neither a schema nor an example to offer. */
+function RequestContract({ item }: { item: JobFunction }) {
+  const parts = [
+    { heading: 'Schema', content: item.requestSchema },
+    { heading: 'Example', content: item.requestExample },
+  ].filter((part) => part.content !== undefined && part.content !== null)
+
+  if (parts.length === 0) {
+    return null
+  }
+
+  return (
+    <Fields label="Request">
+      <Text as="h3" tone="label">
+        Request
+      </Text>
+      {parts.map((part) => (
+        <div key={part.heading}>
+          <Text as="p" tone="hint">
+            {part.heading}
+          </Text>
+          <PayloadView content={JSON.stringify(part.content)} contentType="application/json" />
+        </div>
+      ))}
+    </Fields>
+  )
+}
+
 export function FunctionPanel({ item, page }: { item: JobFunction; page?: boolean }) {
   const module = useModule()
   const navigate = useNavigate()
@@ -349,6 +378,7 @@ export function FunctionPanel({ item, page }: { item: JobFunction; page?: boolea
               <div>
                 <FunctionFields item={item} />
               </div>
+              <RequestContract item={item} />
               <WhereItRuns item={item} />
             </>
           ),

@@ -19,6 +19,10 @@ namespace Headless.Modules.Generator.Jobs;
 /// The fully qualified (<c>global::</c>) name of the declared failure policy, which the registration constructs through
 /// a generated factory; null when the job declares none and the host default applies.
 /// </param>
+/// <param name="RequestJsonSchema">
+/// The JSON Schema 2020-12 of the request, or <see langword="null"/> when the job takes none or its shape cannot be told.
+/// </param>
+/// <param name="RequestExampleJson">One example request, present exactly when the schema is.</param>
 internal sealed record JobModel(
     string TypeName,
     string InvokerName,
@@ -37,7 +41,9 @@ internal sealed record JobModel(
     int? OnOverlap,
     int? TimeoutSeconds,
     string ContractVersion,
-    string? FailurePolicyTypeName
+    string? FailurePolicyTypeName,
+    string? RequestJsonSchema,
+    string? RequestExampleJson
 )
 {
     public bool HasArgs => ArgsTypeName is not null;
@@ -48,7 +54,7 @@ internal sealed record JobModel(
 /// a location change alone never invalidates emitted source.
 /// </summary>
 /// <param name="Job">
-/// The emission model, or <see langword="null"/> when a diagnostic already fails the build and no invoker could compile.
+/// The emission model, or <see langword="null"/> when an error diagnostic already fails the build and no invoker could compile.
 /// </param>
 /// <param name="Identity">The declared identity, kept for duplicate detection even when <paramref name="Job"/> is null.</param>
 /// <param name="ArgsTypeName">The declared argument type, kept for duplicate detection.</param>

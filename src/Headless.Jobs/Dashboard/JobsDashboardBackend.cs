@@ -45,18 +45,51 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
         field ??= [
             .. Registry
                 .Descriptors.Values.OrderBy(static descriptor => descriptor.FunctionName, StringComparer.Ordinal)
-                .Select(descriptor => new JobsDashboardFunction(
-                    descriptor.FunctionName,
-                    descriptor.ContractVersion,
-                    descriptor.Priority,
-                    descriptor.MaxConcurrency,
-                    Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
-                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
-                    Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
-                        ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
-                        : null
-                )),
+                .Select(_DashboardFunction),
         ];
+
+    private JobsDashboardFunction _DashboardFunction(JobFunctionDescriptor descriptor)
+    {
+        var (schema, example) = _RequestShape(descriptor);
+
+        return new(
+            descriptor.FunctionName,
+            descriptor.ContractVersion,
+            descriptor.Priority,
+            descriptor.MaxConcurrency,
+            Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
+            string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
+            Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
+                ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
+                : null,
+            schema,
+            example
+        );
+    }
+
+    private (JsonElement? Schema, JsonElement? Example) _RequestShape(JobFunctionDescriptor descriptor)
+    {
+        if (descriptor.RequestJsonSchema is null)
+        {
+            return (null, _Parse(descriptor.RequestExampleJson));
+        }
+
+        var schema = _Parse(descriptor.RequestJsonSchema)!.Value;
+
+        return Serialization.ReadsSchemaNames(schema) ? (schema, _Parse(descriptor.RequestExampleJson)) : (null, null);
+    }
+
+    private static JsonElement? _Parse(string? json)
+    {
+        if (json is null)
+        {
+            return null;
+        }
+
+        using var document = JsonDocument.Parse(json);
+
+        return document.RootElement.Clone();
+    }
 
     public Guid? RowIdOf(object row)
     {
@@ -857,7 +890,7 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
     {
         Argument.IsNotNull(draft);
 
-        var root = _BuildTimeJob(draft, isRoot: true);
+        var root = _BuildTimeJob(draft, path: string.Empty);
         var created = await _services
             .GetRequiredService<ITimeJobManager>()
             .AddAsync(root, cancellationToken)
@@ -912,22 +945,38 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
         return _services.GetService<ILogTextMasker>()?.Mask(message) ?? message;
     }
 
-    private TimeJobEntity _BuildTimeJob(JobsDashboardTimeJobDraft draft, bool isRoot)
+    private TimeJobEntity _BuildTimeJob(JobsDashboardTimeJobDraft draft, string path)
     {
+        string function;
+        byte[]? request;
+
+        try
+        {
+            function = _RegisteredFunction(draft.Function);
+            request = _Request(draft.Function, draft.RequestJson);
+        }
+        catch (ArgumentException exception) when (path.Length > 0)
+        {
+            throw new JobsDraftStepException(path, exception);
+        }
+
         var job = new TimeJobEntity
         {
-            Function = _RegisteredFunction(draft.Function),
+            Function = function,
             ScheduledAt = draft.ScheduledAt,
-            Request = _Request(draft.Function, draft.RequestJson),
+            Request = request,
             Description = draft.Description,
             Retries = draft.Retries,
             RetryDelays = draft.RetryDelays,
-            RunCondition = isRoot ? null : draft.RunCondition,
+            RunCondition = path.Length == 0 ? null : draft.RunCondition,
         };
+
+        var index = 0;
 
         foreach (var child in draft.Children)
         {
-            job.Children.Add(_BuildTimeJob(child, isRoot: false));
+            var childPath = string.Create(CultureInfo.InvariantCulture, $"{path}children[{index++}].");
+            job.Children.Add(_BuildTimeJob(child, childPath));
         }
 
         return job;
@@ -971,6 +1020,21 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
 
         return value is null ? null : JobsHelper.CreateJobRequest(value, requestType.Item2, Serialization);
     }
+}
+
+/// <summary>
+/// The refusal of one step of a chain draft, so the caller can name the field of the step that caused it.
+/// </summary>
+/// <param name="stepPath">The path of the step inside the draft, such as <c>children[1].</c>.</param>
+/// <param name="cause">The refusal, whose parameter name and message this exception keeps.</param>
+#pragma warning disable CA1032 // Only the backend raises it, and it always has a step and a cause.
+internal sealed class JobsDraftStepException(string stepPath, ArgumentException cause)
+    : ArgumentException(cause.Message, cause)
+#pragma warning restore CA1032
+{
+    public string StepPath { get; } = stepPath;
+
+    public override string? ParamName => cause.ParamName;
 }
 
 internal static partial class JobsDashboardBackendLog

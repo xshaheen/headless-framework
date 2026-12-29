@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -205,7 +207,9 @@ internal sealed record JobsDashboardFunction(
     int MaxConcurrency,
     string? RequestType,
     string? CronExpression,
-    long? TimeoutMilliseconds = null
+    long? TimeoutMilliseconds = null,
+    JsonElement? RequestSchema = null,
+    JsonElement? RequestExample = null
 );
 
 /// <summary>A live node and the functions its run filter claims, or <see langword="null"/> when it published none.</summary>

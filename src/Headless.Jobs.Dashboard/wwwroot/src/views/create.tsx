@@ -14,8 +14,9 @@ import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { useState } from 'react'
-import { fetchPreview, usableTimeZone } from '../cron.ts'
+import { fetchPreview, type JobFunction, usableTimeZone } from '../cron.ts'
 import { useFunctions, useStale } from '../parts.tsx'
+import { ArgumentsFields, changeFunction, readRequest, type RequestDraft, type RequestErrors } from '../schema-form.tsx'
 
 /** Every run condition a chain step can take, in the framework's words, and the `RunCondition` each sends. */
 const runConditions = [
@@ -34,10 +35,9 @@ const kinds = [
 
 const staleReason = 'Live updates stopped. Refresh before adding.'
 
-interface Step {
+interface Step extends RequestDraft {
   key: number
   function: string
-  request: string
   runCondition: string
   children: Step[]
 }
@@ -45,25 +45,15 @@ interface Step {
 let nextKey = 1
 
 function newStep(): Step {
-  return { key: nextKey++, function: '', request: '', runCondition: 'OnSuccess', children: [] }
+  return { key: nextKey++, function: '', request: '', raw: false, runCondition: 'OnSuccess', children: [] }
 }
 
 function useFunctionOptions() {
-  const functions = useFunctions()
+  const registered = useFunctions().data ?? []
 
-  return (functions.data ?? []).map((item) => ({ value: item.name, label: item.name }))
-}
-
-/** Reads the arguments field: empty sends none, anything else must be JSON, which the server checks against the type. */
-function parseRequest(text: string): { value?: unknown; error?: string } {
-  if (!text.trim()) {
-    return {}
-  }
-
-  try {
-    return { value: JSON.parse(text) as unknown }
-  } catch {
-    return { error: 'Arguments must be JSON, such as {"invoiceId": 42}.' }
+  return {
+    options: registered.map((item) => ({ value: item.name, label: item.name })),
+    named: (name: string): JobFunction | undefined => registered.find((item) => item.name === name),
   }
 }
 
@@ -90,6 +80,57 @@ function submitError(caught: unknown) {
 }
 
 const chooseFunction = 'Choose a function.'
+
+interface StepErrors {
+  function?: string
+  arguments?: RequestErrors
+  /** A refusal of a step's field that the form has no input for. */
+  other?: string
+}
+
+/**
+ * Splits a refused chain's field errors between the steps their paths name, such as `children[1].request`. `rest` is
+ * the first message no step and no field takes.
+ */
+function bindErrors(caught: unknown, root: Step, chain: boolean) {
+  const steps: Record<number, StepErrors> = {}
+  const fields: { scheduledAt?: string; timeZoneId?: string } = {}
+  const paths = new Map<string, number>()
+  let rest: string | undefined
+
+  const walk = (step: Step, path: string) => {
+    paths.set(path, step.key)
+
+    if (chain) {
+      step.children.forEach((child, index) => walk(child, `${path}children[${index}].`))
+    }
+  }
+  walk(root, '')
+
+  const refused = caught instanceof DashboardApiError ? Object.entries(caught.errors) : []
+
+  for (const [name, messages] of refused) {
+    const [, path = '', field = ''] = /^((?:children\[\d+\]\.)*)(\w+)$/.exec(name) ?? []
+    const key = paths.get(path)
+    const message = messages.join(' ')
+
+    if (key !== undefined && field === 'function') {
+      steps[key] = { ...steps[key], function: message }
+    } else if (key !== undefined && field === 'request') {
+      steps[key] = { ...steps[key], arguments: { request: message } }
+    } else if (path === '' && (field === 'scheduledAt' || field === 'timeZoneId')) {
+      fields[field] = message
+    } else if (key !== undefined && path !== '') {
+      steps[key] = { ...steps[key], other: message }
+    } else {
+      rest ??= message
+    }
+  }
+
+  const bound = Object.keys(steps).length > 0 || Object.keys(fields).length > 0
+
+  return { steps, fields, rest: rest ?? (bound ? undefined : submitError(caught)) }
+}
 
 /** Every step after the first, each with the step it runs after, parents before their children. */
 function stepsAfter(step: Step): { step: Step; parent: Step }[] {
@@ -123,7 +164,8 @@ export function TimeJobForm({
   const [retries, setRetries] = useState('0')
   const [retryDelays, setRetryDelays] = useState('')
   const [retryDelaysError, setRetryDelaysError] = useState<string>()
-  const [errors, setErrors] = useState<Readonly<Record<number, string>>>({})
+  const [errors, setErrors] = useState<Readonly<Record<number, StepErrors>>>({})
+  const [fieldErrors, setFieldErrors] = useState<{ scheduledAt?: string; timeZoneId?: string }>({})
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const title = chain ? 'Add chain' : 'Add time job'
@@ -147,15 +189,13 @@ export function TimeJobForm({
       return
     }
 
-    const found: Record<number, string> = {}
+    const found: Record<number, StepErrors> = {}
 
     const body = (step: Step, isRoot: boolean): Record<string, unknown> => {
-      const request = parseRequest(step.request)
+      const request = readRequest(functions.named(step.function), step)
 
-      if (!step.function) {
-        found[step.key] = chooseFunction
-      } else if (request.error) {
-        found[step.key] = request.error
+      if (!step.function || request.errors) {
+        found[step.key] = { function: step.function ? undefined : chooseFunction, arguments: request.errors }
       }
 
       // A single job keeps the steps typed for a chain, so switching back finds them, but never sends them.
@@ -172,6 +212,7 @@ export function TimeJobForm({
     const tree = body(root, true)
     const delays = parseRetryDelays(retryDelays)
     setErrors(found)
+    setFieldErrors({})
     setRetryDelaysError(delays.error)
     setError(undefined)
 
@@ -196,11 +237,18 @@ export function TimeJobForm({
       })
       onCreated(created.id)
     } catch (caught) {
-      setError(submitError(caught))
+      const refused = bindErrors(caught, root, chain)
+      setErrors(refused.steps)
+      setFieldErrors(refused.fields)
+      setError(refused.rest)
     } finally {
       setBusy(false)
     }
   }
+
+  // Errors are named by field path, which another function or a removed list item no longer matches.
+  const clearArgumentErrors = (key: number) =>
+    setErrors((current) => ({ ...current, [key]: { ...current[key], arguments: undefined } }))
 
   const stepFields = (step: Step) => (
     <>
@@ -208,18 +256,32 @@ export function TimeJobForm({
         label="Function"
         isRequired
         value={step.function}
-        onChange={(value) => update(step.key, (current) => ({ ...current, function: value }))}
-        options={functions}
-        error={errors[step.key] === chooseFunction ? errors[step.key] : undefined}
+        onChange={(value) => {
+          clearArgumentErrors(step.key)
+          update(step.key, (current) => ({
+            ...current,
+            ...changeFunction(functions.named(current.function), functions.named(value), current),
+            function: value,
+          }))
+        }}
+        options={functions.options}
+        error={errors[step.key]?.function}
       />
-      <TextInputField
-        label="Arguments (JSON)"
-        multiline
-        description="The server checks them against the function's argument type."
-        value={step.request}
-        onChange={(value) => update(step.key, (current) => ({ ...current, request: value }))}
-        error={errors[step.key] !== chooseFunction ? errors[step.key] : undefined}
+      <ArgumentsFields
+        key={step.function}
+        item={functions.named(step.function)}
+        draft={step}
+        onChange={(draft) => {
+          clearArgumentErrors(step.key)
+          update(step.key, (current) => ({ ...current, ...draft }))
+        }}
+        errors={errors[step.key]?.arguments}
       />
+      {errors[step.key]?.other ? (
+        <Text as="p" tone="error" role="alert">
+          {errors[step.key]?.other}
+        </Text>
+      ) : null}
     </>
   )
 
@@ -264,6 +326,7 @@ export function TimeJobForm({
           width="medium"
           value={scheduledAt}
           onChange={setScheduledAt}
+          error={fieldErrors.scheduledAt}
         />
         <TextInputField
           label="Time zone"
@@ -271,6 +334,7 @@ export function TimeJobForm({
           width="medium"
           value={timeZoneId}
           onChange={setTimeZoneId}
+          error={fieldErrors.timeZoneId}
         />
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />
         <TextInputField
@@ -343,12 +407,16 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
   const [fn, setFunction] = useState('')
   const [expression, setExpression] = useState('')
   const [timeZoneId, setTimeZoneId] = useState('')
-  const [request, setRequest] = useState('')
+  const [draft, setDraft] = useState<RequestDraft>({ request: '', raw: false })
   const [description, setDescription] = useState('')
   const [retries, setRetries] = useState('0')
   const [retryDelays, setRetryDelays] = useState('')
   const [retryDelaysError, setRetryDelaysError] = useState<string>()
-  const [fieldErrors, setFieldErrors] = useState<{ function?: string; request?: string }>({})
+  const [fieldErrors, setFieldErrors] = useState<{
+    function?: string
+    arguments?: RequestErrors
+    timeZoneId?: string
+  }>({})
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const preview = useQuery({
@@ -363,14 +431,14 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
       return
     }
 
-    const parsed = parseRequest(request)
+    const request = readRequest(functions.named(fn), draft)
     const delays = parseRetryDelays(retryDelays)
-    const found = { function: fn ? undefined : chooseFunction, request: parsed.error }
+    const found = { function: fn ? undefined : chooseFunction, arguments: request.errors }
     setFieldErrors(found)
     setRetryDelaysError(delays.error)
     setError(undefined)
 
-    if (found.function || found.request || delays.error) {
+    if (found.function || found.arguments || delays.error) {
       return
     }
 
@@ -384,7 +452,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           function: fn,
           expression,
           ...(timeZoneId ? { timeZoneId } : {}),
-          ...(parsed.value !== undefined ? { request: parsed.value } : {}),
+          ...(request.value !== undefined ? { request: request.value } : {}),
           ...(description ? { description } : {}),
           retries: Number(retries) || 0,
           ...(delays.value ? { retryDelaySeconds: delays.value } : {}),
@@ -392,7 +460,10 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
       })
       onCreated(created.id)
     } catch (caught) {
-      setError(submitError(caught))
+      const step = { ...newStep(), function: fn, ...draft }
+      const refused = bindErrors(caught, step, false)
+      setFieldErrors({ ...refused.steps[step.key], timeZoneId: refused.fields.timeZoneId })
+      setError(refused.rest)
     } finally {
       setBusy(false)
     }
@@ -432,8 +503,12 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           label="Function"
           isRequired
           value={fn}
-          onChange={setFunction}
-          options={functions}
+          onChange={(value) => {
+            setFieldErrors((current) => ({ ...current, arguments: undefined }))
+            setDraft(changeFunction(functions.named(fn), functions.named(value), draft))
+            setFunction(value)
+          }}
+          options={functions.options}
           error={fieldErrors.function}
         />
         <TextInputField label="Description" value={description} onChange={setDescription} />
@@ -451,14 +526,17 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           width="medium"
           value={timeZoneId}
           onChange={setTimeZoneId}
+          error={fieldErrors.timeZoneId}
         />
-        <TextInputField
-          label="Arguments (JSON)"
-          multiline
-          description="The server checks them against the function's argument type."
-          value={request}
-          onChange={setRequest}
-          error={fieldErrors.request}
+        <ArgumentsFields
+          key={fn}
+          item={functions.named(fn)}
+          draft={draft}
+          onChange={(next) => {
+            setFieldErrors((current) => ({ ...current, arguments: undefined }))
+            setDraft(next)
+          }}
+          errors={fieldErrors.arguments}
         />
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />
         <TextInputField

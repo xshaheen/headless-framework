@@ -62,6 +62,9 @@ export interface JobFunction {
   maxConcurrency: number
   timeoutMilliseconds?: number
   requestType?: string
+  /** The request's JSON Schema, absent when the server has none to offer; `readSchema` narrows it. */
+  requestSchema?: unknown
+  requestExample?: unknown
   cronExpression?: string
   /** The live nodes whose run filter claims it. */
   claimedBy: string[]

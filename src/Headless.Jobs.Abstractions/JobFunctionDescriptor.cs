@@ -82,29 +82,33 @@ public sealed record JobFunctionDescriptor
     /// The six-field cron expression, a configuration key prefixed with <c>%</c>, or <see cref="string.Empty"/> for a
     /// time job.
     /// </summary>
-    public string CronExpression { get; }
+    public string CronExpression { get; private init; }
 
     /// <summary>The immutable scheduling priority generated from <c>[Job]</c>.</summary>
-    public JobPriority Priority { get; }
+    public JobPriority Priority { get; private init; }
 
     /// <summary>The maximum concurrent executions on one node; <c>0</c> means the global limit applies.</summary>
-    public int MaxConcurrency { get; }
+    public int MaxConcurrency { get; private init; }
 
     /// <summary>
-    /// Copies this descriptor with the given values replaced. Every copy goes through here so a new field is carried by
-    /// construction instead of being dropped by a caller that rebuilds the descriptor by hand.
+    /// The JSON Schema 2020-12 of the request, generated at compile time, or <see langword="null"/> when the function
+    /// takes no request, its shape cannot be told, or it was registered by hand.
     /// </summary>
+    public string? RequestJsonSchema { get; init; }
+
+    /// <summary>One example request, generated beside <see cref="RequestJsonSchema"/>.</summary>
+    public string? RequestExampleJson { get; init; }
+
+    /// <summary>Copies this descriptor with the given values replaced and every other value carried over.</summary>
     internal JobFunctionDescriptor With(
         string? cronExpression = null,
         JobPriority? priority = null,
         int? maxConcurrency = null
     ) =>
-        new(
-            FunctionName,
-            RequestType,
-            cronExpression ?? CronExpression,
-            priority ?? Priority,
-            maxConcurrency ?? MaxConcurrency,
-            ContractVersion
-        );
+        this with
+        {
+            CronExpression = cronExpression ?? CronExpression,
+            Priority = priority ?? Priority,
+            MaxConcurrency = maxConcurrency ?? MaxConcurrency,
+        };
 }

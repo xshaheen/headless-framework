@@ -89,7 +89,7 @@ public sealed partial class JobSectionTests
             .Should()
             .BeEquivalentTo(
                 Enumerable
-                    .Range(1, 25)
+                    .Range(1, 27)
                     .Where(number => number is not (2 or 6 or 10 or 18))
                     .Select(number => $"HF{number:000}")
             );

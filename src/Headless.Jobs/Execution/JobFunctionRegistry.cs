@@ -148,7 +148,7 @@ internal static class JobFunctionRegistryBuilder
         var frozenDescriptors = effectiveDescriptors
             .ToDictionary(
                 entry => entry.Key,
-                entry => _ResolveCronExpression(entry.Value, configuration),
+                entry => _WithRequestShape(_ResolveCronExpression(entry.Value, configuration), frozenFunctions),
                 StringComparer.Ordinal
             )
             .ToFrozenDictionary(StringComparer.Ordinal);
@@ -161,6 +161,20 @@ internal static class JobFunctionRegistryBuilder
             IndexDescriptorsByJobType(frozenFunctions, frozenDescriptors)
         );
     }
+
+    // The generated descriptor carries identity only; the request's shape is on the function's registration.
+    private static JobFunctionDescriptor _WithRequestShape(
+        JobFunctionDescriptor descriptor,
+        FrozenDictionary<string, JobFunctionRegistration> functions
+    ) =>
+        functions.TryGetValue(descriptor.FunctionName, out var registration)
+        && registration.RequestJsonSchema is not null
+            ? descriptor with
+            {
+                RequestJsonSchema = descriptor.RequestJsonSchema ?? registration.RequestJsonSchema,
+                RequestExampleJson = descriptor.RequestExampleJson ?? registration.RequestExampleJson,
+            }
+            : descriptor;
 
     internal static FrozenDictionary<Type, JobFunctionDescriptor> IndexDescriptorsByRequestType(
         IReadOnlyDictionary<string, JobFunctionDescriptor> descriptors
