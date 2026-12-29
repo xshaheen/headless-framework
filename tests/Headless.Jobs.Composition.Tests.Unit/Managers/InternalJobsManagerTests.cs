@@ -668,7 +668,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var thrown = await act.Should().ThrowAsync<JobReclaimException>();
         thrown.Which.Reclaimed.Should().Be(new JobReclaimCounts { Released = otherSweepFails ? 0 : 2 });
         thrown.Which.InnerExceptions.OfType<InvalidOperationException>().Should().HaveCount(otherSweepFails ? 1 : 0);
-        await sut.Provider.DidNotReceiveWithAnyArgs().ApplyParentTerminalRunConditionsAsync(parentId: null, default);
+        await sut.Provider.DidNotReceiveWithAnyArgs().ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken);
     }
 
     [Fact]
