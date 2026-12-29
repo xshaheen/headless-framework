@@ -323,7 +323,16 @@ public static class HeadlessStreamExtensions
 
         stream.ResetPosition();
         var memoryStream = _CreateSizedMemoryStream(stream);
-        stream.CopyTo(memoryStream);
+
+        try
+        {
+            stream.CopyTo(memoryStream);
+        }
+        catch
+        {
+            memoryStream.Dispose();
+            throw;
+        }
 
         return memoryStream;
     }
@@ -344,10 +353,20 @@ public static class HeadlessStreamExtensions
     )
     {
         Argument.IsNotNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
 
         stream.ResetPosition();
         var memoryStream = _CreateSizedMemoryStream(stream);
-        await stream.CopyToAsync(memoryStream, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            await stream.CopyToAsync(memoryStream, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await memoryStream.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
 
         return memoryStream;
     }

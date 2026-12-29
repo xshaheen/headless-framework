@@ -332,6 +332,50 @@ public sealed class RetentionRunnerTests : TestBase
         named.DeletedCount.Should().Be(9);
     }
 
+    [Fact]
+    public async Task should_preserve_directly_registered_targets_when_an_add_retention_target_constructor_throws()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddRetentionTarget<ThrowingConstructorTarget>();
+        services.AddSingleton<IRetentionTarget>(new DirectTarget("direct.instance", deletedCount: 9));
+        services.AddTransient<IRetentionTarget>(_ => new DirectTarget("direct.factory", deletedCount: 3));
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        var runner = (RetentionRunner)provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+        var named = await runner.RunAsync("direct.instance", AbortToken);
+        var probes = await runner.ProbeTargetsAsync(AbortToken);
+
+        // then — throwing AddRetentionTarget<T> must not drop healthy directly-registered targets
+        summary.HasFailures.Should().BeTrue();
+        summary.Outcomes.Should().HaveCount(3);
+        summary.Outcomes[0].Name.Should().Be(nameof(ThrowingConstructorTarget));
+        summary.Outcomes[0].Status.Should().Be(RetentionTargetStatus.Failed);
+        summary.Outcomes[1].Name.Should().Be("direct.instance");
+        summary.Outcomes[1].Status.Should().Be(RetentionTargetStatus.Succeeded);
+        summary.Outcomes[1].DeletedCount.Should().Be(9);
+        summary.Outcomes[2].Name.Should().Be("direct.factory");
+        summary.Outcomes[2].Status.Should().Be(RetentionTargetStatus.Succeeded);
+        summary.Outcomes[2].DeletedCount.Should().Be(3);
+
+        named.Status.Should().Be(RetentionTargetStatus.Succeeded);
+        named.DeletedCount.Should().Be(9);
+
+        probes.Should().HaveCount(3);
+        probes[0].ActivationFailed.Should().BeTrue();
+        probes[1].Name.Should().Be("direct.instance");
+        probes[1].Error.Should().BeNull();
+        probes[2].Name.Should().Be("direct.factory");
+        probes[2].Error.Should().BeNull();
+    }
+
     private sealed class DirectTarget(string name, int deletedCount) : IRetentionTarget
     {
         public string Name => name;

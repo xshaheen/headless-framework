@@ -139,6 +139,35 @@ public sealed class FileNamesTests
     }
 
     [Fact]
+    public void should_cap_unique_save_name_when_extension_or_suffix_is_near_255_bytes()
+    {
+        // given
+        var nearCapExt = "a." + new string('x', 254);
+        var withExplicitSuffix = "a." + new string('x', 250);
+        var multiByteExt = "a." + string.Concat(Enumerable.Repeat("😀", 63));
+
+        // when
+        var (autoDisplay, autoSave) = FileNames.GetTrustedFileName(nearCapExt);
+        var (_, explicitSave) = FileNames.GetTrustedFileName(withExplicitSuffix, "_1234567");
+        var (_, tightSuffixSave) = FileNames.GetTrustedFileName(withExplicitSuffix, new string('s', 254));
+        var (_, overlongSuffixSave) = FileNames.GetTrustedFileName("a.txt", new string('s', 300));
+        var (_, emojiExtSave) = FileNames.GetTrustedFileName(multiByteExt, "_1234567");
+
+        // then
+        Encoding.UTF8.GetByteCount(autoDisplay).Should().BeLessThanOrEqualTo(255);
+        Encoding.UTF8.GetByteCount(autoSave).Should().BeLessThanOrEqualTo(255);
+        Encoding.UTF8.GetByteCount(explicitSave).Should().BeLessThanOrEqualTo(255);
+        explicitSave.Should().StartWith("_1234567.");
+        Encoding.UTF8.GetByteCount(tightSuffixSave).Should().BeLessThanOrEqualTo(255);
+        tightSuffixSave.Should().Be("a" + new string('s', 254));
+        Encoding.UTF8.GetByteCount(overlongSuffixSave).Should().BeLessThanOrEqualTo(255);
+        overlongSuffixSave.Should().Be(new string('s', 255));
+        Encoding.UTF8.GetByteCount(emojiExtSave).Should().BeLessThanOrEqualTo(255);
+        emojiExtSave.Should().StartWith("a_1234567.");
+        emojiExtSave.EnumerateRunes().Should().NotContain(Rune.ReplacementChar);
+    }
+
+    [Fact]
     public void should_generate_trusted_file_names_with_random_suffix()
     {
         // when

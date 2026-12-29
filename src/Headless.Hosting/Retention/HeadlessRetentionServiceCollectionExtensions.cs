@@ -29,6 +29,7 @@ public static class HeadlessRetentionServiceCollectionExtensions
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<RetentionMetrics>();
             services.TryAddSingleton<IRetentionRunner, RetentionRunner>();
+            services.TryAddSingleton(new RetentionTargetDescriptors(services));
 
             var alreadyRegistered = services
                 .Select(static d => d.ImplementationInstance)
@@ -37,8 +38,9 @@ public static class HeadlessRetentionServiceCollectionExtensions
 
             if (!alreadyRegistered)
             {
-                services.AddSingleton(new RetentionTargetRegistration(typeof(TTarget)));
-                services.AddTransient<IRetentionTarget, TTarget>();
+                var descriptor = ServiceDescriptor.Transient<IRetentionTarget, TTarget>();
+                services.Add(descriptor);
+                services.AddSingleton(new RetentionTargetRegistration(typeof(TTarget), descriptor));
                 services.TryAddTransient<TTarget>();
             }
 
@@ -46,5 +48,27 @@ public static class HeadlessRetentionServiceCollectionExtensions
         }
     }
 
-    internal sealed record RetentionTargetRegistration(Type TargetType);
+    internal sealed record RetentionTargetRegistration(Type TargetType, ServiceDescriptor Descriptor);
+
+    internal sealed class RetentionTargetDescriptors(IServiceCollection services)
+    {
+        public ServiceDescriptor[] GetDirectTargetDescriptors(IReadOnlySet<object?> registeredDescriptors)
+        {
+            List<ServiceDescriptor> direct = [];
+
+            foreach (var descriptor in services)
+            {
+                if (
+                    !descriptor.IsKeyedService
+                    && descriptor.ServiceType == typeof(IRetentionTarget)
+                    && !registeredDescriptors.Contains(descriptor)
+                )
+                {
+                    direct.Add(descriptor);
+                }
+            }
+
+            return [.. direct];
+        }
+    }
 }

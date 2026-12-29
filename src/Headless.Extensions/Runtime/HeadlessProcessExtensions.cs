@@ -12,7 +12,7 @@ public static class HeadlessProcessExtensions
 {
     private static readonly TimeSpan _StdioDrainIdleTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan _StdioDrainMaxTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan _KillWaitTimeout = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan KillWaitTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Executes a process asynchronously based on the provided <see cref="ProcessStartInfo"/> configuration
@@ -299,7 +299,7 @@ public static class HeadlessProcessExtensions
             }
 
 #pragma warning disable CA2025 // False positive: the finally block awaits this task before it disposes the process, on every path.
-            exited = _CompleteOnExitAsync(
+            exited = CompleteOnExitAsync(
                 process,
                 processExited.Task,
                 stdoutDone?.Task,
@@ -346,7 +346,7 @@ public static class HeadlessProcessExtensions
         }
     }
 
-    private static async Task _CompleteOnExitAsync(
+    internal static async Task CompleteOnExitAsync(
         Process process,
         Task processExited,
         Task? stdoutDone,
@@ -355,12 +355,26 @@ public static class HeadlessProcessExtensions
         bool errorReadingStarted,
         Func<long> getLastActivityTicks,
         ChannelWriter<ProcessStreamedOutput> writer,
-        CancellationToken stopDrainToken
+        CancellationToken stopDrainToken,
+        TimeProvider? timeProvider = null
     )
     {
         try
         {
-            await processExited.ConfigureAwait(false);
+            try
+            {
+                await processExited.WaitAsync(stopDrainToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stopDrainToken.IsCancellationRequested)
+            {
+                // The consumer canceled or left the loop early. Bound the teardown wait so a process that resists
+                // termination cannot hang RunAndStreamAsync's finally block forever.
+                await _WaitForTerminationBoundedAsync(processExited, timeProvider).ConfigureAwait(false);
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                writer.TryComplete();
+
+                return;
+            }
 
             await _DrainStdioAsync(
                     process,
@@ -451,11 +465,11 @@ public static class HeadlessProcessExtensions
         }
     }
 
-    private static async Task _WaitForTerminationBoundedAsync(Task processExited)
+    private static async Task _WaitForTerminationBoundedAsync(Task processExited, TimeProvider? timeProvider = null)
     {
         try
         {
-            await processExited.WaitAsync(_KillWaitTimeout).ConfigureAwait(false);
+            await processExited.WaitAsync(KillWaitTimeout, timeProvider ?? TimeProvider.System).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {

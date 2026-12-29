@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -265,6 +266,95 @@ public sealed class WarmupRunnerTests : TestBase
         await _Runner(host).WaitForInitializationAsync(AbortToken).Bounded();
         (await _CheckAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
         await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_dispose_scoped_dependencies_before_backoff_and_resolve_fresh_scope_on_retry()
+    {
+        // given — attempt 1 poisons its scoped dependency and throws; retry must get a fresh dependency
+        var created = new ConcurrentBag<PoisonableScopedDependency>();
+        var firstAttemptFailed = new TaskCompletionSource<PoisonableScopedDependency>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var attemptCounter = new RetryAttemptCounter();
+        using var host = _BuildHost(services =>
+        {
+            services.AddSingleton(attemptCounter);
+            services.AddSingleton(firstAttemptFailed);
+            services.AddScoped(_ =>
+            {
+                var dep = new PoisonableScopedDependency();
+                created.Add(dep);
+                return dep;
+            });
+            services.AddWarmup<ScopedRetryWarmup>();
+        });
+
+        // when
+        await host.StartAsync(AbortToken);
+        var firstDep = await firstAttemptFailed.Task.Bounded();
+
+        // Attempt 1's scope must be disposed before waiting on back-off, not held open across retries.
+        await firstDep.Disposed.Bounded();
+
+        await _Runner(host).WaitForInitializationAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+
+        // then — 1 planning scope + 2 attempt scopes, all disposed
+        attemptCounter.Attempts.Should().Be(2);
+        created.Should().HaveCount(3);
+        created.Should().OnlyContain(static d => d.IsDisposed);
+        created.Count(static d => d.IsPoisoned).Should().Be(1);
+        (await _CheckAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
+        await host.StopAsync(AbortToken);
+    }
+
+    private sealed class RetryAttemptCounter
+    {
+        private int _attempts;
+
+        public int Attempts => Volatile.Read(ref _attempts);
+
+        public int Next() => Interlocked.Increment(ref _attempts);
+    }
+
+    private sealed class PoisonableScopedDependency : IDisposable
+    {
+        private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool IsPoisoned { get; set; }
+
+        public Task Disposed => _disposed.Task;
+
+        public bool IsDisposed => _disposed.Task.IsCompleted;
+
+        public void Dispose() => _disposed.TrySetResult();
+    }
+
+    private sealed class ScopedRetryWarmup(
+        PoisonableScopedDependency dependency,
+        RetryAttemptCounter counter,
+        TaskCompletionSource<PoisonableScopedDependency> firstAttemptFailed
+    ) : IWarmup
+    {
+        public string Name => "ScopedRetry";
+
+        public Task WarmUpAsync(CancellationToken cancellationToken)
+        {
+            if (dependency.IsPoisoned)
+            {
+                return Task.FromException(new InvalidOperationException("Scoped dependency remained poisoned."));
+            }
+
+            if (counter.Next() == 1)
+            {
+                dependency.IsPoisoned = true;
+                firstAttemptFailed.TrySetResult(dependency);
+
+                return Task.FromException(new InvalidOperationException("Transient failure on attempt 1."));
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     private static IHost _BuildHost(Action<IServiceCollection> configure)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
 using Headless;
 using Headless.Primitives;
 
@@ -208,5 +209,126 @@ public sealed class ExtraPropertiesTests
         // when / then
         props.ToEnum<OverlappingNames>("state").Should().Be(OverlappingNames.Reopened);
         props.ToEnum<OverlappingFlags>("flags").Should().Be(OverlappingFlags.ReadAll | OverlappingFlags.Write);
+    }
+
+    private enum ByteStatus : byte
+    {
+        None = 0,
+        Active = 1,
+    }
+
+    private enum IntStatus
+    {
+        None = 0,
+        Active = 1,
+    }
+
+    [Flags]
+    private enum UlongFlags : ulong
+    {
+        None = 0,
+        LowBit = 1UL,
+        HighBit = 1UL << 63,
+    }
+
+    private sealed class ExtraPropertiesHolder : IHasExtraProperties
+    {
+        public ExtraProperties ExtraProperties { get; } = [];
+    }
+
+    private abstract class BasePrivateSetModel : IHasExtraProperties
+    {
+        public ExtraProperties ExtraProperties { get; private set; } = null!;
+
+        public string? SecretCode { get; private set; }
+    }
+
+    private sealed class DerivedPrivateSetModel : BasePrivateSetModel;
+
+    private abstract class BasePrivateInitModel : IHasExtraProperties
+    {
+        public ExtraProperties ExtraProperties { get; private init; } = null!;
+    }
+
+    private sealed class DerivedPrivateInitModel : BasePrivateInitModel;
+
+    [Fact]
+    public void should_throw_overflow_for_out_of_range_numeric_enum_and_read_ulong_enum_from_decimal()
+    {
+        // given
+        var holder = new ExtraPropertiesHolder()
+            .SetProperty("byteOverflow", 257L)
+            .SetProperty("byteNegative", -1L)
+            .SetProperty("intOverflow", 4294967297L)
+            .SetProperty("validByte", 1L)
+            .SetProperty("ulongDecimal", 9223372036854775808m);
+
+        // when / then
+        var readByteOverflow = () => holder.GetProperty<ByteStatus>("byteOverflow");
+        var readByteNegative = () => holder.GetProperty<ByteStatus>("byteNegative");
+        var readIntOverflow = () => holder.GetProperty<IntStatus>("intOverflow");
+
+        readByteOverflow.Should().Throw<OverflowException>();
+        readByteNegative.Should().Throw<OverflowException>();
+        readIntOverflow.Should().Throw<OverflowException>();
+        holder.GetProperty<ByteStatus>("validByte").Should().Be(ByteStatus.Active);
+        holder.GetProperty<UlongFlags>("ulongDecimal").Should().Be(UlongFlags.HighBit);
+        holder.GetProperty<UlongFlags?>("ulongDecimal").Should().Be(UlongFlags.HighBit);
+    }
+
+    [Fact]
+    public void should_deserialize_extra_properties_with_private_setter_declared_on_base_class()
+    {
+        // given
+        var options = new JsonSerializerOptions
+        {
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver
+            {
+                Modifiers = { IncludeExtraPropertiesModifiers.Modify },
+            },
+        };
+        const string json = """{"ExtraProperties":{"k":"v"}}""";
+
+        // when
+        var privateSet = JsonSerializer.Deserialize<DerivedPrivateSetModel>(json, options)!;
+        var privateInit = JsonSerializer.Deserialize<DerivedPrivateInitModel>(json, options)!;
+
+        // Also exercise a JsonPropertyInfo whose AttributeProvider is reflected from the derived type
+        // (ReflectedType != DeclaringType), where GetSetMethod(nonPublic: true) returns null unless
+        // DeclaringType is re-queried.
+        var reflectedInfo = JsonTypeInfo.CreateJsonTypeInfo<DerivedPrivateSetModel>(options);
+        var reflectedProperty = reflectedInfo.CreateJsonPropertyInfo(typeof(ExtraProperties), "ExtraProperties");
+        reflectedProperty.AttributeProvider = typeof(DerivedPrivateSetModel).GetProperty(
+            nameof(IHasExtraProperties.ExtraProperties)
+        );
+        reflectedInfo.Properties.Add(reflectedProperty);
+        IncludeExtraPropertiesModifiers.Modify(reflectedInfo);
+
+        // then
+        privateSet.ExtraProperties.Should().NotBeNull();
+        privateSet.GetProperty<string>("k").Should().Be("v");
+        privateInit.ExtraProperties.Should().NotBeNull();
+        privateInit.GetProperty<string>("k").Should().Be("v");
+        reflectedProperty.Set.Should().NotBeNull();
+        var target = new DerivedPrivateSetModel();
+        reflectedProperty.Set!(target, new ExtraProperties { ["k"] = "v" });
+        target.GetProperty<string>("k").Should().Be("v");
+    }
+
+    [Fact]
+    public void should_copy_extra_properties_to_base_class_private_setter_when_setting_regular_properties()
+    {
+        // given
+        var model = new DerivedPrivateSetModel();
+        typeof(BasePrivateSetModel)
+            .GetProperty(nameof(IHasExtraProperties.ExtraProperties))!
+            .SetValue(model, new ExtraProperties { [nameof(BasePrivateSetModel.SecretCode)] = "abc" });
+
+        // when
+        model.SetExtraPropertiesToRegularProperties();
+
+        // then
+        model.SecretCode.Should().Be("abc");
+        model.HasProperty(nameof(BasePrivateSetModel.SecretCode)).Should().BeFalse();
     }
 }

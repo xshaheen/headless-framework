@@ -461,7 +461,8 @@ public sealed partial class SchemaRunner(
             {
                 acquired = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
             {
                 throw new OperationCanceledException(
                     $"Headless schema runner: acquiring the schema lock '{lockResource}' on {dialect.Name} was canceled.",
@@ -547,7 +548,8 @@ public sealed partial class SchemaRunner(
             {
                 transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
             {
                 throw new OperationCanceledException(
                     $"Headless schema runner: step {stepName} on {dialect.Name} was canceled.",
@@ -585,7 +587,11 @@ public sealed partial class SchemaRunner(
                     await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                     LogRaceAbsorbed(_logger, dialect.Name, stepName, ex.Message);
                 }
-                catch (DbException ex) when (!committing && cancellationToken.IsCancellationRequested)
+                catch (Exception ex)
+                    when (ex is DbException or InvalidOperationException
+                        && !committing
+                        && cancellationToken.IsCancellationRequested
+                    )
                 {
                     throw new OperationCanceledException(
                         $"Headless schema runner: step {stepName} on {dialect.Name} was canceled.",
@@ -623,7 +629,8 @@ public sealed partial class SchemaRunner(
             command.Parameters.Add(dialect.CreateStringParameter("Checksum", SchemaRunnerChecksum.ForStep(step)));
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
+            when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(
                 $"Headless schema runner: recording history for {schema}/{feature}/{step.Version} on {dialect.Name} was canceled.",
@@ -667,7 +674,8 @@ public sealed partial class SchemaRunner(
                     .ConfigureAwait(false);
             }
         }
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
+            when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(
                 $"Headless schema runner: reading the history of schema {schema} on {dialect.Name} was canceled.",
@@ -824,7 +832,8 @@ public sealed partial class SchemaRunner(
 
             return connection;
         }
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
+            when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
         {
             await connection.DisposeAsync().ConfigureAwait(false);
 
@@ -952,7 +961,8 @@ public sealed partial class SchemaRunner(
         {
             transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
+            when (ex is DbException or InvalidOperationException && cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(
                 $"Headless schema runner: {operation} on {group.Dialect.Name} was canceled.",
@@ -993,7 +1003,11 @@ public sealed partial class SchemaRunner(
                 committing = true;
                 await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (DbException ex) when (!committing && cancellationToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (ex is DbException or InvalidOperationException
+                    && !committing
+                    && cancellationToken.IsCancellationRequested
+                )
             {
                 throw new OperationCanceledException(
                     $"Headless schema runner: {operation} on {group.Dialect.Name} was canceled.",

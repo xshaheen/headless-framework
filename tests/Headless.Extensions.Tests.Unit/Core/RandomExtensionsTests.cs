@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.ObjectModel;
+
 namespace Tests.Core;
 
 public sealed class RandomExtensionsTests
@@ -8,6 +10,11 @@ public sealed class RandomExtensionsTests
     {
         ["Pick"] = static (random, items) => random.Pick(items),
         ["GetItem(array)"] = static (random, items) => random.GetItem(items),
+        ["GetItem(List)"] = static (random, items) => random.GetItem(new List<int>(items)),
+        ["GetItem(Collection)"] = static (random, items) => random.GetItem(new Collection<int>(items)),
+        ["GetItem(ReadOnlyCollection)"] = static (random, items) => random.GetItem(new ReadOnlyCollection<int>(items)),
+        ["GetItem(LinkedList)"] = static (random, items) => random.GetItem(new LinkedList<int>(items)),
+        ["GetItem(SortedSet)"] = static (random, items) => random.GetItem(new SortedSet<int>(items)),
         ["GetItem(IList)"] = static (random, items) => random.GetItem((IList<int>)items),
         ["GetItem(ICollection)"] = static (random, items) => random.GetItem((ICollection<int>)items),
         ["GetItem(ReadOnlySpan)"] = static (random, items) => random.GetItem((ReadOnlySpan<int>)items),

@@ -319,5 +319,22 @@ public sealed class StreamExtensionsTests : TestBase
         asyncCopy.ToArray().Should().Equal(bytes);
     }
 
+    [Fact]
+    public async Task should_honor_cancellation_without_moving_position_when_creating_memory_stream_async()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using var stream = new MemoryStream([1, 2, 3]);
+        stream.Position = 2;
+
+        // when
+        var act = async () => await stream.CreateMemoryStreamAsync(cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        stream.Position.Should().Be(2);
+    }
+
     #endregion
 }

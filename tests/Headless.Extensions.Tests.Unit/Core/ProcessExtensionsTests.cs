@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using System.Threading.Channels;
 using Headless;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests.Core;
@@ -95,6 +97,80 @@ public sealed class ProcessExtensionsTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task run_and_stream_teardown_is_bounded_when_process_resists_termination()
+    {
+        // given — simulate a child process whose Exited task never completes even after cancellation
+        using var process = new Process();
+        var neverExits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = Channel.CreateUnbounded<ProcessStreamedOutput>();
+        using var stopDrainCts = new CancellationTokenSource();
+        var clock = new TimerSignalingFakeTimeProvider();
+
+#pragma warning disable CA2025 // False positive: exited is awaited before process is disposed.
+        var exited = HeadlessProcessExtensions.CompleteOnExitAsync(
+            process,
+            neverExits.Task,
+            stdoutDone: null,
+            stderrDone: null,
+            outputReadingStarted: false,
+            errorReadingStarted: false,
+            getLastActivityTicks: static () => 0L,
+            channel.Writer,
+            stopDrainCts.Token,
+            clock
+        );
+#pragma warning restore CA2025
+
+        // when
+        await stopDrainCts.CancelAsync();
+        await clock.WaitForTimerAsync(HeadlessProcessExtensions.KillWaitTimeout, AbortToken);
+        exited.IsCompleted.Should().BeFalse();
+
+        clock.Advance(HeadlessProcessExtensions.KillWaitTimeout);
+        await exited.Bounded();
+
+        // then
+        channel.Reader.Completion.IsCompleted.Should().BeTrue();
+        channel.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task run_and_stream_teardown_completes_promptly_when_process_exits_after_cancellation()
+    {
+        // given — process exits shortly after stopDrainCts cancels, before KillWaitTimeout elapses
+        using var process = new Process();
+        var processExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = Channel.CreateUnbounded<ProcessStreamedOutput>();
+        using var stopDrainCts = new CancellationTokenSource();
+        var clock = new TimerSignalingFakeTimeProvider();
+
+#pragma warning disable CA2025 // False positive: exited is awaited before process is disposed.
+        var exited = HeadlessProcessExtensions.CompleteOnExitAsync(
+            process,
+            processExited.Task,
+            stdoutDone: null,
+            stderrDone: null,
+            outputReadingStarted: false,
+            errorReadingStarted: false,
+            getLastActivityTicks: static () => 0L,
+            channel.Writer,
+            stopDrainCts.Token,
+            clock
+        );
+#pragma warning restore CA2025
+
+        // when
+        await stopDrainCts.CancelAsync();
+        await clock.WaitForTimerAsync(HeadlessProcessExtensions.KillWaitTimeout, AbortToken);
+        processExited.SetResult();
+        await exited.Bounded();
+
+        // then — completed without waiting for KillWaitTimeout to elapse
+        channel.Reader.Completion.IsCompleted.Should().BeTrue();
+        channel.Reader.TryRead(out _).Should().BeFalse();
     }
 
     [Fact]

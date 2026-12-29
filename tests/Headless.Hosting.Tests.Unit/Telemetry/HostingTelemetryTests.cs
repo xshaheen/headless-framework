@@ -90,7 +90,8 @@ public sealed class HostingTelemetryTests : TestBase
     {
         // given
         using var recorder = new TelemetryRecorder(HostingDiagnostics.MeterName);
-        using var host = _BuildHost(services => services.AddWarmup(_ => new FlakyWarmup("Store-retry", failures: 1)));
+        var warmup = new FlakyWarmup("Store-retry", failures: 1);
+        using var host = _BuildHost(services => services.AddWarmup(_ => warmup));
 
         // when
         await host.StartAsync(AbortToken);
