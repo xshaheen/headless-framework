@@ -87,7 +87,7 @@ try:
     assert all(not p.startswith("benchmarks/") for p in non_unit), "benchmarks should be deferred off ordinary PRs"
 
     # Verify PR editing an analyzer project widens analysis to every affected project.
-    pg.diff_files = lambda base, head: ["src/Headless.UnitOfWork.Analyzers/Dummy.cs"]
+    pg.diff_files = lambda base, head: ["src/Headless.Analyzers/Dummy.cs"]
     out_ana = scratch / "pr-analyzer"
     res_ana = pg.ci_scope("pull_request", "abc", "def", out_ana, "headless-framework.slnx", projects)
     assert res_ana["scope"] == "affected", res_ana

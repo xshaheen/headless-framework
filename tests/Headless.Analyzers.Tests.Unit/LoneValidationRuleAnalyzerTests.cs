@@ -14,7 +14,7 @@ public sealed class LoneValidationRuleAnalyzerTests : TestBase
         using Microsoft.AspNetCore.Http;
         using Microsoft.AspNetCore.Mvc;
 
-        [System.CodeDom.Compiler.GeneratedCode("Headless.Generator.Resources", "1.0.0")]
+        [System.CodeDom.Compiler.GeneratedCode("Headless.Resources.Generator", "1.0.0")]
         public static partial class OrderErrors
         {
             public static ValidationError QuantityTooSmall(int min) =>

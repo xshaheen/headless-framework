@@ -6,7 +6,7 @@
   <!--
     This package carries every framework analyzer, because it is the one package that every package with a rule to
     enforce already reaches. To ship another analyzer or generator assembly, add its project here with the same
-    metadata; nothing else changes. Its name ends in .Analyzers, .CodeFixes, or .SourceGenerator and it is not packable.
+    metadata; nothing else changes. Its name ends in .Analyzers, .CodeFixes, or .Generator and it is not packable.
   -->
   <ItemGroup Label="Analyzers handed to every project that reaches this package">
     <ProjectReference
@@ -17,21 +17,14 @@
       PrivateAssets="all"
     />
     <ProjectReference
-      Include="..\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj"
+      Include="..\Headless.Analyzers.CodeFixes\Headless.Analyzers.CodeFixes.csproj"
       HeadlessAnalyzer="true"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       PrivateAssets="all"
     />
     <ProjectReference
-      Include="..\Headless.UnitOfWork.Analyzers\Headless.UnitOfWork.Analyzers.csproj"
-      HeadlessAnalyzer="true"
-      OutputItemType="Analyzer"
-      ReferenceOutputAssembly="false"
-      PrivateAssets="all"
-    />
-    <ProjectReference
-      Include="..\Headless.UnitOfWork.Analyzers.CodeFixes\Headless.UnitOfWork.Analyzers.CodeFixes.csproj"
+      Include="..\Headless.Modules.Generator\Headless.Modules.Generator.csproj"
       HeadlessAnalyzer="true"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"

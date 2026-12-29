@@ -15,7 +15,7 @@
     <InternalsVisibleTo Include="Headless.Messaging.Storage.SqlServer.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Messaging.Storage.InMemory" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Modules.SourceGenerator.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Modules.Generator.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging.Benchmarks" />

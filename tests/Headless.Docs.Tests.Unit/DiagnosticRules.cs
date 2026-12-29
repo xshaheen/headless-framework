@@ -3,10 +3,9 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Headless.Analyzers;
-using Headless.Generator.Primitives;
-using Headless.Generator.Resources;
-using Headless.Modules.SourceGenerator;
-using Headless.UnitOfWork.Analyzers;
+using Headless.Modules.Generator;
+using Headless.Primitives.Generator;
+using Headless.Resources.Generator;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -20,7 +19,6 @@ internal static partial class DiagnosticRules
         typeof(RawResultEndpointAnalyzer).Assembly,
         typeof(PrimitiveGenerator).Assembly,
         typeof(ResourceCatalogGenerator).Assembly,
-        typeof(AutonomousReceiverAnalyzer).Assembly,
     ];
 
     /// <summary>The descriptors declared by the analyzer assemblies this project references.</summary>

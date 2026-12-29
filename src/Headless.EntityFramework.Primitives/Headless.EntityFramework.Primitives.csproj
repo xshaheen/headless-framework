@@ -13,7 +13,7 @@
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Domain\Headless.Domain.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
-    <ProjectReference Include="..\Headless.Generator.Primitives.Abstractions\Headless.Generator.Primitives.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Primitives.Generator.Abstractions\Headless.Primitives.Generator.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Primitives\Headless.Primitives.csproj" />
     <ProjectReference Include="..\Headless.Serializer.Json\Headless.Serializer.Json.csproj" />
   </ItemGroup>

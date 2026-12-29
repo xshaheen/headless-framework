@@ -64,7 +64,7 @@ internal sealed class KeyDeclarationTypes
         _keyless = keyless;
         _keyed = keyed;
         _spanFormattable = compilation.GetTypeByMetadataName("System.ISpanFormattable");
-        _generatedId = compilation.GetTypeByMetadataName("Headless.Generator.Primitives.IPrimitive`1");
+        _generatedId = compilation.GetTypeByMetadataName("Headless.Primitives.Generator.IPrimitive`1");
     }
 
     /// <summary>Resolves the types, or returns <see langword="null"/> when the compilation references none of them.</summary>

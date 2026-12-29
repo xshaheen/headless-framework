@@ -191,9 +191,9 @@ THIS_FILE_DIRECTORY = "$(MSBuildThisFileDirectory)"
 PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)/", "$(MSBuildProjectDirectory)\\")
 
 
-RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
+RESOURCES_GENERATOR = "src/Headless.Resources.Generator/Headless.Resources.Generator.csproj"
 ANALYZER_CARRIER = "src/Headless.Checks/Headless.Checks.csproj"
-MODULE_GENERATOR = "src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj"
+MODULE_GENERATOR = "src/Headless.Modules.Generator/Headless.Modules.Generator.csproj"
 APP_MAP_TOOL = "src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj"
 # Headless.Checks only packs these two, so a change to one does not reach what references Headless.Checks.
 PACKED_ONLY = (MODULE_GENERATOR, APP_MAP_TOOL)
@@ -305,7 +305,7 @@ def _add_nested_probe_references(projects: dict[str, Project]) -> None:
 
 def _build_file_items(file: str) -> set[str]:
     """The files a shared build file links as items by its own directory, such as the generator source that
-    Headless.SourceGenerators.Shared.props compiles into every generator.
+    Headless.Generators.Shared.props compiles into every generator.
 
     A wildcard gives the directory it starts from, so a file deleted from there still counts. Conditions and Exclude are
     not evaluated, so a project that opts out of an item is still selected. An item that names its file through another
@@ -922,7 +922,7 @@ CI_UNIT_WEIGHTS: dict[str, float] = {
     "Headless.Dashboard.Tests.Unit": 21.0,
     "Headless.PushNotifications.Firebase.Tests.Unit": 17.0,
     "Headless.Messaging.Tests.Unit": 16.0,
-    "Headless.Generator.Primitives.Tests.Unit": 16.0,
+    "Headless.Primitives.Generator.Tests.Unit": 16.0,
     "Headless.Payments.Paymob.CashOut.Tests.Unit": 12.0,
     "Headless.Cloudflare.AspNetCore.Tests.Unit": 11.0,
     "Headless.Imaging.NetVips.Tests.Unit": 11.0,
@@ -935,7 +935,7 @@ CI_UNIT_WEIGHTS: dict[str, float] = {
     "Headless.Caching.Tests.Unit": 7.0,
     "Headless.Payments.Paymob.CashIn.Tests.Unit": 7.0,
     "Headless.Idempotency.InMemory.Tests.Unit": 7.0,
-    "Headless.Modules.SourceGenerator.Tests.Unit": 7.0,
+    "Headless.Modules.Generator.Tests.Unit": 7.0,
     "Headless.Fencing.InMemory.Tests.Unit": 7.0,
 }
 DEFAULT_UNIT_WEIGHT = 2.5
@@ -965,7 +965,7 @@ def project_source_kb(project: str) -> float:
 
 def is_analyzer_or_generator(project: str) -> bool:
     stem = PurePosixPath(project).stem
-    return stem.endswith((".Analyzers", ".SourceGenerator")) or stem.startswith("Headless.Generator.")
+    return stem.endswith((".Analyzers", ".CodeFixes", ".Generator"))
 
 
 def unit_shard_count(count: int) -> int:

@@ -12,6 +12,9 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Headless.Generators.Shared\Polyfills.cs" Link="Internal\Polyfills.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Headless.Analyzers.Tests.Unit" />
   </ItemGroup>
 </Project>

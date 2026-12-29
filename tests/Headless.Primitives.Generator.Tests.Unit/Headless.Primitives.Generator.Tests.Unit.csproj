@@ -1,0 +1,30 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Verify.SourceGenerators" />
+    <PackageReference Include="Verify.XunitV3" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup Label="Libraries the generated converters compile against">
+    <PackageReference Include="Dapper" />
+    <PackageReference Include="MessagePack" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Primitives.Generator.Abstractions\Headless.Primitives.Generator.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Primitives.Generator\Headless.Primitives.Generator.csproj" />
+    <ProjectReference Include="..\Headless.Generators.Tests.Harness\Headless.Generators.Tests.Harness.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Snapshots\**" />
+    <EmbeddedResource Remove="Snapshots\**" />
+    <None Remove="Snapshots\**" />
+  </ItemGroup>
+</Project>

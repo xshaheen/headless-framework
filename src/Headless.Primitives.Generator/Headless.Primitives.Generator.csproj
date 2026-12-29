@@ -1,0 +1,19 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Description>Roslyn source generator for Headless primitive types and converters.</Description>
+    <PackageTags>headless;generator;primitives;source-generator;dotnet</PackageTags>
+  </PropertyGroup>
+  <Import Project="..\Headless.Generators.Shared\Headless.Generators.Shared.props" />
+  <ItemGroup>
+    <CompilerVisibleProperty Include="PrimitiveJsonConverters" />
+    <CompilerVisibleProperty Include="PrimitiveXmlConverters" />
+    <CompilerVisibleProperty Include="PrimitiveTypeConverters" />
+    <CompilerVisibleProperty Include="PrimitiveEntityFrameworkValueConverters" />
+    <CompilerVisibleProperty Include="PrimitiveDapperConverters" />
+    <CompilerVisibleProperty Include="PrimitiveMessagePackFormatters" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\*.props" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>

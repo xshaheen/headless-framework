@@ -1,6 +1,6 @@
 ---
 domain: Utilities
-packages: Docs, FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Generator.Resources, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
+packages: Docs, FluentValidation, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Primitives.Generator, Primitives.Generator.Abstractions, Redis, Resources.Generator, Sitemaps, Slugs
 ---
 
 # Utilities
@@ -9,13 +9,13 @@ packages: Docs, FluentValidation, Generator.Primitives, Generator.Primitives.Abs
 
 ## Orientation
 
-Install each package only when the task needs it. They do not depend on each other, except that `Headless.Generator.Primitives` needs `Headless.Generator.Primitives.Abstractions`.
+Install each package only when the task needs it. They do not depend on each other, except that `Headless.Primitives.Generator` needs `Headless.Primitives.Generator.Abstractions`.
 
 | Task | Package | Entry point |
 | --- | --- | --- |
 | Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithError`, `ToValidationFailure`, `ToValidationErrors` |
-| Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
-| Generate localized error, message, and text catalogs from JSON | `Headless.Generator.Resources` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
+| Declare a strongly-typed ID or value type | `Headless.Primitives.Generator` + `Headless.Primitives.Generator.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
+| Generate localized error, message, and text catalogs from JSON | `Headless.Resources.Generator` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
 | Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHostCommand<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
 | Work with geometry for SQL Server geography | `Headless.NetTopologySuite` | `SanitizeForSqlGeography()`, `AddHeadlessNetTopologySuite()` |
@@ -28,10 +28,10 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 
 ## Agent Rules
 
-- To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
+- To declare a strongly-typed primitive, install both `Headless.Primitives.Generator` and `Headless.Primitives.Generator.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
 - To declare a string ID, put `[IdPrefix("ord-")]` on it and create values with `OrderId.New(guid)`. Do not hand-write a `Prefix` constant or a `New` method: a hand-written pair does not refuse another type's ID.
 - Convert a primitive only where typed code meets raw data (a request, a database row, a third-party call), and write the conversion out: `new OrderId(text)` or `OrderId.TryCreate(...)` in, `(string)orderId` out. When a call does not compile because it expects another primitive or a raw value, change the parameter or property to the right primitive instead of adding a cast.
-- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. A generated method returns an `Error` of the kind the entry is filed under, so the same call is returned, thrown, or, under `validation`, attached to a rule. Never pass a raw error-code string literal to an error constructor or an `Error` factory (`HRESX100`).
+- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Resources.Generator` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. A generated method returns an `Error` of the kind the entry is filed under, so the same call is returned, thrown, or, under `validation`, attached to a rule. Never pass a raw error-code string literal to an error constructor or an `Error` factory (`HRESX100`).
 - Set the `Primitive*` MSBuild property to `true` for every converter kind you need besides JSON. Only `PrimitiveJsonConverters` defaults to `true`, so a primitive has no EF Core converter until you turn that one on.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithError` a lambda that calls the catalog, `() => OrderErrors.QuantityTooSmall(1)`, not an error captured in the validator's constructor. A captured message answers every request in the language of the first one.
@@ -215,19 +215,19 @@ if (ValidatorOptions.Global.LanguageManager is LanguageManager languageManager)
 - Each call overwrites the text for its culture and key. Add your own `ar` or `ar-EG` translations after `AddHeadless()` or after the calls above. A translation added before is replaced.
 - An application that assigns its own `ILanguageManager` that does not derive from `LanguageManager` gets no Headless built-in translations.
 - List `ar-EG` in the request localization's `SupportedUICultures`. With only `ar` listed, an `ar-EG` request resolves to `ar` and reads formal Arabic.
-- Framework error and validation messages compile directly into each assembly via `Headless.Generator.Resources`, so no satellite assemblies or `SatelliteResourceLanguages` entries are required for `ar` or `ar-EG`.
+- Framework error and validation messages compile directly into each assembly via `Headless.Resources.Generator`, so no satellite assemblies or `SatelliteResourceLanguages` entries are required for `ar` or `ar-EG`.
 
 ---
 
-## Headless.Generator.Primitives
+## Headless.Primitives.Generator
 
 A Roslyn source generator that turns a `partial` type implementing `IPrimitive<T>` into a validated value type with equality, explicit conversions, a JSON converter, and opt-in converters for other stores and formats.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Generator.Primitives
-dotnet add package Headless.Generator.Primitives.Abstractions
+dotnet add package Headless.Primitives.Generator
+dotnet add package Headless.Primitives.Generator.Abstractions
 ```
 
 The JSON converter is on by default. Turn on each other converter kind you need in the project that declares the primitives:
@@ -241,7 +241,7 @@ The JSON converter is on by default. Turn on each other converter kind you need 
 
 ```csharp
 using System.Text.Json;
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 [PrimitiveLength(1, 50)]
 public sealed partial class Email : IPrimitive<string>
@@ -263,7 +263,7 @@ var json = JsonSerializer.Serialize(email); // "user@example.com"
 For a string ID, declare the prefix and let the generator write the rest:
 
 ```csharp
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 [IdPrefix("ord-")]
 public sealed partial class OrderId : IPrimitive<string>;
@@ -320,7 +320,7 @@ Set these MSBuild properties in the project that declares the primitives.
 - The MessagePack formatter writes the underlying value and reads it back through the validating constructor, so an invalid payload fails the read. A `class` primitive writes and reads nil as `null`. MessagePack's standard and contractless resolvers honor `[MessagePackFormatter]`, so `MessagePackBinarySerializer` picks the formatter up with no resolver to compose. With the property off, a primitive serializes as an empty map and reads back uninitialized.
 - No OpenAPI mapping is generated. `Headless.OpenApi` documents every `IPrimitive<T>` as its underlying JSON type (the innermost type for a primitive that wraps another), with a string primitive's `[PrimitiveLength]` bounds as `minLength` and `maxLength`.
 - The generator adds no runtime dependency.
-- Upgrade this package together with `Headless.Generator.Primitives.Abstractions`, and keep both on one version. The generator skips an attribute it does not know without a diagnostic. A release that does not match builds without errors and can drop the `[PrimitiveLength]` check. **Verify:** `TryCreate` returns `false` for a value longer than the declared maximum.
+- Upgrade this package together with `Headless.Primitives.Generator.Abstractions`, and keep both on one version. The generator skips an attribute it does not know without a diagnostic. A release that does not match builds without errors and can drop the `[PrimitiveLength]` check. **Verify:** `TryCreate` returns `false` for a value longer than the declared maximum.
 
 ### Diagnostics
 
@@ -328,13 +328,13 @@ The primitives generator reports `HF1000`–`HF1016`, on the primitive's type na
 
 ---
 
-## Headless.Generator.Primitives.Abstractions
+## Headless.Primitives.Generator.Abstractions
 
 The contracts and attributes the primitives generator reads: `IPrimitive<T>`, `PrimitiveValidationResult`, `InvalidPrimitiveValueException`, and the configuration attributes.
 
 ### Setup
 
-Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgeneratorprimitives)). The types are in the `Headless.Generator.Primitives` namespace.
+Install it with `Headless.Primitives.Generator` (see [its setup](#headlessprimitivesgenerator)). The types are in the `Headless.Primitives.Generator` namespace.
 
 | Attribute | Effect |
 | --- | --- |
@@ -345,7 +345,7 @@ Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgenera
 | `UnderlyingPrimitiveTypeAttribute` | Names the underlying type explicitly |
 
 ```csharp
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 [SupportedOperations(Addition = true, Subtraction = true)]
 public readonly partial struct Quantity : IPrimitive<int>
@@ -365,14 +365,14 @@ The package also ships `DateOnly` and XML helper extensions. It has no configura
 
 ---
 
-## Headless.Generator.Resources
+## Headless.Resources.Generator
 
 JSON-first Roslyn incremental source generator and analyzer for strongly-typed localized `*Errors`, `*Messages`, and `*Text` catalogs. Compiles locale switches directly into C# with zero `ResourceManager`, zero satellite assemblies, zero `string.Format`, zero boxing, and zero-reflection wire-contract registration.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Generator.Resources
+dotnet add package Headless.Resources.Generator
 ```
 
 Add one pair of `.res.json` files per slice (for example `Orders/Resources/Orders.en.res.json` and `Orders/Resources/Orders.ar.res.json`, plus optional sparse regional overrides such as `Orders.ar-EG.res.json`). The package's `buildTransitive` targets auto-include `**/*.res.json` as `AdditionalFiles` without touching `AdditionalFileItemNames`.

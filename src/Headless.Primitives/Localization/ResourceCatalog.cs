@@ -39,7 +39,7 @@ public sealed record ResourceCatalogEntry(
 }
 
 /// <summary>
-/// Exposes the error and message codes compiled into an assembly by <c>Headless.Generator.Resources</c>,
+/// Exposes the error and message codes compiled into an assembly by <c>Headless.Resources.Generator</c>,
 /// enabling zero-reflection wire-contract discovery.
 /// </summary>
 public interface IResourceCatalog
@@ -81,7 +81,7 @@ public sealed class ResourceCatalogAttribute(
 }
 
 /// <summary>
-/// Marks a <see langword="partial"/> class for <c>Headless.Generator.Resources</c> to generate an
+/// Marks a <see langword="partial"/> class for <c>Headless.Resources.Generator</c> to generate an
 /// <c>IErrorDescriptionLocalizer</c> implementation backed by the assembly's generated error catalogs.
 /// </summary>
 /// <remarks>

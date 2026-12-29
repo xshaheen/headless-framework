@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 namespace Tests;
 

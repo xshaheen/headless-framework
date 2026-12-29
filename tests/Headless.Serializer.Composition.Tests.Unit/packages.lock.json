@@ -319,7 +319,7 @@
       "headless.docs": {
         "type": "Project"
       },
-      "headless.generator.primitives.abstractions": {
+      "headless.primitives.generator.abstractions": {
         "type": "Project"
       },
       "headless.serializer.abstractions": {

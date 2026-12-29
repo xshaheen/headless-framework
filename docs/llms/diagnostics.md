@@ -14,11 +14,11 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HA001`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE008` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF025` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
-| `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
+| `HF1000`–`HF1016` | `Headless.Primitives.Generator` | `Headless.Primitives.Generator`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3007` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
-| `HRESX001`–`HRESX101` | `Headless.Generator.Resources` | `Headless.Mediator`, `Headless.Primitives`, `FluentValidation`, and the project's root namespace, where a catalog's classes are generated |
+| `HRESX001`–`HRESX101` | `Headless.Resources.Generator` | `Headless.Mediator`, `Headless.Primitives`, `FluentValidation`, and the project's root namespace, where a catalog's classes are generated |
 
 The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file.
 
@@ -4137,7 +4137,7 @@ public sealed partial class AppErrorLocalizer;
 { "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
 ```
 
-The kind is not part of the wire code or the generated member, so adding it changes neither. See [the error catalog rules](utilities.md#headlessgeneratorresources).
+The kind is not part of the wire code or the generated member, so adding it changes neither. See [the error catalog rules](utilities.md#headlessresourcesgenerator).
 
 **Suppress:** never. No member is generated for the entry.
 

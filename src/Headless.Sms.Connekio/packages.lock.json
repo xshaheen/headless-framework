@@ -240,9 +240,6 @@
           "Headless.Extensions": "[1.0.0, )"
         }
       },
-      "headless.generator.primitives.abstractions": {
-        "type": "Project"
-      },
       "headless.hosting": {
         "type": "Project",
         "dependencies": {
@@ -266,8 +263,11 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Generator.Primitives.Abstractions": "[1.0.0, )"
+          "Headless.Primitives.Generator.Abstractions": "[1.0.0, )"
         }
+      },
+      "headless.primitives.generator.abstractions": {
+        "type": "Project"
       },
       "headless.sms": {
         "type": "Project",

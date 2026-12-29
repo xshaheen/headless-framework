@@ -132,6 +132,126 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor OutboxReceiver = new(
+        "HF2001",
+        _Resource("OutboxReceiverTitle"),
+        _Resource("OutboxReceiverMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("OutboxReceiverDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2001",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor JobsReceiver = new(
+        "HF2002",
+        _Resource("JobsReceiverTitle"),
+        _Resource("JobsReceiverMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("JobsReceiverDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2002",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor TransactionLocksReceiver = new(
+        "HF2003",
+        _Resource("TransactionLocksReceiverTitle"),
+        _Resource("TransactionLocksReceiverMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("TransactionLocksReceiverDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2003",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor LeasesReceiver = new(
+        "HF2004",
+        _Resource("LeasesReceiverTitle"),
+        _Resource("LeasesReceiverMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("LeasesReceiverDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2004",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor IdempotencyReceiver = new(
+        "HF2005",
+        _Resource("IdempotencyReceiverTitle"),
+        _Resource("IdempotencyReceiverMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("IdempotencyReceiverDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2005",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor TrackedContext = new(
+        "HF2006",
+        _Resource("TrackedContextTitle"),
+        _Resource("TrackedContextMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("TrackedContextDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2006",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor SendInsideBlock = new(
+        "HF2007",
+        _Resource("SendInsideBlockTitle"),
+        _Resource("SendInsideBlockMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("SendInsideBlockDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2007",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor JobsWithoutTwin = new(
+        "HF2008",
+        _Resource("JobsWithoutTwinTitle"),
+        _Resource("JobsWithoutTwinMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("JobsWithoutTwinDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2008",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor EnqueueAfterBlock = new(
+        "HF2009",
+        _Resource("EnqueueAfterBlockTitle"),
+        _Resource("EnqueueAfterBlockMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("EnqueueAfterBlockDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2009",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor ManagerWrite = new(
+        "HF2010",
+        _Resource("ManagerWriteTitle"),
+        _Resource("ManagerWriteMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ManagerWriteDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2010",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string name) =>
         new(name, _Resources, typeof(DiagnosticDescriptors));
 }

@@ -20,6 +20,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.AppMap.Generator.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Modules.SourceGenerator.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Modules.Generator.Tests.Unit" />
   </ItemGroup>
 </Project>

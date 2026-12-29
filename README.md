@@ -817,15 +817,15 @@ Cross-cutting utilities that belong to no single domain.
 | [Headless.DevInbox.Dashboard](src/Headless.DevInbox.Dashboard/README.md) | The Dev inbox module of the dashboard: emails, SMS, and push notifications a Development host captured |
 | [Headless.Docs](src/Headless.Docs/README.md) | The framework guides as files in a package, for a coding agent to read offline |
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | FluentValidation extensions |
-| [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Primitive types source generator |
-| [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | Generator abstractions |
-| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | JSON-first localized errors, messages, and text catalog source generator |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | .NET hosting utilities |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | Declared side-effect classes for outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | Geospatial utilities |
 | [Headless.PhoneNumbers](src/Headless.PhoneNumbers/README.md) | Phone number formatting, normalization, and validation (libphonenumber) |
 | [Headless.Primitives](src/Headless.Primitives/README.md) | Value objects, result pattern, paging models, and domain primitives |
+| [Headless.Primitives.Generator](src/Headless.Primitives.Generator/README.md) | Primitive types source generator |
+| [Headless.Primitives.Generator.Abstractions](src/Headless.Primitives.Generator.Abstractions/README.md) | Generator abstractions |
 | [Headless.Redis](src/Headless.Redis/README.md) | Redis utilities |
+| [Headless.Resources.Generator](src/Headless.Resources.Generator/README.md) | JSON-first localized errors, messages, and text catalog source generator |
 | [Headless.Sitemaps](src/Headless.Sitemaps/README.md) | XML sitemap generation |
 | [Headless.Slugs](src/Headless.Slugs/README.md) | URL slug generation |
 | [Headless.Urls](src/Headless.Urls/README.md) | Fluent URL builder and parser |

@@ -110,9 +110,6 @@ Headless.Fencing.Sql
 Headless.Fencing.SqlServer
 Headless.Fencing.Sqlite
 Headless.FluentValidation
-Headless.Generator.Primitives
-Headless.Generator.Primitives.Abstractions
-Headless.Generator.Resources
 Headless.Hashing
 Headless.Hashing.Abstractions
 Headless.Hashing.Argon2
@@ -194,6 +191,8 @@ Headless.Permissions.Storage.SqlServer
 Headless.Permissions.Testing
 Headless.PhoneNumbers
 Headless.Primitives
+Headless.Primitives.Generator
+Headless.Primitives.Generator.Abstractions
 Headless.PushNotifications
 Headless.PushNotifications.Abstractions
 Headless.PushNotifications.Apns
@@ -204,6 +203,7 @@ Headless.RateLimiting
 Headless.RateLimiting.Dashboard
 Headless.Redis
 Headless.Reliability.Abstractions
+Headless.Resources.Generator
 Headless.Search
 Headless.Search.PostgreSql
 Headless.Search.PostgreSql.EntityFramework
