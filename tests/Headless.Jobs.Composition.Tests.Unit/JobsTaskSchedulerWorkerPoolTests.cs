@@ -139,7 +139,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         scheduler.ParkedTasks.Should().Be(11);
 
         releaseCapped.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
         scheduler.ParkedTasks.Should().Be(0);
     }
 
@@ -175,7 +175,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         }
 
         release.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
         order.Should().Equal(0, 1, 2, 3, 4, 5, 6, 7);
     }
 
@@ -258,7 +258,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             release.SetResult();
         }
 
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
         order.Should().Equal(5, 100);
     }
 
@@ -284,10 +284,10 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         );
         scheduler.TotalQueuedTasks.Should().Be(3);
         scheduler.GetDiagnostics().Should().NotContain("DISCREPANCY");
-        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(100))).Should().BeFalse();
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(100), AbortToken)).Should().BeFalse();
 
         release.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -319,7 +319,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         scheduler.Freeze();
         release.SetResult();
 
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
         completed.Should().Be(4);
     }
 
@@ -426,7 +426,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         scheduler.BeginDrain();
         await scheduler.CancelExecutionsAsync();
 
-        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
         ran.Task.IsCompletedSuccessfully.Should().BeTrue();
         Volatile.Read(ref restartedSawCancelled).Should().BeFalse();
     }
@@ -458,7 +458,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
 
         scheduler.BeginDrain();
 
-        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
         Volatile.Read(ref ranCount).Should().Be(3);
         scheduler.ParkedTasks.Should().Be(0);
         gate.CurrentCount.Should().Be(0, "drained items never acquired a permit and must not release one");
@@ -537,7 +537,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
 
         clock.JumpWallClock(TimeSpan.FromHours(-2));
         release.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout, AbortToken)).Should().BeTrue();
 
         // Advance monotonic time in bounded steps well below the 2-hour wall-clock jump so a worker that arms its
         // idle timer after the first advance is still woken deterministically.

@@ -799,20 +799,17 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             return;
         }
 
+        var effectiveTimeout = timeout > JobContract.MaxExecutionTimeout ? JobContract.MaxExecutionTimeout : timeout;
+        using var timeoutCts = new CancellationTokenSource(effectiveTimeout, _stopClock);
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+
         try
         {
-            await _taskScheduler
-                .WaitForRunningTasksAsync()
-                .WaitAsync(timeout, _stopClock, cancellationToken)
-                .ConfigureAwait(false);
+            await _taskScheduler.WaitForRunningTasksAsync(cancellationToken: waitCts.Token).ConfigureAwait(false);
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (waitCts.IsCancellationRequested)
         {
-            // This phase of the stop budget ran out.
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // The caller's own deadline arrived first, or another stop's did.
+            // This phase of the stop budget ran out, or the caller's own deadline arrived first.
         }
     }
 

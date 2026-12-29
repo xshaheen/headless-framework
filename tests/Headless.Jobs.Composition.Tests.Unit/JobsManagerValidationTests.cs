@@ -5,7 +5,9 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Reliability;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute.ExceptionExtensions;
@@ -243,6 +245,118 @@ public sealed class JobsManagerValidationTests : TestBase
         updated.Exception.Should().BeSameAs(failure);
         updatedBatch.Exception.Should().BeSameAs(failure);
         _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_refuse_batch_adds_when_schedule_middleware_rewrites_function_to_unregistered_name()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(_time);
+        services.AddSingleton<RewritingFunctionScheduleMiddleware>();
+        services.AddHeadlessJobs(options =>
+        {
+            options.AddModule<BatchValidationTestModule>();
+            options.DisableBackgroundServices();
+            options.DisableStartupInitialization();
+            options.Tune(_Function, tune => tune.UseScheduleMiddleware<RewritingFunctionScheduleMiddleware>());
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var timeJobs = sp.GetRequiredService<ITimeJobManager>();
+        var cronJobs = sp.GetRequiredService<ICronJobManager>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
+
+        var timeAdd = () => timeJobs.AddBatchAsync([_TimeJob(_Function)], AbortToken);
+        var cronAdd = () => cronJobs.AddBatchAsync([_CronJob(_Function)], AbortToken);
+
+        (await timeAdd.Should().ThrowAsync<JobValidationException>())
+            .Which.Errors.Should()
+            .Contain(e => e.Contains("unknown-fn", StringComparison.Ordinal));
+        (await cronAdd.Should().ThrowAsync<JobValidationException>())
+            .Which.Errors.Should()
+            .Contain(e => e.Contains("unknown-fn", StringComparison.Ordinal));
+        (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
+        (await store.GetCronJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_aggregate_unknown_function_and_schedule_pipeline_errors_in_cron_batch_add()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(_time);
+        services.AddSingleton<RejectingBatchScheduleMiddleware>();
+        services.AddHeadlessJobs(options =>
+        {
+            options.AddModule<BatchValidationTestModule>();
+            options.DisableBackgroundServices();
+            options.DisableStartupInitialization();
+            options.Tune(_Function, tune => tune.UseScheduleMiddleware<RejectingBatchScheduleMiddleware>());
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var cronJobs = sp.GetRequiredService<ICronJobManager>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider>();
+
+        var unknown = _CronJob("unknown-fn");
+        var rejectedByPipeline = _CronJob(_Function);
+
+        var add = () => cronJobs.AddBatchAsync([unknown, rejectedByPipeline], AbortToken);
+
+        var exception = (await add.Should().ThrowAsync<JobValidationException>()).Which;
+        exception.Errors.Should().HaveCount(2);
+        exception.Errors.Should().Contain(e => e.Contains("unknown-fn", StringComparison.Ordinal));
+        exception.Errors.Should().Contain(e => e.Contains("Refused by pipeline", StringComparison.Ordinal));
+        (await store.GetCronJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
+    }
+
+    private sealed class BatchValidationTestModule : IJobsModule
+    {
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            catalog.AddFunctions(
+                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+                {
+                    [_Function] = new()
+                    {
+                        CronExpression = string.Empty,
+                        Priority = JobPriority.Normal,
+                        Delegate = (_, _, _) => Task.CompletedTask,
+                        MaxConcurrency = 0,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
+                    },
+                }
+            );
+            catalog.AddDescriptors(
+                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                {
+                    [_Function] = new(_Function, null, string.Empty, JobPriority.Normal, 0),
+                }
+            );
+        }
+    }
+
+    private sealed class RewritingFunctionScheduleMiddleware : IJobScheduleMiddleware
+    {
+        public Task InvokeAsync(
+            JobScheduleContext context,
+            JobScheduleNext next,
+            CancellationToken cancellationToken = default
+        )
+        {
+            context.Job.Function = "unknown-fn";
+            return next(cancellationToken);
+        }
+    }
+
+    private sealed class RejectingBatchScheduleMiddleware : IJobScheduleMiddleware
+    {
+        public Task InvokeAsync(
+            JobScheduleContext context,
+            JobScheduleNext next,
+            CancellationToken cancellationToken = default
+        ) => throw new JobValidationException("Refused by pipeline");
     }
 
     private static void _ShouldHaveFailed<T>(JobResult<T> result, string expectedMessage)

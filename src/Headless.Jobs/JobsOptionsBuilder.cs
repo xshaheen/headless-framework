@@ -1178,6 +1178,8 @@ public sealed class SchedulerOptionsBuilder
     /// </remarks>
     public bool PropagateCulture { get; set; } = true;
 
+    private static readonly TimeSpan _MaxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     /// <summary>
     /// Resolves the effective lease-renewal cadence (#316): an explicit <see cref="LeaseRenewalInterval"/> when
     /// set, otherwise the derived ≈ <see cref="LeaseDuration"/> / 3. Validates an explicit value — it must be
@@ -1199,6 +1201,15 @@ public sealed class SchedulerOptionsBuilder
                 );
             }
 
+            if (derived > _MaxTimerInterval)
+            {
+                throw new InvalidOperationException(
+                    $"SchedulerOptionsBuilder.LeaseDuration ({LeaseDuration}) derives a lease renewal interval "
+                        + $"({derived}) that exceeds the maximum timer interval ({_MaxTimerInterval}). "
+                        + "Configure a shorter LeaseDuration or an explicit LeaseRenewalInterval."
+                );
+            }
+
             return derived;
         }
 
@@ -1206,6 +1217,14 @@ public sealed class SchedulerOptionsBuilder
         {
             throw new InvalidOperationException(
                 $"SchedulerOptionsBuilder.LeaseRenewalInterval ({interval}) must be positive."
+            );
+        }
+
+        if (interval > _MaxTimerInterval)
+        {
+            throw new InvalidOperationException(
+                $"SchedulerOptionsBuilder.LeaseRenewalInterval ({interval}) must not exceed "
+                    + $"the maximum timer interval ({_MaxTimerInterval})."
             );
         }
 
@@ -1228,6 +1247,14 @@ public sealed class SchedulerOptionsBuilder
         {
             throw new InvalidOperationException(
                 $"SchedulerOptionsBuilder.CancellationObservationInterval ({interval}) must be finite and positive."
+            );
+        }
+
+        if (interval > _MaxTimerInterval)
+        {
+            throw new InvalidOperationException(
+                $"SchedulerOptionsBuilder.CancellationObservationInterval ({interval}) must not exceed "
+                    + $"the maximum timer interval ({_MaxTimerInterval})."
             );
         }
 

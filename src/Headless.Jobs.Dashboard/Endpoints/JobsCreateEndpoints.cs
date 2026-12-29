@@ -327,6 +327,27 @@ internal sealed class JobsCreateEndpoints(
             return null;
         }
 
+        // TimeZoneInfo.ConvertTimeToUtc clamps out-of-range ticks silently instead of throwing, so verify the UTC
+        // instant fits DateTime's bounds before converting.
+        var utcTicks = at.Ticks - zone.GetUtcOffset(at).Ticks;
+        if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
+        {
+            failures.Add(
+                new ValidationFailure(
+                    path + "scheduledAt",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{at:yyyy-MM-dd HH:mm} in {zone.Id} is outside the supported UTC range."
+                    )
+                )
+                {
+                    ErrorCode = DashboardValidation.InvalidRule,
+                }
+            );
+
+            return null;
+        }
+
         return new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(at, zone), TimeSpan.Zero);
     }
 

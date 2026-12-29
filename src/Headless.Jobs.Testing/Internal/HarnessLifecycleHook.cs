@@ -384,7 +384,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         return new ScopeRestore<(Guid JobId, JobsLifecycleTimerKind Kind)?>(_explicitTimerScope, previous);
     }
 
-    public Action? OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
+    public HarnessTimeProvider.HandlerTimerRegistration? OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
     {
         if (_explicitTimerScope.Value is { } explicitScope)
         {
@@ -447,7 +447,10 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                 timers[timerId] = wakeAt;
             });
 
-            return () => _RemoveHandlerTimer(jobId, timerId);
+            return new HarnessTimeProvider.HandlerTimerRegistration(
+                () => _RemoveHandlerTimer(jobId, timerId),
+                nextWakeAt => _UpdateHandlerTimer(jobId, timerId, nextWakeAt)
+            );
         }
 
         return null;
@@ -627,6 +630,20 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                     _parkedHandlerTimers.Remove(jobId);
                 }
             }
+        });
+    }
+
+    private void _UpdateHandlerTimer(Guid jobId, long timerId, DateTimeOffset wakeAt)
+    {
+        _Mutate(() =>
+        {
+            if (!_parkedHandlerTimers.TryGetValue(jobId, out var timers))
+            {
+                timers = [];
+                _parkedHandlerTimers[jobId] = timers;
+            }
+
+            timers[timerId] = wakeAt;
         });
     }
 

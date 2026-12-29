@@ -296,7 +296,7 @@ internal sealed class JobsModuleApi(
         JobWorkflowStatus? parsedStatus = null;
         if (!string.IsNullOrWhiteSpace(status))
         {
-            if (!Enum.TryParse<JobWorkflowStatus>(status, ignoreCase: true, out var s) || !Enum.IsDefined(s))
+            if (!DashboardValidation.TryParseEnumName<JobWorkflowStatus>(status, out var s))
             {
                 return DashboardValidation.Problem(
                     "status",

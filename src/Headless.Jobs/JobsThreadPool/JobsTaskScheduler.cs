@@ -58,8 +58,10 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private volatile int _pendingLongRunningAdmissions;
     private volatile int _longRunningSlotsDisposed;
     private volatile bool _disposed;
+    private volatile bool _disposalCompleted;
     private volatile bool _isFrozen;
     private volatile int _nextQueueIndex;
+    private int _activeDrainWaiters;
 
     // The run the pool is in. A stop drains and cancels it, and the next start replaces it, under _parkLock.
     private volatile JobsPoolLifetime _lifetime = new();
@@ -91,6 +93,8 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     internal JobsPoolLifetime Lifetime => _lifetime;
 
     internal CancellationToken ExecutionCancellationToken => _lifetime.Token;
+
+    internal int ActiveDrainWaiters => Volatile.Read(ref _activeDrainWaiters);
 
     public JobsTaskScheduler(
         int maxConcurrency,
@@ -221,7 +225,9 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // Admission is decoupled from the caller: a saturated long-running pool must not head-of-line-block a
             // sequential dispatch batch that still has ordinary-priority work to queue. A dropped admission
             // (caller cancellation or shutdown while parked, outside a drain) never runs; notAdmitted reports it.
-            _ = _AdmitAndStartLongRunningAsync(admission);
+            // Suppress ExecutionContext flow here so drain hand-backs, drop callbacks, and drop logs run on a clean
+            // context rather than inheriting the queueing caller's Activity, log scopes, or ambient tenant.
+            _ = _StartWithoutFlow(() => _AdmitAndStartLongRunningAsync(admission));
 
             return;
         }
@@ -1278,25 +1284,43 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     /// <summary>
     /// Waits for all currently running tasks to complete.
     /// </summary>
-    public async Task<bool> WaitForRunningTasksAsync(TimeSpan? timeout = null)
+    public async Task<bool> WaitForRunningTasksAsync(
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
     {
         // The drain bound and its poll wait for running work, so both run on the system clock, matching the host
         // stop budget that calls this; a registered clock that never advances must not stall a shutdown.
         var started = TimeProvider.System.GetTimestamp();
 
-        // A long-running admission still waiting for a slot holds a claimed row it must hand back while draining.
-        while (_totalQueuedTasks > 0 || _activeTasks > 0 || _pendingLongRunningAdmissions > 0)
+        Interlocked.Increment(ref _activeDrainWaiters);
+        try
         {
-            if (timeout.HasValue && TimeProvider.System.GetElapsedTime(started) > timeout.Value)
+            // A long-running admission still waiting for a slot holds a claimed row it must hand back while draining.
+            while (_totalQueuedTasks > 0 || _activeTasks > 0 || _pendingLongRunningAdmissions > 0)
             {
-                return false; // Timeout
+                if (_disposalCompleted)
+                {
+                    return false;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (timeout.HasValue && TimeProvider.System.GetElapsedTime(started) > timeout.Value)
+                {
+                    return false; // Timeout
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(10), TimeProvider.System, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(10), TimeProvider.System, CancellationToken.None)
-                .ConfigureAwait(false);
+            return true;
         }
-
-        return true;
+        finally
+        {
+            Interlocked.Decrement(ref _activeDrainWaiters);
+        }
     }
 
     internal Task CancelExecutionsAsync()
@@ -1365,6 +1389,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                 .ConfigureAwait(false);
         }
 
+        _disposalCompleted = true;
         _notifyDebounce.Dispose();
         _TryDisposeLongRunningSlots();
         // The lifetime stays readable and cancelled by design: StopAsync and ExecutionCancellationToken readers can

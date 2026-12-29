@@ -143,6 +143,40 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
     }
 
     [Fact]
+    public async Task update_cron_jobs_deduplicates_duplicate_ids_last_wins_and_rejects_null()
+    {
+        var (store, _) = _Create();
+        var existing = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-dedup",
+            Expression = "0 * * * * *",
+            Description = "original",
+            ScheduleRevision = 1,
+        };
+        (await store.InsertCronJobsAsync([existing], AbortToken)).Should().Be(1);
+
+        var nullAct = () => store.UpdateCronJobsAsync(null!, AbortToken);
+        await nullAct.Should().ThrowAsync<ArgumentNullException>();
+
+        var firstEdit = (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!;
+        firstEdit.Description = "first";
+        var secondEdit = (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!;
+        secondEdit.Description = "second-wins";
+        var unknown = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron-unknown",
+            Expression = "0 * * * * *",
+        };
+
+        var updated = await store.UpdateCronJobsAsync([firstEdit, unknown, secondEdit], AbortToken);
+
+        updated.Should().Be(1, "duplicate ids in one batch update one definition once");
+        (await store.GetCronJobByIdAsync(existing.Id, AbortToken))!.Description.Should().Be("second-wins");
+    }
+
+    [Fact]
     public async Task writes_in_one_clock_tick_and_after_the_clock_steps_back_still_raise_the_marker()
     {
         var (store, clock) = _Create();

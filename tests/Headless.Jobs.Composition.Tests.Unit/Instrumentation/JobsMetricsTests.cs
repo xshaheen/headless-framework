@@ -234,7 +234,7 @@ public sealed class JobsMetricsTests : TestBase
 
         // when
         await dispatcher.DispatchAsync([job], admitted: null, AbortToken);
-        (await taskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
+        (await taskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
 
         // then
         var lag = recorder.SingleOf(_QueueLag);

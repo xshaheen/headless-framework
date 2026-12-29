@@ -239,6 +239,8 @@ public sealed class JobsTuningTests : TestBase
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Concurrency", "many", "Concurrency")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "Urgent", "Priority")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "2", "Priority")]
+    [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "High, Low", "Priority")]
+    [InlineData("Headless:Jobs:Jobs:billing.close-day:Priority", "0, 1", "Priority")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:Retries", "3", "Retries")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:FailurePolicy", "NoRetry", "FailurePolicy")]
     [InlineData("Headless:Jobs:Jobs:billing.close-day:FailurePolicy", "", "FailurePolicy")]

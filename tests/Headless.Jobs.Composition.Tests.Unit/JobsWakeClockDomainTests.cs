@@ -445,7 +445,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         release.SetResult();
 
         // then
-        (await rig.TaskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
+        (await rig.TaskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
         await rig
             .Manager.Received(1)
             .SetTickersInProgress(

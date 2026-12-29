@@ -131,4 +131,79 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         };
         await act.Should().NotThrowAsync("a concurrent dispose must not fault the draining stop sequence");
     }
+
+    [Fact]
+    public async Task wait_for_running_tasks_stops_when_scheduler_disposal_finishes_with_hung_work()
+    {
+        var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await taskScheduler.QueueAsync(
+            async _ =>
+            {
+                started.TrySetResult();
+                await release.Task.ConfigureAwait(false);
+            },
+            JobPriority.Normal,
+            AbortToken
+        );
+        await started.Task.WaitAsync(_waitBudget, AbortToken);
+
+        var waitTask = taskScheduler.WaitForRunningTasksAsync(cancellationToken: AbortToken);
+
+        try
+        {
+            await taskScheduler.DisposeAsync();
+            var completed = await waitTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+            completed.Should().BeFalse("disposal ended with hung work still active");
+            taskScheduler.ActiveDrainWaiters.Should().Be(0);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task wait_for_running_tasks_stops_when_cancelled_and_stop_async_leaves_no_abandoned_waiters()
+    {
+        await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        using var service = TestSchedulerService.Create(taskScheduler);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await taskScheduler.QueueAsync(
+            async _ =>
+            {
+                started.TrySetResult();
+                await release.Task.ConfigureAwait(false);
+            },
+            JobPriority.Normal,
+            AbortToken
+        );
+        await started.Task.WaitAsync(_waitBudget, AbortToken);
+
+        try
+        {
+            using var directCts = new CancellationTokenSource();
+            var directWait = taskScheduler.WaitForRunningTasksAsync(cancellationToken: directCts.Token);
+            await directCts.CancelAsync();
+            var directAct = () => directWait.WaitAsync(_waitBudget, AbortToken);
+            await directAct.Should().ThrowAsync<OperationCanceledException>();
+            taskScheduler.ActiveDrainWaiters.Should().Be(0);
+
+            using var stopCts = new CancellationTokenSource();
+            var stopTask = service.StopAsync(stopCts.Token);
+            await stopCts.CancelAsync();
+            await stopTask.WaitAsync(_waitBudget, AbortToken);
+            taskScheduler
+                .ActiveDrainWaiters.Should()
+                .Be(0, "a cancelled stop must not leave drain polling loops behind");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
 }

@@ -97,4 +97,56 @@ public sealed class JobsLeaseRenewalOptionsTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*LeaseRenewalInterval*");
     }
+
+    [Fact]
+    public void add_headless_jobs_rejects_lease_renewal_and_cancellation_observation_intervals_above_timer_ceiling()
+    {
+        var maxTimer = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var aboveCeiling = maxTimer + TimeSpan.FromMilliseconds(1);
+
+        var derivedAboveCeiling = () =>
+            new ServiceCollection().AddHeadlessJobs(options =>
+                options.ConfigureScheduler(scheduler =>
+                {
+                    scheduler.LeaseDuration = TimeSpan.FromDays(150);
+                    scheduler.CancellationObservationInterval = TimeSpan.FromSeconds(10);
+                })
+            );
+
+        var explicitRenewalAboveCeiling = () =>
+            new ServiceCollection().AddHeadlessJobs(options =>
+                options.ConfigureScheduler(scheduler =>
+                {
+                    scheduler.LeaseDuration = TimeSpan.FromDays(100);
+                    scheduler.LeaseRenewalInterval = aboveCeiling;
+                    scheduler.CancellationObservationInterval = TimeSpan.FromSeconds(10);
+                })
+            );
+
+        var explicitObservationAboveCeiling = () =>
+            new ServiceCollection().AddHeadlessJobs(options =>
+                options.ConfigureScheduler(scheduler =>
+                {
+                    scheduler.LeaseDuration = TimeSpan.FromDays(100);
+                    scheduler.LeaseRenewalInterval = TimeSpan.FromSeconds(10);
+                    scheduler.CancellationObservationInterval = aboveCeiling;
+                })
+            );
+
+        derivedAboveCeiling.Should().Throw<InvalidOperationException>().WithMessage("*LeaseDuration*");
+        explicitRenewalAboveCeiling.Should().Throw<InvalidOperationException>().WithMessage("*LeaseRenewalInterval*");
+        explicitObservationAboveCeiling
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*CancellationObservationInterval*");
+
+        var atCeiling = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromDays(100),
+            LeaseRenewalInterval = maxTimer,
+            CancellationObservationInterval = maxTimer,
+        };
+        atCeiling.ResolveLeaseRenewalInterval().Should().Be(maxTimer);
+        atCeiling.ResolveCancellationObservationInterval().Should().Be(maxTimer);
+    }
 }

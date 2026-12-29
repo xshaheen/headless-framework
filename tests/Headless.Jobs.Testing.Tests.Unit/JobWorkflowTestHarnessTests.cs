@@ -2287,4 +2287,114 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         hook.OnExecutionFinished(parkedRootId);
         parkedTcs.SetResult();
     }
+
+    [Fact]
+    public void should_remove_handler_timer_when_callback_fires_before_create_timer_returns_and_update_on_change()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new Headless.Jobs.Testing.Internal.HarnessTimeProvider(start);
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var jobId = Guid.NewGuid();
+        var firedCount = 0;
+
+        // Simulate the test thread advancing FakeTimeProvider to wakeAt as soon as OnTimerCreated signals,
+        // before CreateTimer has finished wiring its tracked wrapper.
+        clock.AttachTimerObserver(
+            (dueTime, wakeAt) =>
+            {
+                var cleanup = hook.OnTimerCreated(dueTime, wakeAt);
+                clock.Advance(dueTime);
+                return cleanup;
+            }
+        );
+
+        using (hook.BeginExecutionTimerScope(jobId))
+        {
+            using var immediateTimer = clock.CreateTimer(
+                _ => firedCount++,
+                state: null,
+                TimeSpan.FromSeconds(5),
+                Timeout.InfiniteTimeSpan
+            );
+
+            firedCount.Should().Be(1);
+            hook.GetNextTimerWakeAt(start).Should().BeNull("a timer that fired during registration must not leak");
+        }
+
+        // Now attach the normal hook observer and verify ITimer.Change updates the tracked wake time.
+        clock.AttachTimerObserver(hook.OnTimerCreated);
+
+        using (hook.BeginExecutionTimerScope(jobId))
+        {
+            var baseTime = clock.GetUtcNow();
+            using var rescheduledTimer = clock.CreateTimer(
+                _ => { },
+                state: null,
+                TimeSpan.FromSeconds(30),
+                Timeout.InfiniteTimeSpan
+            );
+
+            hook.GetNextTimerWakeAt(baseTime).Should().Be(baseTime.AddSeconds(30));
+
+            rescheduledTimer.Change(TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan).Should().BeTrue();
+            hook.GetNextTimerWakeAt(baseTime).Should().Be(baseTime.AddSeconds(10));
+
+            rescheduledTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan).Should().BeTrue();
+            hook.GetNextTimerWakeAt(baseTime).Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task should_isolate_default_failure_policy_across_repeated_builds_of_one_builder()
+    {
+        var harness1Attempts = 0;
+        var harness2Attempts = 0;
+        var currentHarness = 0;
+
+        var builder = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                if (currentHarness == 1)
+                {
+                    harness1Attempts++;
+                }
+                else
+                {
+                    harness2Attempts++;
+                }
+
+                throw new InvalidOperationException("reserve failed");
+            });
+
+        // Build harness1 before changing DefaultFailurePolicy on the same builder, then build harness2.
+        await using var harness1 = builder.Build();
+        builder.ConfigureJobs(jobs => jobs.DefaultFailurePolicy(policy => policy.Immediate(2)));
+        await using var harness2 = builder.Build();
+
+        // harness1's registered catalog contribution must remain isolated from harness2's build.
+        var harness1Catalog = new JobsCatalogBuilder();
+        foreach (var contribution in harness1.Services.GetRequiredService<IEnumerable<JobsModuleContribution>>())
+        {
+            contribution.Register(harness1Catalog);
+        }
+
+        harness1Catalog
+            .Functions.Single(entry => string.Equals(entry.Name, "orders.reserve", StringComparison.Ordinal))
+            .Registration.FailurePolicy.Should()
+            .NotBeNull(
+                "building a second harness with DefaultFailurePolicy must not overwrite harness1's inline policy"
+            );
+
+        currentHarness = 1;
+        await harness1.Scheduler.EnqueueAsync(new ReserveArgs("ord-1"), AbortToken);
+        await harness1.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        currentHarness = 2;
+        await harness2.Scheduler.EnqueueAsync(new ReserveArgs("ord-2"), AbortToken);
+        await harness2.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        harness1Attempts.Should().Be(1);
+        harness2Attempts.Should().Be(3);
+    }
 }

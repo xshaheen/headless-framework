@@ -1498,6 +1498,13 @@ internal partial class JobsManager(
                     continue;
                 }
 
+                // Re-check after schedule middleware so a middleware rewrite to an unregistered name cannot persist.
+                if (!jobFunctionsHashSet.Contains(entity.Function))
+                {
+                    (errors ??= []).Add($"Cannot find a registered job with identity {entity.Function}");
+                    continue;
+                }
+
                 try
                 {
                     _EnsureValidRetries(entity);
@@ -1591,8 +1598,23 @@ internal partial class JobsManager(
                 continue;
             }
 
-            await _RunSchedulePipelineAsync(entity, cancellationToken).ConfigureAwait(false);
-            _StampJob(entity, now, assignId: false);
+            try
+            {
+                await _RunSchedulePipelineAsync(entity, cancellationToken).ConfigureAwait(false);
+                _StampJob(entity, now, assignId: false);
+            }
+            catch (JobValidationException ex)
+            {
+                (errors ??= []).AddRange(ex.Errors.Count > 0 ? ex.Errors : [ex.Message]);
+                continue;
+            }
+
+            // Re-check after schedule middleware so a middleware rewrite to an unregistered name cannot persist.
+            if (!_functionRegistry.Functions.ContainsKey(entity.Function))
+            {
+                (errors ??= []).Add($"Cannot find a registered job with identity {entity.Function}");
+                continue;
+            }
 
             var entityIsInvalid = false;
             try

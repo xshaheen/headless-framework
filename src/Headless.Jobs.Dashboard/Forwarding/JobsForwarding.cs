@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Claims;
+using Headless.Coordination;
 using Headless.Dashboard;
 using Headless.Jobs.Temps;
 
@@ -41,9 +42,7 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
     /// </summary>
     public static string NodeIdOf(string identity)
     {
-        var at = identity.IndexOf('@', StringComparison.Ordinal);
-
-        return at >= 0 ? identity[..at] : identity;
+        return NodeIdentity.TryParse(identity, out var parsed) ? parsed.NodeId.Value : identity;
     }
 
     /// <summary>Returns whether this host runs the scheduler loop at all.</summary>

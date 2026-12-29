@@ -51,6 +51,8 @@ public sealed class JobsModuleApiTests : TestBase
     [InlineData("/series/daily?from=2026-11-01&to=2026-11-02&kind=Recurring", "kind", "enum")]
     [InlineData("/series/daily?from=9999-12-01&to=9999-12-31", "to", "maximum")]
     [InlineData("/series/daily?from=0001-01-01&to=0001-01-02&zone=Pacific/Kiritimati", "from", "minimum")]
+    [InlineData("/workflows?status=Succeeded,Failed", "status", "invalid")]
+    [InlineData("/workflows?status=1", "status", "invalid")]
     public async Task should_answer_400_naming_the_field_and_rule_for_a_query_it_cannot_read(
         string path,
         string field,

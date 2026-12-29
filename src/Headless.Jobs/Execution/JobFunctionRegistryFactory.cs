@@ -377,9 +377,9 @@ internal static class JobFunctionRegistryFactory
                 else if (string.Equals(setting.Key, "Priority", StringComparison.OrdinalIgnoreCase))
                 {
                     if (
-                        Enum.TryParse<JobPriority>(setting.Value, ignoreCase: true, out var value)
-                        && Enum.IsDefined(value)
-                        && !int.TryParse(setting.Value, CultureInfo.InvariantCulture, out _)
+                        !string.IsNullOrEmpty(setting.Value)
+                        && Enum.GetNames<JobPriority>().Contains(setting.Value, StringComparer.OrdinalIgnoreCase)
+                        && Enum.TryParse<JobPriority>(setting.Value, ignoreCase: true, out var value)
                     )
                     {
                         priority = value;

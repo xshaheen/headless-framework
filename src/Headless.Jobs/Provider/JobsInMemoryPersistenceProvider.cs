@@ -5783,8 +5783,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     public Task<int> UpdateCronJobsAsync(CronJobEntity[] cronJob, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(cronJob);
+
+        if (cronJob.Length == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        var distinctJobs = _DistinctLastById(cronJob, static x => x.Id);
         var count = 0;
-        foreach (var job in cronJob)
+        foreach (var job in distinctJobs)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -5808,6 +5816,26 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         }
 
         return Task.FromResult(count);
+    }
+
+    private static T[] _DistinctLastById<T>(T[] items, Func<T, Guid> getId)
+    {
+        var lastIndexById = new Dictionary<Guid, int>(items.Length);
+        for (var i = 0; i < items.Length; i++)
+        {
+            lastIndexById[getId(items[i])] = i;
+        }
+
+        var distinct = new List<T>(lastIndexById.Count);
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (lastIndexById[getId(items[i])] == i)
+            {
+                distinct.Add(items[i]);
+            }
+        }
+
+        return [.. distinct];
     }
 
     public Task<int> RemoveCronJobsAsync(Guid[] cronJobIds, CancellationToken cancellationToken = default)

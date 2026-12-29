@@ -945,6 +945,106 @@ public sealed class JobsModuleHostTests : TestBase
     private static Task<Guid> _ThrowUnexpectedStoreArgument(string storeKey) =>
         throw new ArgumentException("Unexpected store parameter failure.", nameof(storeKey));
 
+    [Theory]
+    [InlineData("0001-01-01T00:00:00", "Asia/Tokyo")]
+    [InlineData("9999-12-31T23:59:59", "America/New_York")]
+    public async Task should_refuse_a_time_job_whose_wall_clock_scheduled_at_overflows_utc_conversion(
+        string scheduledAt,
+        string timeZoneId
+    )
+    {
+        // given
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var rootRefused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                scheduledAt,
+                timeZoneId,
+            },
+            cookie,
+            AbortToken
+        );
+        using var childRefused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                children = new[]
+                {
+                    new
+                    {
+                        function = JobsModuleNode.Charge,
+                        scheduledAt,
+                        timeZoneId,
+                    },
+                },
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        rootRefused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(rootRefused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["scheduledAt"] = "invalid" });
+        childRefused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(childRefused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["children[0].scheduledAt"] = "invalid" });
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
+        (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_time_job_with_an_undefined_numeric_run_condition()
+    {
+        // given
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var childRefused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                children = new[] { new { function = JobsModuleNode.Charge, runCondition = 999 } },
+            },
+            cookie,
+            AbortToken
+        );
+        using var rootRefused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new { function = JobsModuleNode.Charge, runCondition = 999 },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        childRefused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(childRefused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["children[0].runCondition"] = "enum" });
+        rootRefused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(rootRefused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["runCondition"] = "enum" });
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
+        (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_fail_at_startup_naming_add_headless_jobs_when_jobs_is_not_registered()
     {
