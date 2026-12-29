@@ -3189,7 +3189,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
     // Base predicate for the timed-child reconcile: an IDLE, scheduled (ScheduledAt != null) or unarmed workflow
     // wait, parented child whose run condition is parent-terminal-gated. Shared by the reconcile and its
     // pre-transaction probe so the two agree on candidate membership.
-    private static IQueryable<TimeJobEntity> _TimedChildReconcileCandidates(DbSet<TimeJobEntity> jobs)
+    private static IQueryable<TimeJobEntity> _TimedChildReconcileCandidates(IQueryable<TimeJobEntity> jobs)
     {
         return jobs.Where(x =>
             x.Status == JobStatus.Idle
@@ -3224,11 +3224,24 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
     {
         var jobs = dbContext.Set<TimeJobEntity>();
 
+        // Every completion holds exclusive locks on the rows and index entries it has just written. A SQL Server read
+        // that walks the table or an index ordered by status or due time waits on another completion's entries while
+        // that one waits on these, so each read here names the index that keeps it to its own rows.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
+        var parentsById = JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.IdIndex);
+        var branchesByJoin = JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.JoinIdIndex);
+
+        // The updates read the plain set; the reads that only look for children use the pinned one.
         var candidates = _TimedChildReconcileCandidates(jobs);
+        IQueryable<TimeJobEntity> childReads;
 
         if (parentId is { } target)
         {
             candidates = candidates.Where(x => x.ParentId == target);
+            childReads = _TimedChildReconcileCandidates(
+                    JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.ParentIdIndex)
+                )
+                .Where(x => x.ParentId == target);
         }
         else
         {
@@ -3238,6 +3251,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                 x.WorkflowId == null
                 || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
             );
+            childReads = _TimedChildReconcileCandidates(jobs.AsNoTracking())
+                .Where(x =>
+                    x.WorkflowId == null
+                    || !parentsById.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+                );
         }
 
         // The children whose parent ended in a state their run condition rejects, selected directly rather than as
@@ -3245,18 +3263,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // and a forward workflow retry can move both parent and child back to Idle after this unlocked read; therefore
         // both the skip UPDATE (via SkipIdleGuardKind.ParentTerminalRunConditionMismatched) and the release UPDATEs
         // (via WhereClaimableUnderParentTerminalGate) re-evaluate the parent predicate against the statement snapshot.
-        var mismatched = await candidates
-            .AsNoTracking()
-            .WhereParentTerminalRunConditionMismatched(jobs)
+        var mismatched = await childReads
+            .WhereParentTerminalRunConditionMismatched(parentsById)
             .Select(x => new { x.Id, x.RunCondition })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
         // The children whose parent MATCHES their run condition — for a gated timed child the claim gate reduces to
         // exactly "parent matched".
-        var matchingChildren = await candidates
-            .AsNoTracking()
-            .WhereClaimableUnderParentTerminalGate(jobs)
+        var matchingChildren = await childReads
+            .WhereClaimableUnderParentTerminalGate(parentsById)
             .Select(x => new
             {
                 x.Id,
@@ -3418,29 +3434,47 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
             )
             .ConfigureAwait(false);
 
+        // The children this pass may release, read one primary key at a time. The same reads by the plain set would let
+        // SQL Server walk the due-time index into the entries of other parents' children.
+        var releasableById = _TimedChildReconcileCandidates(
+            JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.IdIndex)
+        );
+        releasableById = parentId is { } ownParent
+            ? releasableById.Where(x => x.ParentId == ownParent)
+            : releasableById.Where(x => x.JoinId == null);
+        releasableById = releasableById
+            .Where(x => x.ScheduledAt != null)
+            .WhereClaimableUnderParentTerminalGate(parentsById)
+            .WhereJoinGroupComplete(branchesByJoin);
+
         // Future-dated workflow members keep their ScheduledAt, and take EligibleAt = ScheduledAt so
         // dispatch grace counts from when they actually became claimable.
-        var futureReleasable = await releasable
-            .AsNoTracking()
-            .Where(x =>
-                x.WorkflowId != null
-                && x.EligibleAt == null
-                && x.ScheduledAt != null
-                && x.Function != JobContract.WorkflowWaitFunction
-                && x.Function != JobContract.WorkflowCompletionFunction
-            )
-            .Select(x => new { x.Id, x.ScheduledAt })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
-        foreach (var futureRow in futureReleasable)
+        var futureReleasable = new List<(Guid Id, DateTimeOffset ScheduledAt)>();
+        foreach (var chunk in matchingChildIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
-            var eligibleAt = futureRow.ScheduledAt!.Value;
+            var rows = await releasableById
+                .Where(x =>
+                    ((IEnumerable<Guid>)chunk).Contains(x.Id)
+                    && x.WorkflowId != null
+                    && x.EligibleAt == null
+                    && x.Function != JobContract.WorkflowWaitFunction
+                    && x.Function != JobContract.WorkflowCompletionFunction
+                )
+                .Select(x => new { x.Id, x.ScheduledAt })
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+            futureReleasable.AddRange(rows.Select(static x => (x.Id, x.ScheduledAt!.Value)));
+        }
+
+        foreach (var (childId, scheduledAt) in futureReleasable)
+        {
+            var eligibleAt = scheduledAt;
             if (eligibleAt < releaseNow)
             {
                 eligibleAt = releaseNow;
             }
 
-            await jobs.Where(x => x.Id == futureRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+            await jobs.Where(x => x.Id == childId && x.Status == JobStatus.Idle && x.EligibleAt == null)
                 .WhereClaimableUnderParentTerminalGate(jobs)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
                 .ConfigureAwait(false);
@@ -3451,31 +3485,38 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // ScheduledAt untouched so fan-out scheduling semantics stay intact.
         if (parentId is null)
         {
-            var strandedBranches = await candidates
-                .AsNoTracking()
+            var branchReads = _TimedChildReconcileCandidates(
+                    JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.IdIndex)
+                )
                 .Where(x =>
-                    ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id)
-                    && x.JoinId != null
+                    x.JoinId != null
                     && x.WorkflowId != null
                     && x.EligibleAt == null
                     && x.ScheduledAt != null
                     && x.Function != JobContract.WorkflowWaitFunction
                     && x.Function != JobContract.WorkflowCompletionFunction
                 )
-                .WhereJoinGroupComplete(jobs)
-                .Select(x => new { x.Id, x.ScheduledAt })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            foreach (var branchRow in strandedBranches)
+                .WhereJoinGroupComplete(branchesByJoin);
+            var strandedBranches = new List<(Guid Id, DateTimeOffset ScheduledAt)>();
+            foreach (var chunk in matchingChildIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
             {
-                var eligibleAt = branchRow.ScheduledAt!.Value;
+                var rows = await branchReads
+                    .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                    .Select(x => new { x.Id, x.ScheduledAt })
+                    .ToArrayAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                strandedBranches.AddRange(rows.Select(static x => (x.Id, x.ScheduledAt!.Value)));
+            }
+
+            foreach (var (childId, scheduledAt) in strandedBranches)
+            {
+                var eligibleAt = scheduledAt;
                 if (eligibleAt < releaseNow)
                 {
                     eligibleAt = releaseNow;
                 }
 
-                await jobs.Where(x => x.Id == branchRow.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                await jobs.Where(x => x.Id == childId && x.Status == JobStatus.Idle && x.EligibleAt == null)
                     .WhereClaimableUnderParentTerminalGate(jobs)
                     .ExecuteUpdateAsync(
                         setters => setters.SetChangedAt().SetProperty(x => x.EligibleAt, eligibleAt),
@@ -3515,12 +3556,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         }
 
         // Earliest scheduled time among matching children (past-due ones now re-stamped to ~now) → RestartIfNeeded hint.
-        var earliest = await releasable
-            .AsNoTracking()
-            .OrderBy(x => x.ScheduledAt)
-            .Select(x => x.ScheduledAt)
-            .FirstOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
+        // The minimum is taken here: ORDER BY or MIN would let SQL Server answer from the due-time index.
+        DateTimeOffset? earliest = null;
+        foreach (var chunk in matchingChildIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            var dueTimes = await releasableById
+                .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                .Select(x => x.ScheduledAt)
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var due in dueTimes)
+            {
+                if (earliest is null || due < earliest)
+                {
+                    earliest = due;
+                }
+            }
+        }
 
         if (armedWaitEarliest is { } armedWake && (earliest is null || armedWake < earliest))
         {
@@ -3550,8 +3602,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         CancellationToken cancellationToken
     )
     {
-        var jobs = dbContext.Set<TimeJobEntity>();
-        var succeededWaitIds = await jobs.AsNoTracking()
+        // A finishing parent runs these inside its transaction, so they seek its own children too.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
+        var jobsByParent = JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.ParentIdIndex);
+        var succeededWaitIds = await jobsByParent
             .Where(x =>
                 x.ParentId == parentId
                 && x.Function == JobContract.WorkflowWaitFunction
@@ -3572,8 +3626,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && frontier.Length > 0; hop++)
         {
             var currentFrontier = frontier;
-            var children = await jobs.AsNoTracking()
-                .Where(x => x.ParentId != null && ((IEnumerable<Guid>)currentFrontier).Contains(x.ParentId.Value))
+            var children = await jobsByParent
+                // No null check beside it: SQL Server can answer "is not null" with a forced seek over every child row.
+                .Where(x => ((IEnumerable<Guid>)currentFrontier).Contains(x.ParentId!.Value))
                 .Select(x => new
                 {
                     x.Id,
