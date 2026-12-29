@@ -26,6 +26,17 @@
                       "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets or sets how often the pass runs. Defaults to one hour, because each pass lists the prefix and a listing is a billed call on most object stores. One host of the cluster runs each pass.",
                       "default": "01:00:00"
+                    },
+                    "MaxBatchesPerRun": {
+                      "type": "integer",
+                      "description": "Gets or sets the maximum number of listing pages processed in a single cleanup pass. Defaults to 20 (range 1 to 1,000), bounding billed listing and delete volume per interval before yielding to the next pass.",
+                      "default": 20
+                    },
+                    "MaxRunDuration": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets or sets the soft monotonic time budget for a single cleanup pass before yielding until the next interval. Defaults to 30 seconds (greater than zero, at most 10 minutes).",
+                      "default": "00:00:30"
                     }
                   },
                   "additionalProperties": false

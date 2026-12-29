@@ -60,6 +60,7 @@ internal sealed class ClaimCheckOptionsValidator : AbstractValidator<ClaimCheckO
 
     private static readonly TimeSpan _MinCleanupInterval = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan _MaxCleanupInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+    private static readonly TimeSpan _MaxRunDurationLimit = TimeSpan.FromMinutes(10);
 
     public ClaimCheckOptionsValidator()
     {
@@ -80,6 +81,13 @@ internal sealed class ClaimCheckOptionsValidator : AbstractValidator<ClaimCheckO
                     $"Cleanup interval must be between {_MinCleanupInterval.TotalMilliseconds:0} ms and {_MaxCleanupInterval.TotalMilliseconds:0} ms."
                 )
             );
+        RuleFor(x => x.Cleanup.MaxBatchesPerRun)
+            .InclusiveBetween(1, 1_000)
+            .WithMessage("Cleanup.MaxBatchesPerRun must be between 1 and 1,000.");
+        RuleFor(x => x.Cleanup.MaxRunDuration)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(_MaxRunDurationLimit)
+            .WithMessage("Cleanup.MaxRunDuration must be greater than zero and at most 10 minutes.");
     }
 
     private static bool _IsValidContainer(string? container)

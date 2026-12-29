@@ -62,23 +62,41 @@ internal sealed partial class RelationalDataStorage
             orphaned: true,
             consumerIdentities is null
                 ? null
-                : new ConsumerFilterSql(
-                    _dialect.InList(_t.ConsumerIdentity, _IdentitiesParameter, _IdentityType),
-                    command => _BindIdentities(command, consumerIdentities)
+                : new ConsumerFilterSql(_RenderConsumerIdentityInList(), command =>
+                    _BindIdentities(command, consumerIdentities)
                 ),
             cancellationToken
         );
 
     // The parameters of the received-row claim's consumer filter.
     private const string _IdentitiesParameter = "ConsumerIdentities";
+    private const string _ExactIdentitiesParameter = "ConsumerExactIdentities";
     private const string _MissingSubscriptionTimeoutParameter = "MissingSubscriptionTimeout";
+
+    private static readonly SqlColumnType _ExactIdentityType = SqlColumnType.KeyText(_NameMaxLength + 1);
 
     /// <summary>A predicate that narrows a received-row claim to the consumers a host runs, and its parameters.</summary>
     private sealed record ConsumerFilterSql(string Condition, Action<DbCommand> Bind);
 
+    // Trailing spaces are padded away by SQL Server's '=' and IN comparisons, even under binary collation. Appending
+    // a non-space sentinel to both sides keeps matching ordinal on every engine while keeping the column IN predicate
+    // available for index seeks.
+    private string _RenderConsumerIdentityInList() =>
+        $"({_dialect.InList(_t.ConsumerIdentity, _IdentitiesParameter, _IdentityType)} "
+        + $"AND {_dialect.InList($"CONCAT({_t.ConsumerIdentity}, '#')", _ExactIdentitiesParameter, _ExactIdentityType)})";
+
     private void _BindIdentities(DbCommand command, IReadOnlyCollection<string> consumerIdentities)
     {
-        _dialect.AddListParameter(command, _IdentitiesParameter, _IdentityType, consumerIdentities);
+        // Drop values wider than the column before binding: no stored row can carry them, and SQL Server's typed
+        // OPENJSON projection would otherwise truncate them into a prefix match.
+        var storable = consumerIdentities.Where(static identity => identity.Length <= _NameMaxLength).ToArray();
+        _dialect.AddListParameter(command, _IdentitiesParameter, _IdentityType, storable);
+        _dialect.AddListParameter(
+            command,
+            _ExactIdentitiesParameter,
+            _ExactIdentityType,
+            Array.ConvertAll(storable, static identity => identity + "#")
+        );
     }
 
     /// <summary>
@@ -87,7 +105,7 @@ internal sealed partial class RelationalDataStorage
     /// </summary>
     private ConsumerFilterSql _RenderRetryFilter(ReceivedRetryFilter filter)
     {
-        var listed = _dialect.InList(_t.ConsumerIdentity, _IdentitiesParameter, _IdentityType);
+        var listed = _RenderConsumerIdentityInList();
         var waitedOut =
             $"{_t.NextRetryAt} < {_dialect.ShiftByDuration(SqlDialectTokens.Now, _MissingSubscriptionTimeoutParameter, subtract: true)}";
         var condition = filter.LimitsInboxRows

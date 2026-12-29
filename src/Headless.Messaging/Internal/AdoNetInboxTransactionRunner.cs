@@ -96,15 +96,17 @@ internal sealed class AdoNetInboxTransactionRunner(
 
         public override async ValueTask DisposeAsync()
         {
+            // End the database transaction before disposing the observed unit so any fallback OnFailed callbacks find
+            // locks released and uncommitted writes gone.
             try
             {
-                await unitOfWork.DisposeAsync().ConfigureAwait(false);
+                await transaction.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {
                 try
                 {
-                    await transaction.DisposeAsync().ConfigureAwait(false);
+                    await unitOfWork.DisposeAsync().ConfigureAwait(false);
                 }
                 finally
                 {

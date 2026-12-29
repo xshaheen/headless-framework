@@ -268,95 +268,136 @@ internal abstract class InboxTransactionRunner(
         {
             await using var attempt = await BeginAttemptAsync(cancellationToken).ConfigureAwait(false);
             var unitOfWork = attempt.UnitOfWork;
-            var coordination = coordinationResolver.Resolve(unitOfWork);
-            if (coordination.Status is not DeliveryCoordinationStatus.Compatible)
-            {
-                throw new InvalidOperationException(
-                    $"The inbox transaction is incompatible with messaging storage: {coordination.Mismatch}."
-                );
-            }
-
-            if (settle is null && unitOfWork is UnitOfWorkHandle rehearsed)
-            {
-                rehearsed.IsRehearsal = true;
-            }
-
-            handlerEntered = true;
-            await InvokeHandlerAsync(handler, unitOfWork, cancellationToken).ConfigureAwait(false);
-
-            // The runner commits the transaction itself, so it checks the mark that a failed joined block (a command the
-            // consumer called) left on the unit. It checks before the flush: the block's entities are still tracked, and
-            // a constraint they break would turn a business answer into a fault that is retried. Nothing is written for
-            // the rows yet, so the failure transition that follows finds them as the reservation left them.
-            _ThrowIfRollbackOnly(unitOfWork);
-
-            // Once the handler returned, its work must commit: shutdown cancels the consume token when it starts, so
-            // a commit bound to it would roll back a finished handler and the next host would run it again. The
-            // completion stays fenced on the attempt's lease, so a lost lease still refuses it, and the
-            // non-transactional tier's success write is uncancellable for the same reason.
-            try
-            {
-                await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception flushException) when (unitOfWork.RollbackOnlyError is not null)
-            {
-                logger.InboxFlushFaultedAfterRollbackOnly(flushException, storageId);
-            }
-
-            // The flush raises domain events, and a handler can run a command that fails too.
-            _ThrowIfRollbackOnly(unitOfWork);
-
-            if (settle is null)
-            {
-                await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
-                return null;
-            }
-
-            var probe = await settle(attempt.Transaction).ConfigureAwait(false);
+            var finalized = false;
 
             try
             {
-                await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception commitException)
-            {
-                if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
+                var coordination = coordinationResolver.Resolve(unitOfWork);
+                if (coordination.Status is not DeliveryCoordinationStatus.Compatible)
                 {
-                    await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
+                    throw new InvalidOperationException(
+                        $"The inbox transaction is incompatible with messaging storage: {coordination.Mismatch}."
+                    );
+                }
+
+                if (settle is null && unitOfWork is UnitOfWorkHandle rehearsed)
+                {
+                    rehearsed.IsRehearsal = true;
+                }
+
+                handlerEntered = true;
+                await InvokeHandlerAsync(handler, unitOfWork, cancellationToken).ConfigureAwait(false);
+
+                // The runner commits the transaction itself, so it checks the mark that a failed joined block (a
+                // command the consumer called) left on the unit. It checks before the flush: the block's entities are
+                // still tracked, and a constraint they break would turn a business answer into a fault that is retried.
+                // Nothing is written for the rows yet, so the failure transition finds them as the reservation left
+                // them.
+                _ThrowIfRollbackOnly(unitOfWork);
+
+                // Once the handler returned, its work must commit: shutdown cancels the consume token when it starts,
+                // so a commit bound to it would roll back a finished handler and the next host would run it again. The
+                // completion stays fenced on the attempt's lease, so a lost lease still refuses it, and the
+                // non-transactional tier's success write is uncancellable for the same reason.
+                try
+                {
+                    await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception flushException) when (unitOfWork.RollbackOnlyError is not null)
+                {
+                    logger.InboxFlushFaultedAfterRollbackOnly(flushException, storageId);
+                }
+
+                // The flush raises domain events, and a handler can run a command that fails too.
+                _ThrowIfRollbackOnly(unitOfWork);
+
+                if (settle is null)
+                {
+                    await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
+                    finalized = true;
                     return null;
                 }
 
+                var probe = await settle(attempt.Transaction).ConfigureAwait(false);
+
                 try
                 {
-                    await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                    await unitOfWork.RollbackAsync().ConfigureAwait(false);
+                    await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                 }
-                catch (Exception rollbackException)
+                catch (Exception commitException)
                 {
                     if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
                     {
+                        finalized = true;
                         await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
                         return null;
                     }
 
+                    try
+                    {
+                        await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                        await unitOfWork.RollbackAsync().ConfigureAwait(false);
+                        finalized = true;
+                    }
+                    catch (Exception rollbackException)
+                    {
+                        finalized = true;
+                        if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
+                        {
+                            await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
+                            return null;
+                        }
+
+                        return ExceptionDispatchInfo.Capture(
+                            new IndeterminateInboxCommitException(storageId, commitException, rollbackException)
+                        );
+                    }
+
                     return ExceptionDispatchInfo.Capture(
-                        new IndeterminateInboxCommitException(storageId, commitException, rollbackException)
+                        new UncommittedInboxCommitException(storageId, commitException)
                     );
                 }
 
-                return ExceptionDispatchInfo.Capture(new UncommittedInboxCommitException(storageId, commitException));
+                finalized = true;
+                // Outside the commit's catch: a drain fault here is not a commit fault and must not be probed and
+                // "completed" a second time.
+                await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
+                return null;
             }
-
-            // Outside the commit's catch: a drain fault here is not a commit fault and must not be probed and
-            // "completed" a second time.
-            await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
-            return null;
+            catch when (!finalized)
+            {
+                await _RollBackPreCommitFaultAsync(attempt, storageId).ConfigureAwait(false);
+                throw;
+            }
         }
         catch (Exception exception) when (handlerEntered)
         {
             // Persisted inbox recovery owns every retry after entry, including failures raised while disposing the
             // unit of work or transaction.
             return ExceptionDispatchInfo.Capture(exception);
+        }
+    }
+
+    // Roll back the database transaction before draining unit-of-work failure callbacks so OnFailed observes
+    // UnitOfWorkFailureReason.RolledBack with row locks released and uncommitted writes gone.
+    private async Task _RollBackPreCommitFaultAsync(InboxAttemptTransaction attempt, Guid storageId)
+    {
+        try
+        {
+            await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception rollbackException)
+        {
+            logger.InboxPreCommitRollbackFaulted(rollbackException, storageId);
+        }
+
+        try
+        {
+            await attempt.UnitOfWork.RollbackAsync().ConfigureAwait(false);
+        }
+        catch (Exception unitRollbackException)
+        {
+            logger.InboxPreCommitRollbackFaulted(unitRollbackException, storageId);
         }
     }
 

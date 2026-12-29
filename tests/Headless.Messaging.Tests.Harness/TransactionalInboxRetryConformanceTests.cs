@@ -268,6 +268,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         );
         Error refused = new ConflictError("test:refused", "The command refused.");
         UnitOfWorkFailure? failure = null;
+        bool? currentTransactionClearedInOnFailed = null;
 
         // when: the consumer writes, calls a command that fails, and returns as if nothing happened. The command leaves a
         // row the database would reject, so a flush before the check would hide the refusal behind a constraint fault.
@@ -276,6 +277,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             unitOfWork.OnFailed(f =>
             {
                 failure = f;
+                currentTransactionClearedInOnFailed = db.Database.CurrentTransaction is null;
                 return ValueTask.CompletedTask;
             });
             var effect = new InboxRetryEffect { Id = id };
@@ -294,9 +296,11 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             );
         });
 
-        // then: nothing committed, and the row is still this attempt's to settle
+        // then: nothing committed, OnFailed observed RolledBack after the transaction ended, and the row stays live
         error.Should().BeOfType<UnitOfWorkRollbackOnlyException>().Which.Error.Should().BeSameAs(refused);
         failure.Should().NotBeNull();
+        failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
+        currentTransactionClearedInOnFailed.Should().BeTrue();
         (await _CountEffectsAsync(provider, id)).Should().Be(0);
         (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
         (

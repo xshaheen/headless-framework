@@ -69,6 +69,21 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
+    public void should_reject_orphan_probe_interval_that_can_overflow_timestamps()
+    {
+        var validator = new MessagingOptionsValidator();
+
+        validator
+            .Validate(new MessagingOptions { OrphanProbeInterval = TimeSpan.FromSeconds(int.MaxValue) })
+            .IsValid.Should()
+            .BeTrue();
+
+        var overflow = validator.Validate(new MessagingOptions { OrphanProbeInterval = TimeSpan.MaxValue });
+        overflow.IsValid.Should().BeFalse();
+        overflow.Errors.Should().OnlyContain(x => x.PropertyName == nameof(MessagingOptions.OrphanProbeInterval));
+    }
+
+    [Fact]
     public void should_wait_a_day_for_a_missing_subscription_by_default()
     {
         var options = new MessagingOptions();
@@ -443,6 +458,26 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
+    public void should_reject_backlog_sampling_and_dead_node_reconcile_intervals_above_delay_limit()
+    {
+        var validator = new MessagingOptionsValidator();
+        var maxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var tooLong = TimeSpan.FromMilliseconds(uint.MaxValue);
+
+        validator.Validate(new MessagingOptions { BacklogSamplingInterval = maxDelay }).IsValid.Should().BeTrue();
+        var badBacklog = validator.Validate(new MessagingOptions { BacklogSamplingInterval = tooLong });
+        badBacklog.IsValid.Should().BeFalse();
+        badBacklog.Errors.Should().OnlyContain(x => x.PropertyName == nameof(MessagingOptions.BacklogSamplingInterval));
+
+        validator.Validate(new MessagingOptions { DeadNodeReconcileInterval = maxDelay }).IsValid.Should().BeTrue();
+        var badReconcile = validator.Validate(new MessagingOptions { DeadNodeReconcileInterval = tooLong });
+        badReconcile.IsValid.Should().BeFalse();
+        badReconcile
+            .Errors.Should()
+            .OnlyContain(x => x.PropertyName == nameof(MessagingOptions.DeadNodeReconcileInterval));
+    }
+
+    [Fact]
     public void should_reject_messaging_options_with_invalid_transport_or_command_timeout()
     {
         new MessagingOptionsValidator()
@@ -644,6 +679,28 @@ public sealed class MessagingOptionsValidationTests : TestBase
             );
 
         act.Should().Throw<MessagingConfigurationException>().WithMessage($"*{expectedMessage}*");
+    }
+
+    [Fact]
+    public void should_reject_contract_version_with_unpaired_utf16_surrogates()
+    {
+        // Constructed in-method rather than via [InlineData] so xUnit's UTF-8 test-case serialization does not replace
+        // unpaired UTF-16 surrogates with U+FFFD before the test runs.
+        string[] invalidVersions = ["v1\uD800", "v1\uDC00", "v1\uDC00\uD800"];
+
+        foreach (var version in invalidVersions)
+        {
+            var act = () => MessagingOptions.ValidateContractVersion(version);
+            act.Should().Throw<ArgumentException>().WithMessage("*surrogate*");
+        }
+    }
+
+    [Fact]
+    public void should_accept_contract_version_with_valid_surrogate_pair()
+    {
+        const string version = "v1\uD83D\uDE00";
+
+        MessagingOptions.ValidateContractVersion(version).Should().Be(version);
     }
 
     [Fact]

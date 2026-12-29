@@ -17,4 +17,16 @@ public sealed class ClaimCheckCleanupOptions
     /// a billed call on most object stores. One host of the cluster runs each pass.
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Gets or sets the maximum number of listing pages processed in a single cleanup pass. Defaults to 20 (range 1 to
+    /// 1,000), bounding billed listing and delete volume per interval before yielding to the next pass.
+    /// </summary>
+    public int MaxBatchesPerRun { get; set; } = 20;
+
+    /// <summary>
+    /// Gets or sets the soft monotonic time budget for a single cleanup pass before yielding until the next interval.
+    /// Defaults to 30 seconds (greater than zero, at most 10 minutes).
+    /// </summary>
+    public TimeSpan MaxRunDuration { get; set; } = TimeSpan.FromSeconds(30);
 }

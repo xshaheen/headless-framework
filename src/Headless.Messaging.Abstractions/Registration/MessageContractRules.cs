@@ -82,6 +82,29 @@ internal static class MessageContractRules
             throw new ArgumentException("Message contract version cannot contain whitespace.", nameof(contractVersion));
         }
 
+        for (var i = 0; i < contractVersion.Length; i++)
+        {
+            var c = contractVersion[i];
+
+            if (
+                char.IsHighSurrogate(c)
+                && i + 1 < contractVersion.Length
+                && char.IsLowSurrogate(contractVersion[i + 1])
+            )
+            {
+                i++;
+                continue;
+            }
+
+            if (char.IsSurrogate(c))
+            {
+                throw new ArgumentException(
+                    "Message contract version cannot contain unpaired UTF-16 surrogates.",
+                    nameof(contractVersion)
+                );
+            }
+        }
+
         return contractVersion;
     }
 }

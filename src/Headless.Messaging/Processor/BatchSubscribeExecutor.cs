@@ -591,126 +591,140 @@ internal sealed class BatchSubscribeExecutor(
 #pragma warning restore CA2000
             var leaseRenewal = renewal;
 
-            BatchSettlement settlement;
-            List<MediumMessage> retryNow;
-            if (transactional)
+            try
             {
-                var succeededExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
-                foreach (var row in rows)
+                BatchSettlement settlement;
+                List<MediumMessage> retryNow;
+                if (transactional)
                 {
-                    row.ExpiresAt = succeededExpiresAt;
-                }
+                    var succeededExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
+                    foreach (var row in rows)
+                    {
+                        row.ExpiresAt = succeededExpiresAt;
+                    }
 
-                BatchInvocation? rehearsal = null;
-                if (_rehearses && descriptor.Rehearse)
-                {
-                    // Set while the rehearsal flushes, so a store fault there hands the rows back as it would without one.
-                    rehearsal = await _RehearseAsync(run, members, leaseRenewal, () => handlerReturned = true)
-                        .ConfigureAwait(false);
-                    handlerReturned = false;
-                }
+                    BatchInvocation? rehearsal = null;
+                    if (_rehearses && descriptor.Rehearse)
+                    {
+                        // Set while the rehearsal flushes, so a store fault there hands the rows back as without one.
+                        rehearsal = await _RehearseAsync(run, members, leaseRenewal, () => handlerReturned = true)
+                            .ConfigureAwait(false);
+                        handlerReturned = false;
+                    }
 
-                try
-                {
-                    await attemptServices
-                        .GetRequiredService<IInboxTransactionRunner>()
-                        .ExecuteBatchAsync(
-                            rows,
-                            async (unitOfWork, token) =>
-                            {
-                                BatchInvocation invocation;
-                                try
+                    try
+                    {
+                        await attemptServices
+                            .GetRequiredService<IInboxTransactionRunner>()
+                            .ExecuteBatchAsync(
+                                rows,
+                                async (unitOfWork, token) =>
                                 {
-                                    invocation = await _InvokeBatchAsync(
-                                            run,
-                                            members,
-                                            unitOfWork,
-                                            attemptServices,
-                                            token
-                                        )
-                                        .ConfigureAwait(false);
-                                }
-                                finally
-                                {
-                                    // The row writes are fenced on each lease, which a renewal in flight could still move.
-                                    await leaseRenewal.StopAsync().ConfigureAwait(false);
-                                }
+                                    BatchInvocation invocation;
+                                    try
+                                    {
+                                        invocation = await _InvokeBatchAsync(
+                                                run,
+                                                members,
+                                                unitOfWork,
+                                                attemptServices,
+                                                token
+                                            )
+                                            .ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        // Row writes fence on each lease, which an in-flight renewal could still move.
+                                        await leaseRenewal.StopAsync().ConfigureAwait(false);
+                                    }
 
-                                // Rolls the unit back: another node may own a row now.
-                                leaseRenewal.ThrowIfLost();
-                                handlerReturned = true;
-                                planned = _Plan(run, invocation);
+                                    // Rolls the unit back: another node may own a row now.
+                                    leaseRenewal.ThrowIfLost();
+                                    handlerReturned = true;
+                                    planned = _Plan(run, invocation);
 
-                                return new InboxBatchSettlement(
-                                    planned.Completed,
-                                    planned.Failed.ConvertAll(static write => write.ToChange())
-                                );
-                            },
-                            leaseRenewal.AttemptToken
+                                    return new InboxBatchSettlement(
+                                        planned.Completed,
+                                        planned.Failed.ConvertAll(static write => write.ToChange())
+                                    );
+                                },
+                                leaseRenewal.AttemptToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                        when (rehearsal is not null
+                            && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken)
+                        )
+                    {
+                        logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
+                        throw;
+                    }
+
+                    settlement = planned!;
+                    _LogRowsFailedAfterRehearsal(descriptor, rehearsal, settlement, leaseRenewal.AttemptToken);
+                    _AfterCompleted(run, settlement.Completed);
+                    await _AfterFailuresWrittenAsync(
+                            run,
+                            settlement.Failed,
+                            [.. settlement.Failed.Select(static _ => true)]
                         )
                         .ConfigureAwait(false);
+                    retryNow =
+                    [
+                        .. settlement
+                            .Failed.Where(static write => write.State.IsInlineRetryInFlight)
+                            .Select(static write => write.Message),
+                    ];
                 }
-                catch (Exception exception)
-                    when (rehearsal is not null && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken))
+                else
                 {
-                    logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
-                    throw;
+                    var invocation = await _InvokeBatchAsync(
+                            run,
+                            members,
+                            unitOfWork: null,
+                            attemptServices,
+                            renewal.AttemptToken
+                        )
+                        .ConfigureAwait(false);
+
+                    // The row writes are fenced on each lease, which a renewal in flight could still move.
+                    await renewal.StopAsync().ConfigureAwait(false);
+                    renewal.ThrowIfLost();
+                    handlerReturned = true;
+                    planned = _Plan(run, invocation);
+                    settlement = planned;
+
+                    if (
+                        await _SettleDurableAsync(run, rows, settlement).ConfigureAwait(false)
+                        is not { } durableRetryNow
+                    )
+                    {
+                        return [];
+                    }
+
+                    retryNow = durableRetryNow;
                 }
 
-                settlement = planned!;
-                _LogRowsFailedAfterRehearsal(descriptor, rehearsal, settlement, leaseRenewal.AttemptToken);
-                _AfterCompleted(run, settlement.Completed);
-                await _AfterFailuresWrittenAsync(
-                        run,
-                        settlement.Failed,
-                        [.. settlement.Failed.Select(static _ => true)]
-                    )
-                    .ConfigureAwait(false);
-                retryNow =
-                [
-                    .. settlement
-                        .Failed.Where(static write => write.State.IsInlineRetryInFlight)
-                        .Select(static write => write.Message),
-                ];
-            }
-            else
-            {
-                var invocation = await _InvokeBatchAsync(
-                        run,
-                        members,
-                        unitOfWork: null,
-                        attemptServices,
-                        renewal.AttemptToken
-                    )
-                    .ConfigureAwait(false);
-
-                // The row writes are fenced on each lease, which a renewal in flight could still move.
-                await renewal.StopAsync().ConfigureAwait(false);
-                renewal.ThrowIfLost();
-                handlerReturned = true;
-                planned = _Plan(run, invocation);
-                settlement = planned;
-
-                if (await _SettleDurableAsync(run, rows, settlement).ConfigureAwait(false) is not { } durableRetryNow)
+                await _ReportOutcomeAsync(run, rows, settlement).ConfigureAwait(false);
+                if (logger.IsEnabled(LogLevel.Information))
                 {
-                    return [];
+                    logger.ConsumeBatchExecuted(
+                        descriptor.ResolvedConsumerIdentity,
+                        rows.Count,
+                        settlement.Failed.Count,
+                        Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds
+                    );
                 }
 
-                retryNow = durableRetryNow;
+                return retryNow;
             }
-
-            await _ReportOutcomeAsync(run, rows, settlement).ConfigureAwait(false);
-            if (logger.IsEnabled(LogLevel.Information))
+            finally
             {
-                logger.ConsumeBatchExecuted(
-                    descriptor.ResolvedConsumerIdentity,
-                    rows.Count,
-                    settlement.Failed.Count,
-                    Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds
-                );
+                // Every catch filter and state write below reads renewal.IsLost and fences on the lease identity,
+                // which a renewal in flight could still move.
+                await leaseRenewal.StopAsync().ConfigureAwait(false);
             }
-
-            return retryNow;
         }
         catch (Exception exception) when (renewal is { IsLost: true })
         {

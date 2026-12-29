@@ -171,6 +171,8 @@ public static class SetupMessagingSqlServerEntityFramework
         private sealed class Attempt(TContext context, IDbContextTransaction transaction, IUnitOfWork unitOfWork)
             : InboxAttemptTransaction
         {
+            private int _transactionDisposed;
+
             public override IUnitOfWork UnitOfWork => unitOfWork;
 
             public override DbTransaction Transaction => transaction.GetDbTransaction();
@@ -183,19 +185,36 @@ public static class SetupMessagingSqlServerEntityFramework
             public override Task CommitAsync(CancellationToken cancellationToken) =>
                 transaction.CommitAsync(cancellationToken);
 
-            public override Task RollbackAsync(CancellationToken cancellationToken) =>
-                transaction.RollbackAsync(cancellationToken);
+            public override async Task RollbackAsync(CancellationToken cancellationToken)
+            {
+                try
+                {
+                    await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // Disposing the EF transaction clears DbContext.Database.CurrentTransaction before OnFailed runs.
+                    await _DisposeTransactionOnceAsync().ConfigureAwait(false);
+                }
+            }
 
             public override async ValueTask DisposeAsync()
             {
                 try
                 {
-                    await unitOfWork.DisposeAsync().ConfigureAwait(false);
+                    await _DisposeTransactionOnceAsync().ConfigureAwait(false);
                 }
                 finally
                 {
-                    await transaction.DisposeAsync().ConfigureAwait(false);
+                    await unitOfWork.DisposeAsync().ConfigureAwait(false);
                 }
+            }
+
+            private ValueTask _DisposeTransactionOnceAsync()
+            {
+                return Interlocked.Exchange(ref _transactionDisposed, 1) == 0
+                    ? transaction.DisposeAsync()
+                    : ValueTask.CompletedTask;
             }
         }
     }

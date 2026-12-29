@@ -109,6 +109,35 @@ public sealed class ClaimCheckValidationTests : TestBase
         result.IsValid.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(1_000, true)]
+    [InlineData(1_001, false)]
+    public void should_validate_cleanup_max_batches_per_run_bounds(int maxBatches, bool expectedValid)
+    {
+        _kit.Options.Cleanup.MaxBatchesPerRun = maxBatches;
+
+        var result = new ClaimCheckOptionsValidator().Validate(_kit.Options);
+
+        result.IsValid.Should().Be(expectedValid);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(1, true)]
+    [InlineData(600_000, true)]
+    [InlineData(600_001, false)]
+    public void should_validate_cleanup_max_run_duration_bounds(int milliseconds, bool expectedValid)
+    {
+        _kit.Options.Cleanup.MaxRunDuration = TimeSpan.FromMilliseconds(milliseconds);
+
+        var result = new ClaimCheckOptionsValidator().Validate(_kit.Options);
+
+        result.IsValid.Should().Be(expectedValid);
+    }
+
     [Fact]
     public async Task should_pass_when_the_store_is_registered_and_the_retention_covers_the_window()
     {

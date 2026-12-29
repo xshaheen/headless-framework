@@ -36,6 +36,8 @@ public sealed class ClaimCheckConfigurationSchemaTests : TestBase
         var cleanupProps = props.GetProperty("Cleanup").GetProperty("properties");
         cleanupProps.GetProperty("Enabled").GetProperty("default").GetBoolean().Should().BeTrue();
         cleanupProps.GetProperty("Interval").GetProperty("default").GetString().Should().Be("01:00:00");
+        cleanupProps.GetProperty("MaxBatchesPerRun").GetProperty("default").GetInt32().Should().Be(20);
+        cleanupProps.GetProperty("MaxRunDuration").GetProperty("default").GetString().Should().Be("00:00:30");
 
         foreach (var property in props.EnumerateObject())
         {

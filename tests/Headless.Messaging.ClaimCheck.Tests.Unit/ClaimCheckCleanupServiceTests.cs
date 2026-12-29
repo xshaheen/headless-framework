@@ -239,6 +239,82 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
         _kit.Storage.Keys.Should().ContainSingle();
     }
 
+    [Fact]
+    public async Task should_bound_pages_listed_per_sweep_pass()
+    {
+        // given: more expired pages than the default 20-page pass cap
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        for (var i = 0; i < 10_500; i++)
+        {
+            _Seed("orders.created", old);
+        }
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        _kit.Storage.ListCalls.Should().Be(20);
+        sweep.Deleted.Should().Be(10_000);
+        _kit.Storage.Keys.Should().HaveCount(500);
+    }
+
+    [Fact]
+    public async Task should_trip_circuit_breaker_after_consecutive_all_failed_delete_pages()
+    {
+        // given: 8 pages of expired bodies and a store refusing every delete
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        for (var i = 0; i < 4_000; i++)
+        {
+            _Seed("orders.created", old);
+        }
+
+        _kit.Storage.DeleteFault = static _ => new IOException("Throttled.");
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then: stops after 5 consecutive all-failed pages instead of hammering the store across all 8
+        _kit.Storage.ListCalls.Should().Be(5);
+        sweep.Deleted.Should().Be(0);
+        sweep.Failed.Should().Be(2_500);
+        sweep.FirstFailure.Should().BeOfType<IOException>();
+    }
+
+    [Fact]
+    public async Task should_stop_sweep_when_max_run_duration_budget_is_exhausted()
+    {
+        // given: 3 pages of expired bodies and the clock advances past MaxRunDuration during page 1
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        for (var i = 0; i < 1_500; i++)
+        {
+            _Seed("orders.created", old);
+        }
+
+        _kit.Options.Cleanup.MaxRunDuration = TimeSpan.FromSeconds(10);
+        var advanced = false;
+        _kit.Storage.DeleteFault = _ =>
+        {
+            if (!advanced)
+            {
+                advanced = true;
+                _kit.Clock.Advance(TimeSpan.FromSeconds(10));
+            }
+
+            return null;
+        };
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then: finishes the first page and yields before listing a second page
+        _kit.Storage.ListCalls.Should().Be(1);
+        sweep.Deleted.Should().Be(500);
+        _kit.Storage.Keys.Should().HaveCount(1_000);
+    }
+
     private ClaimCheckCleanupService _Service() =>
         new(
             _kit.ClaimCheck(),

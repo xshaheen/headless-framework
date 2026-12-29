@@ -143,7 +143,7 @@ A [batch consumer](consumers.md#batch-consumers) records one `message.consume.ba
 
 ## Outbox and inbox backlog
 
-Set `MessagingOptions.BacklogSamplingInterval` (default `null`, off; at least 1 second when set) to report how much stored work is waiting:
+Set `MessagingOptions.BacklogSamplingInterval` (default `null`, off; between 1 second and `uint.MaxValue - 1` ms, ~49.7 days, when set) to report how much stored work is waiting:
 
 ```csharp
 builder.Services.AddHeadlessMessaging(setup =>

@@ -195,7 +195,7 @@ An inbox row whose consumer is not registered on the host that picks it up becom
 
 - **Recovery** needs the exact consumer identity, contract name, contract version, and lane to be registered again. Absence on one host does not prove absence on every deployment.
 - **`ConsumeOnly` hosts** never classify a row outside their filter, so only a host that runs the consumer, or an unfiltered host, marks that consumer's rows as orphans.
-- **Probing.** Known orphans are left out of ordinary retry pickup. Each lane probes them separately, every `setup.Options.OrphanProbeInterval` (default 5 minutes, positive) in batches of `OrphanProbeBatchSize` (default 10, 1 to 100,000). The interval is a delay, not a recovery deadline. A first discovery can take ordinary retry capacity once, so a growing backlog of unclassified rows has no latency guarantee.
+- **Probing.** Known orphans are left out of ordinary retry pickup. Each lane probes them separately, every `setup.Options.OrphanProbeInterval` (default 5 minutes; positive, at most `int.MaxValue` seconds) in batches of `OrphanProbeBatchSize` (default 10, 1 to 100,000). The interval is a delay, not a recovery deadline. A first discovery can take ordinary retry capacity once, so a growing backlog of unclassified rows has no latency guarantee.
 - **No automatic expiry.** An orphan without a live claim allows `Hold`, `ReleaseHold`, and, when unheld, `Purge`. A live claim blocks them. `ForceReprocess` stays terminal-only. A hold blocks purge and retention cleanup but does not pause execution: a held orphan can recover and keeps its hold after completion.
 
 ## Messages waiting for a runtime subscription

@@ -172,6 +172,50 @@ public abstract class InboxStorageConformanceTests : TestBase
             .BeEquivalentTo([billingOrphan]);
     }
 
+    [Fact]
+    public async Task should_match_consumer_identities_ordinally_without_trailing_space_padding_or_truncation()
+    {
+        // given - rows whose consumer identities differ only by a trailing space or hit the 200-char column width
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        const string exact = "orders.consumer";
+        const string trailingSpace = "orders.consumer ";
+        var maxLength = new string('c', 200);
+
+        var exactRetry = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, exact, orphaned: false);
+        var trailingRetry = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, trailingSpace, orphaned: false);
+        var maxLengthRetry = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, maxLength, orphaned: false);
+        var exactOrphan = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, exact, orphaned: true);
+        var trailingOrphan = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, trailingSpace, orphaned: true);
+        var maxLengthOrphan = await _SeedDueInboxRowAsync(storage, MessageLane.Bus, maxLength, orphaned: true);
+
+        // when - filtering by exact identity and by an over-long identity sharing the 200-char prefix
+        var overlongRetries = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            MessageLane.Bus,
+            _Filter(limitsInboxRows: true, maxLength + "overflow"),
+            AbortToken
+        );
+        var overlongOrphans = await storage.GetReceivedInboxOrphansOfNeedRetryAsync(
+            MessageLane.Bus,
+            [maxLength + "overflow"],
+            AbortToken
+        );
+        var exactRetries = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            MessageLane.Bus,
+            _Filter(limitsInboxRows: true, exact),
+            AbortToken
+        );
+        var exactOrphans = await storage.GetReceivedInboxOrphansOfNeedRetryAsync(MessageLane.Bus, [exact], AbortToken);
+
+        // then - overlong filter matches nothing; exact filter never claims trailing-space rows
+        overlongRetries.Should().BeEmpty();
+        overlongOrphans.Should().BeEmpty();
+        exactRetries.Select(x => x.StorageId).Should().BeEquivalentTo([exactRetry]);
+        exactOrphans.Select(x => x.StorageId).Should().BeEquivalentTo([exactOrphan]);
+        exactRetries.Select(x => x.StorageId).Should().NotContain(trailingRetry).And.NotContain(maxLengthRetry);
+        exactOrphans.Select(x => x.StorageId).Should().NotContain(trailingOrphan).And.NotContain(maxLengthOrphan);
+    }
+
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]
