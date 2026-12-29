@@ -498,4 +498,52 @@ public sealed class SlugTests
         Slug.Create(loneLow).Should().Be("ab");
         Slug.Create(onlyLone).Should().BeEmpty();
     }
+
+    [Fact]
+    public void should_lowercase_turkish_dotted_capital_i_to_dotted_i()
+    {
+        var options = new SlugOptions
+        {
+            Culture = CultureInfo.GetCultureInfo("tr-TR"),
+            CasingTransformation = CasingTransformation.ToLowerCase,
+        };
+
+        Slug.Create("İSTANBUL", options).Should().Be("istanbul");
+        Slug.Create("Hİ", options).Should().Be("hi");
+        Slug.Create("I\u0307STANBUL", options).Should().Be("istanbul");
+
+        var unrestrictedOptions = new SlugOptions
+        {
+            Culture = CultureInfo.GetCultureInfo("tr-TR"),
+            CasingTransformation = CasingTransformation.ToLowerCase,
+            AllowedRanges = [],
+        };
+        Slug.Create("İSTANBUL", unrestrictedOptions).Should().Be("istanbul");
+    }
+
+    [Fact]
+    public void should_not_throw_when_replacement_value_or_separator_contains_lone_surrogate()
+    {
+        var replacementOptions = new SlugOptions
+        {
+            Replacements = new Dictionary<string, string>(StringComparer.Ordinal) { ["&"] = "a\uD800b" },
+        };
+        var separatorOptions = new SlugOptions { Separator = "\uD800" };
+
+        Slug.Create("x&y", replacementOptions).Should().Be("xaby");
+        Slug.Create("hello world", separatorOptions).Should().Be("helloworld");
+    }
+
+    [Fact]
+    public void should_reject_empty_replacement_key_and_null_option_collections()
+    {
+        var emptyKey = () =>
+            new SlugOptions { Replacements = new Dictionary<string, string>(StringComparer.Ordinal) { [""] = "x" } };
+        var nullReplacements = () => new SlugOptions { Replacements = null! };
+        var nullRanges = () => new SlugOptions { AllowedRanges = null! };
+
+        emptyKey.Should().Throw<ArgumentException>();
+        nullReplacements.Should().Throw<ArgumentNullException>();
+        nullRanges.Should().Throw<ArgumentNullException>();
+    }
 }

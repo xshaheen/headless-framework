@@ -16,10 +16,13 @@ public sealed class PhoneNumberValidatorsBasicPhoneNumberTests
         public TestModelValidator() => RuleFor(x => x.PhoneNumber).BasicPhoneNumber();
     }
 
-    [Fact]
-    public void should_not_have_error_when_phone_number_is_null()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_not_have_error_when_phone_number_is_null_or_whitespace(string? phoneNumber)
     {
-        var model = new TestModel(PhoneNumber: null);
+        var model = new TestModel(PhoneNumber: phoneNumber);
         var result = _sut.TestValidate(model);
         result.ShouldNotHaveValidationErrorFor(x => x.PhoneNumber);
     }

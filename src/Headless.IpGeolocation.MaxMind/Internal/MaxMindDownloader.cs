@@ -33,7 +33,7 @@ internal sealed class MaxMindDownloader(IHttpClientFactory httpClientFactory, IO
     public async Task DownloadAsync(string editionId, string destinationPath, CancellationToken cancellationToken)
     {
         var expectedHash = await _GetExpectedHashAsync(editionId, cancellationToken).ConfigureAwait(false);
-        var archivePath = destinationPath + ".tar.gz";
+        var archivePath = $"{destinationPath}.{Guid.NewGuid():N}.tar.gz";
 
         try
         {

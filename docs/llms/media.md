@@ -90,15 +90,15 @@ The PDF provider uses PdfPig, which is MIT-licensed, so it adds no AGPL obligati
 
 PdfPig and Open XML need a seekable stream. Given a non-seekable stream, such as a blob response stream or a request body, a provider first copies it asynchronously into a `MemoryStream`, then disposes that copy when it finishes. A seekable stream goes to the parser directly.
 
-`cancellationToken` is checked while the provider buffers a non-seekable stream and between pages, paragraphs, or slides. A cancelled call throws `OperationCanceledException`.
+`cancellationToken` is checked before opening the document, while the provider buffers a non-seekable stream, and between pages, paragraphs, or slides. A cancelled call throws `OperationCanceledException`.
 
 ### Limits for untrusted uploads
 
-A .docx or .pptx file is a zip, and a PDF's Flate and LZW streams are compressed, so a small upload can inflate to gigabytes. Every limit below is fixed.
+A .docx or .pptx file is a zip, and a PDF's Flate, LZW, RunLength, and CCITTFax streams can expand dramatically, so a small upload can inflate to gigabytes. Every limit below is fixed.
 
 | Limit | Applies to | Exception |
 | --- | --- | --- |
 | 100 MiB buffered from a non-seekable stream, or a stated `contentLength` over 100 MiB | All providers | `InvalidDataException` |
-| 100 MiB decoded from any one Flate or LZW stream, checked before PdfPig decodes it | PDF | `InvalidDataException` |
+| 100 MiB decoded or allocated by any one Flate, LZW, RunLength, or CCITTFax stream, checked before PdfPig decodes it | PDF | `InvalidDataException` |
 | 16 Mi characters in any one decompressed part | Word, PowerPoint | `System.Xml.XmlException` |
 | 16 Mi characters of extracted text in total | All providers | `InvalidDataException` |

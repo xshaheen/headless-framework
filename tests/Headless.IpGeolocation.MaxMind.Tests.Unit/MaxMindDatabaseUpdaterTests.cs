@@ -294,6 +294,110 @@ public sealed class MaxMindDatabaseUpdaterTests : MaxMindTestBase
         provider.GetRequiredService<IIpGeolocator>().Locate(TestDatabases.TelstraAddress).Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task should_reload_from_disk_when_another_process_updated_the_file_for_the_current_release()
+    {
+        // given: start with Country DB at older mtime (so City is null), then externally swap in City DB at _ReleaseDate
+        Directory.CreateDirectory(DatabaseDirectory);
+        var path = Path.Combine(DatabaseDirectory, TestDatabases.CityEdition + ".mmdb");
+        File.Copy(TestDatabases.AssetPath(TestDatabases.CountryEdition), path, overwrite: true);
+        File.SetLastWriteTimeUtc(path, _ReleaseDate.UtcDateTime.AddDays(-7));
+        var provider = BuildProvider(options => options.AsnEditionId = null, withCredentials: true);
+        var geolocator = provider.GetRequiredService<IIpGeolocator>();
+        geolocator.Locate(TestDatabases.BoxfordAddress)!.City.Should().BeNull();
+
+        File.Copy(TestDatabases.AssetPath(TestDatabases.CityEdition), path, overwrite: true);
+        File.SetLastWriteTimeUtc(path, _ReleaseDate.UtcDateTime);
+        Handler.Publish(TestDatabases.CityEdition, TestDatabases.Archive(TestDatabases.CityEdition), _ReleaseDate);
+
+        // when
+        var succeeded = await _Updater(provider).CheckAllAsync(AbortToken);
+
+        // then
+        succeeded.Should().BeTrue();
+        Handler.Downloads.Should().Be(0);
+        geolocator.Locate(TestDatabases.BoxfordAddress)!.City.Should().Be("Boxford");
+    }
+
+    [Fact]
+    public async Task should_download_when_a_hand_placed_file_has_a_newer_mtime_but_an_older_build_date()
+    {
+        // given: hand-placed older database whose mtime is newer than the release, while its BuildDate is older
+        var installed = TestDatabases.Install(DatabaseDirectory, TestDatabases.AsnEdition);
+        File.SetLastWriteTimeUtc(installed, _ReleaseDate.UtcDateTime.AddDays(1));
+        Handler.Publish(TestDatabases.AsnEdition, TestDatabases.Archive(TestDatabases.AsnEdition), _ReleaseDate);
+        var provider = BuildProvider(options => options.LocationEditionId = null, withCredentials: true);
+
+        // when
+        var succeeded = await _Updater(provider).CheckAllAsync(AbortToken);
+
+        // then
+        succeeded.Should().BeTrue();
+        Handler.Downloads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_use_unique_temporary_files_during_download()
+    {
+        // given: sentinel files at the old fixed temp names must remain untouched
+        Directory.CreateDirectory(DatabaseDirectory);
+        var legacyDownload = Path.Combine(DatabaseDirectory, TestDatabases.AsnEdition + ".mmdb.download");
+        var legacyArchive = legacyDownload + ".tar.gz";
+        await File.WriteAllTextAsync(legacyDownload, "sentinel-db", AbortToken);
+        await File.WriteAllTextAsync(legacyArchive, "sentinel-archive", AbortToken);
+        Handler.Publish(TestDatabases.AsnEdition, TestDatabases.Archive(TestDatabases.AsnEdition), _ReleaseDate);
+        var provider = BuildProvider(options => options.LocationEditionId = null, withCredentials: true);
+
+        // when
+        var succeeded = await _Updater(provider).CheckAllAsync(AbortToken);
+
+        // then
+        succeeded.Should().BeTrue();
+        (await File.ReadAllTextAsync(legacyDownload, AbortToken)).Should().Be("sentinel-db");
+        (await File.ReadAllTextAsync(legacyArchive, AbortToken)).Should().Be("sentinel-archive");
+    }
+
+    [Fact]
+    public async Task should_not_download_when_up_to_date_disk_file_fails_with_permission_or_io_error()
+    {
+        // given
+        var installed = TestDatabases.Install(DatabaseDirectory, TestDatabases.AsnEdition);
+        File.SetLastWriteTimeUtc(installed, _ReleaseDate.UtcDateTime);
+        Handler.Publish(TestDatabases.AsnEdition, TestDatabases.Archive(TestDatabases.AsnEdition), _ReleaseDate);
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                await using var exclusive = new FileStream(
+                    installed,
+                    FileMode.Open,
+                    FileAccess.ReadWrite,
+                    FileShare.None
+                );
+                var provider = BuildProvider(options => options.LocationEditionId = null, withCredentials: true);
+                var succeeded = await _Updater(provider).CheckAllAsync(AbortToken);
+                succeeded.Should().BeFalse();
+                Handler.Downloads.Should().Be(0);
+            }
+            else
+            {
+                File.SetUnixFileMode(installed, UnixFileMode.None);
+                var provider = BuildProvider(options => options.LocationEditionId = null, withCredentials: true);
+                var succeeded = await _Updater(provider).CheckAllAsync(AbortToken);
+                succeeded.Should().BeFalse();
+                Handler.Downloads.Should().Be(0);
+            }
+        }
+        finally
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(installed, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+    }
+
     private static MaxMindDatabaseUpdater _Updater(IServiceProvider provider) =>
         provider.GetServices<IHostedService>().OfType<MaxMindDatabaseUpdater>().Single();
 }

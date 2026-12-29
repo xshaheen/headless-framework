@@ -54,6 +54,11 @@ public static class SitemapIndexBuilder
             nameof(sitemapReferences)
         );
 
+        if (references.Exists(static r => r is null))
+        {
+            throw new ArgumentException("Sitemap references cannot contain null elements.", nameof(sitemapReferences));
+        }
+
         var size = await _MeasureAsync(references, cancellationToken).ConfigureAwait(false);
 
         Argument.IsTrue(

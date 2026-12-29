@@ -104,6 +104,54 @@ public sealed class SitemapWriterLimitsTests : SitemapTestBase
         (await direct.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("sitemapUrls");
     }
 
+    [Fact]
+    public async Task should_not_undercount_overhead_when_first_entry_emits_no_url_elements()
+    {
+        // Build a file that is exactly 4 bytes over the 50 MB limit, preceded by a zero-emitted SitemapUrl.
+        // Using alternate-bearing entries keeps xmlns:xhtml present in both the baseline measurement and the
+        // actual payload, isolating the 7-8 byte overhead undercount when the sample emits zero <url> elements.
+        var emptyFirst = new SitemapUrl([]);
+        var chunk = new SitemapUrl([new() { Location = _LongUri, LanguageCode = "en" }]);
+        var baseOverhead = await _MeasureWrittenBytesAsync([chunk]);
+        var twoChunks = await _MeasureWrittenBytesAsync([chunk, chunk]);
+        var oneChunkBytes = twoChunks - baseOverhead;
+        var overheadOnly = baseOverhead - oneChunkBytes;
+
+        var fillerCount = (int)((SitemapConstants.MaxSitemapBytes - overheadOnly) / oneChunkBytes) - 1;
+        var remainingToTarget = SitemapConstants.MaxSitemapBytes + 4 - (overheadOnly + (fillerCount * oneChunkBytes));
+        var emptyUrl = new SitemapUrl(new Uri("https://example.com/"));
+        var emptyUrlBytes = await _MeasureWrittenBytesAsync([chunk, emptyUrl]) - baseOverhead;
+        var padLength = (int)(remainingToTarget - emptyUrlBytes);
+        var paddedUrl = new SitemapUrl(new Uri("https://example.com/" + new string('a', padLength)));
+
+        var urls = new List<SitemapUrl>(fillerCount + 2) { emptyFirst };
+        urls.AddRange(Enumerable.Repeat(chunk, fillerCount));
+        urls.Add(paddedUrl);
+
+        // Compute exact written bytes without emptyFirst to verify our target length.
+        var withoutEmpty = urls.Skip(1).ToList();
+        var exWithoutEmpty = await FluentActions
+            .Awaiting(() => withoutEmpty.WriteToAsync(Stream.Null, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+
+        await using var output = new MemoryStream();
+        var act = async () => await urls.WriteToAsync(output, AbortToken);
+
+        var ex = await act.Should().ThrowAsync<ArgumentException>();
+        ex.Which.ParamName.Should().Be("sitemapUrls");
+        ex.Which.Message.Should().Be(exWithoutEmpty.Which.Message);
+        output.Length.Should().Be(0);
+    }
+
+    private static async Task<long> _MeasureWrittenBytesAsync(IReadOnlyCollection<SitemapUrl> urls)
+    {
+        await using var ms = new MemoryStream();
+        await urls.WriteToAsync(ms, AbortToken);
+
+        return ms.Length;
+    }
+
     private static List<SitemapUrl> _CreateUrls(int count)
     {
         return [.. Enumerable.Range(0, count).Select(i => new SitemapUrl(new Uri($"https://example.com/page{i}")))];

@@ -68,7 +68,17 @@ internal sealed partial class MaxMindDatabaseSync : IDisposable
     /// <returns>Each edition whose check failed, with the error; empty when every check succeeded.</returns>
     public Task<IReadOnlyList<(string EditionId, Exception Error)>> UpdateAllAsync(
         CancellationToken cancellationToken
-    ) => _UpdateAllAsync(honorDownloadDelay: true, cancellationToken);
+    ) => _UpdateAllAsync(honorDownloadDelay: true, completedEditions: null, cancellationToken);
+
+    /// <summary>
+    /// Checks every edition not already completed during this warm-up pass, avoiding repeated release checks for
+    /// already-loaded sibling editions while another edition waits out <see cref="MaxMindOptions.RetryDelay" />.
+    /// </summary>
+    /// <returns>Each edition whose check failed, with the error; empty when every check succeeded.</returns>
+    public Task<IReadOnlyList<(string EditionId, Exception Error)>> UpdateWarmupAsync(
+        ISet<string> completedEditions,
+        CancellationToken cancellationToken
+    ) => _UpdateAllAsync(honorDownloadDelay: true, completedEditions, cancellationToken);
 
     /// <summary>
     /// Checks every edition once like <see cref="UpdateAllAsync" />, but tries a download that failed recently again:
@@ -77,10 +87,11 @@ internal sealed partial class MaxMindDatabaseSync : IDisposable
     /// <returns>Each edition whose check failed, with the error; empty when every check succeeded.</returns>
     public Task<IReadOnlyList<(string EditionId, Exception Error)>> UpdateAllNowAsync(
         CancellationToken cancellationToken
-    ) => _UpdateAllAsync(honorDownloadDelay: false, cancellationToken);
+    ) => _UpdateAllAsync(honorDownloadDelay: false, completedEditions: null, cancellationToken);
 
     private async Task<IReadOnlyList<(string EditionId, Exception Error)>> _UpdateAllAsync(
         bool honorDownloadDelay,
+        ISet<string>? completedEditions,
         CancellationToken cancellationToken
     )
     {
@@ -92,9 +103,19 @@ internal sealed partial class MaxMindDatabaseSync : IDisposable
         {
             foreach (var editionId in _databases.Editions)
             {
+                if (
+                    completedEditions is not null
+                    && completedEditions.Contains(editionId)
+                    && _databases.Get(editionId) is not null
+                )
+                {
+                    continue;
+                }
+
                 try
                 {
                     await _UpdateAsync(editionId, honorDownloadDelay, cancellationToken).ConfigureAwait(false);
+                    completedEditions?.Add(editionId);
                 }
                 catch (Exception e)
                     when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -119,13 +140,21 @@ internal sealed partial class MaxMindDatabaseSync : IDisposable
 
         try
         {
+            var directoryExists = Directory.Exists(_options.DatabaseDirectory);
+
             foreach (var editionId in _databases.Editions)
             {
-                var path = _databases.PathOf(editionId);
-                File.Delete(path);
-                File.Delete(path + ".download");
+                if (directoryExists)
+                {
+                    var path = _databases.PathOf(editionId);
+                    File.Delete(path);
+                    File.Delete(path + ".download");
+                }
+
                 _databases.Remove(editionId);
             }
+
+            _failedDownloads.Clear();
         }
         finally
         {
@@ -164,33 +193,81 @@ internal sealed partial class MaxMindDatabaseSync : IDisposable
         }
 
         var path = _databases.PathOf(editionId);
+        var role = _databases.RoleOf(editionId);
         var current = _databases.Get(editionId);
         var published = await _downloader.GetLastModifiedAsync(editionId, cancellationToken).ConfigureAwait(false);
 
         // The file's write time holds the Last-Modified of the release it came from, so an unchanged release is
-        // skipped without downloading it again.
-        if (current is not null && published is { } release && File.GetLastWriteTimeUtc(path) >= release.UtcDateTime)
+        // skipped without downloading it again. When another process updated disk or startup hit a read error,
+        // reload from disk instead of keeping stale in-memory data or spending a download.
+        if (published is { } release && File.Exists(path))
         {
-            _WarnIfStale(editionId, current);
+            var diskWriteTime = File.GetLastWriteTimeUtc(path);
 
-            return;
+            if (diskWriteTime >= release.UtcDateTime)
+            {
+                if (
+                    current is not null
+                    && current.FileWriteTimeUtc == diskWriteTime
+                    && (diskWriteTime == release.UtcDateTime || current.BuildDate >= release.UtcDateTime)
+                )
+                {
+                    _WarnIfStale(editionId, current);
+
+                    return;
+                }
+
+                MaxMindDatabase? diskDatabase = null;
+
+                try
+                {
+                    diskDatabase = _databases.Open(path, role, diskWriteTime);
+                }
+                catch (InvalidDatabaseException)
+                {
+                    // Corrupt or mismatched file on disk; fall through and download a fresh copy.
+                }
+
+                if (diskDatabase is not null)
+                {
+                    if (diskWriteTime == release.UtcDateTime || diskDatabase.BuildDate >= release.UtcDateTime)
+                    {
+                        _databases.Replace(editionId, diskDatabase);
+                        _failedDownloads.Remove(editionId);
+                        LogDatabaseUpdated(_logger, editionId, diskDatabase.BuildDate);
+                        _WarnIfStale(editionId, diskDatabase);
+
+                        return;
+                    }
+
+                    // Hand-placed older database with a newer filesystem mtime; download the newer release.
+                    diskDatabase.Reader.Dispose();
+                }
+            }
         }
 
         Directory.CreateDirectory(_options.DatabaseDirectory);
-        var downloadPath = path + ".download";
+        var downloadPath = $"{path}.{Guid.NewGuid():N}.download";
 
         try
         {
             await _downloader.DownloadAsync(editionId, downloadPath, cancellationToken).ConfigureAwait(false);
 
-            // Opening the file proves it is a database before it replaces the one in use.
-            var database = _databases.Open(downloadPath);
-            File.Move(downloadPath, path, overwrite: true);
+            DateTime fileWriteTimeUtc;
 
             if (published is { } releaseDate)
             {
-                File.SetLastWriteTimeUtc(path, releaseDate.UtcDateTime);
+                File.SetLastWriteTimeUtc(downloadPath, releaseDate.UtcDateTime);
+                fileWriteTimeUtc = releaseDate.UtcDateTime;
             }
+            else
+            {
+                fileWriteTimeUtc = File.GetLastWriteTimeUtc(downloadPath);
+            }
+
+            // Opening the file proves it is a valid database for this role before it replaces the one in use.
+            var database = _databases.Open(downloadPath, role, fileWriteTimeUtc);
+            File.Move(downloadPath, path, overwrite: true);
 
             _databases.Replace(editionId, database);
             _failedDownloads.Remove(editionId);

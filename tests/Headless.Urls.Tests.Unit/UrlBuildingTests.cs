@@ -521,4 +521,116 @@ public sealed class UrlBuildingTests
         var url = new Url("http://www.mysite.com/x?a%20b=1").SetQueryParam("c", "2");
         url.ToString().Should().Be("http://www.mysite.com/x?a%20b=1&c=2");
     }
+
+    [Fact]
+    public void should_ignore_static_properties_and_indexers_when_converting_object_to_query_params()
+    {
+        var dto = new QueryDtoWithStaticAndIndexer { Page = 2, Search = "hello" };
+
+        var url = new Url("https://example.com").SetQueryParams(dto);
+
+        url.ToString().Should().Be("https://example.com?Page=2&Search=hello");
+    }
+
+    [Fact]
+    public void should_preserve_values_when_setting_query_params_from_name_value_collection()
+    {
+        var nvc = System.Web.HttpUtility.ParseQueryString("a=1&b=2&a=3");
+
+        var url = new Url("https://example.com").SetQueryParams(nvc);
+
+        url.ToString().Should().Be("https://example.com?a=1&a=3&b=2");
+    }
+
+    [Fact]
+    public void should_format_date_only_and_time_only_as_iso_8601_in_query_and_path()
+    {
+        var date = new DateOnly(2026, 12, 25);
+        var time = new TimeOnly(14, 30, 45);
+
+        var url = new Url("https://api.example.com/events")
+            .AppendPathSegment(date)
+            .SetQueryParam("date", date)
+            .SetQueryParam("at", time);
+
+        url.Path.Should().Be("/events/2026-12-25");
+        url.QueryParams.FirstOrDefault("date").Should().Be(date);
+        url.ToString().Should().Be("https://api.example.com/events/2026-12-25?date=2026-12-25&at=14%3A30%3A45.0000000");
+    }
+
+    [Fact]
+    public void should_encode_reserved_delimiters_in_query_parameter_names()
+    {
+        var url = new Url("http://example.com").SetQueryParam("a#b", "1").SetQueryParam("c&d=e+f", "2");
+
+        url.ToString().Should().Be("http://example.com?a%23b=1&c%26d%3De%2Bf=2");
+    }
+
+    [Fact]
+    public void should_clear_dangling_delimiters_on_remove_query_remove_fragment_and_reset_to_root()
+    {
+        Url.Parse("https://foo.com/x?").RemoveQuery().ToString().Should().Be("https://foo.com/x");
+        Url.Parse("https://foo.com/x#").RemoveFragment().ToString().Should().Be("https://foo.com/x");
+        Url.Parse("https://foo.com/x?#").ResetToRoot().ToString().Should().Be("https://foo.com");
+        Url.Parse("https://foo.com/x?")
+            .SetQueryParam("a", 1)
+            .RemoveQueryParam("a")
+            .ToString()
+            .Should()
+            .Be("https://foo.com/x");
+
+        var url = Url.Parse("https://foo.com/x?#");
+        url.Query = "";
+        url.Fragment = "";
+        url.ToString().Should().Be("https://foo.com/x");
+    }
+
+    [Fact]
+    public void should_accept_nullable_arguments_on_string_and_uri_extensions()
+    {
+        var uri = new Uri("https://example.com?x=1#frag");
+
+        "https://example.com?x=1".SetQueryParam("x", (string?)null).ToString().Should().Be("https://example.com");
+        "https://example.com?x=1".SetQueryParam("x", (object?)null).ToString().Should().Be("https://example.com");
+        "https://example.com?x=1".SetQueryParams((object?)null).ToString().Should().Be("https://example.com?x=1");
+        "https://example.com?x=1"
+            .SetQueryParams((IEnumerable<string>?)null)
+            .ToString()
+            .Should()
+            .Be("https://example.com?x=1");
+        "https://example.com#frag".SetFragment((string?)null).ToString().Should().Be("https://example.com");
+
+        uri.SetQueryParam("x", (string?)null).ToString().Should().Be("https://example.com#frag");
+        uri.SetQueryParam("x", (object?)null).ToString().Should().Be("https://example.com#frag");
+        uri.SetQueryParams((object?)null).ToString().Should().Be("https://example.com?x=1#frag");
+        uri.SetQueryParams((IEnumerable<string>?)null).ToString().Should().Be("https://example.com?x=1#frag");
+        uri.SetFragment((string?)null).ToString().Should().Be("https://example.com?x=1");
+        uri.AppendQueryParam((object?)null).ToString().Should().Be("https://example.com?x=1#frag");
+        uri.AppendQueryParam((IEnumerable<string>?)null).ToString().Should().Be("https://example.com?x=1#frag");
+
+        // Verify nullability metadata matches Url's nullable parameters.
+        var nullabilityContext = new System.Reflection.NullabilityInfoContext();
+        var nullableParams = typeof(GeneratedExtensions)
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(m => m.Name is "SetQueryParam" or "SetQueryParams" or "AppendQueryParam" or "SetFragment")
+            .SelectMany(m => m.GetParameters())
+            .Where(p => p.Name is "value" or "values" or "fragment" || (p.Name is "names" && !p.ParameterType.IsArray))
+            .ToList();
+
+        nullableParams.Should().HaveCount(18);
+        nullableParams
+            .Should()
+            .AllSatisfy(p =>
+                nullabilityContext.Create(p).WriteState.Should().Be(System.Reflection.NullabilityState.Nullable)
+            );
+    }
+
+    private sealed class QueryDtoWithStaticAndIndexer
+    {
+        public static QueryDtoWithStaticAndIndexer Empty => new();
+        public static int DefaultPageSize => 25;
+        public int Page { get; init; }
+        public string? Search { get; init; }
+        public string this[string key] => key;
+    }
 }

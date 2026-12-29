@@ -175,6 +175,26 @@ public sealed class MaxMindDatabaseWarmupTests : MaxMindTestBase
         Handler.Downloads.Should().Be(2);
     }
 
+    [Fact]
+    public async Task should_not_recheck_already_loaded_sibling_edition_on_warmup_retries()
+    {
+        // given: City succeeds on first warm-up attempt while ASN fails and enters RetryDelay
+        Handler.Publish(TestDatabases.CityEdition, TestDatabases.Archive(TestDatabases.CityEdition), _ReleaseDate);
+        _PublishCorruptAsn();
+        var provider = BuildProvider(withCredentials: true);
+        var warmup = _Warmup(provider);
+        await warmup.Invoking(w => w.WarmUpAsync(AbortToken)).Should().ThrowAsync<InvalidOperationException>();
+        var checksAfterFirstAttempt = Handler.Checks;
+
+        // when: warm-up retries while ASN is still inside RetryDelay
+        Clock.Advance(TimeSpan.FromMinutes(1));
+        var act = () => warmup.WarmUpAsync(AbortToken);
+
+        // then: ASN fails fast and City is not probed with another HEAD request
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*GeoLite2-ASN*");
+        Handler.Checks.Should().Be(checksAfterFirstAttempt);
+    }
+
     // The checksum fails after the archive download starts, which is the failure that costs a daily download.
     private void _PublishCorruptAsn() =>
         Handler.Publish(

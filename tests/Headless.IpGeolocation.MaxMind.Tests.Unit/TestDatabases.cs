@@ -34,6 +34,38 @@ internal static class TestDatabases
         return path;
     }
 
+    /// <summary>Returns a valid database whose <c>database_type</c> metadata is patched to <paramref name="databaseType" />.</summary>
+    public static byte[] WithDatabaseType(string sourceEdition, string databaseType)
+    {
+        var bytes = File.ReadAllBytes(AssetPath(sourceEdition));
+        var oldBytes = System.Text.Encoding.UTF8.GetBytes(sourceEdition);
+        var newBytes = System.Text.Encoding.UTF8.GetBytes(databaseType);
+        var marker = "\xAB\xCD\xEFMaxMind.com"u8;
+        var markerIndex = bytes.AsSpan().LastIndexOf(marker);
+        var metadata = bytes.AsSpan(markerIndex + marker.Length);
+        var oldToken = new byte[1 + oldBytes.Length];
+        oldToken[0] = (byte)(0x40 | oldBytes.Length);
+        oldBytes.CopyTo(oldToken, 1);
+        var matchOffset = metadata.IndexOf(oldToken);
+
+        if (matchOffset < 0)
+        {
+            throw new InvalidOperationException($"Metadata token '{sourceEdition}' was not found.");
+        }
+
+        var absoluteOffset = markerIndex + marker.Length + matchOffset;
+        var newToken = new byte[1 + newBytes.Length];
+        newToken[0] = (byte)(0x40 | newBytes.Length);
+        newBytes.CopyTo(newToken, 1);
+
+        var result = new byte[bytes.Length - oldToken.Length + newToken.Length];
+        bytes.AsSpan(0, absoluteOffset).CopyTo(result);
+        newToken.CopyTo(result, absoluteOffset);
+        bytes.AsSpan(absoluteOffset + oldToken.Length).CopyTo(result.AsSpan(absoluteOffset + newToken.Length));
+
+        return result;
+    }
+
     /// <summary>Packs a database the way MaxMind ships it: a gzipped tar with a dated folder.</summary>
     public static byte[] Archive(string edition, byte[]? database = null, string? entryName = null)
     {

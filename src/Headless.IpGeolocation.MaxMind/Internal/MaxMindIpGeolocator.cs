@@ -34,14 +34,19 @@ internal sealed class MaxMindIpGeolocator(MaxMindDatabases databases) : IIpGeolo
             return null;
         }
 
-        if (database.HasCityData)
+        return database.Kind switch
         {
-            return database.Reader.TryCity(address, out var city) && city is not null ? _FromCity(city) : null;
-        }
-
-        return database.Reader.TryCountry(address, out var country) && country is not null
-            ? _FromCountry(country)
-            : null;
+            MaxMindDatabaseKind.Enterprise => database.Reader.TryEnterprise(address, out var enterprise)
+            && enterprise is not null
+                ? _FromCity(enterprise)
+                : null,
+            MaxMindDatabaseKind.City => database.Reader.TryCity(address, out var city) && city is not null
+                ? _FromCity(city)
+                : null,
+            _ => database.Reader.TryCountry(address, out var country) && country is not null
+                ? _FromCountry(country)
+                : null,
+        };
     }
 
     private static AsnResponse? _LocateAsn(MaxMindDatabase? database, IPAddress address)
@@ -54,7 +59,7 @@ internal sealed class MaxMindIpGeolocator(MaxMindDatabases databases) : IIpGeolo
         return new IpLocation { CountryCode = response.Country.IsoCode, CountryName = response.Country.Name };
     }
 
-    private static IpLocation _FromCity(CityResponse response)
+    private static IpLocation _FromCity(AbstractCityResponse response)
     {
         var subdivision = response.MostSpecificSubdivision;
 

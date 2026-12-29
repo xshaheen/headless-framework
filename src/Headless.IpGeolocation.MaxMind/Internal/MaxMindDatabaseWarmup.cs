@@ -15,6 +15,8 @@ namespace Headless.IpGeolocation.Internal;
 /// </remarks>
 internal sealed class MaxMindDatabaseWarmup(MaxMindDatabaseSync sync) : IWarmup
 {
+    private readonly HashSet<string> _completedEditions = [with(StringComparer.Ordinal)];
+
     public string Name => "MaxMindDatabases";
 
     public bool GatesReadiness => sync.NeedsInitialDownload;
@@ -27,7 +29,8 @@ internal sealed class MaxMindDatabaseWarmup(MaxMindDatabaseSync sync) : IWarmup
         }
 
         // Every edition, not only the missing ones: the updater skips its own first check because this one ran.
-        var failures = await sync.UpdateAllAsync(cancellationToken).ConfigureAwait(false);
+        // Editions that already succeeded on an earlier warm-up attempt are skipped on retries.
+        var failures = await sync.UpdateWarmupAsync(_completedEditions, cancellationToken).ConfigureAwait(false);
 
         if (failures.Count > 0)
         {

@@ -66,6 +66,11 @@ internal sealed class SitemapEntrySizer<T> : IAsyncDisposable
             await probe.WriteEndElementAsync().ConfigureAwait(false);
         }
 
+        if (entryBytes <= 0)
+        {
+            throw new InvalidOperationException("Sitemap sizer sample entry must emit at least one byte.");
+        }
+
         var documentOverhead = probeStream.Length - (2 * entryBytes);
 
         var stream = new ByteCountingStream();

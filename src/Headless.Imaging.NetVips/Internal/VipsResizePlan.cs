@@ -44,6 +44,11 @@ internal sealed record VipsResizePlan(
         NetVipsCropFocus focus
     )
     {
+        if (width == 0 && height == 0)
+        {
+            return Unscaled(sourceWidth, sourceHeight);
+        }
+
         // A missing side follows the source aspect ratio before the mode applies, so every mode works from a full
         // box. Without it, Crop and Pad would have no second side to fill.
         if (width == 0)
@@ -124,7 +129,16 @@ internal sealed record VipsResizePlan(
 
     private static int _Scale(int length, double scale)
     {
-        return Math.Max(1, (int)Math.Round(length * scale, MidpointRounding.AwayFromZero));
+        var rounded = Math.Round(length * scale, MidpointRounding.AwayFromZero);
+
+        // Clamp before casting: on x64 an out-of-range double-to-int cast produces int.MinValue, which Math.Max(1, ...)
+        // would silently wrap to 1 and bypass NetVipsOptions.MaxPixels.
+        if (rounded >= int.MaxValue)
+        {
+            return int.MaxValue;
+        }
+
+        return Math.Max(1, (int)rounded);
     }
 
     private static Enums.Interesting _ToInteresting(NetVipsCropFocus focus)

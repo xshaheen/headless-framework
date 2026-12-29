@@ -1,3 +1,5 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
 using System.IO.Compression;
 using System.Text;
 using Headless.IO;
@@ -129,6 +131,107 @@ public sealed class PdfMediaFileTextProviderTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidDataException>().WithMessage("*LZW*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_chained_flate_and_run_length_stream_past_the_decode_limit()
+    {
+        // given: Flate inflates to ~1.6 MiB of (0x81, ' ') pairs (well under 100 MiB), which RunLength expands 64x to ~102 MiB
+        const int pairs = 825_000; // 825,000 * 128 = 105,600,000 bytes (> 100 MiB)
+        using var compressed = new MemoryStream();
+
+        using (var zlib = new ZLibStream(compressed, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            var chunk = new byte[2000];
+            for (var i = 0; i < 1000; i++)
+            {
+                chunk[i * 2] = 0x81;
+                chunk[(i * 2) + 1] = (byte)' ';
+            }
+
+            for (var written = 0; written < pairs; written += 1000)
+            {
+                zlib.Write(chunk);
+            }
+
+            zlib.WriteByte(128); // EOD
+        }
+
+        await using var pdf = _PdfWithPage(compressed.ToArray(), "[/FlateDecode /RunLengthDecode]");
+        pdf.Length.Should().BeLessThan(64 * 1024);
+
+        // when
+        var act = async () => await _sut.GetTextAsync(pdf, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidDataException>().WithMessage("*RunLength*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_ccitt_fax_stream_that_requests_an_oversized_bitmap()
+    {
+        // given: a tiny PDF whose CCITTFax stream declares 1,000,000 columns x 900 rows (~107 MiB > 100 MiB limit)
+        await using var pdf = _PdfWithPage(
+            [0x00, 0x01],
+            "/CCITTFaxDecode /DecodeParms << /Columns 1000000 /Rows 900 >>"
+        );
+
+        // when
+        var act = async () => await _sut.GetTextAsync(pdf, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidDataException>().WithMessage("*CCITTFax*");
+    }
+
+    [Fact]
+    public async Task should_throw_operation_canceled_immediately_on_seekable_pdf_when_token_is_cancelled()
+    {
+        // given: a valid 0-page seekable PDF and an already-cancelled token
+        await using var pdf = _PdfWithZeroPages();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // when
+        var act = async () => await _sut.GetTextAsync(pdf, cancellationToken: cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private static MemoryStream _PdfWithZeroPages()
+    {
+        var pdf = new MemoryStream();
+        var offsets = new List<long>();
+
+        void write(string text) => pdf.Write(Encoding.ASCII.GetBytes(text));
+
+        void writeObject(string body)
+        {
+            offsets.Add(pdf.Position);
+            write($"{offsets.Count} 0 obj\n{body}\nendobj\n");
+        }
+
+        write("%PDF-1.7\n");
+        writeObject("<< /Type /Catalog /Pages 2 0 R >>");
+        writeObject("<< /Type /Pages /Kids [] /Count 0 >>");
+
+        var xref = pdf.Position;
+        var table = new StringBuilder();
+        table.Append(CultureInfo.InvariantCulture, $"xref\n0 {offsets.Count + 1}\n0000000000 65535 f \n");
+
+        foreach (var offset in offsets)
+        {
+            table.Append(CultureInfo.InvariantCulture, $"{offset:D10} 00000 n \n");
+        }
+
+        table.Append(
+            CultureInfo.InvariantCulture,
+            $"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        );
+        write(table.ToString());
+        pdf.Position = 0;
+
+        return pdf;
     }
 
     /// <summary>

@@ -77,7 +77,7 @@ public static class GeneratedExtensions
     public static Url SetQueryParam(
         this string url,
         string name,
-        object value,
+        object? value,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -96,7 +96,7 @@ public static class GeneratedExtensions
     public static Url SetQueryParam(
         this string url,
         string name,
-        string value,
+        string? value,
         bool isEncoded = false,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
@@ -124,7 +124,7 @@ public static class GeneratedExtensions
     /// <returns>A new <see cref="Url"/> object.</returns>
     public static Url SetQueryParams(
         this string url,
-        object values,
+        object? values,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -137,7 +137,7 @@ public static class GeneratedExtensions
     /// <param name="url">This URL.</param>
     /// <param name="names">Names of query parameters.</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url SetQueryParams(this string url, IEnumerable<string> names)
+    public static Url SetQueryParams(this string url, IEnumerable<string>? names)
     {
         return new Url(url).SetQueryParams(names);
     }
@@ -164,7 +164,7 @@ public static class GeneratedExtensions
     public static Url AppendQueryParam(
         this string url,
         string name,
-        object value,
+        object? value,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -183,7 +183,7 @@ public static class GeneratedExtensions
     public static Url AppendQueryParam(
         this string url,
         string name,
-        string value,
+        string? value,
         bool isEncoded = false,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
@@ -203,7 +203,7 @@ public static class GeneratedExtensions
     }
 
     /// <summary>
-    /// Creates a new Url object from the string, parses values object into name/value pairs, and adds them to the query, overwriting any that already exist.
+    /// Creates a new Url object from the string, parses values object into name/value pairs, and adds them to the query.
     /// </summary>
     /// <param name="url">This URL.</param>
     /// <param name="values">Typically an anonymous object, ie: new { x = 1, y = 2 }</param>
@@ -211,7 +211,7 @@ public static class GeneratedExtensions
     /// <returns>A new <see cref="Url"/> object.</returns>
     public static Url AppendQueryParam(
         this string url,
-        object values,
+        object? values,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -224,7 +224,7 @@ public static class GeneratedExtensions
     /// <param name="url">This URL.</param>
     /// <param name="names">Names of query parameters.</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url AppendQueryParam(this string url, IEnumerable<string> names)
+    public static Url AppendQueryParam(this string url, IEnumerable<string>? names)
     {
         return new Url(url).AppendQueryParam(names);
     }
@@ -289,7 +289,7 @@ public static class GeneratedExtensions
     /// <param name="url">This URL.</param>
     /// <param name="fragment">The part of the URL after #</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url SetFragment(this string url, string fragment)
+    public static Url SetFragment(this string url, string? fragment)
     {
         return new Url(url).SetFragment(fragment);
     }
@@ -380,7 +380,7 @@ public static class GeneratedExtensions
     public static Url SetQueryParam(
         this Uri uri,
         string name,
-        object value,
+        object? value,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -399,7 +399,7 @@ public static class GeneratedExtensions
     public static Url SetQueryParam(
         this Uri uri,
         string name,
-        string value,
+        string? value,
         bool isEncoded = false,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
@@ -427,7 +427,7 @@ public static class GeneratedExtensions
     /// <returns>A new <see cref="Url"/> object.</returns>
     public static Url SetQueryParams(
         this Uri uri,
-        object values,
+        object? values,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -440,7 +440,7 @@ public static class GeneratedExtensions
     /// <param name="uri">This System.Uri.</param>
     /// <param name="names">Names of query parameters.</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url SetQueryParams(this Uri uri, IEnumerable<string> names)
+    public static Url SetQueryParams(this Uri uri, IEnumerable<string>? names)
     {
         return new Url(uri).SetQueryParams(names);
     }
@@ -467,7 +467,7 @@ public static class GeneratedExtensions
     public static Url AppendQueryParam(
         this Uri uri,
         string name,
-        object value,
+        object? value,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -486,7 +486,7 @@ public static class GeneratedExtensions
     public static Url AppendQueryParam(
         this Uri uri,
         string name,
-        string value,
+        string? value,
         bool isEncoded = false,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
@@ -506,7 +506,7 @@ public static class GeneratedExtensions
     }
 
     /// <summary>
-    /// Creates a new Url object from the string, parses values object into name/value pairs, and adds them to the query, overwriting any that already exist.
+    /// Creates a new Url object from the Uri, parses values object into name/value pairs, and adds them to the query.
     /// </summary>
     /// <param name="uri">This System.Uri.</param>
     /// <param name="values">Typically an anonymous object, ie: new { x = 1, y = 2 }</param>
@@ -514,7 +514,7 @@ public static class GeneratedExtensions
     /// <returns>A new <see cref="Url"/> object.</returns>
     public static Url AppendQueryParam(
         this Uri uri,
-        object values,
+        object? values,
         NullValueHandling nullValueHandling = NullValueHandling.Remove
     )
     {
@@ -527,7 +527,7 @@ public static class GeneratedExtensions
     /// <param name="uri">This System.Uri.</param>
     /// <param name="names">Names of query parameters.</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url AppendQueryParam(this Uri uri, IEnumerable<string> names)
+    public static Url AppendQueryParam(this Uri uri, IEnumerable<string>? names)
     {
         return new Url(uri).AppendQueryParam(names);
     }
@@ -592,7 +592,7 @@ public static class GeneratedExtensions
     /// <param name="uri">This System.Uri.</param>
     /// <param name="fragment">The part of the URL after #</param>
     /// <returns>A new <see cref="Url"/> object.</returns>
-    public static Url SetFragment(this Uri uri, string fragment)
+    public static Url SetFragment(this Uri uri, string? fragment)
     {
         return new Url(uri).SetFragment(fragment);
     }

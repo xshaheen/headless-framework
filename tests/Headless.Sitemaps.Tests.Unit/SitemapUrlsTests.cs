@@ -355,6 +355,77 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     }
 
     [Fact]
+    public async Task should_skip_zero_emitted_entries_without_emitting_empty_shards()
+    {
+        var filteredOut = new SitemapUrl(
+            [new() { Location = new Uri("https://example.com/en/page"), LanguageCode = "en" }],
+            new SitemapUrlOptions { WriteAlternateLanguageCodes = ["fr"] }
+        );
+        var emptyAlternates = new SitemapUrl([]);
+
+        var calls = 0;
+        var count = await new[] { filteredOut, emptyAlternates }.WriteAsync(
+            (_, _) =>
+            {
+                calls++;
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        count.Should().Be(0);
+        calls.Should().Be(0);
+
+        // Trailing zero-emitted entries after a full shard must not produce an extra empty shard.
+        var fullPlusTrailing = _CreateUrls(SitemapConstants.MaxSitemapUrls);
+        fullPlusTrailing.Add(filteredOut);
+        fullPlusTrailing.Add(emptyAlternates);
+
+        var (shardCount, shards) = await _CollectShardsAsync(fullPlusTrailing);
+
+        shardCount.Should().Be(1);
+        shards.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_omit_xhtml_and_image_namespaces_when_collections_are_empty_or_filtered_out()
+    {
+        var urlWithEmptyImages = new SitemapUrl(
+            new Uri("https://example.com/page"),
+            new SitemapUrlOptions { Images = [] }
+        );
+        var urlWithFilteredAlternates = new SitemapUrl(
+            [new() { Location = new Uri("https://example.com/en/page"), LanguageCode = "en" }],
+            new SitemapUrlOptions
+            {
+                WriteAlternateLanguageCodes = ["fr"],
+                Images = [new(new Uri("https://example.com/i.jpg"))],
+            }
+        );
+        var urlWithEmptyAlternates = new SitemapUrl([]);
+
+        await using var direct = new MemoryStream();
+        await new[] { urlWithEmptyImages, urlWithFilteredAlternates, urlWithEmptyAlternates }.WriteToAsync(
+            direct,
+            AbortToken
+        );
+        var directHeader = _ReadHeader(direct.ToArray());
+
+        directHeader.Should().NotContain("xmlns:xhtml");
+        directHeader.Should().NotContain("xmlns:image");
+
+        var (_, shards) = await _CollectShardsAsync([
+            urlWithEmptyImages,
+            urlWithFilteredAlternates,
+            urlWithEmptyAlternates,
+        ]);
+        var shardHeader = _ReadHeader(shards[0].Bytes);
+
+        shardHeader.Should().NotContain("xmlns:xhtml");
+        shardHeader.Should().NotContain("xmlns:image");
+    }
+
+    [Fact]
     public async Task should_throw_when_shard_is_written_after_its_callback_returns()
     {
         SitemapShard? captured = null;

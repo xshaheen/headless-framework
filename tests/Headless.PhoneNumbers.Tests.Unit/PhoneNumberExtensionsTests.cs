@@ -295,4 +295,15 @@ public sealed class PhoneNumberExtensionsTests
         getNationalFormat.Should().BeNull();
         getInternationalFormat.Should().BeNull();
     }
+
+    [Fact]
+    public void should_not_merge_national_digits_into_an_invalid_country_code()
+    {
+        var invalidCountryNumber = new PhoneNumber(2, "01018541323");
+
+        invalidCountryNumber.GetInternationalFormat().Should().BeNull();
+        invalidCountryNumber.GetNationalFormat().Should().BeNull();
+        PhoneNumber.Normalize(4, "402079460958").Should().Be("+4402079460958");
+        PhoneNumber.Normalize(-20, "1018541323").Should().Be("+-201018541323");
+    }
 }

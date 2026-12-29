@@ -48,6 +48,12 @@ public static class SitemapUrls
         foreach (var url in sitemapUrls)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (url is null)
+            {
+                throw new ArgumentException("Sitemap URLs cannot contain null elements.", nameof(sitemapUrls));
+            }
+
             await sharder.AddAsync(url, cancellationToken).ConfigureAwait(false);
         }
 
@@ -89,6 +95,12 @@ public static class SitemapUrls
         await foreach (var url in sitemapUrls.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (url is null)
+            {
+                throw new ArgumentException("Sitemap URLs cannot contain null elements.", nameof(sitemapUrls));
+            }
+
             await sharder.AddAsync(url, cancellationToken).ConfigureAwait(false);
         }
 
@@ -115,8 +127,16 @@ public static class SitemapUrls
         Argument.IsNotNull(sitemapUrls);
         Argument.IsNotNull(output);
 
-        var hasAlternateUrls = sitemapUrls.Any(predicate: sitemapUrl => sitemapUrl.AlternateLocations is not null);
-        var hasImages = sitemapUrls.Any(predicate: sitemapUrl => sitemapUrl.Images is not null);
+        foreach (var sitemapUrl in sitemapUrls)
+        {
+            if (sitemapUrl is null)
+            {
+                throw new ArgumentException("Sitemap URLs cannot contain null elements.", nameof(sitemapUrls));
+            }
+        }
+
+        var hasAlternateUrls = _HasAlternateUrls(sitemapUrls);
+        var hasImages = _HasImages(sitemapUrls);
 
         // Validate before writing, so a rejected file leaves no partial output behind.
         var urlNodes = sitemapUrls.Sum(sitemapUrl => (long)_CountUrlNodes(sitemapUrl));
@@ -151,11 +171,17 @@ public static class SitemapUrls
         return _WriteUrlSetAsync(
             sitemapUrls,
             output,
-            hasAlternateUrls: sitemapUrls.Any(predicate: sitemapUrl => sitemapUrl.AlternateLocations is not null),
-            hasImages: sitemapUrls.Any(predicate: sitemapUrl => sitemapUrl.Images is not null),
+            hasAlternateUrls: _HasAlternateUrls(sitemapUrls),
+            hasImages: _HasImages(sitemapUrls),
             cancellationToken
         );
     }
+
+    private static bool _HasAlternateUrls(IReadOnlyCollection<SitemapUrl> sitemapUrls) =>
+        sitemapUrls.Any(static u => _CountUrlNodes(u) > 0 && u.AlternateLocations is { Count: > 0 });
+
+    private static bool _HasImages(IReadOnlyCollection<SitemapUrl> sitemapUrls) =>
+        sitemapUrls.Any(static u => _CountUrlNodes(u) > 0 && u.Images is not null && u.Images.Any());
 
     #region Helpers
 
@@ -199,7 +225,11 @@ public static class SitemapUrls
         CancellationToken cancellationToken
     )
     {
-        if (sitemapUrls.Count == 0)
+        // Only an entry that emits at least one <url> element closes the root start tag in XmlWriter; probing a
+        // zero-node entry leaves the root element self-closing and skews DocumentOverhead.
+        var sample = sitemapUrls.FirstOrDefault(static u => _CountUrlNodes(u) > 0);
+
+        if (sample is null)
         {
             return 0;
         }
@@ -208,7 +238,7 @@ public static class SitemapUrls
             .CreateAsync(
                 writer => _WriteUrlSetStartAsync(writer, hasAlternateUrls, hasImages),
                 _WriteUrlNodeAsync,
-                sitemapUrls.First(),
+                sample,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -244,6 +274,12 @@ public static class SitemapUrls
         public async ValueTask AddAsync(SitemapUrl url, CancellationToken cancellationToken)
         {
             var urlNodes = _CountUrlNodes(url);
+
+            // Skip entries that emit zero <url> elements so they neither buffer unboundedly nor emit empty shards.
+            if (urlNodes == 0)
+            {
+                return;
+            }
 
             _sizer ??= await SitemapEntrySizer<SitemapUrl>
                 .CreateAsync(
@@ -504,7 +540,7 @@ public static class SitemapUrls
             ChangeFrequency.Monthly => "monthly",
             ChangeFrequency.Yearly => "yearly",
             ChangeFrequency.Never => "never",
-            _ => frequency.ToString().ToLowerInvariant(),
+            _ => throw new ArgumentOutOfRangeException(nameof(frequency), frequency, "Undefined change frequency."),
         };
     }
 

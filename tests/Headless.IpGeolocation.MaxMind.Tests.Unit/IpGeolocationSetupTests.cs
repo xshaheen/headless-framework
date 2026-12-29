@@ -198,7 +198,12 @@ public sealed class IpGeolocationSetupTests : MaxMindTestBase
     [InlineData("no-directory")]
     [InlineData("no-editions")]
     [InlineData("check-too-often")]
+    [InlineData("check-too-rare")]
+    [InlineData("retry-too-long")]
+    [InlineData("timeout-too-long")]
     [InlineData("insecure-endpoint")]
+    [InlineData("null-endpoint")]
+    [InlineData("empty-endpoint")]
     public void should_reject_invalid_options(string scenario)
     {
         // given
@@ -219,8 +224,23 @@ public sealed class IpGeolocationSetupTests : MaxMindTestBase
                 case "check-too-often":
                     options.UpdateCheckInterval = TimeSpan.FromMinutes(5);
                     break;
+                case "check-too-rare":
+                    options.UpdateCheckInterval = TimeSpan.FromDays(60);
+                    break;
+                case "retry-too-long":
+                    options.RetryDelay = TimeSpan.FromDays(60);
+                    break;
+                case "timeout-too-long":
+                    options.DownloadTimeout = TimeSpan.FromDays(30);
+                    break;
                 case "insecure-endpoint":
                     options.DownloadEndpoint = "http://download.example.com/";
+                    break;
+                case "null-endpoint":
+                    options.DownloadEndpoint = null!;
+                    break;
+                case "empty-endpoint":
+                    options.DownloadEndpoint = "";
                     break;
             }
         });
@@ -230,6 +250,36 @@ public sealed class IpGeolocationSetupTests : MaxMindTestBase
 
         // then
         act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_preserve_path_segment_when_download_endpoint_has_no_trailing_slash()
+    {
+        // given
+        Handler.Publish(
+            TestDatabases.AsnEdition,
+            TestDatabases.Archive(TestDatabases.AsnEdition),
+            new DateTimeOffset(2026, 10, 10, 8, 30, 44, TimeSpan.Zero)
+        );
+        var provider = BuildProvider(
+            options =>
+            {
+                options.LocationEditionId = null;
+                options.DownloadEndpoint = "https://mirror.example.com/maxmind";
+            },
+            withCredentials: true
+        );
+        var updater = provider.GetServices<IHostedService>().OfType<MaxMindDatabaseUpdater>().Single();
+
+        // when
+        var succeeded = await updater.CheckAllAsync(AbortToken);
+
+        // then
+        succeeded.Should().BeTrue();
+        Handler.Requests.Should().NotBeEmpty();
+        Handler
+            .Requests.Should()
+            .AllSatisfy(request => request.RequestUri!.AbsolutePath.Should().StartWith("/maxmind/geoip/databases/"));
     }
 
     private static IHostEnvironment _HostEnvironment(string contentRootPath)

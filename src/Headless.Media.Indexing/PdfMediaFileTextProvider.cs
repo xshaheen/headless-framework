@@ -18,8 +18,9 @@ namespace Headless.Media.Indexing;
 /// hold seekable streams should prefer to pass them directly.
 /// </para>
 /// <para>
-/// PdfPig decodes each Flate- or LZW-encoded stream whole in memory, so a stream that would decode past 100 MiB is
-/// refused before it is decoded: a few kilobytes of a crafted PDF can otherwise expand to gigabytes.
+/// PdfPig decodes each Flate-, LZW-, RunLength-, or CCITTFax-encoded stream whole in memory, so a stream that would
+/// decode or allocate past 100 MiB is refused before it is decoded: a few kilobytes of a crafted PDF can otherwise
+/// expand to gigabytes.
 /// </para>
 /// </remarks>
 public sealed class PdfMediaFileTextProvider : IMediaFileTextProvider
@@ -36,8 +37,8 @@ public sealed class PdfMediaFileTextProvider : IMediaFileTextProvider
     /// non-seekable stream and to refuse one over 100 MiB before reading it; <see langword="null"/> when unknown.
     /// </param>
     /// <param name="cancellationToken">
-    /// Token to cancel the extraction. Observed while buffering a non-seekable stream and between pages;
-    /// PdfPig parses each page synchronously, so cancellation cannot interrupt a single-page parse.
+    /// Token to cancel the extraction. Observed before parsing, while buffering a non-seekable stream, and between
+    /// pages; PdfPig parses each page synchronously, so cancellation cannot interrupt a single-page parse.
     /// </param>
     /// <returns>
     /// The plain-text content of all pages concatenated in page order, or an empty string when the
@@ -47,8 +48,8 @@ public sealed class PdfMediaFileTextProvider : IMediaFileTextProvider
     /// Thrown when <paramref name="cancellationToken"/> is cancelled before extraction completes.
     /// </exception>
     /// <exception cref="InvalidDataException">
-    /// Thrown when a non-seekable <paramref name="fileStream"/> exceeds 100 MiB, a Flate- or LZW-encoded stream in the
-    /// PDF decodes past 100 MiB, or the extracted text exceeds 16 Mi characters.
+    /// Thrown when a non-seekable <paramref name="fileStream"/> exceeds 100 MiB, a Flate-, LZW-, RunLength-, or
+    /// CCITTFax-encoded stream in the PDF decodes or allocates past 100 MiB, or the extracted text exceeds 16 Mi characters.
     /// </exception>
     public async Task<string> GetTextAsync(
         Stream fileStream,
@@ -56,6 +57,7 @@ public sealed class PdfMediaFileTextProvider : IMediaFileTextProvider
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // PdfPig requires the stream to be seekable, see:
         // https://github.com/UglyToad/PdfPig/blob/master/src/UglyToad.PdfPig.Core/StreamInputBytes.cs#L45.
         // Thus, if it isn't, which is the case with e.g. Azure Blob Storage, it is buffered first.
