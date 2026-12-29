@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Authentication;
+using Headless.Authentication.PostgreSql;
 using Headless.Hosting.Schema;
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Tests;
@@ -20,6 +22,124 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
         var runner = new SchemaRunner(host.Services.GetServices<SchemaContribution>());
 
         // Re-running ApplyAsync must be idempotent and VerifyAsync must report no issues.
+        await runner.ApplyAsync(AbortToken);
+        var issues = await runner.VerifyAsync(AbortToken);
+        issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
+    {
+        var tooLongSessions = new string('s', 41);
+        var invalidServices = new ServiceCollection();
+        invalidServices.AddHeadlessAuthentication(auth =>
+            auth.UsePostgreSql(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.SessionsTableName = tooLongSessions;
+            })
+        );
+        await using var invalidProvider = invalidServices.BuildServiceProvider();
+        var invalidOptions = invalidProvider.GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>();
+
+        invalidOptions
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage($"*63 bytes*ix_{tooLongSessions}_absolute_expires_at*");
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var maxChallenges = $"c_{new string('x', 34)}{suffix}"; // 44 bytes -> ix_ + 44 + _purpose_subject = 63
+        var maxSessions = $"s_{new string('x', 30)}{suffix}"; // 40 bytes -> ix_ + 40 + _absolute_expires_at = 63
+        var maxAuthenticators = $"a_{new string('x', 50)}{suffix}"; // 60 bytes -> pk_ + 60 = 63
+        var maxRecoveryCodes = $"r_{new string('x', 36)}{suffix}"; // 46 bytes -> fk_ + 46 + _authenticator = 63
+
+        // Provision in two pairs so each registration's combined SchemaContribution.FeatureId stays within
+        // headless_schema_history's varchar(200) column while still proving all four exact 63-byte table bounds.
+        await _ProvisionAndVerifyAsync(
+            challengesTable: maxChallenges,
+            sessionsTable: maxSessions,
+            authenticatorsTable: $"au1_{suffix}",
+            recoveryCodesTable: $"rc1_{suffix}"
+        );
+        await _ProvisionAndVerifyAsync(
+            challengesTable: $"ch2_{suffix}",
+            sessionsTable: $"se2_{suffix}",
+            authenticatorsTable: maxAuthenticators,
+            recoveryCodesTable: maxRecoveryCodes
+        );
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using (
+            var indexCmd = new NpgsqlCommand(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'headless' AND indexname = ANY(@Names);",
+                connection
+            )
+        )
+        {
+            var expectedIndexes = new[]
+            {
+                $"ix_{maxChallenges}_purpose_subject",
+                $"ix_{maxSessions}_absolute_expires_at",
+            };
+            indexCmd.Parameters.AddWithValue("Names", expectedIndexes);
+            var found = new List<string>();
+            await using var reader = await indexCmd.ExecuteReaderAsync(AbortToken);
+
+            while (await reader.ReadAsync(AbortToken))
+            {
+                found.Add(reader.GetString(0));
+            }
+
+            found.Should().BeEquivalentTo(expectedIndexes);
+        }
+
+        await using var constraintCmd = new NpgsqlCommand(
+            """
+            SELECT c.conname
+            FROM pg_constraint c
+            JOIN pg_namespace n ON n.oid = c.connamespace
+            WHERE n.nspname = 'headless' AND c.conname = ANY(@Names);
+            """,
+            connection
+        );
+        var expectedConstraints = new[] { $"pk_{maxAuthenticators}", $"fk_{maxRecoveryCodes}_authenticator" };
+        constraintCmd.Parameters.AddWithValue("Names", expectedConstraints);
+        var foundConstraints = new List<string>();
+        await using (var reader = await constraintCmd.ExecuteReaderAsync(AbortToken))
+        {
+            while (await reader.ReadAsync(AbortToken))
+            {
+                foundConstraints.Add(reader.GetString(0));
+            }
+        }
+
+        foundConstraints.Should().BeEquivalentTo(expectedConstraints);
+    }
+
+    private async Task _ProvisionAndVerifyAsync(
+        string challengesTable,
+        string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UsePostgreSql(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = challengesTable;
+                options.SessionsTableName = sessionsTable;
+                options.AuthenticatorsTableName = authenticatorsTable;
+                options.RecoveryCodesTableName = recoveryCodesTable;
+            })
+        );
+        await using var provider = services.BuildServiceProvider();
+        var runner = new SchemaRunner(provider.GetServices<SchemaContribution>());
+
         await runner.ApplyAsync(AbortToken);
         var issues = await runner.VerifyAsync(AbortToken);
         issues.Should().BeEmpty();

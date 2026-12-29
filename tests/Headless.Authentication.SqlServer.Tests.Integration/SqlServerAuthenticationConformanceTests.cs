@@ -2,6 +2,7 @@
 
 using System.Data;
 using Headless.Authentication;
+using Headless.Authentication.SqlServer;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Sql;
@@ -9,6 +10,7 @@ using Headless.Sql.SqlServer;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -21,6 +23,73 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
     {
         await using var host = await CreateHostAsync();
         var runner = new SchemaRunner(host.Services.GetServices<SchemaContribution>());
+
+        await runner.ApplyAsync(AbortToken);
+        var issues = await runner.VerifyAsync(AbortToken);
+        issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
+    {
+        var tooLongRecovery = new string('r', 47);
+        var invalidServices = new ServiceCollection();
+        invalidServices.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.RecoveryCodesTableName = tooLongRecovery;
+            })
+        );
+        await using var invalidProvider = invalidServices.BuildServiceProvider();
+        var invalidOptions = invalidProvider.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>();
+
+        invalidOptions
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage($"*63 bytes*fk_{tooLongRecovery}_authenticator*");
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var maxChallenges = $"C_{new string('x', 34)}{suffix}"; // 44 chars
+        var maxSessions = $"S_{new string('x', 30)}{suffix}"; // 40 chars
+        var maxAuthenticators = $"A_{new string('x', 50)}{suffix}"; // 60 chars
+        var maxRecoveryCodes = $"R_{new string('x', 36)}{suffix}"; // 46 chars
+
+        await _ProvisionAndVerifyAsync(
+            challengesTable: maxChallenges,
+            sessionsTable: maxSessions,
+            authenticatorsTable: $"Au1_{suffix}",
+            recoveryCodesTable: $"Rc1_{suffix}"
+        );
+        await _ProvisionAndVerifyAsync(
+            challengesTable: $"Ch2_{suffix}",
+            sessionsTable: $"Se2_{suffix}",
+            authenticatorsTable: maxAuthenticators,
+            recoveryCodesTable: maxRecoveryCodes
+        );
+    }
+
+    private async Task _ProvisionAndVerifyAsync(
+        string challengesTable,
+        string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = challengesTable;
+                options.SessionsTableName = sessionsTable;
+                options.AuthenticatorsTableName = authenticatorsTable;
+                options.RecoveryCodesTableName = recoveryCodesTable;
+            })
+        );
+        await using var provider = services.BuildServiceProvider();
+        var runner = new SchemaRunner(provider.GetServices<SchemaContribution>());
 
         await runner.ApplyAsync(AbortToken);
         var issues = await runner.VerifyAsync(AbortToken);
