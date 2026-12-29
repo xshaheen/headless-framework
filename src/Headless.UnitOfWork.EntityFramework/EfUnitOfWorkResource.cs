@@ -34,7 +34,6 @@ internal sealed class EfUnitOfWorkResource
     private readonly IDbContextTransaction _transaction;
     private readonly DbTransaction? _providerTransaction;
     private readonly DbContextId _contextId;
-    private readonly DbConnection _connection;
     private SharedConnectionContexts? _sharedContexts;
     private long _bindingGeneration;
     private long _transactionGeneration;
@@ -47,8 +46,8 @@ internal sealed class EfUnitOfWorkResource
         _providerTransaction = _TryGetProviderTransaction(transaction);
         IsOwned = owned;
         _contextId = db.ContextId;
-        _connection = db.Database.GetDbConnection();
-        _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(_connection);
+        Connection = db.Database.GetDbConnection();
+        _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(Connection);
         _transactionGeneration = _providerTransaction is not null
             ? DbConnectionUnitOfWorkBinding.CurrentTransactionGeneration(_providerTransaction)
             : 0;
@@ -56,7 +55,7 @@ internal sealed class EfUnitOfWorkResource
 
     public bool IsOwned { get; }
 
-    public DbConnection Connection => _connection;
+    public DbConnection Connection { get; }
 
     public DbTransaction Transaction => _providerTransaction ?? _transaction.GetDbTransaction();
 
@@ -142,9 +141,8 @@ internal sealed class EfUnitOfWorkResource
         if (_TryGetDiagnosticListener(_db) is { } listener)
         {
             subscription = listener.Subscribe(
-                new TransactionCommittedObserver(
-                    providerTransaction,
-                    () => Volatile.Write(ref transactionCommitted, true)
+                new TransactionCommittedObserver(providerTransaction, () =>
+                    Volatile.Write(ref transactionCommitted, true)
                 ),
                 static name =>
                     string.Equals(name, RelationalEventId.TransactionCommitted.Name, StringComparison.Ordinal)
@@ -300,8 +298,8 @@ internal sealed class EfUnitOfWorkResource
             var database = _db.Database;
 
             return _db.ContextId == _contextId
-                && ReferenceEquals(database.GetDbConnection(), _connection)
-                && DbConnectionUnitOfWorkBinding.IsCurrent(_connection, Volatile.Read(ref _bindingGeneration))
+                && ReferenceEquals(database.GetDbConnection(), Connection)
+                && DbConnectionUnitOfWorkBinding.IsCurrent(Connection, Volatile.Read(ref _bindingGeneration))
                 && (
                     _providerTransaction is null
                     || (
@@ -324,7 +322,7 @@ internal sealed class EfUnitOfWorkResource
         {
             var owner = providerTransaction.Connection;
 
-            return owner is null || ReferenceEquals(owner, _connection);
+            return owner is null || ReferenceEquals(owner, Connection);
         }
         catch (InvalidOperationException)
         {

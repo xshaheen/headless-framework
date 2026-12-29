@@ -612,12 +612,18 @@ public sealed class DialectRuntimeTests : TestBase
         var sqlUnique = SqlClientExceptions.Create(2627);
         var sqlTimeout = SqlClientExceptions.CreateWithSeverity(11, -2);
         var sqlConnectionClosing = SqlClientExceptions.CreateWithSeverity(20, 10054);
+        var sqlTrailingTimeout = SqlClientExceptions.Create((50000, 16), (-2, 11));
+        var sqlTrailingClosing = SqlClientExceptions.Create((50000, 16), (10054, 20));
+        var sqlAllMild = SqlClientExceptions.Create((50000, 16), (3960, 16));
 
         RelationalTransientFaults.IsTransient(sqlDeadlock, AbortToken).Should().BeTrue();
         RelationalTransientFaults.IsTransient(sqlUnique, AbortToken).Should().BeFalse();
 
         InDoubtCommitFaults.IsInDoubt(sqlTimeout, cancelledBeforeCommit: false).Should().BeTrue();
         InDoubtCommitFaults.IsInDoubt(sqlConnectionClosing, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlTrailingTimeout, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlTrailingClosing, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlAllMild, cancelledBeforeCommit: false).Should().BeFalse();
         InDoubtCommitFaults.IsInDoubt(sqlUnique, cancelledBeforeCommit: false).Should().BeFalse();
     }
 }
