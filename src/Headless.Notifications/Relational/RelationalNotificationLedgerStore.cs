@@ -29,8 +29,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
     private readonly ISqlDialect _dialect;
     private readonly NotificationLedgerTable _t;
     private readonly FencedRowTable<Guid> _leases;
-    private readonly TimeProvider _timeProvider;
     private readonly string _insertIfAbsentSql;
+    private readonly string _deleteUnclaimedPendingSql;
     private readonly string _lockByIdForClaimSql;
     private readonly string _markExpiredBeforeSendSql;
     private readonly string _incrementAttemptSql;
@@ -44,13 +44,12 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
     private readonly string _getByIdSql;
     private readonly string _getByKeySql;
 
-    public RelationalNotificationLedgerStore(RelationalNotificationsStorage storage, TimeProvider timeProvider)
+    public RelationalNotificationLedgerStore(RelationalNotificationsStorage storage)
     {
         _storage = Argument.IsNotNull(storage);
         _dialect = storage.Dialect;
         _t = storage.Table;
         _leases = storage.Table.CreateLeaseTable(storage.Dialect, storage.CommandTimeoutSeconds);
-        _timeProvider = Argument.IsNotNull(timeProvider);
 
         const string now = SqlDialectTokens.Now;
         var t = _t;
@@ -109,6 +108,9 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 [t.Id]
             )
         );
+
+        _deleteUnclaimedPendingSql =
+            $"DELETE FROM {t.Table} WHERE {t.Id} = @SendId AND {t.SendStatus} = {pending} AND {t.LeaseState} = {idle} AND {t.AttemptCount} = 0;";
 
         _lockByIdForClaimSql =
             _dialect.Render(
@@ -200,9 +202,11 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
         _selectAllColumns = string.Join(", ", t.AllSelectColumns);
         _readTable = _dialect.ReadWithoutWaiting(t.Table);
-        _getByIdSql = $"SELECT {_selectAllColumns} FROM {_readTable} WHERE {t.Id} = @SendId;";
+        // Point lookups by ID or natural key must not skip locked rows (READPAST would report an existing row as missing).
+        var pointReadTable = _dialect.ReadWithoutHoldingLock(t.Table);
+        _getByIdSql = $"SELECT {_selectAllColumns} FROM {pointReadTable} WHERE {t.Id} = @SendId;";
         _getByKeySql =
-            $"SELECT {_selectAllColumns} FROM {_readTable} WHERE {t.TenantId} = @TenantId AND {t.EventId} = @EventId AND {t.Channel} = @Channel AND {t.RecipientKind} = @RecipientKind AND {t.RecipientId} = @RecipientId;";
+            $"SELECT {_selectAllColumns} FROM {pointReadTable} WHERE {t.TenantId} = @TenantId AND {t.EventId} = @EventId AND {t.Channel} = @Channel AND {t.RecipientKind} = @RecipientKind AND {t.RecipientId} = @RecipientId;";
     }
 
     public void ValidateEnlistment(IUnitOfWork unitOfWork)
@@ -239,10 +243,27 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 "notifications.insert",
                 _storage.CreateConnection,
                 (connection, transaction, ct) => _InsertOnceAsync(connection, transaction, entry, ct),
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    public ValueTask<bool> TryDeleteUnclaimedPendingAsync(Guid sendId, CancellationToken cancellationToken)
+    {
+        return SqlAutonomousTransaction.RunAsync(
+            "notifications.delete_unclaimed",
+            _storage.CreateConnection,
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _CreateCommand(connection, transaction, _deleteUnclaimedPendingSql);
+                _dialect.AddParameter(command, "SendId", SqlColumnType.Guid, sendId);
+
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+            },
+            TimeProvider.System,
+            cancellationToken
+        );
     }
 
     public ValueTask<NotificationClaimResult> ClaimForSendAsync(
@@ -432,7 +453,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     Send = send,
                 };
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -538,7 +559,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     ? new NotificationOutcomeWriteResult(Applied: true)
                     : new NotificationOutcomeWriteResult(Applied: false, RefusalReason: settlement.ToString());
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -664,7 +685,9 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         updateCommand,
                         "IsDelivered",
                         SqlColumnType.Int16,
-                        callbackEvent.DeliveryStatus == NotificationDeliveryStatus.Delivered ? (short)1 : (short)0
+                        canAdvance && callbackEvent.DeliveryStatus == NotificationDeliveryStatus.Delivered
+                            ? (short)1
+                            : (short)0
                     );
                     _dialect.AddParameter(
                         updateCommand,
@@ -688,7 +711,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     CurrentStatus = currentStatus,
                 };
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -788,7 +811,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     AbandonedPendingMarkedFailed = abandonedIdleCount,
                 };
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -813,7 +836,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
                 return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -832,7 +855,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
                 return await reader.ReadAsync(ct).ConfigureAwait(false) ? _ReadRecord(reader) : null;
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -854,7 +877,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
                 return await reader.ReadAsync(ct).ConfigureAwait(false) ? _ReadRecord(reader) : null;
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -934,7 +957,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
                 return new NotificationLedgerPage { Items = items, Next = next };
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }
@@ -1004,7 +1027,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     Denied = countFor(byStatus, NotificationSendStatus.Denied),
                 };
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }

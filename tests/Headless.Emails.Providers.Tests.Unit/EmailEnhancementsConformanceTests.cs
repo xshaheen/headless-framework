@@ -456,6 +456,31 @@ public sealed class EmailEnhancementsConformanceTests : TestBase
         EmailRetryAfterParser.Parse(null, clock).Should().BeNull();
     }
 
+    [Fact]
+    public void should_return_null_instead_of_overflowing_for_huge_retry_after_values()
+    {
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 21, 16, 0, 0, TimeSpan.Zero));
+
+        EmailRetryAfterParser.ParseHeaderValue("999999999999", clock).Should().BeNull();
+        EmailRetryAfterParser.ParseSeconds("999999999999").Should().BeNull();
+        EmailRetryAfterParser.ParseMilliseconds("1000000000000000").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("X Custom")]
+    [InlineData("X\tCustom")]
+    [InlineData("X-Ümlaut")]
+    [InlineData("X\u007FControl")]
+    public void should_reject_non_rfc5322_header_names_in_request_validation(string badHeaderName)
+    {
+        var request = _RichRequest() with
+        {
+            Headers = new Dictionary<string, string>(StringComparer.Ordinal) { [badHeaderName] = "1" },
+        };
+
+        request.Invoking(static r => r.Validate()).Should().Throw<ArgumentException>();
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => utcNow;

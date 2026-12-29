@@ -68,6 +68,21 @@ internal sealed class NotificationSendExecutor(
 
             case NotificationClaimStatus.ExpiredBeforeSend:
                 logger.LogSendExpiredBeforeDelivery(message.SendId, channel);
+
+                if (claim.Key is not null)
+                {
+                    await _NotifyAttemptCompletedAsync(
+                            message.SendId,
+                            claim.Key,
+                            NotificationChannelSendResult.Fail(
+                                "Expired",
+                                "Notification expired before delivery was attempted."
+                            ),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 return;
 
             case NotificationClaimStatus.NotFound:
@@ -432,15 +447,25 @@ internal sealed class NotificationSendExecutor(
                 )
                 : result;
 
+        await _NotifyAttemptCompletedAsync(sendId, key, effectiveResult, settlement.Token).ConfigureAwait(false);
+
+        return true;
+    }
+
+    private async ValueTask _NotifyAttemptCompletedAsync(
+        Guid sendId,
+        NotificationLedgerKey key,
+        NotificationChannelSendResult result,
+        CancellationToken cancellationToken
+    )
+    {
         foreach (var observer in observers)
         {
             try
             {
-                await observer
-                    .OnAttemptCompletedAsync(sendId, key, effectiveResult, settlement.Token)
-                    .ConfigureAwait(false);
+                await observer.OnAttemptCompletedAsync(sendId, key, result, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 logger.LogObserverFailed(
                     ex,
@@ -449,8 +474,6 @@ internal sealed class NotificationSendExecutor(
                 );
             }
         }
-
-        return true;
     }
 
     private async ValueTask _ReleasePreSendCancellationAsync(

@@ -747,6 +747,423 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         );
     }
 
+    [Fact]
+    public async Task should_isolate_observer_operation_canceled_exceptions_across_all_post_commit_paths()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero));
+        var secondObserverCalls = new List<string>();
+
+        var cancellingObserver = Substitute.For<INotificationSendObserver>();
+        cancellingObserver
+            .OnDispatchedAsync(
+                Arg.Any<NotificationRequest>(),
+                Arg.Any<NotificationDispatchResult>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
+        cancellingObserver
+            .OnAttemptCompletedAsync(
+                Arg.Any<Guid>(),
+                Arg.Any<NotificationLedgerKey>(),
+                Arg.Any<NotificationChannelSendResult>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
+        cancellingObserver
+            .OnDeliveryStatusUpdatedAsync(Arg.Any<NotificationCallbackItemResult>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
+        cancellingObserver
+            .OnSweepCompletedAsync(Arg.Any<NotificationSweepResult>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
+
+        var recordingObserver = Substitute.For<INotificationSendObserver>();
+        recordingObserver
+            .OnDispatchedAsync(
+                Arg.Any<NotificationRequest>(),
+                Arg.Any<NotificationDispatchResult>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                secondObserverCalls.Add("dispatched");
+                return ValueTask.CompletedTask;
+            });
+        recordingObserver
+            .OnAttemptCompletedAsync(
+                Arg.Any<Guid>(),
+                Arg.Any<NotificationLedgerKey>(),
+                Arg.Any<NotificationChannelSendResult>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                secondObserverCalls.Add("attempt");
+                return ValueTask.CompletedTask;
+            });
+        recordingObserver
+            .OnDeliveryStatusUpdatedAsync(Arg.Any<NotificationCallbackItemResult>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                secondObserverCalls.Add("callback");
+                return ValueTask.CompletedTask;
+            });
+        recordingObserver
+            .OnSweepCompletedAsync(Arg.Any<NotificationSweepResult>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                secondObserverCalls.Add("sweep");
+                return ValueTask.CompletedTask;
+            });
+
+        var retryingSender = Substitute.For<INotificationChannelSender>();
+        retryingSender.Channel.Returns(NotificationChannels.Email);
+        retryingSender
+            .SendAsync(
+                Arg.Any<NotificationRenderContext>(),
+                Arg.Any<RenderedNotification>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.FromResult(NotificationChannelSendResult.Retry("Transient", "Temporary outage")));
+
+        var queue = Substitute.For<ICommittedQueue>();
+        queue
+            .EnqueueAsync(
+                NotificationTopics.Dispatch,
+                Arg.Any<NotificationDispatchMessage>(),
+                Arg.Any<QueueOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromResult(new PublishReceipt("m-1", Guid.NewGuid())));
+
+        var batchVerifier = Substitute.For<INotificationWebhookVerifier>();
+        batchVerifier.Provider.Returns("resend");
+        batchVerifier.Channel.Returns(NotificationChannels.Email);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(queue);
+        services.AddSingleton(cancellingObserver);
+        services.AddSingleton(recordingObserver);
+        services.AddSingleton(batchVerifier);
+        services.AddHeadlessNotifications(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseMessagingDelivery();
+            setup.Services.AddSingleton<INotificationRenderer>(
+                new DelegateNotificationRenderer((_, _) => ValueTask.FromResult(_EmailPayload()))
+            );
+            setup.Services.AddSingleton(retryingSender);
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var dispatcher = provider.GetRequiredService<INotificationDispatcher>();
+        var executor = provider.GetRequiredService<NotificationSendExecutor>();
+        var callbackProcessor = provider.GetRequiredService<INotificationCallbackProcessor>();
+        var sweeper = provider.GetRequiredService<INotificationAbandonmentSweeper>();
+
+        // 1. DispatchAsync
+        var dispatched = await dispatcher.DispatchAsync(
+            new NotificationRequest
+            {
+                EventId = "evt-obs-cancel-1",
+                NotificationType = "orders.shipped",
+                TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
+                Recipients =
+                [
+                    new NotificationRecipient { Kind = "user", Id = "u-1" },
+                    new NotificationRecipient { Kind = "user", Id = "u-2" },
+                ],
+            },
+            AbortToken
+        );
+        dispatched.Entries.Should().HaveCount(2);
+        secondObserverCalls.Should().Contain("dispatched");
+
+        // 2. NotificationSendExecutor (must still throw NotificationRetryableSendException, not TaskCanceledException)
+        var sendId1 = dispatched.Entries[0].SendId!.Value;
+        var executeAct = async () =>
+            await executor.ExecuteAsync(new NotificationDispatchMessage { SendId = sendId1 }, AbortToken);
+        await executeAct.Should().ThrowAsync<NotificationRetryableSendException>();
+        secondObserverCalls.Should().Contain("attempt");
+
+        // 3. NotificationCallbackProcessor (both events in a multi-event batch must apply)
+        batchVerifier
+            .VerifyAndParseAsync(Arg.Any<NotificationCallbackRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                ValueTask.FromResult(
+                    NotificationWebhookVerificationResult.Verified([
+                        new NotificationCallbackEvent
+                        {
+                            CallbackToken = dispatched.Entries[0].CallbackToken,
+                            DeliveryStatus = NotificationDeliveryStatus.Delivered,
+                        },
+                        new NotificationCallbackEvent
+                        {
+                            CallbackToken = dispatched.Entries[1].CallbackToken,
+                            DeliveryStatus = NotificationDeliveryStatus.Delivered,
+                        },
+                    ])
+                )
+            );
+        var callbackResult = await callbackProcessor.ProcessAsync(
+            new NotificationCallbackRequest { Provider = "resend", Channel = NotificationChannels.Email },
+            AbortToken
+        );
+        callbackResult.Outcome.Should().Be(NotificationCallbackOutcome.Applied);
+        callbackResult.Items.Should().HaveCount(2);
+        secondObserverCalls.Count(static x => string.Equals(x, "callback", StringComparison.Ordinal)).Should().Be(2);
+
+        // 4. NotificationAbandonmentSweeper
+        clock.Advance(TimeSpan.FromHours(2));
+        var sweepResult = await sweeper.SweepAsync(AbortToken);
+        sweepResult.AbandonedPendingMarkedFailed.Should().Be(2);
+        secondObserverCalls.Should().Contain("sweep");
+    }
+
+    [Fact]
+    public async Task should_notify_observers_and_wake_harness_on_expired_before_send()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero));
+        var observer = Substitute.For<INotificationSendObserver>();
+        NotificationChannelSendResult? observedResult = null;
+        observer
+            .OnAttemptCompletedAsync(
+                Arg.Any<Guid>(),
+                Arg.Any<NotificationLedgerKey>(),
+                Arg.Any<NotificationChannelSendResult>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                observedResult = call.Arg<NotificationChannelSendResult>();
+                return ValueTask.CompletedTask;
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
+        services.AddSingleton(observer);
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+        services.AddNotificationTestHarness();
+
+        await using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var executor = provider.GetRequiredService<NotificationSendExecutor>();
+        var harness = provider.GetRequiredService<NotificationTestHarness>();
+
+        var sendId = Guid.CreateVersion7();
+        await store.TryInsertAsync(
+            _InsertRequest(sendId, "evt-expired-before-send") with
+            {
+                ExpiresAt = clock.GetUtcNow().AddMinutes(-1),
+            },
+            null,
+            AbortToken
+        );
+
+        await executor.ExecuteAsync(new NotificationDispatchMessage { SendId = sendId }, AbortToken);
+
+        observedResult.Should().NotBeNull();
+        observedResult!.Outcome.Should().Be(NotificationChannelSendOutcome.Failed);
+        observedResult.FailureKind.Should().Be("Expired");
+
+        var record = await harness.WaitForSendStatusAsync(
+            sendId,
+            NotificationSendStatus.Failed,
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
+        record.SendStatus.Should().Be(NotificationSendStatus.Failed);
+        record.FailureKind.Should().Be("Expired");
+    }
+
+    [Fact]
+    public void should_reject_abandonment_timeout_shorter_than_lease_or_retry_backoff()
+    {
+        var validator = new NotificationsOptionsValidator();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(1),
+                    MaxAttempts = 5,
+                }
+            )
+            .IsValid.Should()
+            .BeFalse();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(2),
+                    MaxAttempts = 1,
+                }
+            )
+            .IsValid.Should()
+            .BeFalse();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(10),
+                    MaxAttempts = 8,
+                }
+            )
+            .IsValid.Should()
+            .BeFalse();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(15),
+                    MaxAttempts = 8,
+                }
+            )
+            .IsValid.Should()
+            .BeFalse();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(16),
+                    MaxAttempts = 8,
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+
+        validator
+            .Validate(
+                new NotificationsOptions
+                {
+                    SendLeaseDuration = TimeSpan.FromMinutes(2),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(3),
+                    MaxAttempts = 5,
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_record_invalid_rendered_email_sms_and_push_payloads_as_failed_invalid_payload()
+    {
+        var emailSender = Substitute.For<IEmailSender>();
+        emailSender
+            .SendAsync(Arg.Any<SendSingleEmailRequest>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<SendSingleEmailResponse>>(call =>
+            {
+                call.Arg<SendSingleEmailRequest>().Validate();
+                return ValueTask.FromResult(SendSingleEmailResponse.Succeeded("e-1"));
+            });
+
+        var smsSender = Substitute.For<ISmsSender>();
+        smsSender
+            .SendAsync(Arg.Any<SendSingleSmsRequest>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<SendSingleSmsResponse>>(call =>
+            {
+                var req = call.Arg<SendSingleSmsRequest>();
+                if (req.Destination is null || string.IsNullOrEmpty(req.Text))
+                {
+                    throw new InvalidOperationException("invalid sms");
+                }
+
+                return ValueTask.FromResult(SendSingleSmsResponse.Succeeded("s-1"));
+            });
+
+        var pushService = Substitute.For<IPushNotificationService>();
+        pushService
+            .SendToDeviceAsync(Arg.Any<string>(), Arg.Any<PushNotificationRequest>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<PushNotificationResponse>>(_ => throw new InvalidOperationException("invalid push"));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
+        services.AddSingleton(emailSender);
+        services.AddSingleton(smsSender);
+        services.AddSingleton(pushService);
+        services.AddHeadlessNotifications(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseMessagingDelivery();
+            setup.Services.AddSingleton<INotificationRenderer>(
+                new DelegateNotificationRenderer(
+                    (ctx, _) =>
+                        ctx.Channel switch
+                        {
+                            NotificationChannels.Email => ValueTask.FromResult(
+                                RenderedNotification.ForEmail(
+                                    new SendSingleEmailRequest
+                                    {
+                                        From = "noreply@example.com",
+                                        Destination = new EmailRequestDestination
+                                        {
+                                            ToAddresses = [new EmailRequestAddress("u@example.com")],
+                                        },
+                                        Subject = "Empty body",
+                                    }
+                                )
+                            ),
+                            NotificationChannels.Sms => ValueTask.FromResult(
+                                RenderedNotification.ForSms(
+                                    new SendSingleSmsRequest
+                                    {
+                                        Destination = new SmsRequestDestination(1, "5551234"),
+                                        Text = string.Empty,
+                                    }
+                                )
+                            ),
+                            NotificationChannels.Push => ValueTask.FromResult(
+                                new RenderedNotification
+                                {
+                                    Push = new PushNotificationRequest { Title = "Missing body" },
+                                    PushClientIdentifier = "device-token-1",
+                                }
+                            ),
+                            _ => throw new InvalidOperationException(),
+                        }
+                )
+            );
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+        var executor = provider.GetRequiredService<NotificationSendExecutor>();
+
+        string[] channels = [NotificationChannels.Email, NotificationChannels.Sms, NotificationChannels.Push];
+
+        foreach (var channel in channels)
+        {
+            var sendId = Guid.CreateVersion7();
+            await store.TryInsertAsync(_InsertRequest(sendId, $"evt-invalid-{channel}", channel), null, AbortToken);
+            await executor.ExecuteAsync(new NotificationDispatchMessage { SendId = sendId }, AbortToken);
+
+            var record = await inspector.GetByIdAsync(sendId, AbortToken);
+            record!.SendStatus.Should().Be(NotificationSendStatus.Failed);
+            record.FailureKind.Should().Be("InvalidPayload");
+        }
+
+        _ = emailSender.DidNotReceive().SendAsync(Arg.Any<SendSingleEmailRequest>(), Arg.Any<CancellationToken>());
+        _ = smsSender.DidNotReceive().SendAsync(Arg.Any<SendSingleSmsRequest>(), Arg.Any<CancellationToken>());
+        _ = pushService
+            .DidNotReceive()
+            .SendToDeviceAsync(Arg.Any<string>(), Arg.Any<PushNotificationRequest>(), Arg.Any<CancellationToken>());
+    }
+
     private static NotificationLedgerInsertRequest _InsertRequest(
         Guid sendId,
         string eventId,

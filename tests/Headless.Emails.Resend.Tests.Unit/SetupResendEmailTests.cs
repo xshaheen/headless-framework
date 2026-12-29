@@ -115,4 +115,49 @@ public sealed class SetupResendEmailTests
         act2.Should().Throw<ArgumentNullException>();
         act3.Should().Throw<ArgumentNullException>();
     }
+
+    [Fact]
+    public void should_disable_auto_redirect_on_resend_http_client_primary_handler()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessEmails(setup => setup.UseResend(o => o.ApiKey = "re_test_key"));
+
+        using var provider = services.BuildServiceProvider();
+        var factoryOptions = provider
+            .GetRequiredService<IOptionsMonitor<Microsoft.Extensions.Http.HttpClientFactoryOptions>>()
+            .Get(SetupResend.HttpClientName);
+
+        using var socketsHandler = new SocketsHttpHandler { AllowAutoRedirect = true };
+        var builder = new TestHttpMessageHandlerBuilder(provider, socketsHandler);
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        socketsHandler.AllowAutoRedirect.Should().BeFalse();
+
+        using var clientHandler = new HttpClientHandler { AllowAutoRedirect = true };
+        var clientBuilder = new TestHttpMessageHandlerBuilder(provider, clientHandler);
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(clientBuilder);
+        }
+
+        clientHandler.AllowAutoRedirect.Should().BeFalse();
+    }
+
+    private sealed class TestHttpMessageHandlerBuilder(IServiceProvider services, HttpMessageHandler primaryHandler)
+        : Microsoft.Extensions.Http.HttpMessageHandlerBuilder
+    {
+        public override string? Name { get; set; } = SetupResend.HttpClientName;
+
+        public override HttpMessageHandler PrimaryHandler { get; set; } = primaryHandler;
+
+        public override IList<DelegatingHandler> AdditionalHandlers { get; } = [];
+
+        public override IServiceProvider Services => services;
+
+        public override HttpMessageHandler Build() => PrimaryHandler;
+    }
 }

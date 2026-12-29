@@ -328,17 +328,48 @@ internal sealed class ResendEmailSender(
 
             foreach (var error in errors)
             {
-                if (error.Index >= 0 && error.Index < count)
+                if (error?.Index is not { } index || index < 0 || index >= count)
                 {
-                    var message = string.IsNullOrWhiteSpace(error.Message)
-                        ? "Resend rejected this email in the batch."
-                        : error.Message;
-                    errorByIndex[error.Index] = message;
+                    var malformed = SendSingleEmailResponse.Failed(
+                        "Resend batch response contained a missing or out-of-range error index.",
+                        EmailFailureKind.Unknown
+                    );
+                    Array.Fill(destination, malformed, offset, count);
+
+                    return;
+                }
+
+                var message = string.IsNullOrWhiteSpace(error.Message)
+                    ? "Resend rejected this email in the batch."
+                    : error.Message;
+
+                if (!errorByIndex.TryAdd(index, message))
+                {
+                    var duplicate = SendSingleEmailResponse.Failed(
+                        "Resend batch response contained duplicate error indices.",
+                        EmailFailureKind.Unknown
+                    );
+                    Array.Fill(destination, duplicate, offset, count);
+
+                    return;
                 }
             }
         }
 
         var data = body.Data;
+        var expectedDataCount = count - (errorByIndex?.Count ?? 0);
+
+        if (data is not null && data.Count > expectedDataCount)
+        {
+            var misaligned = SendSingleEmailResponse.Failed(
+                "Resend batch response returned more data entries than non-error items.",
+                EmailFailureKind.Unknown
+            );
+            Array.Fill(destination, misaligned, offset, count);
+
+            return;
+        }
+
         var dataIndex = 0;
 
         for (var i = 0; i < count; i++)
@@ -353,10 +384,16 @@ internal sealed class ResendEmailSender(
                 continue;
             }
 
-            if (data is not null && dataIndex < data.Count && !string.IsNullOrWhiteSpace(data[dataIndex]?.Id))
+            if (data is not null && dataIndex < data.Count)
             {
-                destination[offset + i] = SendSingleEmailResponse.Succeeded(data[dataIndex].Id);
-                dataIndex++;
+                var item = data[dataIndex++];
+
+                destination[offset + i] = !string.IsNullOrWhiteSpace(item?.Id)
+                    ? SendSingleEmailResponse.Succeeded(item.Id)
+                    : SendSingleEmailResponse.Failed(
+                        "Resend batch response omitted an email id.",
+                        EmailFailureKind.Unknown
+                    );
             }
             else
             {

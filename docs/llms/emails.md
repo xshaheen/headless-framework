@@ -46,7 +46,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Resolve a named sender with `IEmailSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. To validate a name from outside input, check `IEmailSenderProvider.RegisteredNames` first. `IEmailSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
 - Gate `UseDevelopment` (inbox) and `UseNoop` (discard) on `builder.Environment.IsDevelopment()`. To test refusals and retries, inject [RecordingEmailSender](#headlessemailstesting) directly.
 - Read development captures through `IEmailCaptureStore`. Use `WaitForEmailAsync` for one matching email and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
-- Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException`, and invalid headers, tags, `IdempotencyKey`, or attachment `ContentId` values (blank or containing CR/LF) throw `ArgumentException` from every sender except `UseNoop`.
+- Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException`, and invalid header names (outside printable US-ASCII `0x21..0x7E` or containing `:`), header values, tags, `IdempotencyKey`, or attachment `ContentId` values (blank or containing CR/LF) throw `ArgumentException` from every sender except `UseNoop`.
 - Set `EmailRequestAttachment.ContentId` to the bare CID (for example `"logo"`, referenced in HTML as `<img src="cid:logo">`) for inline embedded images. Enclosing angle brackets (`<logo>`) are normalized automatically.
 - Check the provider capability matrix before relying on `Tags` or `IdempotencyKey`: unsupported providers silently ignore them so portable callers do not break when swapping providers.
 - For branded or RTL HTML email bodies, render a typed Razor template with `Headless.HtmlRendering` (`renderer.RenderEmailAsync<TTemplate, TModel>(...)`, [HTML Rendering](html-rendering.md#composing-with-headlessemails)) to populate both `MessageHtml` and `MessageText`, keeping `Subject` in `Headless.Resources.Generator` catalogs.
@@ -70,7 +70,7 @@ builder.Services.AddHeadlessEmails(setup =>
 | `MessageHtml` | `string?` | Set at least one body. |
 | `MessageText` | `string?` | Set at least one body. |
 | `ReplyTo` | `IReadOnlyList<EmailRequestAddress>` | Default empty. Supported by all real providers. |
-| `Headers` | `IReadOnlyDictionary<string, string>` | Default empty. Custom RFC 5322 headers (e.g., `List-Unsubscribe`, `In-Reply-To`, `References`). Non-empty keys/values without CR/LF or `:` in keys. Supported by all real providers. |
+| `Headers` | `IReadOnlyDictionary<string, string>` | Default empty. Custom RFC 5322 headers (e.g., `List-Unsubscribe`, `In-Reply-To`, `References`). Keys must be printable US-ASCII (`0x21..0x7E`, excluding `:`); values must be non-empty without CR/LF. Supported by all real providers. |
 | `Tags` | `IReadOnlyDictionary<string, string>` | Default empty. Provider metadata tags. Supported natively by AWS SES, Resend, and Dev; silently ignored by Azure ACS and MailKit. AWS SES and Resend accept ASCII `[A-Za-z0-9_-]`, max 256 chars. |
 | `IdempotencyKey` | `string?` | Default `null`. Deduplication key for retried sends. Supported natively by Resend (`Idempotency-Key` header, max 256 chars) and captured by Dev; silently ignored by AWS SES, Azure ACS, and MailKit. |
 | `Attachments` | `IReadOnlyList<EmailRequestAttachment>` | Default empty. Each has `Name`, `File` (`ReadOnlyMemory<byte>`), optional `ContentType`, and optional `ContentId` for inline CID images (`<img src="cid:logo">`). |
@@ -471,7 +471,7 @@ builder.Services.AddHeadlessEmails(setup =>
 }
 ```
 
-**Verify:** start the host. No mode, or more than one, fails the start with `OptionsValidationException` naming `Headless:Emails:Azure` (or `Headless:Emails:Azure:{name}` for a named sender). A bare `BuildServiceProvider()` in a test skips that check, so the misconfiguration surfaces only when `IEmailSender` is first resolved. Send one email and assert `response.Success` to prove the domain and credentials.
+**Verify:** start the host. No mode, more than one (including `ConnectionString` paired with any leftover `Endpoint`, `AccessKey`, or `TokenCredential`), or a relative, non-HTTPS, or user-info `Endpoint` fails the start with `OptionsValidationException` naming `Headless:Emails:Azure` (or `Headless:Emails:Azure:{name}` for a named sender). A bare `BuildServiceProvider()` in a test skips that check, so the misconfiguration surfaces only when `IEmailSender` is first resolved. Send one email and assert `response.Success` to prove the domain and credentials.
 
 ### Design and runtime behavior
 
@@ -691,10 +691,10 @@ builder.Services.AddHeadlessEmails(setup =>
 | Option | Default | Notes |
 | --- | --- | --- |
 | `Server` | (required) | SMTP host name or IP address. |
-| `Port` | `587` | Greater than 0. |
-| `User`, `Password` | `null` | Set both for authenticated SMTP. Leave both unset for an anonymous relay. Keep `Password` in a secret store. |
+| `Port` | `587` | `1..65535`. |
+| `User`, `Password` | `null` | Set both for authenticated SMTP or leave both unset for an anonymous relay; setting only one fails startup. Keep `Password` in a secret store. |
 | `SocketOptions` | `StartTls` | A MailKit `SecureSocketOptions` value: `None`, `Auto`, `StartTls`, `StartTlsWhenAvailable`, or `SslOnConnect`. |
-| `Timeout` | 30 seconds | Bounds connect, authenticate, and each read or write. Greater than zero. |
+| `Timeout` | 30 seconds | Bounds connect, authenticate, and each read or write. At least 1 ms, up to `int.MaxValue` ms. |
 | `MaxPoolSize` | `10` | Connections kept in the pool. `0` keeps at most one connection; it does not turn pooling off. |
 | `IdleProbeThreshold` | 30 seconds | A connection idle longer than this is probed with `NOOP` before a send. `TimeSpan.Zero` probes before every send. Must not be negative. Keep it below the server's idle timeout. Measured in real time, not on the app's `TimeProvider`. |
 

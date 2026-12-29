@@ -57,7 +57,12 @@ public sealed record ResendEmailEventData
 
     /// <summary>Gets the primary recipient addresses.</summary>
     [JsonPropertyName("to")]
-    public IReadOnlyList<string> To { get; init; } = [];
+    public IReadOnlyList<string> To
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>Gets the carbon copy recipient addresses when present.</summary>
     [JsonPropertyName("cc")]

@@ -107,6 +107,72 @@ public sealed class DevEmailSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_serialize_concurrent_appends_across_named_senders_sharing_a_file_path()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}.txt");
+        var nonCanonicalPath = Path.Combine(Path.GetDirectoryName(path)!, ".", Path.GetFileName(path));
+        var services = new ServiceCollection();
+        services.AddHeadlessEmails(setup =>
+        {
+            setup.UseDevelopment(path);
+            setup.AddNamed("alerts", instance => instance.UseDevelopment(nonCanonicalPath));
+        });
+        await using var provider = services.BuildServiceProvider();
+        var defaultSender = provider.GetRequiredService<IEmailSender>();
+        var namedSender = provider.GetRequiredKeyedService<IEmailSender>("alerts");
+
+        try
+        {
+            var defaultBody = new string('A', 32_768);
+            var namedBody = new string('B', 32_768);
+            using var gate = new ManualResetEventSlim(false);
+
+            var tasks = Enumerable
+                .Range(0, 20)
+                .SelectMany(static i => new[] { (IsDefault: true, Index: i), (IsDefault: false, Index: i) })
+                .Select(item =>
+                    Task.Run(
+                        async () =>
+                        {
+                            gate.Wait(AbortToken);
+                            var sender = item.IsDefault ? defaultSender : namedSender;
+                            var body = item.IsDefault ? defaultBody : namedBody;
+
+                            return await sender.SendAsync(_Request(text: body), AbortToken);
+                        },
+                        AbortToken
+                    )
+                )
+                .ToArray();
+
+            gate.Set();
+            var results = await Task.WhenAll(tasks);
+
+            results.Should().AllSatisfy(r => r.Success.Should().BeTrue());
+            var contents = await File.ReadAllTextAsync(path, AbortToken);
+            var blocks = contents.Split(
+                "--------------------",
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+            );
+            blocks.Should().HaveCount(40);
+            blocks
+                .Should()
+                .AllSatisfy(block =>
+                {
+                    var expectedBody = block.Contains(defaultBody, StringComparison.Ordinal) ? defaultBody : namedBody;
+                    block.Should().EndWith(expectedBody);
+                });
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public async Task should_throw_when_missing_body()
     {
         var path = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}.txt");

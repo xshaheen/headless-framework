@@ -134,4 +134,16 @@ internal static partial class NotificationsLoggerExtensions
         string channel,
         TimeSpan delay
     );
+
+    [LoggerMessage(
+        EventId = 14,
+        Level = LogLevel.Warning,
+        Message = "Failed to remove unclaimed pending ledger row for notification send {SendId} on channel {Channel} after autonomous enqueue failure."
+    )]
+    public static partial void LogAutonomousEnqueueCompensationFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid sendId,
+        string channel
+    );
 }

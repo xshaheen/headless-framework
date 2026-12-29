@@ -263,7 +263,7 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `NotificationsOptions` | Default | Range / Rules |
 | --- | --- | --- |
 | `SendLeaseDuration` | 2 minutes | `(0, 1 hour]` |
-| `AbandonmentTimeout` | 1 hour | `(0, 30 days]` |
+| `AbandonmentTimeout` | 1 hour | `<= 30 days`; must exceed both `SendLeaseDuration` and the maximum delayed retry backoff for `MaxAttempts` (up to 15 minutes at `MaxAttempts >= 8`) |
 | `MaxAttempts` | `5` | `1..20` |
 | `SweepBatchSize` | `100` | `1..1000` |
 | `GenerateCallbackTokens` | `true` | Generates 192-bit URL-safe random token per enqueued send |

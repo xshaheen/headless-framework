@@ -206,7 +206,8 @@ internal sealed class AwsSesEmailSender(
             or "UnrecognizedClientException" => EmailFailureKind.AuthFailure,
             "LimitExceededException" or "AccountSuspendedException" or "SendingPausedException" =>
                 EmailFailureKind.QuotaExceeded,
-            "MessageRejected" or "MailFromDomainNotVerifiedException" => EmailFailureKind.MessageRejected,
+            "MessageRejected" or "MailFromDomainNotVerifiedException" or "BadRequestException" or "NotFoundException" =>
+                EmailFailureKind.MessageRejected,
             _ => null,
         };
     }
@@ -217,6 +218,10 @@ internal sealed class AwsSesEmailSender(
         {
             HttpStatusCode.TooManyRequests => EmailFailureKind.RateLimited,
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => EmailFailureKind.AuthFailure,
+            HttpStatusCode.BadRequest
+            or HttpStatusCode.NotFound
+            or HttpStatusCode.Conflict
+            or HttpStatusCode.UnprocessableEntity => EmailFailureKind.MessageRejected,
             HttpStatusCode.ServiceUnavailable => EmailFailureKind.Transient,
             _ => EmailFailureKind.Unknown,
         };

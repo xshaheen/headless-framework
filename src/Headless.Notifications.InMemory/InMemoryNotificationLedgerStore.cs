@@ -108,6 +108,39 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         }
     }
 
+    public ValueTask<bool> TryDeleteUnclaimedPendingAsync(Guid sendId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            if (
+                !_byId.TryGetValue(sendId, out var entry)
+                || entry.SendStatus != NotificationSendStatus.Pending
+                || entry.Lease.State != RowLeaseState.Idle
+                || entry.AttemptCount != 0
+            )
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            _byId.Remove(sendId);
+            _byNaturalKey.Remove(entry.Key);
+
+            if (!string.IsNullOrWhiteSpace(entry.CallbackToken))
+            {
+                _byCallbackToken.Remove(entry.CallbackToken);
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.ProviderMessageId))
+            {
+                _byProviderMessageId.Remove((entry.Key.TenantId, entry.Key.Channel, entry.ProviderMessageId));
+            }
+
+            return ValueTask.FromResult(true);
+        }
+    }
+
     public ValueTask<NotificationClaimResult> ClaimForSendAsync(
         Guid sendId,
         TimeSpan leaseDuration,
@@ -289,21 +322,44 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
 
             if (transition.Wrote)
             {
-                entry.Lease = transition.Next;
-                entry.SendStatus = targetStatus;
-                entry.UpdatedAt = now;
+                string? truncatedProviderId = null;
+                var shouldBindProviderId = false;
 
                 if (targetStatus == NotificationSendStatus.Sent)
                 {
-                    var truncatedProviderId = NotificationRequestResolver.Truncate(
+                    truncatedProviderId = NotificationRequestResolver.Truncate(
                         result.ProviderMessageId,
                         NotificationFieldLimits.ProviderMessageIdMaxLength
                     );
 
                     if (entry.ProviderMessageId is null && truncatedProviderId is not null)
                     {
+                        var providerKey = (entry.Key.TenantId, entry.Key.Channel, truncatedProviderId);
+
+                        if (
+                            _byProviderMessageId.TryGetValue(providerKey, out var existingSendId)
+                            && existingSendId != entry.Id
+                        )
+                        {
+                            throw new InvalidOperationException(
+                                $"ProviderMessageId '{truncatedProviderId}' on channel '{entry.Key.Channel}' is already bound to another notification send."
+                            );
+                        }
+
+                        shouldBindProviderId = true;
+                    }
+                }
+
+                entry.Lease = transition.Next;
+                entry.SendStatus = targetStatus;
+                entry.UpdatedAt = now;
+
+                if (targetStatus == NotificationSendStatus.Sent)
+                {
+                    if (shouldBindProviderId)
+                    {
                         entry.ProviderMessageId = truncatedProviderId;
-                        _byProviderMessageId[(entry.Key.TenantId, entry.Key.Channel, truncatedProviderId)] = entry.Id;
+                        _byProviderMessageId[(entry.Key.TenantId, entry.Key.Channel, truncatedProviderId!)] = entry.Id;
                     }
 
                     entry.SentAt = now;
@@ -414,7 +470,11 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     entry.DeliveryStatus = callbackEvent.DeliveryStatus;
                 }
 
-                if (callbackEvent.DeliveryStatus == NotificationDeliveryStatus.Delivered && entry.DeliveredAt is null)
+                if (
+                    canAdvance
+                    && callbackEvent.DeliveryStatus == NotificationDeliveryStatus.Delivered
+                    && entry.DeliveredAt is null
+                )
                 {
                     entry.DeliveredAt = callbackEvent.OccurredAt ?? now;
                 }

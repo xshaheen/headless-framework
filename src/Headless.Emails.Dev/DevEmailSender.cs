@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using System.Diagnostics;
 using Headless.Checks;
 using Headless.Context;
+using Headless.Emails.Dev.Internal;
 
 namespace Headless.Emails.Dev;
 
@@ -20,17 +21,16 @@ internal sealed class DevEmailSender(
     DevEmailOptions options,
     EmailCaptureStore store,
     string senderName = "",
-    ICorrelationIdProvider? correlationIdProvider = null
+    ICorrelationIdProvider? correlationIdProvider = null,
+    DevEmailFileWriteLocks? fileWriteLocks = null
 ) : IEmailSender, IBatchEmailSender, IDisposable
 {
     private const string _Separator = "--------------------";
     private readonly DevEmailOptions _options = Argument.IsNotNull(options);
     private readonly EmailCaptureStore _store = Argument.IsNotNull(store);
     private readonly string _senderName = Argument.IsNotNull(senderName);
-
-    // The sender is registered as a singleton; serialize appends so concurrent sends do not
-    // interleave output or collide on the file handle.
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly DevEmailFileWriteLocks _fileWriteLocks = fileWriteLocks ?? new DevEmailFileWriteLocks();
+    private readonly bool _ownsFileWriteLocks = fileWriteLocks is null;
 
     /// <summary>Captures the email and, when a file is configured, appends it to the file.</summary>
     /// <param name="request">The email message to record.</param>
@@ -108,7 +108,10 @@ internal sealed class DevEmailSender(
     /// <summary>Releases resources used by the write lock.</summary>
     public void Dispose()
     {
-        _writeLock.Dispose();
+        if (_ownsFileWriteLocks)
+        {
+            _fileWriteLocks.Dispose();
+        }
     }
 
     private CapturedEmail _Capture(SendSingleEmailRequest request, string? failureError)
@@ -237,8 +240,9 @@ internal sealed class DevEmailSender(
 
         sb.AppendLine(_Separator);
 
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        // Multiple named development senders in one host can target the same file path;
+        // serialize appends per normalized path so writes do not interleave or collide.
+        using (await _fileWriteLocks.LockAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             var directory = Path.GetDirectoryName(filePath);
 
@@ -250,10 +254,6 @@ internal sealed class DevEmailSender(
             }
 
             await File.AppendAllTextAsync(filePath, sb.ToString(), cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _writeLock.Release();
         }
     }
 }

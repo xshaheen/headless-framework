@@ -118,6 +118,8 @@ internal sealed record DevInboxEmailDetail
 
     public required IReadOnlyList<DevInboxEmailAttachmentView> Attachments { get; init; }
 
+    public required bool Failed { get; init; }
+
     public string? FailureError { get; init; }
 
     public string? TraceId { get; init; }
@@ -177,6 +179,8 @@ internal sealed record DevInboxSmsDetail
     public string? MessageId { get; init; }
 
     public IReadOnlyDictionary<string, string?>? Properties { get; init; }
+
+    public required bool Failed { get; init; }
 
     public string? FailureError { get; init; }
 
@@ -252,6 +256,8 @@ internal sealed record DevInboxPushDetail
     public required bool ExceedsPayloadLimit { get; init; }
 
     public required int MaxPayloadBytes { get; init; }
+
+    public required bool Failed { get; init; }
 
     public string? FailureError { get; init; }
 

@@ -96,11 +96,18 @@ internal sealed class MailkitSmtpOptionsValidator : AbstractValidator<MailkitSmt
     public MailkitSmtpOptionsValidator()
     {
         RuleFor(x => x.Server).NotEmpty();
-        RuleFor(x => x.Port).GreaterThan(0);
+        RuleFor(x => x.Port).InclusiveBetween(1, 65535);
         RuleFor(x => x.SocketOptions).IsInEnum();
-        // SmtpClient.Timeout is set from (int)Timeout.TotalMilliseconds; cap it to avoid int overflow.
-        RuleFor(x => x.Timeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMilliseconds(int.MaxValue));
+        // SmtpClient.Timeout is set from (int)Timeout.TotalMilliseconds; require >= 1ms to avoid truncation to 0 and cap at int.MaxValue.
+        RuleFor(x => x.Timeout)
+            .GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1))
+            .LessThanOrEqualTo(TimeSpan.FromMilliseconds(int.MaxValue));
         RuleFor(x => x.MaxPoolSize).GreaterThanOrEqualTo(0);
         RuleFor(x => x.IdleProbeThreshold).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x)
+            .Must(static o => string.IsNullOrEmpty(o.User) == string.IsNullOrEmpty(o.Password))
+            .WithMessage(
+                "User and Password must either both be set for authenticated SMTP or both be empty for anonymous relay."
+            );
     }
 }

@@ -122,18 +122,18 @@ public static class ResendWebhookVerifier
             return false;
         }
 
-        DateTimeOffset timestamp;
         try
         {
-            timestamp = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+            _ = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
         }
         catch (ArgumentOutOfRangeException)
         {
             return false;
         }
 
-        var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
-        var skewSeconds = Math.Abs((now - timestamp).TotalSeconds);
+        // Compare at whole-second granularity matching svix-timestamp so TimeSpan.Zero accepts an exact-second match.
+        var nowUnixSeconds = (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        var skewSeconds = Math.Abs(nowUnixSeconds - unixSeconds);
 
         if (skewSeconds > effectiveTolerance.TotalSeconds)
         {

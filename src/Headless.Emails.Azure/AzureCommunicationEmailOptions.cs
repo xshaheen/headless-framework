@@ -82,28 +82,34 @@ public sealed class AzureCommunicationEmailOptions
     /// </summary>
     internal AzureCommunicationEmailAuthMode ResolveAuthMode()
     {
-        var connectionStringMode = !string.IsNullOrWhiteSpace(ConnectionString);
-        var accessKeyMode = Endpoint is not null && !string.IsNullOrWhiteSpace(AccessKey);
-        var tokenCredentialMode = Endpoint is not null && TokenCredential is not null;
+        var hasConnectionString = !string.IsNullOrWhiteSpace(ConnectionString);
+        var hasEndpoint = Endpoint is not null;
+        var hasAccessKey = !string.IsNullOrWhiteSpace(AccessKey);
+        var hasTokenCredential = TokenCredential is not null;
 
-        var configuredModes = (connectionStringMode ? 1 : 0) + (accessKeyMode ? 1 : 0) + (tokenCredentialMode ? 1 : 0);
-
-        if (configuredModes == 0)
+        if (!hasConnectionString && !hasEndpoint && !hasAccessKey && !hasTokenCredential)
         {
             return AzureCommunicationEmailAuthMode.Unconfigured;
         }
 
-        if (configuredModes > 1)
+        if (hasConnectionString)
+        {
+            return hasEndpoint || hasAccessKey || hasTokenCredential
+                ? AzureCommunicationEmailAuthMode.Ambiguous
+                : AzureCommunicationEmailAuthMode.ConnectionString;
+        }
+
+        if (!hasEndpoint || (!hasAccessKey && !hasTokenCredential))
+        {
+            return AzureCommunicationEmailAuthMode.Unconfigured;
+        }
+
+        if (hasAccessKey && hasTokenCredential)
         {
             return AzureCommunicationEmailAuthMode.Ambiguous;
         }
 
-        if (connectionStringMode)
-        {
-            return AzureCommunicationEmailAuthMode.ConnectionString;
-        }
-
-        return tokenCredentialMode
+        return hasTokenCredential
             ? AzureCommunicationEmailAuthMode.TokenCredential
             : AzureCommunicationEmailAuthMode.AccessKey;
     }
@@ -138,6 +144,15 @@ internal sealed class AzureCommunicationEmailOptionsValidator : AbstractValidato
                 "AzureCommunicationEmailOptions requires exactly one authentication mode: set ConnectionString, "
                     + "or Endpoint + AccessKey, or Endpoint + TokenCredential."
             );
+
+        RuleFor(x => x.Endpoint)
+            .Must(static uri =>
+                uri is { IsAbsoluteUri: true }
+                && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(uri.UserInfo)
+            )
+            .When(x => x.Endpoint is not null)
+            .WithMessage("Endpoint must be an absolute HTTPS URI without user info.");
     }
 
     private static bool _HasExactlyOneAuthMode(AzureCommunicationEmailOptions options)

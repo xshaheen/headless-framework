@@ -1,3 +1,4 @@
+import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { screen, waitFor, within } from '@testing-library/react'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -143,5 +144,47 @@ describe('templates view', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('This template is not registered.')
+  })
+
+  it('shows LoadError and suppresses SandboxedHtmlFrame when a cached preview fails on refetch', async () => {
+    const actor = user()
+    let enUsCalls = 0
+    const flaky = template({ id: 'welcome', name: 'Welcome email' }, (sample, culture) => {
+      if (culture === 'en-US') {
+        enUsCalls += 1
+        if (enUsCalls > 1) {
+          throw new DashboardApiError(500, 'Template service unavailable')
+        }
+      }
+
+      return {
+        id: 'welcome',
+        sample,
+        sampleLabel: 'Default',
+        culture,
+        cultureLabel: culture === 'ar-EG' ? 'Arabic (ar-EG)' : 'English (en-US)',
+        formatCulture: culture,
+        uiCulture: culture,
+        direction: culture === 'ar-EG' ? 'rtl' : 'ltr',
+        subject: `Welcome email (${culture})`,
+        hasHtml: true,
+        textBody: `Text for ${culture}`,
+        plainTextSource: 'derived',
+      }
+    })
+    open({ templates: [flaky] }, { path: 'templates?open=welcome' })
+
+    // First load caches (welcome, default, en-US) and mounts the preview iframe.
+    expect(await screen.findByTitle('Welcome email: Welcome email (en-US)')).toBeTruthy()
+
+    // Switch away to ar-EG, then switch back to en-US where the refetch now fails.
+    await actor.click(screen.getByRole('button', { name: 'Arabic (ar-EG) · RTL' }))
+    expect(await screen.findByTitle('Welcome email: Welcome email (ar-EG)')).toBeTruthy()
+
+    await actor.click(screen.getByRole('button', { name: 'English (en-US) · LTR' }))
+
+    expect(await screen.findByText('Template service unavailable')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.queryByTitle(/Welcome email/)).toBeNull()
   })
 })

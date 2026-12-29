@@ -76,6 +76,7 @@ internal sealed class SmsChannel(ISmsCaptureStore store)
                 static pair => Convert.ToString(pair.Value, CultureInfo.InvariantCulture),
                 StringComparer.Ordinal
             ),
+            Failed = !capture.Succeeded,
             FailureError = capture.FailureError,
             TraceId = capture.TraceId,
             CorrelationId = capture.CorrelationId,

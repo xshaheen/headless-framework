@@ -45,6 +45,15 @@ internal sealed class EmailNotificationChannelSender(
             );
         }
 
+        try
+        {
+            rendered.Email.Validate();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return NotificationChannelSendResult.Fail("InvalidPayload", ex.Message);
+        }
+
         var response = await sender.SendAsync(rendered.Email, cancellationToken).ConfigureAwait(false);
 
         return NotificationFailureClassifier.ClassifyEmail(response);

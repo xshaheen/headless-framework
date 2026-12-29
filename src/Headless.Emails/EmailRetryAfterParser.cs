@@ -9,6 +9,9 @@ namespace Headless.Emails;
 /// </summary>
 internal static class EmailRetryAfterParser
 {
+    private const long _MaxSeconds = long.MaxValue / TimeSpan.TicksPerSecond;
+    private const long _MaxMilliseconds = long.MaxValue / TimeSpan.TicksPerMillisecond;
+
     public static TimeSpan? Parse(RetryConditionHeaderValue? header, TimeProvider? timeProvider = null)
     {
         if (header is null)
@@ -38,17 +41,16 @@ internal static class EmailRetryAfterParser
             return null;
         }
 
-        if (
-            long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
-            && seconds >= 0
-        )
+        var trimmed = value.Trim();
+
+        if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
         {
-            return TimeSpan.FromSeconds(seconds);
+            return seconds is >= 0 and <= _MaxSeconds ? TimeSpan.FromSeconds(seconds) : null;
         }
 
         if (
             DateTimeOffset.TryParse(
-                value.Trim(),
+                trimmed,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                 out var date
@@ -68,7 +70,7 @@ internal static class EmailRetryAfterParser
         if (
             !string.IsNullOrWhiteSpace(value)
             && long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
-            && seconds >= 0
+            && seconds is >= 0 and <= _MaxSeconds
         )
         {
             return TimeSpan.FromSeconds(seconds);
@@ -82,7 +84,7 @@ internal static class EmailRetryAfterParser
         if (
             !string.IsNullOrWhiteSpace(value)
             && long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var milliseconds)
-            && milliseconds >= 0
+            && milliseconds is >= 0 and <= _MaxMilliseconds
         )
         {
             return TimeSpan.FromMilliseconds(milliseconds);

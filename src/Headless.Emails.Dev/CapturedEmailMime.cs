@@ -16,9 +16,8 @@ internal static class CapturedEmailMime
         foreach (var (name, value) in email.Headers)
         {
             if (
-                !string.IsNullOrWhiteSpace(name)
+                SendSingleEmailRequest.IsValidHeaderName(name)
                 && !string.IsNullOrWhiteSpace(value)
-                && name.AsSpan().IndexOfAny('\r', '\n', ':') < 0
                 && value.AsSpan().IndexOfAny('\r', '\n') < 0
             )
             {

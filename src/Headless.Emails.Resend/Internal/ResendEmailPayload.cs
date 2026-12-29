@@ -82,7 +82,7 @@ internal sealed class ResendBatchEmailResponsePayload
 internal sealed class ResendBatchEmailErrorPayload
 {
     [JsonPropertyName("index")]
-    public int Index { get; init; }
+    public int? Index { get; init; }
 
     [JsonPropertyName("message")]
     public string? Message { get; init; }

@@ -197,6 +197,43 @@ public sealed class EmailContentEndpointTests : TestBase
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/octet-stream");
     }
 
+    [Theory]
+    [InlineData("application/pdf\r\nX-Test: 1")]
+    [InlineData("image/png\" data-x=\"1")]
+    [InlineData("not a media type")]
+    public async Task should_fall_back_to_octet_stream_for_malformed_attachment_content_type(string malformedType)
+    {
+        // given
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken);
+        using var client = DevInboxTestHost.Client(app);
+        var email = await DevInboxTestHost.SendEmailAsync(
+            app,
+            "Malformed type",
+            AbortToken,
+            attachments:
+            [
+                new()
+                {
+                    Name = "file.bin",
+                    File = _Png,
+                    ContentType = malformedType,
+                },
+            ]
+        );
+
+        // when
+        using var response = await DevInboxTestHost.GetAsync(
+            client,
+            $"{DevInboxTestHost.Api}/emails/{email.Id}/attachments/0",
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/octet-stream");
+        response.Headers.Contains("X-Test").Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_keep_a_line_break_in_a_file_name_from_adding_a_header()
     {

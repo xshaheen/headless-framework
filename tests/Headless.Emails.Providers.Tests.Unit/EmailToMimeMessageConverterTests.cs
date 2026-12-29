@@ -170,6 +170,47 @@ public sealed class EmailToMimeMessageConverterTests : TestBase
     }
 
     [Fact]
+    public async Task should_preserve_filename_on_inline_text_and_message_attachments()
+    {
+        var request = new SendSingleEmailRequest
+        {
+            From = "from@example.com",
+            Destination = new EmailRequestDestination { ToAddresses = [new EmailRequestAddress("to@example.com")] },
+            Subject = "inline text",
+            MessageHtml = "<p>See snippet</p>",
+            Attachments =
+            [
+                new EmailRequestAttachment
+                {
+                    Name = "snippet.txt",
+                    ContentType = "text/plain",
+                    ContentId = "snippet-1",
+                    File = "hello inline text"u8.ToArray(),
+                },
+                new EmailRequestAttachment
+                {
+                    Name = "forwarded.eml",
+                    ContentType = "message/rfc822",
+                    ContentId = "msg-1",
+                    File = "From: a@example.com\r\nTo: b@example.com\r\nSubject: Inner\r\n\r\nBody"u8.ToArray(),
+                },
+            ],
+        };
+
+        using var message = await request.ConvertToMimeMessageAsync(AbortToken);
+
+        var inlineText = message.BodyParts.OfType<MimePart>().Single(p => p.ContentId is "snippet-1");
+        inlineText.ContentDisposition.Should().NotBeNull();
+        inlineText.ContentDisposition!.Disposition.Should().Be(ContentDisposition.Inline);
+        inlineText.ContentDisposition.FileName.Should().Be("snippet.txt");
+
+        var inlineMessage = message.BodyParts.OfType<MessagePart>().Single(p => p.ContentId is "msg-1");
+        inlineMessage.ContentDisposition.Should().NotBeNull();
+        inlineMessage.ContentDisposition!.Disposition.Should().Be(ContentDisposition.Inline);
+        inlineMessage.ContentDisposition.FileName.Should().Be("forwarded.eml");
+    }
+
+    [Fact]
     public async Task should_rethrow_when_cancelled_during_attachment_build()
     {
         using var cts = new CancellationTokenSource();

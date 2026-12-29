@@ -5,6 +5,7 @@ using Headless.Emails.Resend;
 using Headless.Http.Resilience;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -160,6 +161,14 @@ public static class SetupResend
             ? services.AddHttpClient(instanceClientName)
             : services.AddHttpClient(instanceClientName, configureClient);
 
+        // Never follow redirects on non-idempotent email sends; adjust the effective primary handler so any
+        // host-configured proxy, certificate, or timeout survives.
+        services.PostConfigure<HttpClientFactoryOptions>(instanceClientName, static options =>
+            options.HttpMessageHandlerBuilderActions.Add(static builder =>
+                _ConfigurePrimaryHandler(builder.PrimaryHandler)
+            )
+        );
+
         // Email sends without an IdempotencyKey are not idempotent: disable automatic HTTP retry by default.
         httpClientBuilder.AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: configureResilience);
 
@@ -195,6 +204,19 @@ public static class SetupResend
         services.AddKeyedSingleton<IBatchEmailSender>(name, (sp, _) =>
             (IBatchEmailSender)sp.GetRequiredKeyedService<IEmailSender>(name)
         );
+    }
+
+    private static void _ConfigurePrimaryHandler(HttpMessageHandler? handler)
+    {
+        switch (handler)
+        {
+            case SocketsHttpHandler sockets:
+                sockets.AllowAutoRedirect = false;
+                break;
+            case HttpClientHandler clientHandler:
+                clientHandler.AllowAutoRedirect = false;
+                break;
+        }
     }
 }
 

@@ -223,7 +223,7 @@ internal sealed class NotificationCallbackProcessor(
                 {
                     await observer.OnDeliveryStatusUpdatedAsync(itemResult, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex)
                 {
                     logger.LogObserverFailed(
                         ex,
