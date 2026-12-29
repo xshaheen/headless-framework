@@ -164,8 +164,10 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                           AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
-                          AND {AcquirePredicateSql.NotWorkflowCancelRequested(
+                          AND {AcquirePredicateSql.NotWorkflowOrGroupCancelRequested(
                             mapping.WorkflowId,
+                            mapping.JoinId,
+                            mapping.JoinPolicy,
                             mapping.CancelRequested,
                             JobsSqlDialects.PostgreSql
                         )}
@@ -807,8 +809,10 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             + " AND "
             + AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)
             + " AND "
-            + AcquirePredicateSql.NotWorkflowCancelRequested(
+            + AcquirePredicateSql.NotWorkflowOrGroupCancelRequested(
                 mapping.WorkflowId,
+                mapping.JoinId,
+                mapping.JoinPolicy,
                 mapping.CancelRequested,
                 JobsSqlDialects.PostgreSql
             )

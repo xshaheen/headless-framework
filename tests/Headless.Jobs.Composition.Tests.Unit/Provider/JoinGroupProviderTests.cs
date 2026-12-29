@@ -268,4 +268,52 @@ public sealed class JoinGroupProviderTests : TestBase
         counts.Cancelled.Should().Be(1);
         (await provider.GetTimeJobByIdAsync(first.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task expired_queued_cancel_requested_group_member_is_not_reclaimed_and_settles_cancelled(
+        bool targetJoin
+    )
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(
+            targetJoin ? JobStatus.Succeeded : JobStatus.Queued,
+            JobStatus.Succeeded
+        );
+        var target = targetJoin ? join : first;
+        target.Status = JobStatus.Queued;
+        target.CancelRequested = true;
+        target.CancelRequestedAt = _Now.AddMinutes(-2);
+        target.ScheduledAt = _Now;
+        target.Lease = TestLeases.Held("node-b", _Now.AddMinutes(-1));
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        var storedTarget = (await provider.GetTimeJobByIdAsync(target.Id, AbortToken))!;
+        var candidate = new TimeJobEntity
+        {
+            Id = storedTarget.Id,
+            Function = storedTarget.Function,
+            UpdatedAt = storedTarget.UpdatedAt,
+            ScheduledAt = storedTarget.ScheduledAt,
+            Status = storedTarget.Status,
+            CancelRequested = storedTarget.CancelRequested,
+            JoinId = storedTarget.JoinId,
+            JoinPolicy = storedTarget.JoinPolicy,
+        };
+        (await provider.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Should().NotContain(x => x.Id == target.Id);
+        (await provider.QueueTimeJobsAsync([candidate], AbortToken).ToListAsync(AbortToken)).Should().BeEmpty();
+        (await provider.AcquireImmediateTimeJobsAsync([target.Id], AbortToken)).Should().BeEmpty();
+
+        target.ScheduledAt = _Now.AddMinutes(-2);
+        var providerOverdue = _Create();
+        await providerOverdue.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+        (await providerOverdue.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .NotContain(x => x.Id == target.Id);
+
+        var counts = await providerOverdue.ReclaimStalledTimeJobsAsync(AbortToken);
+        counts.Cancelled.Should().Be(1);
+        (await providerOverdue.GetTimeJobByIdAsync(target.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+    }
 }

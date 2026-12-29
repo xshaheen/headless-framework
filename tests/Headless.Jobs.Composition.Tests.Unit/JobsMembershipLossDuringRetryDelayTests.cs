@@ -107,8 +107,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
     [Fact]
     public async Task should_release_nothing_when_a_poll_fails_before_it_claimed_anything()
     {
-        // given: the empty form of the release takes back every row this node holds, among them the one an enqueue has
-        // just claimed for immediate dispatch
+        // given: a poll that fails before claiming any row must not issue a release call
         var manager = Substitute.For<IInternalJobManager>();
         manager
             .GetNextJobs(Arg.Any<CancellationToken>())

@@ -81,6 +81,8 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
                 host.Services.GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>();
         var fired = 0;
 
+        interceptor.TrackRootQuery(() => root.Id);
+
         cas.OnFrontierBeforeLease = async () =>
         {
             if (Interlocked.Exchange(ref fired, 1) != 0)
@@ -88,30 +90,52 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
                 return;
             }
 
-            var (rootStatus, rootLease, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
-            rootStatus.Should().Be((int)JobStatus.Queued);
-            rootLease.State.Should().Be(RowLeaseState.Active);
-
-            if (!cancelAfterFirstDescendantGrant)
+            try
             {
-                var pollToken = interceptor.LastCancellableReaderToken;
-                (await host.Scheduler.CancelAsync(unrelated.Id, ct)).Should().BeTrue();
-                await _WaitUntilCancelledAsync(pollToken, ct);
-                seamTriggered.TrySetResult();
-                return;
+                var claimContext = interceptor.TrackedContext;
+                var pollToken = interceptor.TrackedPollToken;
+                claimContext.Should().NotBeNull();
+
+                var (rootStatus, rootLease, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
+                rootStatus.Should().Be((int)JobStatus.Queued);
+                rootLease.State.Should().Be(RowLeaseState.Active);
+
+                if (!cancelAfterFirstDescendantGrant)
+                {
+                    (await host.Scheduler.CancelAsync(unrelated.Id, ct)).Should().BeTrue();
+                    await _WaitUntilCancelledAsync(pollToken, ct);
+                    seamTriggered.TrySetResult();
+                    return;
+                }
+
+                interceptor.ArmOnNthReader(
+                    targetReaderNumber: 1,
+                    async (_, readerCt) =>
+                    {
+                        try
+                        {
+                            var (childStatus, childLease, _, _) = await fixture.ReadTimeJobDetailAsync(child.Id, ct);
+                            childStatus.Should().Be((int)JobStatus.Idle);
+                            childLease.State.Should().Be(RowLeaseState.Active);
+
+                            (await host.Scheduler.CancelAsync(unrelated.Id, ct)).Should().BeTrue();
+                            await _WaitUntilCancelledAsync(readerCt, ct);
+                            seamTriggered.TrySetResult();
+                        }
+                        catch (Exception ex)
+                        {
+                            seamTriggered.TrySetException(ex);
+                            throw;
+                        }
+                    },
+                    scopedContext: claimContext
+                );
             }
-
-            interceptor.ArmOnNthReader(targetReaderNumber: 1, async _ =>
+            catch (Exception ex)
             {
-                var pollToken = interceptor.LastCancellableReaderToken;
-                var (childStatus, childLease, _, _) = await fixture.ReadTimeJobDetailAsync(child.Id, ct);
-                childStatus.Should().Be((int)JobStatus.Idle);
-                childLease.State.Should().Be(RowLeaseState.Active);
-
-                (await host.Scheduler.CancelAsync(unrelated.Id, ct)).Should().BeTrue();
-                await _WaitUntilCancelledAsync(pollToken, ct);
-                seamTriggered.TrySetResult();
-            });
+                seamTriggered.TrySetException(ex);
+                throw;
+            }
         };
 
         await host.TimeJobs.AddAsync(root, ct);
@@ -189,7 +213,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         // grandchild, reader 2 discovers depth-3 (empty), and reader 3 reloads root.UpdatedAt.
         cas.OnFrontierBeforeLease = () =>
         {
-            interceptor.ArmOnNthReader(targetReaderNumber: 3, async _ =>
+            interceptor.ArmOnNthReader(targetReaderNumber: 3, async (_, _) =>
             {
                 var (rootStatus, rootLease, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
                 var (childStatus, childLease, _, _) = await fixture.ReadTimeJobDetailAsync(child.Id, ct);
@@ -293,7 +317,7 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
 
         // Reader 1 is the overdue cron peek; GrantAsync then commits the occurrence's lease as raw SQL, and reader 2
         // reloads UpdatedAt via EF Core before yielding.
-        interceptor.ArmOnNthReader(targetReaderNumber: 2, async _ =>
+        interceptor.ArmOnNthReader(targetReaderNumber: 2, async (_, _) =>
         {
             var (status, activeHolder) = await fixture.ReadCronOccurrenceAsync(occurrenceId, ct);
             status.Should().Be((int)JobStatus.Queued);
@@ -500,6 +524,162 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task aborted_portable_claim_of_cancel_requested_workflow_or_fan_out_root_expires_lease_without_reclaim_and_sweep_cancels_it(
+        bool isWorkflow
+    )
+    {
+        var ct = AbortToken;
+        var interceptor = new PostSeamReaderGateInterceptor();
+        await using var host = await fixture.StartHostAsync(
+            "portable-cancel-root-expire",
+            waitForStampOwner: true,
+            leaseDuration: TimeSpan.FromMinutes(5),
+            useNativeClaims: false,
+            interceptor: interceptor,
+            cancellationToken: ct
+        );
+
+        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
+        var child = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var root = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            ScheduledAt = FixedInstants.LongPast,
+            Children = [child],
+        };
+
+        if (isWorkflow)
+        {
+            root.WorkflowId = root.Id;
+            child.WorkflowId = root.Id;
+            var completion = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = root.Id,
+                Function = JobContract.WorkflowCompletionFunction,
+                ScheduledAt = FixedInstants.FarFuture,
+            };
+            await host.Persistence.AddWorkflowAsync(
+                new JobWorkflowInstanceEntity
+                {
+                    Id = root.Id,
+                    Name = "portable-cancel-expire-wf",
+                    RootFunction = root.Function,
+                    Status = JobWorkflowStatus.Running,
+                    Revision = 1,
+                    CreatedAt = storeNow,
+                    ChangedAt = storeNow,
+                },
+                root,
+                completion,
+                staticCompensations: [],
+                deadlineDuration: null,
+                seeder: null,
+                ct
+            );
+        }
+        else
+        {
+            var join = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                JoinPolicy = JoinPolicy.AllSucceeded,
+                RunCondition = RunCondition.OnSuccess,
+                ScheduledAt = FixedInstants.FarFuture,
+            };
+            root.JoinId = join.Id;
+            root.RunCondition = RunCondition.OnSuccess;
+            var fanOut = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+                Status = JobStatus.Succeeded,
+                ScheduledAt = storeNow.AddMinutes(-5),
+                ExecutedAt = storeNow.AddMinutes(-5),
+                Children = [root, join],
+            };
+            await host.Persistence.AddTimeJobsAsync([fanOut], ct);
+        }
+
+        interceptor.TrackRootQuery(() => root.Id);
+        var cas =
+            (EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>)
+                host.Services.GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>();
+        var cancelRecorded = false;
+
+        // Depth-1 grant commits child, reader 1 discovers depth-2 (empty), and reader 2 reloads root.UpdatedAt.
+        cas.OnFrontierBeforeLease = () =>
+        {
+            var claimContext = interceptor.TrackedContext;
+            claimContext.Should().NotBeNull();
+            interceptor.ArmOnNthReader(
+                targetReaderNumber: 2,
+                async (_, _) =>
+                {
+                    var (rootStatus, rootLease, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
+                    var (childStatus, childLease, _, _) = await fixture.ReadTimeJobDetailAsync(child.Id, ct);
+                    rootStatus.Should().Be((int)JobStatus.Queued);
+                    rootLease.State.Should().Be(RowLeaseState.Active);
+                    childStatus.Should().Be((int)JobStatus.Idle);
+                    childLease.State.Should().Be(RowLeaseState.Active);
+
+                    (await host.Persistence.RequestTimeJobCancellationAsync(root.Id, ct)).Should().BeTrue();
+                    cancelRecorded = true;
+                    throw new InvalidOperationException("simulated post-cancel portable-claim failure");
+                },
+                scopedContext: claimContext
+            );
+            return Task.CompletedTask;
+        };
+
+        var act = async () => await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("simulated post-cancel portable-claim failure");
+
+        cancelRecorded.Should().BeTrue();
+        cas.OnFrontierBeforeLease = null;
+
+        var (afterRootStatus, afterRootLease, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
+        var (afterChildStatus, afterChildLease, _, _) = await fixture.ReadTimeJobDetailAsync(child.Id, ct);
+        afterRootStatus.Should().Be((int)JobStatus.Queued);
+        afterRootLease.State.Should().Be(RowLeaseState.Active);
+        afterRootLease.ExpiresAt.Should().Be(DateTimeOffset.UnixEpoch);
+        afterChildStatus.Should().Be((int)JobStatus.Idle);
+        afterChildLease.State.Should().Be(RowLeaseState.Released);
+        JobsCoordinationFixtureExtensions.ActiveHolder(afterChildLease).Should().BeNull();
+
+        // Neither the overdue sweep nor the main peek/claim may re-claim the cancel-requested root after its lease expired.
+        (await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .NotContain(x => x.Id == root.Id);
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", root.Id)
+        );
+        var peeked = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        peeked.Should().NotContain(x => x.Id == root.Id);
+        var rootSnapshot = (await host.Persistence.GetTimeJobByIdAsync(root.Id, ct))!;
+        (await host.Persistence.QueueTimeJobsAsync([rootSnapshot], ct).ToArrayAsync(ct)).Should().BeEmpty();
+
+        var swept = await host.Persistence.ReclaimStalledTimeJobsAsync(ct);
+        swept.Cancelled.Should().BeGreaterThanOrEqualTo(1);
+
+        var (settledRootStatus, _, _, _) = await fixture.ReadTimeJobDetailAsync(root.Id, ct);
+        settledRootStatus.Should().Be((int)JobStatus.Cancelled);
+    }
+
     private async Task<(
         Guid Cron1,
         Guid Cron2,
@@ -571,16 +751,32 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
 
     private sealed class PostSeamReaderGateInterceptor : DbCommandInterceptor
     {
-        private Func<DbCommand, Task>? _callback;
+        private Func<DbCommand, CancellationToken, Task>? _callback;
+        private DbContext? _scopedContext;
+        private Func<Guid>? _trackedRootId;
         private int _targetReaderNumber;
         private int _seenReaders;
 
-        public CancellationToken LastCancellableReaderToken { get; private set; }
+        public DbContext? TrackedContext { get; private set; }
 
-        public void ArmOnNthReader(int targetReaderNumber, Func<DbCommand, Task> callback)
+        public CancellationToken TrackedPollToken { get; private set; }
+
+        public void TrackRootQuery(Func<Guid> rootId)
+        {
+            TrackedContext = null;
+            TrackedPollToken = CancellationToken.None;
+            _trackedRootId = rootId;
+        }
+
+        public void ArmOnNthReader(
+            int targetReaderNumber,
+            Func<DbCommand, CancellationToken, Task> callback,
+            DbContext? scopedContext = null
+        )
         {
             Volatile.Write(ref _seenReaders, 0);
             Volatile.Write(ref _targetReaderNumber, targetReaderNumber);
+            Volatile.Write(ref _scopedContext, scopedContext);
             Volatile.Write(ref _callback, callback);
         }
 
@@ -591,25 +787,56 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
             CancellationToken cancellationToken = default
         )
         {
-            if (cancellationToken.CanBeCanceled)
+            if (
+                _trackedRootId is { } getRootId
+                && getRootId() is var rootId
+                && rootId != Guid.Empty
+                && _HasGuidParameter(command, rootId)
+            )
             {
-                LastCancellableReaderToken = cancellationToken;
+                TrackedContext = eventData.Context;
+                if (cancellationToken.CanBeCanceled)
+                {
+                    TrackedPollToken = cancellationToken;
+                }
             }
 
             var cb = Volatile.Read(ref _callback);
             if (cb is not null)
             {
-                var count = Interlocked.Increment(ref _seenReaders);
-                if (count == Volatile.Read(ref _targetReaderNumber))
+                var scoped = Volatile.Read(ref _scopedContext);
+                if (scoped is null || ReferenceEquals(eventData.Context, scoped))
                 {
-                    if (Interlocked.CompareExchange(ref _callback, null, cb) == cb)
+                    var count = Interlocked.Increment(ref _seenReaders);
+                    if (count == Volatile.Read(ref _targetReaderNumber))
                     {
-                        await cb(command).ConfigureAwait(false);
+                        if (Interlocked.CompareExchange(ref _callback, null, cb) == cb)
+                        {
+                            await cb(command, cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
             }
 
             return result;
+        }
+
+        private static bool _HasGuidParameter(DbCommand command, Guid target)
+        {
+            foreach (DbParameter parameter in command.Parameters)
+            {
+                if (parameter.Value is Guid guid && guid == target)
+                {
+                    return true;
+                }
+
+                if (parameter.Value is string text && Guid.TryParse(text, out var parsed) && parsed == target)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 

@@ -567,7 +567,7 @@ public sealed class InternalJobsManagerTests : TestBase
 
         await sut.Manager.ReleaseAcquiredResources([_ReleaseState(timeJobId, JobType.TimeJob)], AbortToken);
 
-        // A one-type batch must not escalate the other type into the release-everything form.
+        // A one-type batch must not invoke the other type's provider release method.
         await sut
             .Provider.Received(1)
             .ReleaseAcquiredTimeJobsAsync(
