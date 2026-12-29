@@ -9,7 +9,8 @@ public sealed class MessagingHarnessResetOptions
 {
     /// <summary>
     /// How long the reset waits for in-flight work to settle, or <see langword="null"/> for
-    /// <see cref="MessagingTestHarness.DefaultTimeout"/>.
+    /// <see cref="MessagingTestHarness.DefaultTimeout"/>. A timed-out reset can spend up to 5 more seconds reading
+    /// storage to name what is in flight.
     /// </summary>
     public TimeSpan? Timeout { get; set; }
 

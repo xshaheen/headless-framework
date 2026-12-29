@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
-using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
@@ -396,19 +395,13 @@ public sealed class ResetStorageWaitScopeTests : TestBase
 
             if (counter is not null)
             {
-                var descriptor = services.Last(static d => d.ServiceType == typeof(IDataStorage));
-                services.Remove(descriptor);
-                services.AddSingleton(sp =>
-                {
-                    var inner =
-                        descriptor.ImplementationInstance as IDataStorage
-                        ?? (
-                            descriptor.ImplementationFactory is not null
-                                ? (IDataStorage)descriptor.ImplementationFactory(sp)
-                                : (IDataStorage)ActivatorUtilities.CreateInstance(sp, descriptor.ImplementationType!)
-                        );
-                    return CountingDataStorageProxy.Wrap(inner, counter);
-                });
+                services.InterceptMessageListing(
+                    (_, _, next) =>
+                    {
+                        counter.RecordListMessages();
+                        return next();
+                    }
+                );
             }
         });
     }
@@ -457,64 +450,5 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         public void RecordListMessages() => Interlocked.Increment(ref _listMessagesCalls);
 
         public void Reset() => Volatile.Write(ref _listMessagesCalls, 0);
-    }
-
-#pragma warning disable CA1852 // False positive: DispatchProxy dynamically generates a subclass of TProxy at runtime
-    private class CountingDataStorageProxy : DispatchProxy
-#pragma warning restore CA1852
-    {
-        private IDataStorage _inner = null!;
-        private MonitoringCallCounter _counter = null!;
-
-        public static IDataStorage Wrap(IDataStorage inner, MonitoringCallCounter counter)
-        {
-            var proxy = Create<IDataStorage, CountingDataStorageProxy>();
-            var typed = (CountingDataStorageProxy)(object)proxy;
-            typed._inner = inner;
-            typed._counter = counter;
-            return proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            var result = targetMethod!.Invoke(_inner, args);
-
-            if (
-                string.Equals(targetMethod.Name, nameof(IDataStorage.GetMonitoringApi), StringComparison.Ordinal)
-                && result is IMonitoringApi monitoring
-            )
-            {
-                return CountingMonitoringApiProxy.Wrap(monitoring, _counter);
-            }
-
-            return result;
-        }
-    }
-
-#pragma warning disable CA1852 // False positive: DispatchProxy dynamically generates a subclass of TProxy at runtime
-    private class CountingMonitoringApiProxy : DispatchProxy
-#pragma warning restore CA1852
-    {
-        private IMonitoringApi _inner = null!;
-        private MonitoringCallCounter _counter = null!;
-
-        public static IMonitoringApi Wrap(IMonitoringApi inner, MonitoringCallCounter counter)
-        {
-            var proxy = Create<IMonitoringApi, CountingMonitoringApiProxy>();
-            var typed = (CountingMonitoringApiProxy)(object)proxy;
-            typed._inner = inner;
-            typed._counter = counter;
-            return proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (string.Equals(targetMethod!.Name, nameof(IMonitoringApi.ListMessagesAsync), StringComparison.Ordinal))
-            {
-                _counter.RecordListMessages();
-            }
-
-            return targetMethod.Invoke(_inner, args);
-        }
     }
 }

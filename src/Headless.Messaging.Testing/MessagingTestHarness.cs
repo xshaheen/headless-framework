@@ -764,7 +764,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </remarks>
     /// <param name="timeout">How long to wait for the batches to settle; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <exception cref="TimeoutException">The batches did not settle within <paramref name="timeout"/>.</exception>
+    /// <exception cref="TimeoutException">
+    /// The batches did not settle within <paramref name="timeout"/>. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The host replaced <see cref="IDispatcher"/>, so the harness cannot reach the batches to close them.
     /// </exception>
@@ -779,7 +781,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <param name="timeout">How long to wait for the work to settle, or <see langword="null"/> for <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <exception cref="System.ComponentModel.InvalidEnumArgumentException"><paramref name="storageWait"/> is undefined.</exception>
-    /// <exception cref="TimeoutException">The work did not settle in time.</exception>
+    /// <exception cref="TimeoutException">
+    /// The work did not settle in time. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The host replaced <see cref="IDispatcher"/>.</exception>
     // Keep positional default arguments bound to the original overload.
     [OverloadResolutionPriority(-1)]
@@ -826,7 +830,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </remarks>
     /// <param name="timeout">How long to wait for in-flight work; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <exception cref="TimeoutException">In-flight work did not settle within <paramref name="timeout"/>.</exception>
+    /// <exception cref="TimeoutException">
+    /// In-flight work did not settle within <paramref name="timeout"/>. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     public Task ResetAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         return ResetAsync(new MessagingHarnessResetOptions { Timeout = timeout }, cancellationToken);
@@ -893,7 +899,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </exception>
     /// <exception cref="TimeoutException">
     /// In-flight work did not settle within <see cref="MessagingHarnessResetOptions.Timeout"/>. The transport messages
-    /// no consumer had started are dropped first.
+    /// no consumer had started are dropped first. The call can spend up to 5 more seconds reading storage to name what is in flight.
     /// </exception>
     public async Task ResetAsync(MessagingHarnessResetOptions options, CancellationToken cancellationToken = default)
     {
@@ -1192,14 +1198,24 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
     private const int _DescribedRowLimit = 10;
 
-    // One storage read runs for what is left of the timeout, within these bounds. A read that waits on a row an open
-    // transaction holds (SQL Server without snapshot reads) is cut off and counts as in flight, so the reset polls to its
-    // own timeout instead of blocking until that transaction ends: the floor lets a reset whose budget is spent still
-    // read once, and the ceiling stays under the storage's default 30-second command timeout.
-    private static readonly TimeSpan _MinimumReadTime = TimeSpan.FromSeconds(1);
+    // One polling read runs for what is left of the timeout, between MinimumReadTime and this ceiling. A read that waits
+    // on a row an open transaction holds (SQL Server without snapshot reads) is cut off and counts as in flight, so the
+    // reset polls to its own timeout instead of blocking until that transaction ends: the floor lets a reset whose budget
+    // is spent still read once, and the ceiling stays under the storage's default 30-second command timeout.
     private static readonly TimeSpan _MaximumReadTime = TimeSpan.FromSeconds(10);
 
     private const string _HeldRowDescription = "a storage row an open transaction holds";
+    private const string _SettledLateDescription = "storage work that settled only after the timeout";
+
+    /// <summary>The shortest budget of one polling read; tests shorten it to cut a read off without a real wait.</summary>
+    internal TimeSpan MinimumReadTime { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The budget of the read that names the rows still in flight once a wait has timed out. It is separate from the
+    /// polling budget, which a short timeout shrinks to <see cref="MinimumReadTime"/>: a merely slow store would then
+    /// be reported as holding a locked row.
+    /// </summary>
+    internal TimeSpan DiagnosticReadTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     // Absent when the host replaced the dispatcher, which then owns its own batching.
     private Dispatcher? _Dispatcher() => ServiceProvider.GetService<IDispatcher>() as Dispatcher;
@@ -1330,7 +1346,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// redelivery still waiting out its delay. With <paramref name="hostWork"/>, a stored row counts only when this
     /// host took it on, so a row another host stored and abandoned does not hold the wait.
     /// </summary>
-    private static async Task _WaitForStorageIdleAsync(
+    private async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
         Dispatcher? dispatcher,
@@ -1367,8 +1383,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             // before, and handed over nothing new after, means every message sent before the probe has its row there.
             var transportBefore = _ReadDeliveryCounts(transports);
             var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
+            var pollBudget = TimeSpan.FromTicks(
+                Math.Clamp(remaining.Ticks, MinimumReadTime.Ticks, _MaximumReadTime.Ticks)
+            );
             var probe = await _ReadAsync(
-                    remaining,
+                    pollBudget,
                     async token =>
                     {
                         if (
@@ -1401,10 +1420,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
             if (TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
             {
-                // Name the rows when the storage answers; a held row cannot be read, so it is described instead.
-                var described = probe.Completed
+                // Name the rows even when the last poll was cut off: only a row that outlasts the longer read is
+                // described as held instead. A failed poll is reported as it is.
+                var described = probe.Failure is null
                     ? await _ReadAsync(
-                            TimeSpan.Zero,
+                            DiagnosticReadTimeout,
                             token => _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), hostWork, token),
                             cancellationToken
                         )
@@ -1417,8 +1437,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     : failure is not null ? $"unknown, because the storage read failed: {failure.Message}"
                     : _HeldRowDescription;
                 var inFlight =
-                    transportInFlight is null ? storageInFlight
-                    : storageInFlight.Length == 0 ? transportInFlight
+                    storageInFlight.Length == 0 ? transportInFlight ?? _SettledLateDescription
+                    : transportInFlight is null ? storageInFlight
                     : $"{storageInFlight}, {transportInFlight}";
 
                 throw new TimeoutException(
@@ -1453,8 +1473,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs <paramref name="read"/> for <paramref name="budget"/>, held between <see cref="_MinimumReadTime"/> and
-    /// <see cref="_MaximumReadTime"/>. A read cut off there, or failed by the store
+    /// Runs <paramref name="read"/> for <paramref name="budget"/>. A read cut off there, or failed by the store
     /// (a deadlock victim or a command timeout while it waited on a held row), is reported as not completed, with the
     /// store's exception, so the caller treats the storage as busy and reads again.
     /// </summary>
@@ -1465,11 +1484,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     )
     {
         using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        readTimeout.CancelAfter(
-            budget < _MinimumReadTime ? _MinimumReadTime
-            : budget > _MaximumReadTime ? _MaximumReadTime
-            : budget
-        );
+        readTimeout.CancelAfter(budget);
 
         try
         {
