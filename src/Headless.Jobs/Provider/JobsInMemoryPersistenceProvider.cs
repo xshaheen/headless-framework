@@ -4654,7 +4654,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
     public Task<CronJobEntity[]> GetAllCronJobExpressionsAsync(CancellationToken cancellationToken = default)
     {
-        var result = _cronJobs.Values.Cast<CronJobEntity>().ToArray();
+        var result = _cronJobs.Values.Select(_CloneCronJob).ToArray();
 
         return Task.FromResult(result);
     }
@@ -5601,7 +5601,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             query = query.Where(compiledPredicate);
         }
 
-        var results = query.OrderByDescending(x => x.CreatedAt).ToArray();
+        var results = query.OrderByDescending(x => x.CreatedAt).Select(_CloneCronJob).ToArray();
 
         return Task.FromResult(results);
     }
@@ -5637,6 +5637,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     .ThenByDescending(x => x.Id)
                     .Skip((int)offset)
                     .Take(pageSize)
+                    .Select(_CloneCronJob)
                     .ToArray();
 
         return Task.FromResult(

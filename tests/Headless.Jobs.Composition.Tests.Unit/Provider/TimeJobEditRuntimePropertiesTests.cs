@@ -136,9 +136,21 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 
         var loadedTimeJob = (await provider.GetTimeJobByIdAsync(timeJob.Id, AbortToken))!;
         var loadedCronJob = (await provider.GetCronJobByIdAsync(cronJob.Id, AbortToken))!;
+        var listedCronJob = (await provider.GetCronJobsAsync(x => x.Id == cronJob.Id, AbortToken)).Single();
+        var pagedCronJob = (
+            await provider.GetCronJobsPaginatedAsync(x => x.Id == cronJob.Id, 1, 10, AbortToken)
+        ).Items.Single();
+        var expressionCronJob = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single(x =>
+            x.Id == cronJob.Id
+        );
 
         loadedTimeJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
         loadedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        listedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        pagedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
+        expressionCronJob
+            .IsSystemJob.Should()
+            .BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
     }
 
     private static IEnumerable<PropertyInfo> _VariableProperties()
