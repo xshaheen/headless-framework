@@ -150,10 +150,12 @@ public sealed class PostgreSqlUnitOfWorkTests(PostgreSqlUnitOfWorkFixture fixtur
         var csb = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { MaxPoolSize = 1 };
         await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
 
+        NpgsqlConnection conn1Ref;
         IUnitOfWork unit1;
         NpgsqlTransaction tx1;
         await using (var conn1 = await dataSource.OpenConnectionAsync(AbortToken))
         {
+            conn1Ref = conn1;
             unit1 = await factory.BeginAsync(conn1, AbortToken);
             tx1 = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit1.Resource!).Transaction;
             await PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(conn1, tx1, "conn1-rolled-back", AbortToken);
@@ -172,8 +174,15 @@ public sealed class PostgreSqlUnitOfWorkTests(PostgreSqlUnitOfWorkFixture fixtur
             .BeTrue("Npgsql recycles the connector's NpgsqlTransaction across pooled connections");
         await PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(conn2, tx2, "conn2-committed", AbortToken);
 
-        // when — leaked unit1 tries to inspect, complete, roll back, and dispose while unit2 is active on conn2.
+        // when — earlier connection unbinds after conn2 already bound the recycled transaction, AND leaked unit1
+        // tries to inspect, complete, roll back, and dispose while unit2 is active on conn2.
+        DbConnectionUnitOfWorkBinding.Unbind(conn1Ref, unit1);
         ((IRelationalUnitOfWorkResource)unit1.Resource!).IsTransactionCompleted.Should().BeTrue();
+        ((IRelationalUnitOfWorkResource)unit2.Resource!)
+            .IsTransactionCompleted.Should()
+            .BeFalse(
+                "unbinding an earlier connection must not invalidate the active unit holding the recycled transaction"
+            );
         var staleComplete = () => unit1.CompleteAsync(AbortToken).AsTask();
         await staleComplete
             .Should()

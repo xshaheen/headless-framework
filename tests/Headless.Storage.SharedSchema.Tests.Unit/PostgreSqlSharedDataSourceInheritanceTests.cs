@@ -147,13 +147,16 @@ public sealed class PostgreSqlSharedDataSourceInheritanceTests : TestBase
 
             // Resolve runtime stores before disposing the container to confirm none fails validation or takes
             // ownership of the caller's NpgsqlDataSource.
+            provider.GetRequiredService<IAuditLogStore>().Should().NotBeNull();
             provider.GetRequiredService<IChallengeStore>().Should().NotBeNull();
             provider.GetRequiredService<ISessionStore>().Should().NotBeNull();
             provider.GetRequiredService<ITotpStore>().Should().NotBeNull();
+            provider.GetRequiredService<INodeMembership>().Should().NotBeNull();
             provider.GetRequiredService<IDistributedLock>().Should().NotBeNull();
             provider.GetRequiredService<IDataKeyStore>().Should().NotBeNull();
             provider.GetRequiredService<ILeaseStore>().Should().NotBeNull();
             provider.GetRequiredService<IIdempotentOperations>().Should().NotBeNull();
+            provider.GetRequiredService<Headless.Messaging.Persistence.IDataStorage>().Should().NotBeNull();
             provider.GetRequiredService<INotificationLedgerInspector>().Should().NotBeNull();
             provider.GetRequiredService<ITabularImportInspector>().Should().NotBeNull();
             provider.GetRequiredService<ISequenceGenerator>().Should().NotBeNull();

@@ -37,6 +37,10 @@ internal sealed class DbConnectionUnitOfWorkResource(
 
     public bool IsCurrentLease => _IsCurrentBinding();
 
+    public long ConnectionGeneration => Volatile.Read(ref _bindingGeneration);
+
+    public long TransactionGeneration => Volatile.Read(ref _transactionGeneration);
+
     public bool IsTransactionCompleted =>
         Volatile.Read(ref _finished) != 0 || !_IsCurrentBinding() || isTransactionCompleted(transaction);
 

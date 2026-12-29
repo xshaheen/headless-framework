@@ -66,16 +66,24 @@ public sealed class InDoubtCommitTests : TestBase
         InDoubtCommitFaults.IsInDoubt(new OperationCanceledException(), cancelledBeforeCommit: true).Should().BeFalse();
     }
 
-    [Fact]
-    public void should_fail_closed_as_in_doubt_when_sql_client_exception_exposes_no_readable_number_or_severity()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(10054, null)]
+    [InlineData(null, (byte)11)]
+    public void should_fail_closed_as_in_doubt_when_sql_client_exception_exposes_incomplete_number_or_severity(
+        int? number,
+        byte? severity
+    )
     {
-        // Simulates a Native AOT trimmed build where neither Number nor Class could be read from a SqlException.
-        var unreadable = new Microsoft.Data.SqlClient.SqlException();
+        // Simulates a Native AOT trimmed build where Number, Class, or both could not be read from a SqlException.
+        var partiallyTrimmed = new Microsoft.Data.SqlClient.SqlException(number: number, severity: severity);
 
         InDoubtCommitFaults
-            .IsInDoubt(unreadable, cancelledBeforeCommit: false)
+            .IsInDoubt(partiallyTrimmed, cancelledBeforeCommit: false)
             .Should()
-            .BeTrue("an unreadable SqlClient commit fault must fail closed as in-doubt rather than invite a retry");
+            .BeTrue(
+                "a SqlClient commit fault with missing Number or Class must fail closed as in-doubt rather than invite a retry"
+            );
     }
 
     [Fact]

@@ -241,6 +241,9 @@ internal static class SqlServerTransientFaults
 
     private static SqlClientExceptionInspector? _sqlClientInspector;
 
+    /// <summary>Whether a reflection-free SqlClient inspector has been registered.</summary>
+    internal static bool HasRegisteredInspector => Volatile.Read(ref _sqlClientInspector) is not null;
+
     /// <summary>
     /// Registers a reflection-free <c>Microsoft.Data.SqlClient.SqlException</c> inspector (wired by
     /// <c>Headless.Sql.SqlServer</c> via a module initializer) so Native AOT builds never depend on reflection

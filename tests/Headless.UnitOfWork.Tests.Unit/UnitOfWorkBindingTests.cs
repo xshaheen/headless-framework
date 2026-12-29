@@ -300,6 +300,51 @@ public sealed class UnitOfWorkBindingTests : TestBase
         recycledTx.CommitCalls.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_not_invalidate_active_recycled_transaction_unit_when_earlier_connection_unbinds()
+    {
+        await using var conn1 = new SqliteConnection("Data Source=:memory:");
+        await using var conn2 = new SqliteConnection("Data Source=:memory:");
+        await conn1.OpenAsync(AbortToken);
+        await conn2.OpenAsync(AbortToken);
+
+        var factory = new UnitOfWorkFactory();
+        var recycledTx = new SpyDbTransaction(conn1, throwOnCommit: null);
+
+        var conn1Resource = new DbConnectionUnitOfWorkResource(
+            conn1,
+            recycledTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var unit1 = factory.Enlist(conn1Resource);
+        DbConnectionUnitOfWorkBinding.Bind(conn1, unit1);
+
+        // Simulate conn1's transaction completing and Npgsql recycling the same DbTransaction instance onto conn2
+        // while conn1 still holds its stale binding (the exact shape when HeadlessDbContext.DisposeAsync runs later).
+        recycledTx.RebindConnection(conn2);
+        var conn2Resource = new DbConnectionUnitOfWorkResource(
+            conn2,
+            recycledTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        await using var unit2 = factory.Enlist(conn2Resource);
+        DbConnectionUnitOfWorkBinding.Bind(conn2, unit2);
+
+        // when — earlier scope disposes conn1 and unbinds unit1 while unit2 is actively using recycledTx.
+        DbConnectionUnitOfWorkBinding.Unbind(conn1, unit1);
+
+        // then — unit1 stays detached, and unit2 remains active and commits cleanly.
+        conn1Resource.IsTransactionCompleted.Should().BeTrue();
+        conn2Resource
+            .IsTransactionCompleted.Should()
+            .BeFalse("unbinding an earlier connection must not clobber a newer unit's recycled transaction generation");
+        await unit2.CompleteAsync(AbortToken);
+        recycledTx.CommitCalls.Should().Be(1);
+        await unit1.DisposeAsync();
+    }
+
     private sealed class SpyDbTransaction(DbConnection connection, Exception? throwOnCommit) : DbTransaction
     {
         private DbConnection _connection = connection;

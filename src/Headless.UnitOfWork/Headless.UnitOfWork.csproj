@@ -29,6 +29,7 @@
     <InternalsVisibleTo Include="Headless.Sql" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Sql.SqlServer" />
     <InternalsVisibleTo Include="Headless.Sql.Sqlite" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory" />

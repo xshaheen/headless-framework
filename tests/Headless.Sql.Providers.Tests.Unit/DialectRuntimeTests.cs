@@ -7,6 +7,7 @@ using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Npgsql;
@@ -591,9 +592,13 @@ public sealed class DialectRuntimeTests : TestBase
     [Fact]
     public void should_classify_real_sql_server_and_sqlite_driver_exceptions_via_registered_aot_inspectors()
     {
-        // Trigger both provider assemblies' module initializers and verify typed fault inspection works directly.
+        // Trigger both provider assemblies' module initializers and verify the reflection-free inspectors actually
+        // registered (rather than passing through the reflection fallback).
         _ = SqlServerDialect.Instance;
         _ = SqliteDialect.Instance;
+
+        SqlServerTransientFaults.HasRegisteredInspector.Should().BeTrue();
+        SqliteTransientFaults.HasRegisteredErrorCodeReader.Should().BeTrue();
 
         var sqlBusy = new SqliteException("database is locked", 5);
         var sqlLocked = new SqliteException("table is locked", 6);
@@ -605,7 +610,14 @@ public sealed class DialectRuntimeTests : TestBase
 
         var sqlDeadlock = SqlClientExceptions.Create(1205);
         var sqlUnique = SqlClientExceptions.Create(2627);
+        var sqlTimeout = SqlClientExceptions.CreateWithSeverity(11, -2);
+        var sqlConnectionClosing = SqlClientExceptions.CreateWithSeverity(20, 10054);
+
         RelationalTransientFaults.IsTransient(sqlDeadlock, AbortToken).Should().BeTrue();
         RelationalTransientFaults.IsTransient(sqlUnique, AbortToken).Should().BeFalse();
+
+        InDoubtCommitFaults.IsInDoubt(sqlTimeout, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlConnectionClosing, cancelledBeforeCommit: false).Should().BeTrue();
+        InDoubtCommitFaults.IsInDoubt(sqlUnique, cancelledBeforeCommit: false).Should().BeFalse();
     }
 }

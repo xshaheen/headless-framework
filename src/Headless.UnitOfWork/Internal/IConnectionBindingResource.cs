@@ -18,5 +18,11 @@ internal interface IConnectionBindingResource
     /// </summary>
     bool IsCurrentLease { get; }
 
+    /// <summary>Gets the connection binding generation stamped on this resource.</summary>
+    long ConnectionGeneration { get; }
+
+    /// <summary>Gets the transaction binding generation stamped on this resource.</summary>
+    long TransactionGeneration { get; }
+
     void AttachBinding(long connectionGeneration, long transactionGeneration);
 }

@@ -63,11 +63,37 @@ internal static class DbConnectionUnitOfWorkBinding
         return Interlocked.Increment(ref box.Value);
     }
 
+    private static void _TryAdvanceGeneration(DbConnection connection, long expected)
+    {
+        if (expected <= 0)
+        {
+            return;
+        }
+
+        if (_Generations.TryGetValue(connection, out var box))
+        {
+            Interlocked.CompareExchange(ref box.Value, expected + 1, expected);
+        }
+    }
+
     private static long _NextTransactionGeneration(DbTransaction transaction)
     {
         var box = _TransactionGenerations.GetOrCreateValue(transaction);
 
         return Interlocked.Increment(ref box.Value);
+    }
+
+    private static void _TryAdvanceTransactionGeneration(DbTransaction transaction, long expected)
+    {
+        if (expected <= 0)
+        {
+            return;
+        }
+
+        if (_TransactionGenerations.TryGetValue(transaction, out var box))
+        {
+            Interlocked.CompareExchange(ref box.Value, expected + 1, expected);
+        }
     }
 
     private static bool _TryGetTransaction(IRelationalUnitOfWorkResource resource, out DbTransaction transaction)
@@ -93,23 +119,33 @@ internal static class DbConnectionUnitOfWorkBinding
 
     /// <summary>
     /// Removes the binding of <paramref name="connection" /> when it is still bound to <paramref name="unit" />,
-    /// advancing the connection and transaction generations immediately so detached handles cannot act before a
-    /// successor binds.
+    /// advancing the connection and transaction generations only if they still match <paramref name="unit" />'s
+    /// attached generations so detached handles cannot act before a successor binds while a newer unit holding a
+    /// recycled transaction is never invalidated.
     /// </summary>
     public static void Unbind(DbConnection connection, IUnitOfWork unit)
     {
-        if (_Binding.Unbind(connection, unit) is not null)
+        if (_Binding.Unbind(connection, unit) is null)
         {
-            _NextGeneration(connection);
+            return;
+        }
+
+        if (unit.Resource is IConnectionBindingResource bindingResource)
+        {
+            _TryAdvanceGeneration(connection, bindingResource.ConnectionGeneration);
 
             if (
                 unit.Resource is IRelationalUnitOfWorkResource relational
                 && _TryGetTransaction(relational, out var transaction)
             )
             {
-                _NextTransactionGeneration(transaction);
+                _TryAdvanceTransactionGeneration(transaction, bindingResource.TransactionGeneration);
             }
+
+            return;
         }
+
+        _NextGeneration(connection);
     }
 
     /// <summary>The lookup for a caller about to begin on <paramref name="connection" />: a stale unit is abandoned before this returns.</summary>

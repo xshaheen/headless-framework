@@ -27,6 +27,9 @@ internal static class SqliteTransientFaults
     private static readonly ConcurrentDictionary<Type, PropertyInfo?> _ErrorCodeProperties = new();
     private static Func<DbException, int?>? _errorCodeReader;
 
+    /// <summary>Whether a reflection-free SqliteException error-code reader has been registered.</summary>
+    internal static bool HasRegisteredErrorCodeReader => Volatile.Read(ref _errorCodeReader) is not null;
+
     /// <summary>
     /// Registers a reflection-free <c>Microsoft.Data.Sqlite.SqliteException</c> error-code reader (wired by
     /// <c>Headless.Sql.Sqlite</c> via a module initializer) for Native AOT builds.

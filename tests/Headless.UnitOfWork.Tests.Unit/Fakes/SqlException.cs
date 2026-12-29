@@ -19,9 +19,11 @@ internal sealed class SqlException : DbException
         Errors = [new SqlError(number, severity), .. furtherNumbers.Select(n => new SqlError(n))];
     }
 
-    public SqlException()
+    public SqlException(int? number = null, byte? severity = null)
         : base("fake trimmed SqlClient failure")
     {
+        Number = number;
+        Class = severity;
         Errors = [];
     }
 

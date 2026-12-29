@@ -58,6 +58,10 @@ internal sealed class EfUnitOfWorkResource
 
     public bool IsCurrentLease => _MatchesContextLease();
 
+    public long ConnectionGeneration => Volatile.Read(ref _bindingGeneration);
+
+    public long TransactionGeneration => Volatile.Read(ref _transactionGeneration);
+
     /// <summary>
     /// True once the context no longer holds this transaction, the context was disposed or returned to a pool, or a
     /// newer unit bound the underlying connection or recycled transaction. Shapes the forgotten-completion warning

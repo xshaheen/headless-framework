@@ -60,14 +60,14 @@ internal static class InDoubtCommitFaults
             var errorNumber = SqlServerTransientFaults.GetErrorNumber(databaseException);
             var severity = SqlServerTransientFaults.GetSeverity(databaseException);
 
-            // Fail closed: if neither error number nor severity could be read (for example in a trimmed build
-            // without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
-            if (errorNumber is null && severity is null)
+            if (errorNumber == _SqlClientTimeoutNumber || severity >= _SqlClientConnectionClosingSeverity)
             {
                 return true;
             }
 
-            return errorNumber == _SqlClientTimeoutNumber || severity >= _SqlClientConnectionClosingSeverity;
+            // Fail closed: if either error number or severity could not be read (for example in a partially trimmed
+            // build without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
+            return errorNumber is null || severity is null;
         }
 
         if (databaseException.SqlState is { } sqlState)
