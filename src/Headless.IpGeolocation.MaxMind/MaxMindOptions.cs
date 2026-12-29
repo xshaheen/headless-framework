@@ -79,9 +79,16 @@ internal sealed class MaxMindOptionsValidator : AbstractValidator<MaxMindOptions
         RuleFor(x => x.Locales).NotEmpty();
         RuleForEach(x => x.Locales).NotEmpty();
         // MaxMind rate-limits downloads (GeoLite accounts get 30 a day), so checks stay at most hourly.
-        RuleFor(x => x.UpdateCheckInterval).GreaterThanOrEqualTo(TimeSpan.FromHours(1));
-        RuleFor(x => x.RetryDelay).GreaterThanOrEqualTo(TimeSpan.FromMinutes(1));
-        RuleFor(x => x.DownloadTimeout).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.DownloadEndpoint).HttpsOrLoopbackHttpUrl();
+        // Upper bounds also stay within Task.Delay (~49.7 days) and HttpClient.Timeout (int.MaxValue ms) limits.
+        RuleFor(x => x.UpdateCheckInterval)
+            .GreaterThanOrEqualTo(TimeSpan.FromHours(1))
+            .LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.RetryDelay)
+            .GreaterThanOrEqualTo(TimeSpan.FromMinutes(1))
+            .LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.DownloadTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TimeSpan.FromMilliseconds(int.MaxValue));
+        RuleFor(x => x.DownloadEndpoint).NotEmpty().HttpsOrLoopbackHttpUrl();
     }
 }

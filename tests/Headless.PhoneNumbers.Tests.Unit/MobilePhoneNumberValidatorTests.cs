@@ -124,4 +124,15 @@ public sealed class MobilePhoneNumberValidatorTests
         result.Should().BeFalse();
         normalized.Should().BeNull();
     }
+
+    [Theory]
+    [InlineData("+201001234567 ext. 123")]
+    [InlineData("+14155552671;ext=99")]
+    public void should_return_false_when_mobile_number_has_extension(string internationalNumber)
+    {
+        MobilePhoneNumberValidator.IsValid(internationalNumber, out var normalized).Should().BeFalse();
+        normalized.Should().BeNull();
+        MobilePhoneNumberValidator.IsValid("01001234567 ext. 123", 20).Should().BeFalse();
+        MobilePhoneNumberValidator.IsValid("01001234567 ext. 123", "EG").Should().BeFalse();
+    }
 }

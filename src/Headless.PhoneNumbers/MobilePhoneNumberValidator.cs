@@ -33,15 +33,17 @@ public static class MobilePhoneNumberValidator
         }
 
         // A number written with a leading '+' carries its own country code and libphonenumber ignores the region,
-        // so a number from another country would otherwise pass as this country's.
-        return maybePhoneNumber.CountryCode == countryCode
+        // so a number from another country would otherwise pass as this country's. Reject extensions because E.164
+        // mobile numbers do not carry extensions.
+        return !maybePhoneNumber.HasExtension
+            && maybePhoneNumber.CountryCode == countryCode
             && util.IsPossibleNumberForType(maybePhoneNumber, PhoneNumberType.MOBILE);
     }
 
     /// <summary>Determines whether <paramref name="phoneNumber"/> is a possible mobile number for the given <paramref name="regionCode"/>.</summary>
     /// <param name="phoneNumber">The phone number to validate.</param>
     /// <param name="regionCode">The ISO 3166-1 alpha-2 region code used to parse <paramref name="phoneNumber"/>.</param>
-    /// <returns><see langword="true"/> when the number is a possible mobile number with the calling code of <paramref name="regionCode"/>; otherwise <see langword="false"/>. Unparseable or blank input, or a <c>+</c>-prefixed number from another calling code, returns <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when the number is a possible mobile number with the calling code of <paramref name="regionCode"/>; otherwise <see langword="false"/>. Unparseable or blank input, extensions, or a <c>+</c>-prefixed number from another calling code return <see langword="false"/>.</returns>
     public static bool IsValid(string phoneNumber, string regionCode)
     {
         if (string.IsNullOrWhiteSpace(phoneNumber))
@@ -64,7 +66,8 @@ public static class MobilePhoneNumberValidator
 
         // Compare calling codes rather than regions: regions that share a calling code (such as US and CA under +1)
         // cannot be told apart from a possible number alone, but a number from another calling code must not pass.
-        return maybePhoneNumber.CountryCode == util.GetCountryCodeForRegion(regionCode)
+        return !maybePhoneNumber.HasExtension
+            && maybePhoneNumber.CountryCode == util.GetCountryCodeForRegion(regionCode)
             && util.IsPossibleNumberForType(maybePhoneNumber, PhoneNumberType.MOBILE);
     }
 
@@ -74,7 +77,7 @@ public static class MobilePhoneNumberValidator
     /// </summary>
     /// <param name="internationalNumber">The international phone number, which must start with <c>+</c>.</param>
     /// <param name="normalizedNumber">When this method returns <see langword="true"/>, the normalized E.164 number; otherwise <see langword="null"/>.</param>
-    /// <returns><see langword="true"/> when the number is a possible mobile number; otherwise <see langword="false"/>. Unparseable or blank input returns <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when the number is a possible mobile number without an extension; otherwise <see langword="false"/>. Unparseable, blank, or extension-bearing input returns <see langword="false"/>.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="internationalNumber"/> is non-blank but does not start with <c>+</c>.</exception>
     public static bool IsValid(string? internationalNumber, [NotNullWhen(true)] out string? normalizedNumber)
     {
@@ -103,7 +106,7 @@ public static class MobilePhoneNumberValidator
             return false;
         }
 
-        if (!util.IsPossibleNumberForType(maybePhoneNumber, PhoneNumberType.MOBILE))
+        if (maybePhoneNumber.HasExtension || !util.IsPossibleNumberForType(maybePhoneNumber, PhoneNumberType.MOBILE))
         {
             return false;
         }

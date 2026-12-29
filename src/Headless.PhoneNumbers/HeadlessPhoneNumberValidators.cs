@@ -43,14 +43,16 @@ public static class HeadlessPhoneNumberValidators
     private static void _ValidateParsedNumber<TObj>(
         ValidationContext<TObj> context,
         string rawInput,
-        string attemptedValue
+        string attemptedValue,
+        string? defaultRegion = null,
+        int? expectedCountryCode = null
     )
     {
         PhoneNumbers.PhoneNumber maybePhoneNumber;
 
         try
         {
-            maybePhoneNumber = _PhoneNumberUtil.Parse(rawInput, defaultRegion: null);
+            maybePhoneNumber = _PhoneNumberUtil.Parse(rawInput, defaultRegion);
         }
         catch (NumberParseException e)
         {
@@ -62,6 +64,13 @@ public static class HeadlessPhoneNumberValidators
                     : FluentValidatorErrors.InvalidPhoneNumber();
 
             _AddPhoneFailure(context, attemptedValue, error);
+
+            return;
+        }
+
+        if (expectedCountryCode.HasValue && maybePhoneNumber.CountryCode != expectedCountryCode.Value)
+        {
+            _AddPhoneFailure(context, attemptedValue, FluentValidatorErrors.InvalidCountryCode());
 
             return;
         }
@@ -100,13 +109,16 @@ public static class HeadlessPhoneNumberValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> BasicPhoneNumber()
         {
-            return builder.Must(_PhoneAttribute.IsValid).WithError(() => FluentValidatorErrors.InvalidPhoneNumber());
+            return builder
+                .Must(value => string.IsNullOrWhiteSpace(value) || _PhoneAttribute.IsValid(value))
+                .WithError(() => FluentValidatorErrors.InvalidPhoneNumber());
         }
 
         /// <summary>
         /// Validates a local phone number combined with a country code resolved at validation time
-        /// via <paramref name="countryCodeFunc"/>. The number is prepended with <c>+{countryCode}</c>
-        /// and parsed by libphonenumber. Passes <see langword="null"/> and whitespace-only values through without failure.
+        /// via <paramref name="countryCodeFunc"/>. The country code is resolved to its region and parsed by
+        /// libphonenumber, requiring the parsed calling code to match <paramref name="countryCodeFunc"/>.
+        /// Passes <see langword="null"/> and whitespace-only values through without failure.
         /// </summary>
         /// <param name="countryCodeFunc">A function that extracts the numeric country code (e.g. 20 for Egypt) from the root object.</param>
         /// <returns>The rule builder options for chaining.</returns>
@@ -122,10 +134,45 @@ public static class HeadlessPhoneNumberValidators
 
                     var countryCode = countryCodeFunc(context.InstanceToValidate);
 
+                    if (countryCode <= 0)
+                    {
+                        _AddPhoneFailure(context, number, FluentValidatorErrors.InvalidCountryCode());
+
+                        return;
+                    }
+
+                    var region = _PhoneNumberUtil.GetRegionCodeForCountryCode(countryCode);
+
+                    if (string.Equals(region, "ZZ", StringComparison.Ordinal))
+                    {
+                        _AddPhoneFailure(context, number, FluentValidatorErrors.InvalidCountryCode());
+
+                        return;
+                    }
+
+                    // Non-geographic calling codes ("001", e.g. +800) require an explicit '+' prefix to parse.
+                    if (
+                        string.Equals(region, "001", StringComparison.Ordinal)
+                        && !number.TrimStart().StartsWith('+', StringComparison.Ordinal)
+                    )
+                    {
+                        _ValidateParsedNumber(
+                            context,
+                            "+" + countryCode.ToString(CultureInfo.InvariantCulture) + number,
+                            number,
+                            defaultRegion: null,
+                            expectedCountryCode: countryCode
+                        );
+
+                        return;
+                    }
+
                     _ValidateParsedNumber(
                         context,
-                        "+" + countryCode.ToString(CultureInfo.InvariantCulture) + number,
-                        number
+                        number,
+                        number,
+                        defaultRegion: region,
+                        expectedCountryCode: countryCode
                     );
                 }
             );

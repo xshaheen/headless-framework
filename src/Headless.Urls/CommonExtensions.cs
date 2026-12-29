@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections;
+using System.Collections.Specialized;
+using System.Reflection;
 using Headless.Checks;
 
 namespace Headless.Urls;
@@ -27,6 +29,7 @@ public static class CommonExtensions
         return obj switch
         {
             string s => _StringToKV(s),
+            NameValueCollection nvc => _NameValueCollectionToKV(nvc),
             // Typed fast paths: dictionaries and KeyValuePair sequences expose Key/Value statically,
             // so read them directly instead of reflecting over each element in _CollectionToKV.
             IEnumerable<KeyValuePair<string, object?>> kv => kv.Select(p => (p.Key, p.Value)),
@@ -100,10 +103,46 @@ public static class CommonExtensions
         return result;
     }
 
+    private static IEnumerable<(string Key, object? Value)> _NameValueCollectionToKV(NameValueCollection nvc)
+    {
+        for (var i = 0; i < nvc.Count; i++)
+        {
+            var key = nvc.GetKey(i);
+            var values = nvc.GetValues(i);
+
+            if (key is null)
+            {
+                // HttpUtility.ParseQueryString stores key-only parameters (e.g. "?flag") under a null key.
+                if (values is not null)
+                {
+                    foreach (var val in values)
+                    {
+                        yield return (val, null);
+                    }
+                }
+
+                continue;
+            }
+
+            if (values is null)
+            {
+                yield return (key, null);
+            }
+            else
+            {
+                foreach (var val in values)
+                {
+                    yield return (key, val);
+                }
+            }
+        }
+    }
+
     [RequiresUnreferencedCode("Uses Type.GetProperties which is not compatible with trimming.")]
     private static IEnumerable<(string Name, object? Value)> _ObjectToKV(object obj)
     {
-        return from prop in obj.GetType().GetProperties()
+        return from prop in obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            where prop.GetIndexParameters().Length == 0
             let getter = prop.GetGetMethod(nonPublic: false)
             where getter is not null
             let val = getter.Invoke(obj, parameters: null)

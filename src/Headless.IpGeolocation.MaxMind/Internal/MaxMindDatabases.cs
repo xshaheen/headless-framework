@@ -66,13 +66,51 @@ internal sealed partial class MaxMindDatabases
 
     public string PathOf(string editionId) => Path.Combine(_options.DatabaseDirectory, editionId + ".mmdb");
 
-    /// <summary>Loads <paramref name="path" /> into memory, proving the file is a valid database.</summary>
-    /// <exception cref="InvalidDatabaseException">The file is not a MaxMind database.</exception>
-    public MaxMindDatabase Open(string path)
+    public MaxMindDatabaseRole RoleOf(string editionId) =>
+        string.Equals(editionId, _options.LocationEditionId, StringComparison.Ordinal)
+            ? MaxMindDatabaseRole.Location
+            : MaxMindDatabaseRole.Asn;
+
+    /// <summary>Loads <paramref name="path" /> into memory, proving the file is a valid database for <paramref name="role" />.</summary>
+    /// <exception cref="InvalidDatabaseException">The file is not a valid MaxMind database for <paramref name="role" />.</exception>
+    public MaxMindDatabase Open(string path, MaxMindDatabaseRole role, DateTime? fileWriteTimeUtc = null)
     {
-#pragma warning disable CA2000 // False positive: MaxMindDatabase owns the reader, and a replaced one is left to the GC because a running lookup may still hold it (an in-memory reader holds no file handle).
-        return new(new DatabaseReader(path, _options.Locales, FileAccessMode.Memory));
+        var writeTime = fileWriteTimeUtc ?? File.GetLastWriteTimeUtc(path);
+        DatabaseReader reader;
+
+        try
+        {
+#pragma warning disable CA2000 // False positive: MaxMindDatabase owns the reader (or it is disposed on role mismatch below), and a replaced one is left to the GC because a running lookup may still hold it (an in-memory reader holds no file handle).
+            reader = new DatabaseReader(path, _options.Locales, FileAccessMode.Memory);
 #pragma warning restore CA2000
+        }
+        catch (Exception e)
+            when (e
+                    is DeserializationException
+                        or ArgumentException
+                        or IndexOutOfRangeException
+                        or KeyNotFoundException
+                        or InvalidCastException
+                        or OverflowException
+                        or EndOfStreamException
+            )
+        {
+            throw new InvalidDatabaseException($"The MaxMind database at '{path}' has corrupt metadata.", e);
+        }
+
+        var kind = _ResolveKind(reader.Metadata.DatabaseType, role);
+
+        if (kind is null)
+        {
+            var databaseType = reader.Metadata.DatabaseType;
+            reader.Dispose();
+
+            throw new InvalidDatabaseException(
+                $"The MaxMind database at '{path}' has type '{databaseType}', which does not match the {role} role."
+            );
+        }
+
+        return new MaxMindDatabase(reader, kind.Value, writeTime);
     }
 
     public void Replace(string editionId, MaxMindDatabase database)
@@ -98,7 +136,7 @@ internal sealed partial class MaxMindDatabases
 
         try
         {
-            Replace(editionId, Open(path));
+            Replace(editionId, Open(path, RoleOf(editionId)));
         }
         catch (Exception e) when (e is InvalidDatabaseException or IOException or UnauthorizedAccessException)
         {
@@ -115,6 +153,36 @@ internal sealed partial class MaxMindDatabases
         {
             LogDatabaseStale(_logger, editionId, database.BuildDate);
         }
+    }
+
+    private static MaxMindDatabaseKind? _ResolveKind(string? databaseType, MaxMindDatabaseRole role)
+    {
+        if (string.IsNullOrEmpty(databaseType))
+        {
+            return null;
+        }
+
+        if (role == MaxMindDatabaseRole.Asn)
+        {
+            return databaseType.Contains("GeoLite2-ASN", StringComparison.Ordinal) ? MaxMindDatabaseKind.Asn : null;
+        }
+
+        if (databaseType.Contains("Enterprise", StringComparison.Ordinal))
+        {
+            return MaxMindDatabaseKind.Enterprise;
+        }
+
+        if (databaseType.Contains("City", StringComparison.Ordinal))
+        {
+            return MaxMindDatabaseKind.City;
+        }
+
+        if (databaseType.Contains("Country", StringComparison.Ordinal))
+        {
+            return MaxMindDatabaseKind.Country;
+        }
+
+        return null;
     }
 
     /// <summary>The GeoLite EULA requires using a new release within 30 days of it.</summary>
@@ -158,15 +226,28 @@ internal sealed partial class MaxMindDatabases
     internal static partial void LogDatabaseStale(ILogger logger, string editionId, DateTime buildDate);
 }
 
+internal enum MaxMindDatabaseRole
+{
+    Location,
+    Asn,
+}
+
+internal enum MaxMindDatabaseKind
+{
+    City,
+    Enterprise,
+    Country,
+    Asn,
+}
+
 /// <summary>One loaded database and what lookups need to know about it.</summary>
-internal sealed class MaxMindDatabase(DatabaseReader reader)
+internal sealed class MaxMindDatabase(DatabaseReader reader, MaxMindDatabaseKind kind, DateTime fileWriteTimeUtc)
 {
     public DatabaseReader Reader { get; } = reader;
 
+    public MaxMindDatabaseKind Kind { get; } = kind;
+
     public DateTime BuildDate { get; } = reader.Metadata.BuildDate;
 
-    /// <summary>City-level editions answer city lookups; Country editions refuse them.</summary>
-    public bool HasCityData { get; } =
-        reader.Metadata.DatabaseType.Contains("City", StringComparison.Ordinal)
-        || reader.Metadata.DatabaseType.Contains("Enterprise", StringComparison.Ordinal);
+    public DateTime FileWriteTimeUtc { get; } = fileWriteTimeUtc;
 }

@@ -173,7 +173,12 @@ public sealed class Url
     public string Query
     {
         get => QueryParams.ToString();
-        set => _EnsureParsed()._queryParams = [with(value)];
+        set
+        {
+            _EnsureParsed();
+            _trailingQmark = false;
+            _queryParams = [with(value)];
+        }
     }
 
     /// <summary>
@@ -187,7 +192,12 @@ public sealed class Url
     public string Fragment
     {
         get => _EnsureParsed()._fragment;
-        set => _EnsureParsed()._fragment = value ?? "";
+        set
+        {
+            _EnsureParsed();
+            _trailingHash = false;
+            _fragment = value ?? "";
+        }
     }
 
     /// <summary>
@@ -269,15 +279,24 @@ public sealed class Url
             _userInfo = uri.UserInfo;
             _host = uri.Host;
 
-            // Root excludes the port here because _port is still null at this point.
-            var rootWithoutPort = Root;
-            _port =
-                _originalString?.OrdinalStartsWith(
-                    string.Create(CultureInfo.InvariantCulture, $"{rootWithoutPort}:{uri.Port}"),
-                    ignoreCase: true
-                ) == true
-                    ? uri.Port
-                    : null; // don't default Port if not included explicitly
+            var original = uri.OriginalString;
+            var hasAuthority = original.OrdinalStartsWith(_scheme + "://", ignoreCase: true);
+            bool leadingSlash;
+
+            if (hasAuthority)
+            {
+                var authorityStart = _scheme.Length + 3;
+                var authorityEnd = _FindAuthorityEnd(original, authorityStart);
+                var rawAuthority = original.AsSpan(authorityStart, authorityEnd - authorityStart);
+                _port = _HasExplicitPort(rawAuthority) && uri.Port >= 0 ? uri.Port : null;
+                leadingSlash = authorityEnd < original.Length && original[authorityEnd] == '/';
+            }
+            else
+            {
+                _port = null;
+                leadingSlash = original.OrdinalStartsWith(_scheme + ":/", ignoreCase: true);
+            }
+
             _pathSegments = [];
             if (uri.AbsolutePath.Length > 0 && !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal))
             {
@@ -285,25 +304,16 @@ public sealed class Url
             }
 
             _queryParams = [with(uri.Query)];
-            _fragment = uri.Fragment.TrimStart('#'); // quirk - formal def of fragment does not include the #
+            _fragment = uri.Fragment.Length > 0 && uri.Fragment[0] == '#' ? uri.Fragment[1..] : uri.Fragment;
 
-            // _port is final now; materialize Authority/Root once (mirrors the Root property) and reuse below
-            // instead of recomputing these string.Concat results 4-5 times on the parse hot path.
             var authority = Authority;
-            var root = string.Concat(
-                _scheme,
-                _scheme.Length > 0 ? ":" : "",
-                authority.Length > 0 ? "//" : "",
-                authority
-            );
 
-            _leadingSlash = uri.OriginalString.OrdinalStartsWith(root + "/", ignoreCase: true);
+            _leadingSlash = leadingSlash;
             _trailingSlash = _pathSegments.Count > 0 && uri.AbsolutePath.OrdinalEndsWith("/");
             _trailingQmark = string.Equals(uri.Query, "?", StringComparison.Ordinal);
             _trailingHash = string.Equals(uri.Fragment, "#", StringComparison.Ordinal);
 
             // more quirk fixes
-            var hasAuthority = uri.OriginalString.OrdinalStartsWith(_scheme + "://", ignoreCase: true);
             if (hasAuthority && authority.Length == 0 && _pathSegments.Count != 0)
             {
                 // Uri didn't parse Authority when it should have
@@ -329,6 +339,35 @@ public sealed class Url
         }
 
         return this;
+    }
+
+    private static int _FindAuthorityEnd(string original, int start)
+    {
+        var relativeIndex = original.AsSpan(start).IndexOfAny('/', '?', '#');
+
+        return relativeIndex < 0 ? original.Length : start + relativeIndex;
+    }
+
+    private static bool _HasExplicitPort(ReadOnlySpan<char> rawAuthority)
+    {
+        var atIndex = rawAuthority.LastIndexOf('@');
+        var hostPort = atIndex >= 0 ? rawAuthority[(atIndex + 1)..] : rawAuthority;
+
+        if (hostPort.IsEmpty)
+        {
+            return false;
+        }
+
+        if (hostPort[0] == '[')
+        {
+            var closeBracket = hostPort.IndexOf(']');
+
+            return closeBracket >= 0 && closeBracket + 2 < hostPort.Length && hostPort[closeBracket + 1] == ':';
+        }
+
+        var colon = hostPort.IndexOf(':');
+
+        return colon >= 0 && colon + 1 < hostPort.Length;
     }
 
     /// <summary>
@@ -455,6 +494,7 @@ public sealed class Url
     public Url SetQueryParam(string name, object? value, NullValueHandling nullValueHandling = NullValueHandling.Remove)
     {
         QueryParams.AddOrReplace(name, value, isEncoded: false, nullValueHandling);
+        _trailingQmark = false;
         return this;
     }
 
@@ -474,6 +514,7 @@ public sealed class Url
     )
     {
         QueryParams.AddOrReplace(name, value, isEncoded, nullValueHandling);
+        _trailingQmark = false;
         return this;
     }
 
@@ -485,6 +526,7 @@ public sealed class Url
     public Url SetQueryParam(string name)
     {
         QueryParams.AddOrReplace(name, value: null, isEncoded: false, NullValueHandling.NameOnly);
+        _trailingQmark = false;
 
         return this;
     }
@@ -568,6 +610,7 @@ public sealed class Url
     )
     {
         QueryParams.Add(name, value, isEncoded: false, nullValueHandling: nullValueHandling);
+        _trailingQmark = false;
         return this;
     }
 
@@ -587,6 +630,7 @@ public sealed class Url
     )
     {
         QueryParams.Add(name, value, isEncoded, nullValueHandling);
+        _trailingQmark = false;
         return this;
     }
 
@@ -598,6 +642,7 @@ public sealed class Url
     public Url AppendQueryParam(string name)
     {
         QueryParams.Add(name, value: null, isEncoded: false, NullValueHandling.NameOnly);
+        _trailingQmark = false;
         return this;
     }
 
@@ -666,6 +711,7 @@ public sealed class Url
     public Url RemoveQueryParam(string name)
     {
         QueryParams.Remove(name);
+        _trailingQmark = false;
         return this;
     }
 
@@ -681,6 +727,7 @@ public sealed class Url
             QueryParams.Remove(name);
         }
 
+        _trailingQmark = false;
         return this;
     }
 
@@ -696,6 +743,7 @@ public sealed class Url
             QueryParams.Remove(name);
         }
 
+        _trailingQmark = false;
         return this;
     }
 
@@ -706,6 +754,7 @@ public sealed class Url
     public Url RemoveQuery()
     {
         QueryParams.Clear();
+        _trailingQmark = false;
         return this;
     }
 
@@ -738,6 +787,7 @@ public sealed class Url
         _EnsureParsed();
         _pathSegments.Clear();
         QueryParams.Clear();
+        _trailingQmark = false;
         Fragment = "";
         _leadingSlash = false;
         _trailingSlash = false;
@@ -760,6 +810,8 @@ public sealed class Url
             _fragment = "";
             _leadingSlash = false;
             _trailingSlash = false;
+            _trailingQmark = false;
+            _trailingHash = false;
             _parsed = false;
         }
 

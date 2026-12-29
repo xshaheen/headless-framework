@@ -103,7 +103,8 @@ public static class SetupMaxMind
             services.AddHttpClient(MaxMindOptions.HttpClientName, static (provider, client) =>
             {
                 var options = provider.GetRequiredService<IOptions<MaxMindOptions>>().Value;
-                client.BaseAddress = new Uri(options.DownloadEndpoint);
+                // A trailing slash keeps the last path segment when requests use relative URIs.
+                client.BaseAddress = new Uri(options.DownloadEndpoint.TrimEnd('/') + "/");
                 client.Timeout = options.DownloadTimeout;
             });
         }

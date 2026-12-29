@@ -76,7 +76,9 @@ internal sealed class NetVipsImageResizerContributor : IImageResizerContributor
             using (source)
             {
                 var format = requestedFormat ?? source.Format;
-                var resizes = args.Mode is not (ImageResizeMode.None or ImageResizeMode.Default);
+                var resizes =
+                    args.Mode is not (ImageResizeMode.None or ImageResizeMode.Default)
+                    && (args.Width > 0 || args.Height > 0);
 
                 if (!resizes && format == source.Format)
                 {
@@ -101,16 +103,17 @@ internal sealed class NetVipsImageResizerContributor : IImageResizerContributor
                     : VipsResizePlan.Unscaled(source.UprightWidth, source.UprightHeight);
 
                 // An animation keeps its frames only in a format that can hold them; otherwise the first frame stands
-                // for the whole image.
+                // for the whole image. Use Int128 so width * height * frames cannot overflow long to a negative value.
                 var keepsFrames = source.IsAnimation && format.IsAnimated;
-                var outputPixels = plan.MaxOutputPixels * (keepsFrames ? source.Frames : 1);
+                var outputPixels = (Int128)plan.MaxOutputPixels * (keepsFrames ? source.Frames : 1);
 
                 if (outputPixels > _options.MaxPixels)
                 {
-                    _logger.LogImageTooLarge(outputPixels, _options.MaxPixels);
+                    var reportedPixels = outputPixels > long.MaxValue ? long.MaxValue : (long)outputPixels;
+                    _logger.LogImageTooLarge(reportedPixels, _options.MaxPixels);
 
                     return ImageStreamResizeResult.Failed(
-                        VipsImageSource.TooLargeError(outputPixels, _options.MaxPixels)
+                        VipsImageSource.TooLargeError(reportedPixels, _options.MaxPixels)
                     );
                 }
 

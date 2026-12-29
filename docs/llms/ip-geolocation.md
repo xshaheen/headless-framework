@@ -160,14 +160,14 @@ To route downloads through a proxy or add a handler, configure the named client:
 | Option | Default | Notes |
 | --- | --- | --- |
 | `DatabaseDirectory` | (required) | Holds `<EditionId>.mmdb`. The updater creates it when missing. A relative path resolves against the host's content root, not the working directory. |
-| `LocationEditionId` | `GeoLite2-City` | Also `GeoLite2-Country`, or a paid `GeoIP2-*` City or Country edition. Null or empty turns it off. |
+| `LocationEditionId` | `GeoLite2-City` | Also `GeoLite2-Country`, or a paid `GeoIP2-*` City, Country, or Enterprise edition. Null or empty turns it off. |
 | `AsnEditionId` | `GeoLite2-ASN` | Null or empty turns it off. At least one edition must stay on. |
 | `AccountId`, `LicenseKey` | none | Set both or neither. Neither means local files only. |
 | `Locales` | `["en"]` when left empty | Name languages in order of preference. A configured list replaces the default instead of appending to it. |
-| `UpdateCheckInterval` | 12 hours | At least 1 hour. GeoLite accounts may download 30 databases a day. HEAD checks do not count. |
-| `RetryDelay` | 30 minutes | The wait after a failed check, and the least time before a failed edition downloads again (`resources provision` excepted). At least 1 minute. |
-| `DownloadEndpoint` | `https://download.maxmind.com/` | HTTPS, or HTTP on loopback for tests. |
-| `DownloadTimeout` | 10 minutes | Per request. |
+| `UpdateCheckInterval` | 12 hours | At least 1 hour and at most 30 days. GeoLite accounts may download 30 databases a day. HEAD checks do not count. |
+| `RetryDelay` | 30 minutes | The wait after a failed check, and the least time before a failed edition downloads again (`resources provision` excepted). At least 1 minute and at most 30 days. |
+| `DownloadEndpoint` | `https://download.maxmind.com/` | Required. HTTPS, or HTTP on loopback for tests. Path segments are preserved with or without a trailing slash. |
+| `DownloadTimeout` | 10 minutes | Per request. Greater than zero and at most `int.MaxValue` milliseconds (~24.85 days). |
 
 Options validate at startup and throw `OptionsValidationException`.
 
@@ -188,7 +188,7 @@ The `MaxMind` resource supports these `resources` subcommands. Its startup check
 | Subcommand | Behavior |
 | --- | --- |
 | `provision` | With credentials, checks every edition and downloads each one that is missing or older than MaxMind's release, even inside the `RetryDelay` after a failed download. Fails naming each edition it could not update. Without credentials, does nothing. |
-| `verify` | Reads only the disk. Fails with `ResourceProvisioningException` naming each edition whose file is missing or is not a readable database. |
+| `verify` | Reads only the disk. Fails with `ResourceProvisioningException` naming each edition whose file is missing, is not a readable database for its configured role, or fails with an I/O or permission error (preserved as the inner exception). |
 | `purge` | Unsupported: the files are the only state. |
-| `delete` | Deletes every edition's file, and the running host stops answering from it. |
+| `delete` | Deletes every edition's file (idempotent when the directory does not exist), clears pending retry delays, and the running host stops answering from it. |
 | `status` | Each edition's build date (`built yyyy-MM-dd`) or `missing`, then whether downloads are enabled. |

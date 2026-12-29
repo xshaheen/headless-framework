@@ -228,4 +228,58 @@ public sealed class UrlParsingTests
         var contains = url.QueryParams.Contains("param", "1");
         contains.Should().BeTrue();
     }
+
+    [Theory]
+    [InlineData("//example.com:8080/path", "", "example.com:8080", "example.com", 8080, "/path")]
+    [InlineData("//example.com:8080", "", "example.com:8080", "example.com", 8080, "")]
+    [InlineData("http://[2001:0db8::1]:8080/path", "http", "[2001:db8::1]:8080", "[2001:db8::1]", 8080, "/path")]
+    [InlineData("http://[2001:0db8::1]/path", "http", "[2001:db8::1]", "[2001:db8::1]", null, "/path")]
+    [InlineData("http://example.com:/path", "http", "example.com", "example.com", null, "/path")]
+    [InlineData("http://[2001:db8::1]:/path", "http", "[2001:db8::1]", "[2001:db8::1]", null, "/path")]
+    public void should_preserve_explicit_port_and_leading_slash_for_protocol_relative_and_ipv6_urls(
+        string input,
+        string scheme,
+        string authority,
+        string host,
+        int? port,
+        string path
+    )
+    {
+        var parsed = Url.Parse(input);
+
+        parsed.Scheme.Should().Be(scheme);
+        parsed.Authority.Should().Be(authority);
+        parsed.Host.Should().Be(host);
+        parsed.Port.Should().Be(port);
+        parsed.Path.Should().Be(path);
+    }
+
+    [Fact]
+    public void should_preserve_leading_question_mark_in_first_query_param_name()
+    {
+        var parsed = Url.Parse("http://example.com??a=1");
+
+        parsed.QueryParams.FirstOrDefault("?a").Should().Be("1");
+        parsed.ToString().Should().Be("http://example.com??a=1");
+
+        var collection = new QueryParamCollection("??a=1");
+        collection.FirstOrDefault("?a").Should().Be("1");
+    }
+
+    [Fact]
+    public void should_preserve_leading_hash_in_fragment()
+    {
+        var parsed = Url.Parse("http://example.com/a##frag");
+
+        parsed.Fragment.Should().Be("#frag");
+        parsed.ToString().Should().Be("http://example.com/a##frag");
+    }
+
+    [Fact]
+    public void should_preserve_plus_in_parsed_query_parameter_names()
+    {
+        var parsed = Url.Parse("http://example.com?a+b=1").SetQueryParam("c", "2");
+
+        parsed.ToString().Should().Be("http://example.com?a+b=1&c=2");
+    }
 }

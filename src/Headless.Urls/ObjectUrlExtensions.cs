@@ -19,6 +19,8 @@ internal static class ObjectUrlExtensions
             null => null,
             DateTime dt => dt.ToString(format: "o", CultureInfo.InvariantCulture),
             DateTimeOffset dto => dto.ToString(format: "o", CultureInfo.InvariantCulture),
+            DateOnly d => d.ToString(format: "O", CultureInfo.InvariantCulture),
+            TimeOnly t => t.ToString(format: "O", CultureInfo.InvariantCulture),
             IConvertible c => c.ToString(CultureInfo.InvariantCulture),
             IFormattable f => f.ToString(format: null, CultureInfo.InvariantCulture),
             _ => obj.ToString(),

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Collections;
 
 namespace Headless.Urls;
@@ -9,6 +10,8 @@ namespace Headless.Urls;
 /// </summary>
 public sealed class QueryParamCollection : IReadOnlyNameValueList<object?>
 {
+    private static readonly SearchValues<char> _QueryNameDelimiters = SearchValues.Create("&=#+");
+    private static readonly SearchValues<char> _ParsedQueryNameDelimiters = SearchValues.Create("&=#");
     private readonly NameValueList<QueryParamValue> _values = new(caseSensitiveNames: true);
 
     /// <summary>
@@ -27,9 +30,11 @@ public sealed class QueryParamCollection : IReadOnlyNameValueList<object?>
             return;
         }
 
+        var trimmed = query.Length > 0 && query[0] == '?' ? query[1..] : query;
+
         _values.AddRange(
-            from kv in query.TrimStart('?').ToKeyValuePairs()
-            select (kv.Key, new QueryParamValue(kv.Value, isEncoded: true))
+            from kv in trimmed.ToKeyValuePairs()
+            select (kv.Key, new QueryParamValue(kv.Value, isEncoded: true, isNameEncoded: true))
         );
     }
 
@@ -84,7 +89,7 @@ public sealed class QueryParamCollection : IReadOnlyNameValueList<object?>
 
             first = false;
 
-            var name = Url.EncodeIllegalCharacters(parameterName, encodeSpaceAsPlus);
+            var name = _EncodeParameterName(parameterName, parameterValue.IsNameEncoded, encodeSpaceAsPlus);
             var value = parameterValue.Encode(encodeSpaceAsPlus);
 
             sb.Append(name);
@@ -94,6 +99,45 @@ public sealed class QueryParamCollection : IReadOnlyNameValueList<object?>
                 sb.Append(value);
             }
         }
+    }
+
+    private static string _EncodeParameterName(string parameterName, bool isNameEncoded, bool encodeSpaceAsPlus)
+    {
+        // Escape query/fragment delimiters before EncodeIllegalCharacters (which turns ' ' into '+' when
+        // encodeSpaceAsPlus is true), so programmatic names never inject '&', '=', '#', or a literal '+'.
+        // Parsed names preserve '+' verbatim so form-encoded query names round-trip unchanged.
+        var delimiters = isNameEncoded ? _ParsedQueryNameDelimiters : _QueryNameDelimiters;
+
+        if (parameterName.AsSpan().IndexOfAny(delimiters) >= 0)
+        {
+            var sb = new StringBuilder(parameterName.Length + 8);
+
+            foreach (var c in parameterName)
+            {
+                switch (c)
+                {
+                    case '&':
+                        sb.Append("%26");
+                        break;
+                    case '=':
+                        sb.Append("%3D");
+                        break;
+                    case '#':
+                        sb.Append("%23");
+                        break;
+                    case '+' when !isNameEncoded:
+                        sb.Append("%2B");
+                        break;
+                    default:
+                        sb.Append(c);
+                        break;
+                }
+            }
+
+            parameterName = sb.ToString();
+        }
+
+        return Url.EncodeIllegalCharacters(parameterName, encodeSpaceAsPlus);
     }
 
     /// <summary>
@@ -327,8 +371,10 @@ internal readonly struct QueryParamValue
 {
     private readonly string? _encodedValue;
 
-    public QueryParamValue(object? value, bool isEncoded)
+    public QueryParamValue(object? value, bool isEncoded, bool isNameEncoded = false)
     {
+        IsNameEncoded = isNameEncoded;
+
         if (isEncoded && value is string s)
         {
             _encodedValue = s;
@@ -340,6 +386,8 @@ internal readonly struct QueryParamValue
             _encodedValue = null;
         }
     }
+
+    public bool IsNameEncoded { get; }
 
     public object? Value { get; }
 

@@ -51,6 +51,7 @@ internal sealed class MaxMindDatabaseProvisioner(
     {
         var missing = new List<string>();
         var unreadable = new List<string>();
+        var ioErrors = new List<(string EditionId, Exception Error)>();
 
         foreach (var editionId in databases.Editions)
         {
@@ -60,19 +61,30 @@ internal sealed class MaxMindDatabaseProvisioner(
             if (!File.Exists(path))
             {
                 missing.Add(editionId);
+
+                continue;
             }
-            else if (databases.Get(editionId) is null && !_CanOpen(path))
+
+            try
+            {
+                databases.Open(path, databases.RoleOf(editionId)).Reader.Dispose();
+            }
+            catch (InvalidDatabaseException)
             {
                 unreadable.Add(editionId);
             }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                ioErrors.Add((editionId, e));
+            }
         }
 
-        if (missing.Count == 0 && unreadable.Count == 0)
+        if (missing.Count == 0 && unreadable.Count == 0 && ioErrors.Count == 0)
         {
             return Task.CompletedTask;
         }
 
-        var problems = new List<string>(2);
+        var problems = new List<string>(3);
 
         if (missing.Count > 0)
         {
@@ -84,11 +96,33 @@ internal sealed class MaxMindDatabaseProvisioner(
             problems.Add($"not a readable MaxMind database: {string.Join(", ", unreadable)}");
         }
 
-        var fix = _options.HasCredentials
-            ? $"Run 'resources provision -k {SetupMaxMind.DatabasesResourceKind}' to download them."
-            : "Place each one in the database directory as <EditionId>.mmdb, or set AccountId and LicenseKey to download them.";
+        if (ioErrors.Count > 0)
+        {
+            problems.Add(
+                $"could not be read: {string.Join(", ", ioErrors.Select(static e => $"{e.EditionId} ({e.Error.Message})"))}"
+            );
+        }
 
-        throw new ResourceProvisioningException($"MaxMind databases {string.Join("; ", problems)}. {fix}");
+        var message = $"MaxMind databases {string.Join("; ", problems)}.";
+
+        if (missing.Count > 0 || unreadable.Count > 0)
+        {
+            var fix = _options.HasCredentials
+                ? $"Run 'resources provision -k {SetupMaxMind.DatabasesResourceKind}' to download them."
+                : "Place each one in the database directory as <EditionId>.mmdb, or set AccountId and LicenseKey to download them.";
+            message = $"{message} {fix}";
+        }
+
+        var inner = ioErrors.Count switch
+        {
+            0 => null,
+            1 => ioErrors[0].Error,
+            _ => new AggregateException(ioErrors.Select(static e => e.Error)),
+        };
+
+        throw inner is null
+            ? new ResourceProvisioningException(message)
+            : new ResourceProvisioningException(message, inner);
     }
 
     public Task PurgeAsync(CancellationToken cancellationToken) =>
@@ -112,19 +146,5 @@ internal sealed class MaxMindDatabaseProvisioner(
         ];
 
         return Task.FromResult(status);
-    }
-
-    private bool _CanOpen(string path)
-    {
-        try
-        {
-            databases.Open(path).Reader.Dispose();
-
-            return true;
-        }
-        catch (Exception e) when (e is InvalidDatabaseException or IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 }

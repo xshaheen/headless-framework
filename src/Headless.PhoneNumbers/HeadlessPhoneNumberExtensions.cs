@@ -31,14 +31,24 @@ public static class HeadlessPhoneNumberExtensions
         /// <returns>The national-format string, or <see langword="null"/> when the number cannot be parsed or is not a possible number.</returns>
         public string? GetNationalFormat()
         {
-            return PhoneNumber.GetNationalFormat(_Concatenate(phoneNumber));
+            if (!_TryParseParts(phoneNumber.CountryCode, phoneNumber.Number, out var util, out var parsed))
+            {
+                return null;
+            }
+
+            return _FormatNational(util, parsed);
         }
 
         /// <summary>Formats this phone number in its international format.</summary>
         /// <returns>The international-format string, or <see langword="null"/> when the number cannot be parsed or is not a possible number.</returns>
         public string? GetInternationalFormat()
         {
-            return PhoneNumber.GetInternationalFormat(_Concatenate(phoneNumber));
+            if (!_TryParseParts(phoneNumber.CountryCode, phoneNumber.Number, out var util, out var parsed))
+            {
+                return null;
+            }
+
+            return _FormatInternational(util, parsed);
         }
 
         /// <summary>Returns the region a phone number belongs to, usable for geocoding at the region level.</summary>
@@ -62,12 +72,12 @@ public static class HeadlessPhoneNumberExtensions
             );
         }
 
-        /// <summary>Converts this instance to libphonenumber's <see cref="UtilsPhoneNumber"/> by parsing its concatenated form.</summary>
+        /// <summary>Converts this instance to libphonenumber's <see cref="UtilsPhoneNumber"/> by parsing its calling code and national number.</summary>
         /// <returns>The parsed libphonenumber phone number.</returns>
-        /// <exception cref="NumberParseException">Thrown when the number cannot be parsed by libphonenumber.</exception>
+        /// <exception cref="NumberParseException">Thrown when the calling code is invalid or the number cannot be parsed by libphonenumber.</exception>
         public UtilsPhoneNumber ToUtilsPhoneNumber()
         {
-            return PhoneNumberUtil.GetInstance().Parse(_Concatenate(phoneNumber), defaultRegion: null);
+            return _ParseParts(phoneNumber.CountryCode, phoneNumber.Number);
         }
     }
 
@@ -124,10 +134,12 @@ public static class HeadlessPhoneNumberExtensions
         /// </returns>
         public static string Normalize(int code, string number)
         {
-            var concatenated = $"+{code.ToString(CultureInfo.InvariantCulture)}{number}";
+            var formatted = _TryParseParts(code, number, out var util, out var parsed)
+                ? _FormatInternational(util, parsed)
+                : null;
 
             return LookupNormalizer.NormalizePhoneNumber(
-                PhoneNumber.GetInternationalFormat(concatenated) ?? concatenated
+                formatted ?? $"+{code.ToString(CultureInfo.InvariantCulture)}{number}"
             );
         }
 
@@ -144,15 +156,7 @@ public static class HeadlessPhoneNumberExtensions
                 return null;
             }
 
-            return util.IsPossibleNumberWithReason(parsed) switch
-            {
-                PhoneNumberUtil.ValidationResult.IS_POSSIBLE
-                or PhoneNumberUtil.ValidationResult.IS_POSSIBLE_LOCAL_ONLY => util.Format(
-                    parsed,
-                    PhoneNumberFormat.NATIONAL
-                ),
-                _ => null,
-            };
+            return _FormatNational(util, parsed);
         }
 
         /// <summary>Formats the given phone number string in its international format.</summary>
@@ -168,17 +172,96 @@ public static class HeadlessPhoneNumberExtensions
                 return null;
             }
 
-            return util.IsPossibleNumberWithReason(parsed) switch
-            {
-                PhoneNumberUtil.ValidationResult.IS_POSSIBLE => util.Format(parsed, PhoneNumberFormat.INTERNATIONAL),
-                _ => null,
-            };
+            return _FormatInternational(util, parsed);
         }
     }
 
-    private static string _Concatenate(PhoneNumber phoneNumber)
+    private static string? _FormatNational(PhoneNumberUtil util, UtilsPhoneNumber parsed)
     {
-        return $"+{phoneNumber.CountryCode.ToString(CultureInfo.InvariantCulture)}{phoneNumber.Number}";
+        return util.IsPossibleNumberWithReason(parsed) switch
+        {
+            PhoneNumberUtil.ValidationResult.IS_POSSIBLE or PhoneNumberUtil.ValidationResult.IS_POSSIBLE_LOCAL_ONLY =>
+                util.Format(parsed, PhoneNumberFormat.NATIONAL),
+            _ => null,
+        };
+    }
+
+    private static string? _FormatInternational(PhoneNumberUtil util, UtilsPhoneNumber parsed)
+    {
+        return util.IsPossibleNumberWithReason(parsed) switch
+        {
+            PhoneNumberUtil.ValidationResult.IS_POSSIBLE => util.Format(parsed, PhoneNumberFormat.INTERNATIONAL),
+            _ => null,
+        };
+    }
+
+    private static UtilsPhoneNumber _ParseParts(int countryCode, string number)
+    {
+        if (countryCode <= 0)
+        {
+            throw new NumberParseException(
+                global::PhoneNumbers.ErrorType.INVALID_COUNTRY_CODE,
+                "Invalid country calling code."
+            );
+        }
+
+        var util = PhoneNumberUtil.GetInstance();
+        var region = util.GetRegionCodeForCountryCode(countryCode);
+
+        if (string.Equals(region, "ZZ", StringComparison.Ordinal))
+        {
+            throw new NumberParseException(
+                global::PhoneNumbers.ErrorType.INVALID_COUNTRY_CODE,
+                "Invalid country calling code."
+            );
+        }
+
+        // Non-geographic calling codes ("001", e.g. +800) require an explicit '+' prefix to parse.
+        var parsed =
+            string.Equals(region, "001", StringComparison.Ordinal)
+            && !number.TrimStart().StartsWith('+', StringComparison.Ordinal)
+                ? util.Parse($"+{countryCode.ToString(CultureInfo.InvariantCulture)}{number}", defaultRegion: null)
+                : util.Parse(number, region);
+
+        if (parsed.CountryCode != countryCode)
+        {
+            throw new NumberParseException(
+                global::PhoneNumbers.ErrorType.INVALID_COUNTRY_CODE,
+                "Parsed country calling code does not match the supplied calling code."
+            );
+        }
+
+        return parsed;
+    }
+
+    private static bool _TryParseParts(
+        int countryCode,
+        string? number,
+        out PhoneNumberUtil util,
+        [NotNullWhen(true)] out UtilsPhoneNumber? parsed
+    )
+    {
+        util = PhoneNumberUtil.GetInstance();
+
+        if (number is null)
+        {
+            parsed = null;
+
+            return false;
+        }
+
+        try
+        {
+            parsed = _ParseParts(countryCode, number);
+
+            return true;
+        }
+        catch (NumberParseException)
+        {
+            parsed = null;
+
+            return false;
+        }
     }
 
     private static bool _TryParse(

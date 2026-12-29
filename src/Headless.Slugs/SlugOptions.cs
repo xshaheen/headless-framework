@@ -63,7 +63,11 @@ public sealed class SlugOptions
     /// <item>U+0620-U+064A: Arabic letters</item>
     /// </list>
     /// </remarks>
-    public IReadOnlyList<UnicodeRange> AllowedRanges { get; init; } =
+    public IReadOnlyList<UnicodeRange> AllowedRanges
+    {
+        get;
+        init => field = value ?? throw new ArgumentNullException(nameof(value));
+    } =
     [
         UnicodeRange.Create('A', 'Z'),
         UnicodeRange.Create('a', 'z'),
@@ -130,9 +134,14 @@ public sealed class SlugOptions
     // composed key (U+00E4) never matches the decomposed text (a + U+0308).
     private static FrozenDictionary<string, string> _NormalizeKeys(IReadOnlyDictionary<string, string> replacements)
     {
+        if (replacements is null)
+        {
+            throw new ArgumentNullException(nameof(replacements));
+        }
+
         if (
             replacements is FrozenDictionary<string, string> frozen
-            && frozen.Keys.All(key => key.IsNormalized(NormalizationForm.FormD))
+            && frozen.Keys.All(static key => !string.IsNullOrEmpty(key) && key.IsNormalized(NormalizationForm.FormD))
         )
         {
             return frozen;
@@ -142,6 +151,11 @@ public sealed class SlugOptions
 
         foreach (var (key, value) in replacements)
         {
+            if (string.IsNullOrEmpty(key))
+            {
+                throw new ArgumentException("Replacement keys cannot be null or empty.", nameof(replacements));
+            }
+
             // Add, not the indexer: two keys that normalize to the same text would otherwise drop one silently.
             normalized.Add(key.Normalize(NormalizationForm.FormD), value);
         }

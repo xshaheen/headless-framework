@@ -1443,7 +1443,7 @@ var key = phone.Normalize(); // lookup-normalized form
 - `PhoneNumber` lives in `Headless.Primitives` and holds only `CountryCode` and a digits-only `Number`, so EF mappings and API models use it without libphonenumber. Its `ToString()` returns the raw `+{CountryCode} {Number}`, not a formatted number.
 - `Number` is libphonenumber's national significant number. It keeps a leading zero that a region dials as part of the subscriber number: `FromInternationalFormat("+39 06 1234 5678").Number` is `0612345678`, and `MobilePhoneNumberValidator.IsValid(..., out normalizedNumber)` returns `+2250701234567` for Côte d'Ivoire. A national trunk prefix such as Egypt's `0` is not part of it.
 - `Normalize()`, `Normalize(code, number)`, and `NormalizeInternationalNumber(...)` keep every digit of the national significant number: `NormalizeInternationalNumber("+201200000100")` returns `+201200000100`, and `Normalize(20, "01200000100")` drops only the trunk `0`. They pass the formatted number through `Headless.Text.LookupNormalizer.NormalizePhoneNumber`, which trims, removes spaces, and converts digits to ASCII and drops no digit. Versions before this one dropped one trailing `0`, so a key stored by them for a number ending in `0` is one digit short: re-normalize those rows from the source number.
-- The country and region overloads of `IsValid` require the parsed number to carry that calling code. A `+`-prefixed number from another country (`"+16502530000"` checked against `20`) is refused. Regions that share a calling code, such as `US` and `CA` under `+1`, are not told apart. The `MobilePhoneNumber(...)` rules behave the same way.
+- The country and region overloads of `IsValid` and the `PhoneNumber(countryCodeFunc)` rule require the calling code to be valid and the parsed number to carry that calling code. A `+`-prefixed number from another country (`"+16502530000"` checked against `20`) or an invalid calling code whose digits merge with the national number is refused. Regions that share a calling code, such as `US` and `CA` under `+1`, are not told apart. `MobilePhoneNumberValidator.IsValid` and the mobile rules also reject phone numbers with extensions (E.164 carries no extensions).
 - Every formatting, normalization, and region member parses the number on each call. Cache the result when a hot path formats the same number repeatedly.
 - Convert to and from libphonenumber's `PhoneNumber` with `ToUtilsPhoneNumber()` and `PhoneNumber.FromPhoneNumber(...)`. There is no conversion operator.
 
@@ -1625,7 +1625,8 @@ A sitemap index holds at most `SitemapConstants.MaxSitemapIndexEntries` (50,000)
 
 ### Design and runtime behavior
 
-- Every location (`SitemapUrl`, `SitemapAlternateUrl`, `SitemapImage`, `SitemapReference`) must be an absolute URI. A relative one throws `ArgumentException` when the object is created, not partway through writing a file.
+- Every location (`SitemapUrl`, `SitemapAlternateUrl`, `SitemapImage`, `SitemapReference`) must be an absolute URI. `SitemapAlternateUrl.LanguageCode` must be non-blank XML text, `ChangeFrequency` must be a defined enum value, and input collections cannot contain `null` elements. Invalid values throw `ArgumentException` or `ArgumentOutOfRangeException` up front, not partway through writing a file.
+- `WriteAsync` skips entries that emit zero `<url>` elements (such as empty alternates or alternates excluded by `WriteAlternateLanguageCodes`), so they neither buffer in memory nor emit empty `<urlset />` shards.
 - Pass optional metadata (`LastModified`, `ChangeFrequency`, `Priority`) through `SitemapUrlOptions` to either `SitemapUrl` constructor.
 - `SitemapImage` adds image entries. `SitemapIndexBuilder` builds an index for large sites.
 

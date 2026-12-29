@@ -260,13 +260,14 @@ internal sealed class VipsImageSource : IDisposable
             return (null, ImageProcessState.Unsupported, outcome.Refusal ?? UnknownFormatError);
         }
 
-        var pixels = (long)header.Width * header.Height * header.Frames;
+        var pixels = (Int128)header.Width * header.Height * header.Frames;
 
         if (options is not null && pixels > options.MaxPixels)
         {
-            logger.LogImageTooLarge(pixels, options.MaxPixels);
+            var reportedPixels = pixels > long.MaxValue ? long.MaxValue : (long)pixels;
+            logger.LogImageTooLarge(reportedPixels, options.MaxPixels);
 
-            return (null, ImageProcessState.Failed, TooLargeError(pixels, options.MaxPixels));
+            return (null, ImageProcessState.Failed, TooLargeError(reportedPixels, options.MaxPixels));
         }
 
         return (new VipsImageSource(stream, wholeInput, length, header), ImageProcessState.Done, null);

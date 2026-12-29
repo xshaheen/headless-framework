@@ -112,4 +112,60 @@ public sealed class SitemapModelTests : TestBase
     }
 
     #endregion
+
+    #region Validation
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("en\u0001")]
+    public void should_reject_invalid_language_code(string? languageCode)
+    {
+        var act = () =>
+            new SitemapAlternateUrl { Location = new Uri("https://example.com/en"), LanguageCode = languageCode! };
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_reject_undefined_change_frequency()
+    {
+        var act = () =>
+            new SitemapUrl(new Uri("https://example.com/"), new() { ChangeFrequency = (ChangeFrequency)99 });
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_reject_null_elements_in_alternates_and_images()
+    {
+        var actAlternates = () => new SitemapUrl(new SitemapAlternateUrl[] { null! });
+        var actImages = () => new SitemapUrl(new Uri("https://example.com/"), new() { Images = [null!] });
+
+        actAlternates.Should().Throw<ArgumentException>();
+        actImages.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_reject_null_elements_in_urls_and_references()
+    {
+        var urls = new SitemapUrl[] { null! };
+        var refs = new SitemapReference[] { null! };
+
+        await FluentActions
+            .Awaiting(() => urls.WriteToAsync(Stream.Null, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(() => urls.WriteAsync((_, _) => ValueTask.CompletedTask, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(() => refs.WriteToAsync(Stream.Null, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+    }
+
+    #endregion
 }

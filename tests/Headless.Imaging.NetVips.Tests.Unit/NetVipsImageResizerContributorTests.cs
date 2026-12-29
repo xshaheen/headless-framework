@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Headless.Http;
 using Headless.Imaging;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NetVips;
@@ -815,6 +816,71 @@ public sealed class NetVipsImageResizerContributorTests : TestBase
         // then
         result.State.Should().Be(ImageProcessState.Failed);
         result.Error.Should().Contain("1000000 pixels");
+    }
+
+    [Fact]
+    public async Task should_preserve_original_dimensions_for_dimensionless_args_when_default_resize_mode_is_max()
+    {
+        // given: dimensionless ImageResizeArgs(mimeType) with DefaultResizeMode = Max
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessImaging(imaging =>
+            imaging.ConfigureOptions(o => o.DefaultResizeMode = ImageResizeMode.Max).UseNetVips()
+        );
+        await using var provider = services.BuildServiceProvider();
+        var resizer = provider.GetRequiredService<IImageResizer>();
+        await using var input = new MemoryStream(TestImages.Encode(".png", 40, 20));
+
+        // when: format conversion with no target dimensions
+        var result = await resizer.ResizeAsync(
+            input,
+            new ImageResizeArgs(ContentTypes.Images.Png) { OutputMimeType = ContentTypes.Images.Webp },
+            AbortToken
+        );
+
+        // then: original 40x20 dimensions are preserved instead of shrinking to 1x1
+        result.State.Should().Be(ImageProcessState.Done);
+        result.Result!.Width.Should().Be(40);
+        result.Result.Height.Should().Be(20);
+        result.Result.MimeType.Should().Be(ContentTypes.Images.Webp);
+    }
+
+    [Fact]
+    public async Task should_fail_pixel_limit_without_overflow_on_multi_frame_output()
+    {
+        // given: 3-frame animated GIF where 2_000_000_000L * 2_000_000_000L * 3 overflows Int64 to negative
+        await using var input = new MemoryStream(TestImages.AnimatedGif(40, 20));
+        var resizer = _CreateResizer();
+
+        // when
+        var result = await resizer.TryResizeAsync(
+            input,
+            new ImageResizeArgs(ImageResizeMode.Stretch, 2_000_000_000, 2_000_000_000),
+            AbortToken
+        );
+
+        // then: refused by the pixel guard as Failed (not passed through to libvips)
+        result.State.Should().Be(ImageProcessState.Failed);
+        result.Error.Should().Contain("pixels");
+    }
+
+    [Fact]
+    public async Task should_fail_pixel_limit_when_derived_missing_dimension_exceeds_int_max()
+    {
+        // given: 1x1000 image stretched to width 3_000_000 derives height 3_000_000_000 (> int.MaxValue)
+        await using var input = new MemoryStream(TestImages.Encode(".png", 1, 1000));
+        var resizer = _CreateResizer();
+
+        // when
+        var result = await resizer.TryResizeAsync(
+            input,
+            new ImageResizeArgs(ImageResizeMode.Stretch, width: 3_000_000, height: null),
+            AbortToken
+        );
+
+        // then: refused by MaxPixels on both x64 and ARM64 instead of wrapping derived height to 1
+        result.State.Should().Be(ImageProcessState.Failed);
+        result.Error.Should().Contain("pixels");
     }
 
     [Fact]

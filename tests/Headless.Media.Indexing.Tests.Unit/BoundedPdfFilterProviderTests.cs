@@ -85,6 +85,127 @@ public sealed class BoundedPdfFilterProviderTests : TestBase
         act.Should().Throw<InvalidOperationException>();
     }
 
+    [Fact]
+    public void should_refuse_a_run_length_stream_past_the_provider_limit()
+    {
+        // given: 16,385 pairs of (0x81, ' ') decode to 16,385 * 128 = 2,097,280 bytes (> 1 MiB)
+        var provider = new BoundedPdfFilterProvider(1024 * 1024);
+        var dictionary = new DictionaryToken(
+            new Dictionary<NameToken, IToken> { [NameToken.Filter] = NameToken.RunLengthDecode }
+        );
+        var filter = provider.GetFilters(dictionary).Should().ContainSingle().Subject;
+        var encoded = new byte[(16_385 * 2) + 1];
+
+        for (var i = 0; i < 16_385; i++)
+        {
+            encoded[i * 2] = 0x81; // repeat next byte 128 times (257 - 129)
+            encoded[(i * 2) + 1] = (byte)' ';
+        }
+
+        encoded[^1] = 128; // EOD
+
+        // when
+        var act = () => filter.Decode(encoded, dictionary, provider, 0);
+
+        // then
+        act.Should().Throw<InvalidDataException>().WithMessage("*RunLength*");
+    }
+
+    [Fact]
+    public void should_decode_a_valid_run_length_stream_within_the_limit()
+    {
+        var provider = new BoundedPdfFilterProvider(1024);
+        var dictionary = new DictionaryToken(
+            new Dictionary<NameToken, IToken> { [NameToken.Filter] = NameToken.RunLengthDecode }
+        );
+        var filter = provider.GetFilters(dictionary).Should().ContainSingle().Subject;
+        // Literal run of 2 bytes ("Hi") + repeat run of 3 '!' (257 - 254 = 3) + EOD
+        byte[] encoded = [1, (byte)'H', (byte)'i', 254, (byte)'!', 128];
+
+        var decoded = filter.Decode(encoded, dictionary, provider, 0);
+
+        Encoding.ASCII.GetString(decoded.Span).Should().Be("Hi!!!");
+    }
+
+    [Theory]
+    [InlineData(16_000, 1_000)] // ~1.9 MiB output bitmap (> 1 MiB limit)
+    [InlineData(200_000, 1)] // ~1.6 MiB working row buffers even for 1 row (> 1 MiB limit)
+    public void should_refuse_a_ccitt_fax_stream_whose_dimensions_exceed_the_limit(int columns, int rows)
+    {
+        var provider = new BoundedPdfFilterProvider(1024 * 1024);
+        var dictionary = new DictionaryToken(
+            new Dictionary<NameToken, IToken>
+            {
+                [NameToken.Filter] = NameToken.CcittfaxDecode,
+                [NameToken.DecodeParms] = new DictionaryToken(
+                    new Dictionary<NameToken, IToken>
+                    {
+                        [NameToken.Columns] = new NumericToken(columns),
+                        [NameToken.Rows] = new NumericToken(rows),
+                    }
+                ),
+            }
+        );
+        var filter = provider.GetFilters(dictionary).Should().ContainSingle().Subject;
+
+        // when
+        var act = () => filter.Decode(new byte[] { 0x00, 0x01 }, dictionary, provider, 0);
+
+        // then
+        act.Should().Throw<InvalidDataException>().WithMessage("*CCITTFax*");
+    }
+
+    [Fact]
+    public void should_refuse_a_flate_or_lzw_stream_whose_predictor_row_buffers_exceed_the_limit()
+    {
+        var provider = new BoundedPdfFilterProvider(1024 * 1024);
+        var predictorParms = new DictionaryToken(
+            new Dictionary<NameToken, IToken>
+            {
+                [NameToken.Predictor] = new NumericToken(12),
+                [NameToken.Columns] = new NumericToken(600_000), // 2 * 600,000 = 1.2 MB > 1 MiB limit
+                [NameToken.Colors] = new NumericToken(1),
+                [NameToken.BitsPerComponent] = new NumericToken(8),
+            }
+        );
+
+        var flateDict = new DictionaryToken(
+            new Dictionary<NameToken, IToken>
+            {
+                [NameToken.Filter] = NameToken.FlateDecode,
+                [NameToken.DecodeParms] = predictorParms,
+            }
+        );
+        var flateFilter = provider.GetFilters(flateDict).Should().ContainSingle().Subject;
+        using var compressed = new MemoryStream();
+        using (
+            var zlib = new System.IO.Compression.ZLibStream(
+                compressed,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+        {
+            zlib.Write([0x00, 0x41]);
+        }
+
+        var actFlate = () => flateFilter.Decode(compressed.ToArray(), flateDict, provider, 0);
+        actFlate.Should().Throw<InvalidDataException>().WithMessage("*Flate*");
+
+        var lzwDict = new DictionaryToken(
+            new Dictionary<NameToken, IToken>
+            {
+                [NameToken.Filter] = NameToken.LzwDecode,
+                [NameToken.DecodeParms] = predictorParms,
+            }
+        );
+        var lzwFilter = provider.GetFilters(lzwDict).Should().ContainSingle().Subject;
+        var lzwEncoded = LzwTestEncoder.Pack([LzwTestEncoder.ClearTable, 0, 65, LzwTestEncoder.EndOfData]);
+
+        var actLzw = () => lzwFilter.Decode(lzwEncoded, lzwDict, provider, 0);
+        actLzw.Should().Throw<InvalidDataException>().WithMessage("*LZW*");
+    }
+
     private static DictionaryToken _LzwDictionary(bool isEarlyChange)
     {
         return new DictionaryToken(

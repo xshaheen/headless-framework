@@ -125,4 +125,71 @@ public sealed class MaxMindIpGeolocatorTests : MaxMindTestBase
         // then
         act.Should().Throw<ArgumentNullException>();
     }
+
+    [Fact]
+    public void should_return_city_location_when_the_location_edition_is_an_enterprise_database()
+    {
+        // given: same byte length as "GeoLite2-City" (13 bytes) so metadata pointers remain valid
+        Directory.CreateDirectory(DatabaseDirectory);
+        File.WriteAllBytes(
+            Path.Combine(DatabaseDirectory, "GeoIP2-Enterprise.mmdb"),
+            TestDatabases.WithDatabaseType(TestDatabases.CityEdition, "DB-Enterprise")
+        );
+        var geolocator = BuildProvider(options =>
+            {
+                options.LocationEditionId = "GeoIP2-Enterprise";
+                options.AsnEditionId = null;
+            })
+            .GetRequiredService<IIpGeolocator>();
+
+        // when
+        var location = geolocator.Locate(TestDatabases.BoxfordAddress);
+
+        // then
+        location.Should().NotBeNull();
+        location.CountryCode.Should().Be("GB");
+        location.City.Should().Be("Boxford");
+    }
+
+    [Fact]
+    public void should_reject_mismatched_database_types_at_startup_and_return_null_on_locate()
+    {
+        // given: ASN database placed at location slot and City database placed at ASN slot
+        Directory.CreateDirectory(DatabaseDirectory);
+        File.Copy(
+            TestDatabases.AssetPath(TestDatabases.AsnEdition),
+            Path.Combine(DatabaseDirectory, TestDatabases.CityEdition + ".mmdb"),
+            overwrite: true
+        );
+        File.Copy(
+            TestDatabases.AssetPath(TestDatabases.CityEdition),
+            Path.Combine(DatabaseDirectory, TestDatabases.AsnEdition + ".mmdb"),
+            overwrite: true
+        );
+        var geolocator = BuildProvider().GetRequiredService<IIpGeolocator>();
+
+        // when
+        var location = geolocator.Locate(TestDatabases.BoxfordAddress);
+
+        // then
+        location.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_return_null_when_a_database_file_has_corrupt_metadata()
+    {
+        // given: shifting metadata length triggers DeserializationException inside MaxMind.Db.Decoder
+        Directory.CreateDirectory(DatabaseDirectory);
+        File.WriteAllBytes(
+            Path.Combine(DatabaseDirectory, TestDatabases.CityEdition + ".mmdb"),
+            TestDatabases.WithDatabaseType(TestDatabases.CityEdition, "GeoIP2-Enterprise")
+        );
+        var geolocator = BuildProvider(options => options.AsnEditionId = null).GetRequiredService<IIpGeolocator>();
+
+        // when
+        var location = geolocator.Locate(TestDatabases.BoxfordAddress);
+
+        // then
+        location.Should().BeNull();
+    }
 }

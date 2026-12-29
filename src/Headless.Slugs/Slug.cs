@@ -51,6 +51,8 @@ public static class Slug
             text = text.Normalize(NormalizationForm.FormD);
         }
 
+        var replaced = false;
+
         foreach (var (value, replacement) in options.Replacements)
         {
             // string.Replace allocates a new string even when the token is absent; most inputs contain none
@@ -58,26 +60,63 @@ public static class Slug
             if (text.Contains(value, StringComparison.Ordinal))
             {
                 text = text.Replace(value, replacement, StringComparison.Ordinal);
+                replaced = true;
             }
+        }
+
+        if (replaced)
+        {
+            text = _RemoveLoneSurrogates(text);
         }
 
         var textLength = options.MaximumLength > 0 ? Math.Min(text.Length, options.MaximumLength) : text.Length;
         var sb = new StringBuilder(textLength);
         var hasPreviousDash = false;
+        var span = text.AsSpan();
+        var index = 0;
+        var skipCombiningDotAt = -1;
 
-        foreach (var rune in text.EnumerateRunes())
+        while (index < span.Length)
         {
+            var currentIndex = index;
+            _ = Rune.DecodeFromUtf16(span[index..], out var rune, out var charsConsumed);
+            index += charsConsumed;
+
+            if (currentIndex == skipCombiningDotAt)
+            {
+                skipCombiningDotAt = -1;
+
+                continue;
+            }
+
             if (options.IsAllowed(rune))
             {
+                // NFD splits 'İ' (U+0130) into 'I' + combining dot above (U+0307). In Turkic cultures lowercasing
+                // the bare 'I' would produce dotless 'ı'; restore U+0130 and consume that U+0307 so empty
+                // AllowedRanges does not emit a duplicate combining dot.
+                var runeToTransform = rune;
+
+                if (
+                    options.CasingTransformation == CasingTransformation.ToLowerCase
+                    && options.Culture is not null
+                    && rune.Value == 'I'
+                    && Rune.ToLower(rune, options.Culture) != new Rune('i')
+                    && _TryFindFollowingCombiningDotAbove(span, index, out var dotIndex)
+                )
+                {
+                    runeToTransform = new Rune('\u0130');
+                    skipCombiningDotAt = dotIndex;
+                }
+
                 var transformed = options.CasingTransformation switch
                 {
                     CasingTransformation.ToLowerCase => options.Culture is null
-                        ? Rune.ToLowerInvariant(rune)
-                        : Rune.ToLower(rune, options.Culture),
+                        ? Rune.ToLowerInvariant(runeToTransform)
+                        : Rune.ToLower(runeToTransform, options.Culture),
                     CasingTransformation.ToUpperCase => options.Culture is null
-                        ? Rune.ToUpperInvariant(rune)
-                        : Rune.ToUpper(rune, options.Culture),
-                    _ => rune,
+                        ? Rune.ToUpperInvariant(runeToTransform)
+                        : Rune.ToUpper(runeToTransform, options.Culture),
+                    _ => runeToTransform,
                 };
                 sb.Append(transformed);
                 hasPreviousDash = false;
@@ -117,9 +156,40 @@ public static class Slug
             }
         }
 
+        // A custom Separator may contain a lone surrogate; drop any before IsNormalized/Normalize.
+        text = _RemoveLoneSurrogates(text);
+
         // Skip the final NFC allocation when the result is already NFC (the common case once disallowed
         // characters have been collapsed); IsNormalized short-circuits to the identical result.
         return text.IsNormalized(NormalizationForm.FormC) ? text : text.Normalize(NormalizationForm.FormC);
+    }
+
+    private static bool _TryFindFollowingCombiningDotAbove(ReadOnlySpan<char> span, int start, out int dotIndex)
+    {
+        var i = start;
+
+        while (i < span.Length)
+        {
+            var runeStart = i;
+            _ = Rune.DecodeFromUtf16(span[i..], out var next, out var consumed);
+            i += consumed;
+
+            if (next.Value == '\u0307')
+            {
+                dotIndex = runeStart;
+
+                return true;
+            }
+
+            if (CharUnicodeInfo.GetUnicodeCategory(next.Value) != UnicodeCategory.NonSpacingMark)
+            {
+                break;
+            }
+        }
+
+        dotIndex = -1;
+
+        return false;
     }
 
     private static bool _EndsWith(StringBuilder stringBuilder, string suffix)

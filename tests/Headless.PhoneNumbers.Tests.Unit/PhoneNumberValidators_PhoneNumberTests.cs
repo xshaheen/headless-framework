@@ -31,7 +31,6 @@ public sealed class PhoneNumberValidatorsPhoneNumberTests
     [InlineData(20, "10-615-34567")]
     [InlineData(20, "10 615 34567")]
     [InlineData(20, "(10) 615 34567")]
-    [InlineData(20, "10AA-6153456")]
     public void should_not_have_error_when_phone_number_is_valid(int countryCode, string phoneNumber)
     {
         var model = new TestModel(countryCode, phoneNumber);
@@ -43,6 +42,7 @@ public sealed class PhoneNumberValidatorsPhoneNumberTests
     [InlineData(20, "invalid-phone-number")]
     [InlineData(20, "133333333613567")]
     [InlineData(20, "161534333567")]
+    [InlineData(20, "10AA-6153456")]
     public void should_have_error_when_phone_number_is_invalid(int countryCode, string phoneNumber)
     {
         var model = new TestModel(countryCode, phoneNumber);
@@ -58,5 +58,23 @@ public sealed class PhoneNumberValidatorsPhoneNumberTests
         var error = result.Errors.ToValidationErrors()["phoneNumber"].Single();
 
         error.Params.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(2, "01061534567")]
+    [InlineData(4, "47911123456")]
+    [InlineData(-20, "1061534567")]
+    [InlineData(20, "+442079460958")]
+    public void should_reject_invalid_or_mismatched_country_code_with_invalid_country_code_error(
+        int countryCode,
+        string phoneNumber
+    )
+    {
+        var result = _sut.TestValidate(new TestModel(countryCode, phoneNumber));
+
+        result
+            .ShouldHaveValidationErrorFor(x => x.PhoneNumber)
+            .Only()
+            .WithErrorCode(Headless.FluentValidation.FluentValidatorErrors.Codes.InvalidCountryCode);
     }
 }
