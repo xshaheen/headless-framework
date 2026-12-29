@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.UnitOfWork;
@@ -898,14 +899,14 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             matching.Add(s.SessionId);
         }
 
-        var revoked = 0;
-
-        foreach (var id in matching)
-        {
-            revoked += _RevokeWithDescendantsLocked(rows, id, reason, revocationDetail, revokedBySubjectId, now);
-        }
-
-        return revoked;
+        return _RevokeWithDescendantsLocked(
+            rows,
+            CollectionsMarshal.AsSpan(matching),
+            reason,
+            revocationDetail,
+            revokedBySubjectId,
+            now
+        );
     }
 
     private static bool _IsChainActiveLocked(IRowView<SessionStoreRecord> rows, Guid sessionId, DateTimeOffset now)
@@ -944,35 +945,49 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         string? revocationDetail,
         string? revokedBySubjectId,
         DateTimeOffset now
+    ) => _RevokeWithDescendantsLocked(rows, [rootSessionId], reason, revocationDetail, revokedBySubjectId, now);
+
+    private static int _RevokeWithDescendantsLocked(
+        IRowView<SessionStoreRecord> rows,
+        ReadOnlySpan<Guid> rootSessionIds,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        DateTimeOffset now
     )
     {
         var revoked = 0;
-        var queue = new Queue<(Guid Id, SessionRevocationReason Reason, bool IsRoot)>();
-        queue.Enqueue((rootSessionId, reason, IsRoot: true));
+        var queue = new Queue<(Guid Id, bool IsRoot)>();
+
+        // Revoke directly matching roots first so a matching descendant keeps the requested reason and detail
+        // instead of being overwritten by ParentSessionRevoked from an ancestor root.
+        foreach (var rootId in rootSessionIds)
+        {
+            if (_TryRevokeRowLocked(rows, rootId, reason, revocationDetail, isRoot: true, revokedBySubjectId, now))
+            {
+                revoked++;
+            }
+
+            queue.Enqueue((rootId, IsRoot: true));
+        }
 
         while (queue.Count > 0)
         {
-            var (currentId, currentReason, isRoot) = queue.Dequeue();
+            var (currentId, isRoot) = queue.Dequeue();
 
-            if (rows.Find(currentId) is { Session.IsRevoked: false })
-            {
-                rows.Write(
+            if (
+                !isRoot
+                && _TryRevokeRowLocked(
+                    rows,
                     currentId,
-                    // A unit applies this at commit, when the session may have ended or been purged since.
-                    current =>
-                        current is { Session.IsRevoked: false }
-                            ? current with
-                            {
-                                Session = current.Session with
-                                {
-                                    RevokedAt = now,
-                                    RevocationReason = currentReason,
-                                    RevocationDetail = isRoot ? revocationDetail : current.Session.RevocationDetail,
-                                    RevokedBySubjectId = revokedBySubjectId ?? current.Session.RevokedBySubjectId,
-                                },
-                            }
-                            : null
-                );
+                    SessionRevocationReason.ParentSessionRevoked,
+                    revocationDetail: null,
+                    isRoot: false,
+                    revokedBySubjectId,
+                    now
+                )
+            )
+            {
                 revoked++;
             }
 
@@ -980,14 +995,48 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             {
                 if (!candidate.Session.IsRevoked && candidate.Session.Impersonation?.ImpersonatorSessionId == currentId)
                 {
-                    queue.Enqueue(
-                        (candidate.Session.SessionId, SessionRevocationReason.ParentSessionRevoked, IsRoot: false)
-                    );
+                    queue.Enqueue((candidate.Session.SessionId, IsRoot: false));
                 }
             }
         }
 
         return revoked;
+    }
+
+    private static bool _TryRevokeRowLocked(
+        IRowView<SessionStoreRecord> rows,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        bool isRoot,
+        string? revokedBySubjectId,
+        DateTimeOffset now
+    )
+    {
+        if (rows.Find(sessionId) is not { Session.IsRevoked: false })
+        {
+            return false;
+        }
+
+        rows.Write(
+            sessionId,
+            // A unit applies this at commit, when the session may have ended or been purged since.
+            current =>
+                current is { Session.IsRevoked: false }
+                    ? current with
+                    {
+                        Session = current.Session with
+                        {
+                            RevokedAt = now,
+                            RevocationReason = reason,
+                            RevocationDetail = isRoot ? revocationDetail : current.Session.RevocationDetail,
+                            RevokedBySubjectId = revokedBySubjectId ?? current.Session.RevokedBySubjectId,
+                        },
+                    }
+                    : null
+        );
+
+        return true;
     }
 
     private void _EvictIfAtCapacityLocked(DateTimeOffset now)

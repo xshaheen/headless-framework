@@ -205,6 +205,44 @@ public sealed class RelationalStoreEdgeCaseTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Theory]
+    [InlineData("PostgreSQL")]
+    [InlineData("SQL Server")]
+    public void should_clamp_idle_expires_at_to_absolute_expires_at_in_uncapped_session_insert_sql(string displayName)
+    {
+        SqlInsert? capturedInsert = null;
+        var dialect = _CreateDialect(_ => []);
+        dialect.DisplayName.Returns(displayName);
+        dialect
+            .Render(Arg.Any<SqlInsert>())
+            .Returns(call =>
+            {
+                capturedInsert = call.Arg<SqlInsert>();
+                return $"INSERT:{capturedInsert.Table}";
+            });
+
+        _ = new RelationalSessionStore(
+            dialect,
+            new TestRelationalOptions(),
+            new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)),
+            "Headless.Authentication.Test"
+        );
+
+        capturedInsert.Should().NotBeNull();
+        var columns = capturedInsert!.Columns.ToList();
+        var values = capturedInsert.Values.ToList();
+        var idleIndex = columns.IndexOf("idleexpiresat");
+        var absoluteIndex = columns.IndexOf("absoluteexpiresat");
+
+        idleIndex.Should().BeGreaterThanOrEqualTo(0);
+        absoluteIndex.Should().BeGreaterThanOrEqualTo(0);
+
+        var idleExpr = $"SHIFT({SqlDialectTokens.Now}, @IdleLifetime)";
+        var absoluteExpr = $"SHIFT({SqlDialectTokens.Now}, @AbsoluteLifetime)";
+        values[absoluteIndex].Should().Be(absoluteExpr);
+        values[idleIndex].Should().Be($"CASE WHEN {idleExpr} < {absoluteExpr} THEN {idleExpr} ELSE {absoluteExpr} END");
+    }
+
     private static ISqlDialect _CreateDialect(Func<string, IReadOnlyList<object?[]>> execute)
     {
         var dialect = Substitute.For<ISqlDialect>();

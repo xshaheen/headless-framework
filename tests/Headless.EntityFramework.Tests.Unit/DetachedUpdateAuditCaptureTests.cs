@@ -143,6 +143,80 @@ public sealed class DetachedUpdateAuditCaptureTests : TestBase
         entry.NewValues.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, object?>("Amount", 42m));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task should_keep_unknown_original_values_when_accept_all_changes_on_success_is_false(
+        bool synchronous,
+        bool explicitTransaction
+    )
+    {
+        var store = new RecordingStore();
+        await using var harness = await Harness.CreateAsync(store);
+
+        var id = Guid.CreateVersion7();
+        await using (var seedScope = harness.CreateScope())
+        {
+            var seedDb = seedScope.ServiceProvider.GetRequiredService<DetachedAuditDbContext>();
+            seedDb.Orders.Add(
+                new AuditedOrder
+                {
+                    Id = id,
+                    CustomerName = "Real",
+                    Amount = 10m,
+                    Email = "real@example.com",
+                    Secret = "s1",
+                    Phone = "555-0001",
+                }
+            );
+            await seedDb.SaveChangesAsync(AbortToken);
+        }
+
+        store.Saved.Clear();
+
+        await using var scope = harness.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DetachedAuditDbContext>();
+
+        await using var transaction = explicitTransaction ? await db.Database.BeginTransactionAsync(AbortToken) : null;
+
+        // Attach a stub with an unverified value ("Fake") while the database holds "Real".
+        var stub = new AuditedOrder
+        {
+            Id = id,
+            CustomerName = "Fake",
+            Amount = 10m,
+        };
+        db.Attach(stub);
+        stub.CustomerName = "First";
+
+        _ = synchronous
+            ? db.SaveChanges(acceptAllChangesOnSuccess: false)
+            : await db.SaveChangesAsync(acceptAllChangesOnSuccess: false, AbortToken);
+
+        store.Saved.Should().ContainSingle().Which.OldValues.Should().BeNull();
+        store.Saved.Clear();
+
+        // Save 1 did not call AcceptAllChanges(), so OriginalValues["CustomerName"] is still "Fake".
+        // Save 2 must still omit OldValues instead of fabricating OldValues["CustomerName"] = "Fake".
+        stub.CustomerName = "Second";
+
+        _ = synchronous
+            ? db.SaveChanges(acceptAllChangesOnSuccess: true)
+            : await db.SaveChangesAsync(acceptAllChangesOnSuccess: true, AbortToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        var secondEntry = store.Saved.Should().ContainSingle().Subject;
+        secondEntry.OldValues.Should().BeNull();
+        secondEntry.ChangedFields.Should().Contain("CustomerName");
+        secondEntry.NewValues!["CustomerName"].Should().Be("Second");
+    }
+
     [Fact]
     public async Task should_keep_no_op_suppression_for_queried_entities_and_forget_detached_state_on_detach_clear_and_pool_return()
     {

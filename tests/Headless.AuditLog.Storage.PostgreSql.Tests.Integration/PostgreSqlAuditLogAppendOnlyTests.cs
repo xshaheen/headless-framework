@@ -36,7 +36,10 @@ public sealed class PostgreSqlAuditLogAppendOnlyTests(PostgreSqlAuditLogFixture 
             );
 
         // then
-        (await act.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be("42501");
+        var fault = (await act.Should().ThrowAsync<PostgresException>()).Which;
+        fault.SqlState.Should().Be("42501");
+        fault.SchemaName.Should().Be(_Schema);
+        fault.TableName.Should().Be("audit_log_entries");
         (await PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(1);
     }
 

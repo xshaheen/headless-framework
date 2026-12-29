@@ -828,6 +828,244 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
     }
 
     [Fact]
+    public async Task should_preserve_requested_reason_and_detail_on_matching_descendant_during_revoke_all()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var now = host.TimeProvider.GetUtcNow();
+
+        // Chain: root (same-subject) -> selfChild (same-subject)
+        //        root (same-subject) -> hop1 (other-subject) -> hop2 (same-subject) -> hop3 (leaf-subject)
+        var root = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("same-subject", "t1", now) },
+            AbortToken
+        );
+        var selfChild = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = root.Session.SessionId,
+                    TargetSubject = _MakeSubject("same-subject", "t1", now),
+                    Reason = "Direct descendant with matching subject",
+                },
+                AbortToken
+            )
+        ).Session!;
+        var hop1 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = root.Session.SessionId,
+                    TargetSubject = _MakeSubject("other-subject", "t1", now),
+                    Reason = "Intermediate non-matching subject",
+                },
+                AbortToken
+            )
+        ).Session!;
+        var hop2 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = hop1.Session.SessionId,
+                    TargetSubject = _MakeSubject("same-subject", "t1", now),
+                    Reason = "Multi-hop descendant with matching subject",
+                },
+                AbortToken
+            )
+        ).Session!;
+        var hop3 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = hop2.Session.SessionId,
+                    TargetSubject = _MakeSubject("leaf-subject", "t1", now),
+                    Reason = "Non-matching leaf under matching descendant",
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        var revokedCount = await sessions.RevokeAllForSubjectAsync(
+            "same-subject",
+            "t1",
+            SessionRevocationReason.AdminRevoked,
+            revocationDetail: "Account compromised",
+            revokedBySubjectId: "sec-ops",
+            cancellationToken: AbortToken
+        );
+
+        revokedCount.Should().Be(5);
+
+        foreach (
+            var matchingId in new[] { root.Session.SessionId, selfChild.Session.SessionId, hop2.Session.SessionId }
+        )
+        {
+            var row = await sessions.GetAsync(matchingId, AbortToken);
+            row.Should().NotBeNull();
+            row!.IsRevoked.Should().BeTrue();
+            row.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+            row.RevocationDetail.Should().Be("Account compromised");
+            row.RevokedBySubjectId.Should().Be("sec-ops");
+        }
+
+        foreach (var cascadedId in new[] { hop1.Session.SessionId, hop3.Session.SessionId })
+        {
+            var row = await sessions.GetAsync(cascadedId, AbortToken);
+            row.Should().NotBeNull();
+            row!.IsRevoked.Should().BeTrue();
+            row.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+            row.RevocationDetail.Should().BeNull();
+            row.RevokedBySubjectId.Should().Be("sec-ops");
+        }
+
+        // Excluding a child session still cascades ParentSessionRevoked when its parent is revoked.
+        var root2 = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("except-subject", "t1", now) },
+            AbortToken
+        );
+        var child2 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = root2.Session.SessionId,
+                    TargetSubject = _MakeSubject("except-subject", "t1", now),
+                    Reason = "Excluded descendant",
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        var revokedExcept = await sessions.RevokeAllForSubjectAsync(
+            "except-subject",
+            "t1",
+            SessionRevocationReason.AdminRevoked,
+            revocationDetail: "Parent revoked",
+            revokedBySubjectId: "sec-ops",
+            exceptSessionId: child2.Session.SessionId,
+            cancellationToken: AbortToken
+        );
+
+        revokedExcept.Should().Be(2);
+        var root2Row = await sessions.GetAsync(root2.Session.SessionId, AbortToken);
+        root2Row!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        root2Row.RevocationDetail.Should().Be("Parent revoked");
+        var child2Row = await sessions.GetAsync(child2.Session.SessionId, AbortToken);
+        child2Row!.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+        child2Row.RevocationDetail.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_allow_refresh_custom_idle_lifetime_above_class_default_up_to_session_absolute_expiry()
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.StandardIdleLifetime = TimeSpan.FromDays(7);
+            s.StandardAbsoluteLifetime = TimeSpan.FromDays(30);
+        });
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("extended-idle-user", "t1", host.TimeProvider.GetUtcNow()),
+                LifetimeClass = SessionLifetimeClass.Standard,
+                CustomIdleLifetime = TimeSpan.FromDays(10),
+                CustomAbsoluteLifetime = TimeSpan.FromDays(60),
+            },
+            AbortToken
+        );
+
+        // CustomIdleLifetime between static class default (30d) and the session's actual AbsoluteExpiresAt (60d).
+        var refreshed = await sessions.RefreshAsync(
+            new SessionRefreshRequest
+            {
+                RefreshToken = issued.RefreshToken,
+                CustomIdleLifetime = TimeSpan.FromDays(45),
+            },
+            AbortToken
+        );
+
+        refreshed.Succeeded.Should().BeTrue();
+        refreshed.Session.Should().NotBeNull();
+        refreshed.Session!.RotatedAt.Should().NotBeNull();
+        (refreshed.Session.IdleExpiresAt - refreshed.Session.RotatedAt!.Value).Should().Be(TimeSpan.FromDays(45));
+        refreshed.Session.IdleExpiresAt.Should().BeBefore(refreshed.Session.AbsoluteExpiresAt);
+
+        // CustomIdleLifetime exceeding the session's actual AbsoluteExpiresAt is still clamped by the store.
+        var clamped = await sessions.RefreshAsync(
+            new SessionRefreshRequest
+            {
+                RefreshToken = refreshed.RefreshToken!,
+                CustomIdleLifetime = TimeSpan.FromDays(90),
+            },
+            AbortToken
+        );
+
+        clamped.Succeeded.Should().BeTrue();
+        clamped.Session!.IdleExpiresAt.Should().Be(clamped.Session.AbsoluteExpiresAt);
+
+        // Omitting CustomIdleLifetime still uses the class default idle lifetime.
+        var defaultIdle = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = clamped.RefreshToken! },
+            AbortToken
+        );
+
+        defaultIdle.Succeeded.Should().BeTrue();
+        (defaultIdle.Session!.IdleExpiresAt - defaultIdle.Session.RotatedAt!.Value).Should().Be(TimeSpan.FromDays(7));
+    }
+
+    [Fact]
+    public async Task should_clamp_idle_expires_at_to_absolute_expires_at_on_direct_store_create_without_cap()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<ISessionStore>();
+
+        var clamped = await store.CreateAsync(
+            new SessionStoreCreateRequest
+            {
+                SessionId = Guid.NewGuid(),
+                TenantId = "t1",
+                SubjectId = "direct-store-user",
+                LifetimeClass = SessionLifetimeClass.Standard,
+                AllowRefresh = true,
+                SessionSalt = new byte[32],
+                KeyId = "v1",
+                IdleLifetime = TimeSpan.FromHours(2),
+                AbsoluteLifetime = TimeSpan.FromHours(1),
+                AbsoluteExpiresAtCap = null,
+                FactorProofs = [],
+            },
+            AbortToken
+        );
+
+        clamped.Session.IdleExpiresAt.Should().Be(clamped.Session.AbsoluteExpiresAt);
+
+        var unclamped = await store.CreateAsync(
+            new SessionStoreCreateRequest
+            {
+                SessionId = Guid.NewGuid(),
+                TenantId = "t1",
+                SubjectId = "direct-store-user",
+                LifetimeClass = SessionLifetimeClass.Standard,
+                AllowRefresh = true,
+                SessionSalt = new byte[32],
+                KeyId = "v1",
+                IdleLifetime = TimeSpan.FromMinutes(30),
+                AbsoluteLifetime = TimeSpan.FromHours(1),
+                AbsoluteExpiresAtCap = null,
+                FactorProofs = [],
+            },
+            AbortToken
+        );
+
+        unclamped.Session.IdleExpiresAt.Should().BeBefore(unclamped.Session.AbsoluteExpiresAt);
+    }
+
+    [Fact]
     public async Task should_keep_a_revocation_and_a_challenge_when_a_callers_transaction_scope_rolls_back()
     {
         await using var host = await CreateHostAsync();

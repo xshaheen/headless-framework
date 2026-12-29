@@ -32,10 +32,12 @@ internal static class ArgumentValidation
             return null;
         }
 
+        var targetType = Nullable.GetUnderlyingType(type) ?? type;
+
         // Closed once here so each request validates through the typed IValidator<T> contract instead of the
         // non-generic one a custom validator may not implement.
-        return isService.IsService(typeof(IValidator<>).MakeGenericType(type))
-            ? _ValidateMethod.MakeGenericMethod(type).CreateDelegate<ArgumentValidator>()
+        return isService.IsService(typeof(IValidator<>).MakeGenericType(targetType))
+            ? _ValidateMethod.MakeGenericMethod(targetType).CreateDelegate<ArgumentValidator>()
             : null;
     }
 

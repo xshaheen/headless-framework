@@ -129,7 +129,10 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
         var act = () => _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
 
         // then - the recorded trigger step is unchanged, so the start passed, and the new step closed the setting
-        await act.Should().ThrowAsync<PostgresException>();
+        var fault = (await act.Should().ThrowAsync<PostgresException>()).Which;
+        fault.SqlState.Should().Be(PostgresErrorCodes.InsufficientPrivilege);
+        fault.SchemaName.Should().Be(_Schema);
+        fault.TableName.Should().Be(_Table);
         (await _ActionsAsync()).Should().Equal("expired");
     }
 

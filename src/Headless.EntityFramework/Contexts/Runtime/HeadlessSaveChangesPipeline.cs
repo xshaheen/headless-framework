@@ -1273,13 +1273,15 @@ internal sealed class HeadlessSaveChangesPipeline(
         saveContext.ReleaseStampOverrides();
 
         if (
-            saveContext.SavedWithoutOriginals is { Count: > 0 } savedWithoutOriginals
+            acceptAllChangesOnSuccess
+            && saveContext.SavedWithoutOriginals is { Count: > 0 } savedWithoutOriginals
             && context is IHeadlessDbContextRuntimeOwner owner
         )
         {
             owner.Runtime.ForgetUnknownOriginalValues(savedWithoutOriginals);
-            saveContext.SavedWithoutOriginals = null;
         }
+
+        saveContext.SavedWithoutOriginals = null;
     }
 
     private void _CompleteCommittedSave(
@@ -1296,6 +1298,14 @@ internal sealed class HeadlessSaveChangesPipeline(
                 // Detach audit rows before AcceptAllChanges so EF avoids snapshotting JSON it is about to discard.
                 auditPersistence.ReleaseEntries(auditSave);
                 context.ChangeTracker.AcceptAllChanges();
+
+                if (
+                    saveContext.SavedWithoutOriginals is { Count: > 0 } savedWithoutOriginals
+                    && context is IHeadlessDbContextRuntimeOwner owner
+                )
+                {
+                    owner.Runtime.ForgetUnknownOriginalValues(savedWithoutOriginals);
+                }
             }
         }
         catch (Exception exception)

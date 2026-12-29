@@ -62,14 +62,22 @@ internal class EfAuditLogRetention<TContext>(
 
         if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)
         {
-            return await PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken).ConfigureAwait(false);
+            return await RelationalAuditLogCancellation
+                .ObserveAsync(PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
         // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
         // returns only that batch's count; the purge is repeated until nothing is left either way.
-        return await context
-            .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
+        return await RelationalAuditLogCancellation
+            .ObserveAsync(
+                context.RunStatementAsync(
+                    ct => RelationalAuditLogCancellation.ObserveAsync(_PurgeAsync(context, cutoff, limit, ct), ct),
+                    cancellationToken
+                ),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

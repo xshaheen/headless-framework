@@ -132,9 +132,10 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
         var act = () => PostgreSqlTestDatabase.ExecuteAsync(fixture.ConnectionString, statement, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<PostgresException>())
-            .Which.SqlState.Should()
-            .Be(PostgresErrorCodes.InsufficientPrivilege);
+        var fault = (await act.Should().ThrowAsync<PostgresException>()).Which;
+        fault.SqlState.Should().Be(PostgresErrorCodes.InsufficientPrivilege);
+        fault.SchemaName.Should().Be(_Schema);
+        fault.TableName.Should().Be("audit_log_entries");
         (await _ActionsAsync()).Should().Equal("entity.created");
     }
 

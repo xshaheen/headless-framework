@@ -171,20 +171,30 @@ internal static class SessionRequests
         long presentedGeneration
     )
     {
+        TimeSpan idle;
+
         if (request.CustomIdleLifetime is { } customIdle)
         {
-            _ = RequirePositiveDuration(customIdle, nameof(request.CustomIdleLifetime), "Session CustomIdleLifetime");
+            // Keep the caller's override unclamped by the static class AbsoluteLifetime default; the store clamps
+            // IdleExpiresAt against the session's actual AbsoluteExpiresAt.
+            idle = RequirePositiveDuration(
+                customIdle,
+                nameof(request.CustomIdleLifetime),
+                "Session CustomIdleLifetime"
+            );
         }
+        else
+        {
+            // Preserve the lifetime class and account type chosen at sign-in across every rotation.
+            (idle, _) = options.ResolveLifetimes(
+                session.LifetimeClass,
+                session.AccountType,
+                customIdle: null,
+                customAbsolute: null
+            );
 
-        // Preserve the lifetime class and account type chosen at sign-in across every rotation.
-        var (idle, _) = options.ResolveLifetimes(
-            session.LifetimeClass,
-            session.AccountType,
-            customIdle: request.CustomIdleLifetime,
-            customAbsolute: null
-        );
-
-        idle = RequirePositiveDuration(idle, nameof(request.CustomIdleLifetime), "Session idle lifetime");
+            idle = RequirePositiveDuration(idle, nameof(request.CustomIdleLifetime), "Session idle lifetime");
+        }
         var graceWindow = _ValidateGraceWindow(
             request.CustomGraceWindow ?? options.GraceWindow,
             nameof(request.CustomGraceWindow)

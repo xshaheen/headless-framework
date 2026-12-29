@@ -322,6 +322,126 @@ public sealed class EfStoreSaveTests : TestBase
         (await reader.Set<Row>().CountAsync(AbortToken)).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_suppress_ambient_transaction_scope_during_transactional_write(bool retrying)
+    {
+        // given
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        await using var services = _CreateServices(options => options.UseSqlite(connection, sqlite =>
+            {
+                if (retrying)
+                {
+                    sqlite.ExecutionStrategy(dependencies => new RetryingStrategy(dependencies));
+                }
+            }));
+        var factory = services.GetRequiredService<IDbContextFactory<PlainDbContext>>();
+        await using (var setup = await factory.CreateDbContextAsync(AbortToken))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        Transaction? observedInsideWrite = null;
+
+        // when: caller opens a TransactionScope and lets it roll back without calling Complete()
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var outer = Transaction.Current;
+            outer.Should().NotBeNull();
+
+            await factory.WriteInTransactionAsync(
+                async (context, ct) =>
+                {
+                    observedInsideWrite = Transaction.Current;
+                    context.Add(new Row { Id = Guid.NewGuid() });
+                    await context.SaveChangesAsync(ct);
+                },
+                AbortToken
+            );
+
+            Transaction.Current.Should().Be(outer);
+        }
+
+        // then
+        observedInsideWrite.Should().BeNull();
+        await using var reader = await factory.CreateDbContextAsync(AbortToken);
+        (await reader.Set<Row>().CountAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_leave_disposed_ambient_transaction_after_thread_bound_scope_in_transactional_write(
+        bool isCompleted
+    )
+    {
+        await using var services = _CreateServices();
+        var factory = services.GetRequiredService<IDbContextFactory<PlainDbContext>>();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Run on a dedicated thread so a regression cannot poison a shared ThreadPool thread for other tests.
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource();
+                var ranOutside = false;
+                Task call;
+
+                using (var outer = new TransactionScope())
+                {
+                    var callers = Transaction.Current;
+
+                    if (isCompleted)
+                    {
+                        outer.Complete();
+                    }
+
+                    call = factory.WriteInTransactionAsync(
+                        async (_, _) =>
+                        {
+                            ranOutside = Transaction.Current is null;
+                            started.SetResult();
+                            await release.Task.ConfigureAwait(false);
+                        },
+                        AbortToken
+                    );
+
+                    if (!isCompleted)
+                    {
+                        Transaction.Current.Should().Be(callers);
+                    }
+                }
+
+                started.Task.GetAwaiter().GetResult();
+                release.SetResult();
+                call.GetAwaiter().GetResult();
+                ranOutside.Should().BeTrue();
+                Transaction.Current.Should().BeNull();
+
+                // Constructing a new scope on the same thread must not observe the disposed outer transaction.
+                using var next = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+                Transaction.Current.Should().NotBeNull();
+                done.SetResult();
+            }
+#pragma warning disable CA1031 // Captures any failure from the dedicated thread so the test surfaces it cleanly.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                done.SetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+
+        thread.Start();
+        await done.Task.WaitAsync(AbortToken);
+    }
+
     private async Task<int> _FailCommitAsync<TContext>(IDbContextFactory<TContext> factory)
         where TContext : DbContext
     {

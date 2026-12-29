@@ -31,6 +31,8 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
             );
         sql.Should().NotContain("SECURITY DEFINER");
         sql.Should().Contain("""DROP FUNCTION IF EXISTS "headless"."audit_log_entries_purge";""");
+        sql.Should().Contain("SCHEMA = TG_TABLE_SCHEMA");
+        sql.Should().Contain("TABLE = TG_TABLE_NAME");
     }
 
     [Fact]
@@ -69,6 +71,8 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
         sql.Should().Contain("SECURITY DEFINER SET search_path = pg_catalog, pg_temp");
         sql.Should().Contain("make_interval(secs => 2592000)");
         sql.Should().Contain("""REVOKE ALL ON FUNCTION "headless"."audit_log_entries_purge" FROM PUBLIC;""");
+        sql.Should().Contain("SCHEMA = TG_TABLE_SCHEMA");
+        sql.Should().Contain("TABLE = TG_TABLE_NAME");
     }
 
     [Fact]

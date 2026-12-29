@@ -133,7 +133,12 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         {
             if (
                 context.Arguments[i] is null
-                && (parameters is null || i >= parameters.Length || parameters[i].ParameterType == typeof(TRequest))
+                && (
+                    parameters is null
+                    || i >= parameters.Length
+                    || (Nullable.GetUnderlyingType(parameters[i].ParameterType) ?? parameters[i].ParameterType)
+                        == typeof(TRequest)
+                )
             )
             {
                 return true;

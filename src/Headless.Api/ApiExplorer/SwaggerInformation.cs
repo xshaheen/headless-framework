@@ -172,7 +172,11 @@ public static class SwaggerInformation
           "instance": "/api/items",
           "version": "1.0.0",
           "timestamp": "2020-12-05T04:34:18.4905013Z",
-          "traceId": "00-cab22f03e1c1ee48b7282e9d89472179-3657eeaaf6f37142-00"
+          "traceId": "00-cab22f03e1c1ee48b7282e9d89472179-3657eeaaf6f37142-00",
+          "error": {
+            "code": "g:invalid_request",
+            "message": "The request body is empty or could not be understood by the server due to malformed syntax."
+          }
         }
         ```
 

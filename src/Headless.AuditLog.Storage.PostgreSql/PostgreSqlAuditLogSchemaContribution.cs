@@ -20,6 +20,8 @@ internal static class PostgreSqlAuditLogSchemaContribution
     public const string PartitionsStepVersion = "5";
     public const string CorrelationWidthStepVersion = "6";
     public const string PartitionsEnsureAttachmentStepVersion = "7";
+    public const string AppendOnlyFaultMetadataStepVersion = "8";
+    public const string OwnerAppendOnlyFaultMetadataStepVersion = "9";
 
     public static SchemaContribution Create(
         PostgreSqlAuditLogOptions providerOptions,
@@ -173,6 +175,30 @@ internal static class PostgreSqlAuditLogSchemaContribution
                     PartitionsEnsureAttachmentStepVersion,
                     "Check pg_inherits when ensuring audit log partitions.",
                     PostgreSqlAuditLogSql.EnsurePartitionsFunctionSql(auditLogTable.Schema, tableName)
+                )
+            );
+        }
+
+        // Steps 3 and 4 shipped without SCHEMA/TABLE in the trigger RAISE EXCEPTION; separate steps keep both
+        // released checksums intact and allow upgrading from SessionSetting to Owner without altering step 8.
+        if (storageOptions.AppendOnly)
+        {
+            steps.Add(
+                new(
+                    AppendOnlyFaultMetadataStepVersion,
+                    "Include schema and table metadata in append-only trigger refusals.",
+                    PostgreSqlAuditLogSql.AppendOnlyFunctionSql(auditLogTable.Schema, tableName)
+                )
+            );
+        }
+
+        if (storageOptions.PurgeAuthority is AuditLogPurgeAuthority.Owner)
+        {
+            steps.Add(
+                new(
+                    OwnerAppendOnlyFaultMetadataStepVersion,
+                    "Include schema and table metadata in owner append-only trigger refusals.",
+                    PostgreSqlAuditLogSql.OwnerAppendOnlyFunctionSql(auditLogTable.Schema, tableName)
                 )
             );
         }

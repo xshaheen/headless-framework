@@ -149,8 +149,6 @@ internal static class PostgreSqlAuditLogSql
     public static string OwnerPurge(string schema, string table, TimeSpan? minimumRetention)
     {
         var function = Qualify(schema, AppendOnlyTrigger(table));
-        var purge = Qualify(schema, PurgeFunction(table));
-        var qualified = Qualify(schema, table);
 
         // The trigger function runs as the role that issued the statement. Inside the purge function that role is the
         // function's owner, so the setting alone no longer passes: a login that sets it and deletes directly is not
@@ -168,6 +166,82 @@ internal static class PostgreSqlAuditLogSql
                     USING ERRCODE = 'insufficient_privilege';
             END;
             $headless$;
+            {OwnerPurgeFunctionSql(schema, table, minimumRetention)}
+            """;
+    }
+
+    /// <summary>
+    /// Replaces the session-setting append-only trigger function so refusals populate PostgreSQL's
+    /// <c>SCHEMA</c> and <c>TABLE</c> error fields (read by <c>PostgresException.SchemaName</c> and
+    /// <c>PostgresException.TableName</c>), without altering step 3's released checksum.
+    /// </summary>
+    public static string AppendOnlyFunctionSql(string schema, string table)
+    {
+        var function = Qualify(schema, AppendOnlyTrigger(table));
+
+        return $"""
+            CREATE OR REPLACE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $headless$
+            BEGIN
+                IF TG_OP = 'DELETE' AND pg_catalog.current_setting('{AuditLogStorageNames.PurgeSetting}', true) = 'on' THEN
+                    RETURN OLD;
+                END IF;
+                RAISE EXCEPTION 'The audit log table %.% is append-only: % is not allowed.', TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
+                    USING ERRCODE = 'insufficient_privilege',
+                          SCHEMA = TG_TABLE_SCHEMA,
+                          TABLE = TG_TABLE_NAME;
+            END;
+            $headless$;
+            """;
+    }
+
+    /// <summary>
+    /// Replaces the owner-authority append-only trigger function so refusals populate PostgreSQL's
+    /// <c>SCHEMA</c> and <c>TABLE</c> error fields, without altering step 4's released checksum.
+    /// </summary>
+    public static string OwnerAppendOnlyFunctionSql(string schema, string table)
+    {
+        var function = Qualify(schema, AppendOnlyTrigger(table));
+
+        return $"""
+            CREATE OR REPLACE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $headless$
+            BEGIN
+                IF TG_OP = 'DELETE'
+                    AND pg_catalog.current_setting('{AuditLogStorageNames.PurgeSetting}', true) = 'on'
+                    AND pg_catalog.pg_has_role((SELECT c.relowner FROM pg_catalog.pg_class AS c WHERE c.oid = TG_RELID), 'USAGE')
+                THEN
+                    RETURN OLD;
+                END IF;
+                RAISE EXCEPTION 'The audit log table %.% is append-only: % is not allowed.', TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
+                    USING ERRCODE = 'insufficient_privilege',
+                          SCHEMA = TG_TABLE_SCHEMA,
+                          TABLE = TG_TABLE_NAME;
+            END;
+            $headless$;
+            """;
+    }
+
+    /// <summary>Creates the row and statement triggers that invoke the append-only trigger function.</summary>
+    public static string AppendOnlyTriggersSql(string schema, string table)
+    {
+        var name = AppendOnlyTrigger(table);
+        var function = Qualify(schema, name);
+        var qualified = Qualify(schema, table);
+
+        return $"""
+            DROP TRIGGER IF EXISTS "{name}" ON {qualified};
+            CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON {qualified} FOR EACH ROW EXECUTE FUNCTION {function}();
+            DROP TRIGGER IF EXISTS "{name}_truncate" ON {qualified};
+            CREATE TRIGGER "{name}_truncate" BEFORE TRUNCATE ON {qualified} FOR EACH STATEMENT EXECUTE FUNCTION {function}();
+            """;
+    }
+
+    /// <summary>Creates the owner-authority <c>{table}_purge</c> function and revokes <c>PUBLIC</c> execute rights.</summary>
+    public static string OwnerPurgeFunctionSql(string schema, string table, TimeSpan? minimumRetention)
+    {
+        var purge = Qualify(schema, PurgeFunction(table));
+        var qualified = Qualify(schema, table);
+
+        return $"""
             CREATE OR REPLACE FUNCTION {purge}(p_cutoff {qualified}."created_at"%TYPE, p_limit integer) RETURNS integer
                 {_OwnerFunctionSettings} AS $headless$
             DECLARE
