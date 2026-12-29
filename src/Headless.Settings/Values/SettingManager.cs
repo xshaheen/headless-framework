@@ -989,6 +989,92 @@ internal sealed class SettingManager(
     }
 
     /// <inheritdoc/>
+    public async Task DeleteAndCommitAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return;
+        }
+
+        var providers = _ProvidersNamed(providerName);
+        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        try
+        {
+            using var committedDeletes = CommittedSettingDeletes.CollectGroupedInto(removedByKey);
+
+            if (providers.Count == 0)
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await valueStore.DeleteAsync(providerName, providerKeys, cancellationToken).ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<ISettingValueProvider>())
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await provider.DeleteAllAsync(providerKeys, cancellationToken).ConfigureAwait(false)
+                );
+            }
+        }
+        finally
+        {
+            await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteByProviderKeyPrefixAndCommitAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var providers = _ProvidersNamed(providerName);
+        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        try
+        {
+            using var committedDeletes = CommittedSettingDeletes.CollectGroupedInto(removedByKey);
+
+            if (providers.Count == 0)
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await valueStore
+                        .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<ISettingValueProvider>())
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await provider
+                        .DeleteByProviderKeyPrefixAsync(providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+        finally
+        {
+            await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
     public async Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,
@@ -1032,6 +1118,174 @@ internal sealed class SettingManager(
         }
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+
+            return;
+        }
+
+        var providers = _ProvidersNamed(providerName);
+        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        if (providers.Count == 0)
+        {
+            _MergeRemovedByKey(
+                removedByKey,
+                await valueStore
+                    .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
+        else
+        {
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<ISettingValueProvider>().Select(_Enlistable).ToList();
+
+            if (enlistable.Count == 0)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+            }
+
+            foreach (var provider in enlistable)
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await provider
+                        .DeleteAllEnlistedAsync(unitOfWork, providerKeys, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteByProviderKeyPrefixAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var providers = _ProvidersNamed(providerName);
+        var removedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        if (providers.Count == 0)
+        {
+            _MergeRemovedByKey(
+                removedByKey,
+                await valueStore
+                    .DeleteByProviderKeyPrefixEnlistedAsync(
+                        unitOfWork,
+                        providerName,
+                        providerKeyPrefix,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            );
+        }
+        else
+        {
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<ISettingValueProvider>().Select(_Enlistable).ToList();
+
+            if (enlistable.Count == 0)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+            }
+
+            foreach (var provider in enlistable)
+            {
+                _MergeRemovedByKey(
+                    removedByKey,
+                    await provider
+                        .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerKeyPrefix, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+        }
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
+    }
+
+    private static void _MergeRemovedByKey(
+        Dictionary<string, HashSet<string>> target,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> source
+    )
+    {
+        foreach (var (providerKey, names) in source)
+        {
+            if (names.Count == 0)
+            {
+                continue;
+            }
+
+            if (!target.TryGetValue(providerKey, out var set))
+            {
+                set = [with(StringComparer.Ordinal)];
+                target[providerKey] = set;
+            }
+
+            set.UnionWith(names);
+        }
+    }
+
+    private async Task _PublishChangedBatchAsync(Dictionary<string, HashSet<string>> removedByKey, string providerName)
+    {
+        if (bus is null || removedByKey.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (providerKey, removedNames) in removedByKey)
+        {
+            if (removedNames.Count > 0)
+            {
+                await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void _PublishChangedBatchAfterCommit(
+        IUnitOfWork unitOfWork,
+        Dictionary<string, HashSet<string>> removedByKey,
+        string providerName
+    )
+    {
+        if (bus is null || removedByKey.Count == 0)
+        {
+            return;
+        }
+
+        var tenantId = currentTenant.Id;
+        var tenantName = currentTenant.Name;
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            using (currentTenant.Change(tenantId, tenantName))
+            {
+                await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+            }
+        });
     }
 
     private List<ISettingValueReadProvider> _ProvidersNamed(string providerName)

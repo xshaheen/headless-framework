@@ -107,6 +107,137 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _GlobalAsync(host.Services.GetRequiredService<ISettingManager>())).Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_delete_multiple_provider_keys_autonomously_and_inside_a_unit_including_large_batches()
+    {
+        // given — stored values across multiple tenant keys plus a batch > 2,100 keys (SQL Server parameter ceiling)
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "v1", "batch-1", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_OtherSettingKey, "v2", "batch-2", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "v3", "batch-3", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "keep", "batch-keep", AbortToken);
+
+        // Warm caches
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-1")).Should().Be("v1");
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-3")).Should().Be("v3");
+
+        // Build > 2,100 distinct keys containing batch-1 and batch-2
+        var largeBatch = new List<string>(2_200) { "batch-1", "batch-2" };
+
+        for (var i = 0; i < 2_198; i++)
+        {
+            largeBatch.Add(string.Create(CultureInfo.InvariantCulture, $"missing-{i}"));
+        }
+
+        // when — autonomous multi-key delete over > 2,100 keys removes batch-1 and batch-2
+        await manager.DeleteAndCommitAsync(SettingValueProviderNames.Tenant, largeBatch, AbortToken);
+
+        // then
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-1")).Should().BeNull();
+        (await _StoredAsync(host, SettingValueProviderNames.Tenant, "batch-2")).Should().BeEmpty();
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-3")).Should().Be("v3");
+
+        // when — enlisted batch delete of batch-3 rolls back, then commits
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await _RunAsync(host, connection, async rolledBack =>
+        {
+            await rolledBack.Settings.DeleteAsync(SettingValueProviderNames.Tenant, ["batch-3"], AbortToken);
+            await rolledBack.RollbackAsync();
+        });
+
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-3")).Should().Be("v3");
+
+        await _RunAsync(host, connection, async committed =>
+        {
+            await committed.Settings.DeleteAsync(SettingValueProviderNames.Tenant, ["batch-3"], AbortToken);
+        });
+
+        // then — only batch-keep remains
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-3")).Should().BeNull();
+        (await _ValueAsync(manager, SettingValueProviderNames.Tenant, "batch-keep")).Should().Be("keep");
+    }
+
+    [Fact]
+    public async Task should_delete_by_provider_key_prefix_escaping_wildcards_autonomously_and_inside_a_unit()
+    {
+        // given — composite keys including SQL LIKE wildcards (%, _, [, \) and tenant-prefixed keys
+        const string provider = WorkspaceSettingValueProvider.ProviderName;
+        using var host = await _StartHostAsync(configureServices: services =>
+        {
+            services.AddSettingValueProvider<WorkspaceSettingValueProvider>();
+            services.AddSingleton(_bus);
+        });
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        await manager.SetAndCommitAsync(_SettingKey, "a", provider, "ws_1:user-a", AbortToken);
+        await manager.SetAndCommitAsync(_OtherSettingKey, "b", provider, "ws_1:user-b", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "c", provider, "wsX1:user-c", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "d", provider, "ws%1:user-d", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "e", provider, "ws_%_a[1]\\:user-e", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "f", provider, "ws_XX_a1\\:user-f", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "t1", provider, "tenant-a:ws-1:u1", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "t10", provider, "tenant-a:ws-10:u1", AbortToken);
+        await manager.SetAndCommitAsync(_SettingKey, "tb", provider, "tenant-b:ws-1:u1", AbortToken);
+
+        // Warm caches
+        (await _ValueAsync(manager, provider, "ws_1:user-a")).Should().Be("a");
+        (await _ValueAsync(manager, provider, "wsX1:user-c")).Should().Be("c");
+        (await _ValueAsync(manager, provider, "ws%1:user-d")).Should().Be("d");
+        (await _ValueAsync(manager, provider, "ws_%_a[1]\\:user-e")).Should().Be("e");
+        (await _ValueAsync(manager, provider, "ws_XX_a1\\:user-f")).Should().Be("f");
+        (await _ValueAsync(manager, provider, "tenant-a:ws-1:u1")).Should().Be("t1");
+        _bus.ClearReceivedCalls();
+
+        // when — built-in single-identity providers are refused before running SQL
+        foreach (var builtIn in new[] { "Global", "Tenant", "Edition", "User" })
+        {
+            var refused = () => manager.DeleteByProviderKeyPrefixAndCommitAsync(builtIn, "ws_", AbortToken);
+            await refused.Should().ThrowAsync<NotSupportedException>();
+        }
+
+        // when — autonomous prefix delete matches literal '_' and leaves 'wsX1' and 'ws%1' intact
+        await manager.DeleteByProviderKeyPrefixAndCommitAsync(provider, "ws_1:", AbortToken);
+
+        // then
+        (await _ValueAsync(manager, provider, "ws_1:user-a")).Should().BeNull();
+        (await _StoredAsync(host, provider, "ws_1:user-b")).Should().BeEmpty();
+        (await _ValueAsync(manager, provider, "wsX1:user-c")).Should().Be("c");
+        (await _ValueAsync(manager, provider, "ws%1:user-d")).Should().Be("d");
+        _bus.ReceivedCalls().Should().HaveCount(2);
+
+        // when — autonomous prefix delete matches literal '%', '_', '[', and '\'
+        await manager.DeleteByProviderKeyPrefixAndCommitAsync(provider, "ws_%_a[1]\\:", AbortToken);
+
+        // then
+        (await _ValueAsync(manager, provider, "ws_%_a[1]\\:user-e")).Should().BeNull();
+        (await _ValueAsync(manager, provider, "ws_XX_a1\\:user-f")).Should().Be("f");
+
+        // when — enlisted prefix delete rolls back: rows, warm cache, and announcements stay untouched
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await _RunAsync(host, connection, async rolledBack =>
+        {
+            await rolledBack.Settings.DeleteByProviderKeyPrefixAsync(provider, "tenant-a:ws-1:", AbortToken);
+            await rolledBack.RollbackAsync();
+        });
+
+        (await _ValueAsync(manager, provider, "tenant-a:ws-1:u1")).Should().Be("t1");
+        _bus.ReceivedCalls().Should().BeEmpty();
+
+        // when — enlisted prefix delete commits: only tenant-a:ws-1:* is removed and announced after commit
+        await _RunAsync(host, connection, async committed =>
+        {
+            await committed.Settings.DeleteByProviderKeyPrefixAsync(provider, "tenant-a:ws-1:", AbortToken);
+            _bus.ReceivedCalls().Should().BeEmpty();
+        });
+
+        // then
+        (await _ValueAsync(manager, provider, "tenant-a:ws-1:u1")).Should().BeNull();
+        (await _ValueAsync(manager, provider, "tenant-a:ws-10:u1")).Should().Be("t10");
+        (await _ValueAsync(manager, provider, "tenant-b:ws-1:u1")).Should().Be("tb");
+        _bus.ReceivedCalls().Should().ContainSingle();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1033,7 +1164,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
     }
 
-    private async Task<IHost> _StartHostAsync()
+    private async Task<IHost> _StartHostAsync(Action<IServiceCollection>? configureServices = null)
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         var host = fixture.CreateHost(_Schema, configureServices: services =>
@@ -1041,6 +1172,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
             // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
             services.AddSingleton(Substitute.For<IDistributedLock>());
+            configureServices?.Invoke(services);
         });
         await host.StartAsync(AbortToken);
 
@@ -1089,15 +1221,23 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private async Task<string?> _TenantAsync(ISettingManager manager)
     {
-        var value = await manager.GetValueAsync(
-            _SettingKey,
-            SettingValueProviderNames.Tenant,
-            "t1",
-            fallback: false,
-            AbortToken
-        );
+        return await _ValueAsync(manager, SettingValueProviderNames.Tenant, "t1");
+    }
+
+    private static async Task<string?> _ValueAsync(ISettingManager manager, string providerName, string? providerKey)
+    {
+        var value = await manager.GetValueAsync(_SettingKey, providerName, providerKey, fallback: false, AbortToken);
 
         return value.Value;
+    }
+
+    private sealed class WorkspaceSettingValueProvider(ISettingValueStore store) : StoreSettingValueProvider(store)
+    {
+        public const string ProviderName = "Workspace";
+
+        public override string Name => ProviderName;
+
+        public override SettingScope Scope => SettingScope.User;
     }
 
     private Task<List<SettingValueRecord>> _StoredAsync(IHost host, string providerName, string? providerKey)

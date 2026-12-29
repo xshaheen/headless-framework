@@ -73,6 +73,42 @@ public interface ISettingValueRecordRepository
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Returns all value records for all specified <paramref name="providerKeys"/> of <paramref name="providerName"/>
+    /// in a single query.
+    /// </summary>
+    /// <param name="providerName">The provider name to filter by.</param>
+    /// <param name="providerKeys">The provider-specific scope keys.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>All matching <see cref="SettingValueRecord"/> instances.</returns>
+    /// <exception cref="NotSupportedException">This storage cannot query multiple provider keys in one batch.</exception>
+    Task<List<SettingValueRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw _NotBulkQueryable();
+    }
+
+    /// <summary>
+    /// Returns all value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>. SQL <c>LIKE</c> wildcard characters in the prefix are matched literally.
+    /// </summary>
+    /// <param name="providerName">The provider name to filter by.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>All matching <see cref="SettingValueRecord"/> instances.</returns>
+    /// <exception cref="NotSupportedException">This storage cannot query values by provider key prefix.</exception>
+    Task<List<SettingValueRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw _NotBulkQueryable();
+    }
+
     /// <summary>Inserts a new <see cref="SettingValueRecord"/> into the data source.</summary>
     /// <param name="setting">The record to insert.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
@@ -188,6 +224,46 @@ public interface ISettingValueRecordRepository
     }
 
     /// <summary>
+    /// Returns all value records for all specified <paramref name="providerKeys"/> of <paramref name="providerName"/>,
+    /// read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The name of the value provider.</param>
+    /// <param name="providerKeys">The provider-specific scope keys.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
+    Task<List<SettingValueRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Returns all value records whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/>, read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="providerName">The name of the value provider.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
+    Task<List<SettingValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
     /// Inserts, updates, and deletes the given records inside <paramref name="unitOfWork" />'s transaction, with the
     /// same failure rule as <see cref="SaveAsync"/>: an update that matches no stored row fails.
     /// </summary>
@@ -251,6 +327,14 @@ public interface ISettingValueRecordRepository
         return new NotSupportedException(
             "The configured setting value repository cannot run inside a unit of work. Use the EF Core, PostgreSQL, or "
                 + "SQL Server settings storage, or write through the injected ISettingManager."
+        );
+    }
+
+    private static NotSupportedException _NotBulkQueryable()
+    {
+        return new NotSupportedException(
+            "The configured setting value repository does not implement multi-key or prefix queries. Use the PostgreSQL "
+                + "or SQL Server settings storage, or implement the bulk read members."
         );
     }
 }

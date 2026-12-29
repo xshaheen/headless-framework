@@ -225,6 +225,77 @@ internal sealed class RelationalSettingValueRecordRepository(
     }
 
     /// <inheritdoc/>
+    public Task<List<SettingValueRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<SettingValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<SettingValueRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<SettingValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<SettingValueRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<SettingValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task InsertAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
         return _SaveAsync([setting], [], [], cancellationToken);
@@ -752,6 +823,38 @@ internal sealed class RelationalSettingValueRecordRepository(
         {
             _dialect.AddListParameter(command, "Names", nameList, names);
             _AddScope(command, providerName, providerKey);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys
+    )
+    {
+        var keyList = SqlColumnType.LookupText(_lengths.SettingValuesProviderKeyMaxLength, providerKeys);
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_dialect.InList(_providerKey, "ProviderKeys", keyList)};";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.SettingValuesProviderNameMaxLength, providerName);
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(string providerName, string providerKeyPrefix)
+    {
+        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_providerKey} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}';";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.SettingValuesProviderNameMaxLength, providerName);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.SettingValuesProviderKeyMaxLength, pattern);
         });
     }
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.UnitOfWork;
 
 namespace Headless.Settings;
@@ -93,6 +94,93 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var (nonNullKeys, firstNullCallerKey) = _NormalizeProviderKeys(providerKeys);
+        var removedByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        if (firstNullCallerKey is not null)
+        {
+            var committedNullNames = new HashSet<string>(StringComparer.Ordinal);
+
+            try
+            {
+                using var committed = CommittedSettingDeletes.CollectInto(committedNullNames);
+                var nullRemoved = await Store
+                    .DeleteAsync(Name, providerKey: null, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (nullRemoved.Count > 0)
+                {
+                    _MergeNames(removedByKey, firstNullCallerKey, nullRemoved);
+                }
+            }
+            catch
+            {
+                if (committedNullNames.Count > 0)
+                {
+                    _MergeNames(removedByKey, firstNullCallerKey, committedNullNames);
+                    CommittedSettingDeletes.Report(removedByKey);
+                }
+
+                throw;
+            }
+        }
+
+        if (nonNullKeys.Count > 0)
+        {
+            try
+            {
+                var batchRemoved = await Store.DeleteAsync(Name, nonNullKeys, cancellationToken).ConfigureAwait(false);
+
+                foreach (var (key, names) in batchRemoved)
+                {
+                    _MergeNames(removedByKey, key, names);
+                }
+            }
+            catch
+            {
+                if (removedByKey.Count > 0)
+                {
+                    CommittedSettingDeletes.Report(removedByKey);
+                }
+
+                throw;
+            }
+        }
+
+        return removedByKey.ToDictionary(
+            static x => x.Key,
+            static x => (IReadOnlyList<string>)x.Value,
+            StringComparer.Ordinal
+        );
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(Name);
+        ValidateDeletePrefix(providerKeyPrefix);
+
+        return Store.DeleteByProviderKeyPrefixAsync(Name, providerKeyPrefix, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task SetAllAsync(
         IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
         string? providerKey,
@@ -176,6 +264,73 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         var pk = _RequireProviderKey(providerKey);
 
         return Store.DeleteEnlistedAsync(unitOfWork, Name, pk, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var (nonNullKeys, firstNullCallerKey) = _NormalizeProviderKeys(providerKeys);
+        var removedByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        if (firstNullCallerKey is not null)
+        {
+            var nullRemoved = await Store
+                .DeleteEnlistedAsync(unitOfWork, Name, providerKey: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (nullRemoved.Count > 0)
+            {
+                _MergeNames(removedByKey, firstNullCallerKey, nullRemoved);
+            }
+        }
+
+        if (nonNullKeys.Count > 0)
+        {
+            var batchRemoved = await Store
+                .DeleteEnlistedAsync(unitOfWork, Name, nonNullKeys, cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var (key, names) in batchRemoved)
+            {
+                _MergeNames(removedByKey, key, names);
+            }
+        }
+
+        return removedByKey.ToDictionary(
+            static x => x.Key,
+            static x => (IReadOnlyList<string>)x.Value,
+            StringComparer.Ordinal
+        );
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(Name);
+        ValidateDeletePrefix(providerKeyPrefix);
+
+        return Store.DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, Name, providerKeyPrefix, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -276,6 +431,51 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         return NormalizeProviderKey(providerKey);
     }
 
+    private (HashSet<string> NonNullKeys, string? FirstNullCallerKey) _NormalizeProviderKeys(
+        IReadOnlyCollection<string> providerKeys
+    )
+    {
+        var nonNullKeys = new HashSet<string>(providerKeys.Count, StringComparer.Ordinal);
+        string? firstNullCallerKey = null;
+
+        foreach (var providerKey in providerKeys)
+        {
+            var normalized = _RequireProviderKey(providerKey);
+
+            if (normalized is null)
+            {
+                firstNullCallerKey ??= providerKey;
+            }
+            else
+            {
+                nonNullKeys.Add(normalized);
+            }
+        }
+
+        return (nonNullKeys, firstNullCallerKey);
+    }
+
+    private static void _MergeNames(
+        Dictionary<string, List<string>> target,
+        string providerKey,
+        IEnumerable<string> names
+    )
+    {
+        if (!target.TryGetValue(providerKey, out var list))
+        {
+            list = [];
+            target[providerKey] = list;
+        }
+
+        foreach (var name in names)
+        {
+            if (!list.Contains(name, StringComparer.Ordinal))
+            {
+                list.Add(name);
+            }
+        }
+    }
+
     /// <summary>Normalizes the provider key before it is forwarded to the store. Override to apply provider-specific scoping logic.</summary>
     /// <param name="providerKey">The raw provider key supplied by the caller.</param>
     /// <returns>The normalized key to use when accessing the store, or <see langword="null"/> if not scoped.</returns>
@@ -283,4 +483,12 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
     {
         return providerKey;
     }
+
+    /// <summary>
+    /// Validates <paramref name="providerKeyPrefix"/> before a prefix delete reaches the store.
+    /// Override in a custom composite-key provider (for example, to require the prefix to start with the active
+    /// tenant scope delimiter) so unauthorized or cross-scope prefix deletes fail before any SQL runs.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The non-empty, portable literal prefix supplied by the caller.</param>
+    protected virtual void ValidateDeletePrefix(string providerKeyPrefix) { }
 }

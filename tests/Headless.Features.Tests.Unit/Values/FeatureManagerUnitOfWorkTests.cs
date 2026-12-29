@@ -270,7 +270,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         await set.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
         await delete.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*");
         await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
-        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, (string?)default, AbortToken);
         _afterCommit.Should().BeEmpty();
     }
 
@@ -304,7 +304,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
-        await _fallback.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, (string?)default, AbortToken);
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)

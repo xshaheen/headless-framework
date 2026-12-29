@@ -53,6 +53,67 @@ public interface IEnlistableFeatureValueProvider : IFeatureValueProvider
     );
 
     /// <summary>
+    /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> inside
+    /// <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerKeys">The provider-specific scope keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
+
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var removedByKey = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+        foreach (var providerKey in providerKeys.Distinct(StringComparer.Ordinal))
+        {
+            var removed = await DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (removed.Count > 0)
+            {
+                removedByKey[providerKey] = removed;
+            }
+        }
+
+        return removedByKey;
+    }
+
+    /// <summary>
+    /// Does what <see cref="IFeatureValueProvider.DeleteByProviderKeyPrefixAsync"/> does inside
+    /// <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">This provider does not support prefix deletion inside a unit of work.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException(
+            $"The feature value provider '{Name}' cannot delete values by provider key prefix inside a unit of work. "
+                + $"Derive it from {nameof(StoreFeatureValueProvider)}, or implement "
+                + $"{nameof(DeleteByProviderKeyPrefixEnlistedAsync)}."
+        );
+    }
+
+    /// <summary>
     /// Persists <paramref name="values"/> like <see cref="SetAllEnlistedAsync"/>, but only while their group still has
     /// <paramref name="expectedVersion"/>.
     /// </summary>

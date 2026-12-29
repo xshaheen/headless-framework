@@ -229,6 +229,77 @@ internal sealed class RelationalFeatureValueRecordRepository(
     }
 
     /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<FeatureValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        if (providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<FeatureValueRecord>());
+        }
+
+        var (sql, bind) = _ByProviderKeys(providerName, providerKeys);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<List<FeatureValueRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        FeatureValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+        var (sql, bind) = _ByProviderKeyPrefix(providerName, providerKeyPrefix);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task InsertAsync(FeatureValueRecord feature, CancellationToken cancellationToken = default)
     {
         return _SaveAsync([feature], [], [], cancellationToken);
@@ -757,6 +828,38 @@ internal sealed class RelationalFeatureValueRecordRepository(
         {
             _dialect.AddListParameter(command, "Names", nameList, names);
             _AddScope(command, providerName, providerKey);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys
+    )
+    {
+        var keyList = SqlColumnType.LookupText(_lengths.FeatureValuesProviderKeyMaxLength, providerKeys);
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_dialect.InList(_providerKey, "ProviderKeys", keyList)};";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.FeatureValuesProviderNameMaxLength, providerName);
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(string providerName, string providerKeyPrefix)
+    {
+        // Plain LIKE (not ILIKE), matching the exact ProviderKey comparison semantics on each engine.
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+        var sql =
+            $"{_select} WHERE {_providerName} = @ProviderName"
+            + $" AND {_providerKey} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}';";
+
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.FeatureValuesProviderNameMaxLength, providerName);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.FeatureValuesProviderKeyMaxLength, pattern);
         });
     }
 

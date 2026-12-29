@@ -510,7 +510,7 @@ public sealed class FeatureManagerTests : TestBase
         await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then Feature2 is neither cleared nor announced: nothing changed for it
-        await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
+        await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync((string?)default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
                 FeatureTopics.Changed,

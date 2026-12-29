@@ -1294,13 +1294,13 @@ public sealed class SettingManagerTests : TestBase
     {
         // given the Global provider, which stores every value without a key
         _valueProviderManager.Providers.Returns([new GlobalSettingValueProvider(_valueStore)]);
-        _valueStore.DeleteAsync(SettingValueProviderNames.Global, null, AbortToken).Returns(["Setting1"]);
+        _valueStore.DeleteAsync(SettingValueProviderNames.Global, (string?)null, AbortToken).Returns(["Setting1"]);
 
         // when
         await _sut.DeleteAndCommitAsync(SettingValueProviderNames.Global, "ignored", AbortToken);
 
         // then
-        await _valueStore.Received(1).DeleteAsync(SettingValueProviderNames.Global, null, AbortToken);
+        await _valueStore.Received(1).DeleteAsync(SettingValueProviderNames.Global, (string?)null, AbortToken);
         await _AssertPublishedAsync(static m => m.SettingNames.Count == 1);
     }
 

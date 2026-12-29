@@ -406,7 +406,13 @@ internal sealed class SettingValueStore(
                     .ConfigureAwait(false);
             }
 
-            await _ClearEntriesWithoutRowAsync(changedNames, providerName, providerKey, cancellationToken)
+            await _ClearEntriesWithoutRowAsync(
+                    changedNames,
+                    providerName,
+                    providerKey,
+                    definitions: null,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         catch
@@ -417,6 +423,45 @@ internal sealed class SettingValueStore(
         }
 
         return changedNames;
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
+
+        if (distinctKeys.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var records = await _repository
+            .GetListAsync(providerName, distinctKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedAsync(records, providerName, distinctKeys, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var records = await _repository
+            .GetListByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedAsync(records, providerName, settleKeys: null, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -441,10 +486,11 @@ internal sealed class SettingValueStore(
         List<string> changedNames,
         string providerName,
         string? providerKey,
+        IReadOnlyList<SettingDefinition>? definitions,
         CancellationToken cancellationToken
     )
     {
-        var definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        definitions ??= await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
         var keys = definitions
             .Select(definition => definition.Name)
             .Except(changedNames, StringComparer.Ordinal)
@@ -816,7 +862,13 @@ internal sealed class SettingValueStore(
 
             try
             {
-                await _ClearEntriesWithoutRowAsync([.. removedNames], providerName, providerKey, CancellationToken.None)
+                await _ClearEntriesWithoutRowAsync(
+                        [.. removedNames],
+                        providerName,
+                        providerKey,
+                        definitions: null,
+                        CancellationToken.None
+                    )
                     .ConfigureAwait(false);
             }
 #pragma warning disable CA1031 // The commit is durable; a cache-check fault must not fail post-commit callbacks.
@@ -828,6 +880,294 @@ internal sealed class SettingValueStore(
         });
 
         return removedNames;
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
+
+        if (distinctKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var records = await _repository
+            .GetListEnlistedAsync(unitOfWork, providerName, distinctKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, records, providerName, distinctKeys, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        SettingValueScopeValidation.ValidatePrefixScope(providerName, providerKeyPrefix);
+        SettingValueScopeValidation.EnsurePrefixDeleteAllowed(providerName);
+
+        var records = await _repository
+            .GetListByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, records, providerName, settleKeys: null, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static HashSet<string> _EnsureProviderKeys(string providerName, IReadOnlyCollection<string> providerKeys)
+    {
+        SettingValueScopeValidation.ValidateProviderKeysScope(providerName, providerKeys);
+
+        var distinctKeys = new HashSet<string>(providerKeys.Count, StringComparer.Ordinal);
+
+        foreach (var providerKey in providerKeys)
+        {
+            distinctKeys.Add(providerKey);
+        }
+
+        return distinctKeys;
+    }
+
+    private static Dictionary<string, List<string>> _GroupRemovedNames(List<SettingValueRecord> records)
+    {
+        var grouped = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var record in records)
+        {
+            if (record.ProviderKey is null)
+            {
+                continue;
+            }
+
+            if (!grouped.TryGetValue(record.ProviderKey, out var names))
+            {
+                names = [];
+                grouped[record.ProviderKey] = names;
+            }
+
+            if (!names.Contains(record.Name, StringComparer.Ordinal))
+            {
+                names.Add(record.Name);
+            }
+        }
+
+        return grouped;
+    }
+
+    private static Dictionary<string, IReadOnlyList<string>> _FreezeGroupedNames(
+        Dictionary<string, List<string>> grouped
+    )
+    {
+        var frozen = new Dictionary<string, IReadOnlyList<string>>(grouped.Count, StringComparer.Ordinal);
+
+        foreach (var (providerKey, names) in grouped)
+        {
+            if (names.Count > 0)
+            {
+                frozen[providerKey] = names;
+            }
+        }
+
+        return frozen;
+    }
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> _DeleteGroupedAsync(
+        List<SettingValueRecord> records,
+        string providerName,
+        IReadOnlyCollection<string>? settleKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var removedByKey = _GroupRemovedNames(records);
+        var keysToSettle = settleKeys ?? (IReadOnlyCollection<string>)removedByKey.Keys;
+
+        if (records.Count > 0)
+        {
+            await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+
+            // The delete is durable, so a caller that stops waiting must not leave its values cached.
+            cancellationToken = CancellationToken.None;
+        }
+
+        if (keysToSettle.Count == 0)
+        {
+            return _FreezeGroupedNames(removedByKey);
+        }
+
+        ExceptionDispatchInfo? firstFailure = null;
+
+        // Sync deleted rows across every affected key first so a fault on one key never leaves later keys stale.
+        foreach (var (providerKey, removedNames) in removedByKey)
+        {
+            try
+            {
+                await SettingValueCacheInvalidation
+                    .SyncOrRemoveThenThrowAsync(
+                        cache,
+                        _repository,
+                        removedNames,
+                        providerName,
+                        providerKey,
+                        _cacheExpiration,
+                        logger
+                    )
+                    .ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Continue settling remaining keys before rethrowing the first cache fault.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                firstFailure ??= ExceptionDispatchInfo.Capture(exception);
+            }
+        }
+
+        IReadOnlyList<SettingDefinition>? definitions = null;
+
+        try
+        {
+            definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Report all committed deletes and rethrow the first failure below.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            firstFailure ??= ExceptionDispatchInfo.Capture(exception);
+        }
+
+        if (definitions is not null)
+        {
+            foreach (var providerKey in keysToSettle)
+            {
+                var changedNames = removedByKey.TryGetValue(providerKey, out var existing) ? existing : [];
+
+                try
+                {
+                    await _ClearEntriesWithoutRowAsync(
+                            changedNames,
+                            providerName,
+                            providerKey,
+                            definitions,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Continue settling remaining keys before rethrowing the first cache fault.
+                catch (Exception exception)
+#pragma warning restore CA1031
+                {
+                    firstFailure ??= ExceptionDispatchInfo.Capture(exception);
+                }
+
+                if (changedNames.Count > 0)
+                {
+                    removedByKey[providerKey] = changedNames;
+                }
+            }
+        }
+
+        if (firstFailure is not null)
+        {
+            CommittedSettingDeletes.Report(removedByKey);
+            firstFailure.Throw();
+        }
+
+        return _FreezeGroupedNames(removedByKey);
+    }
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> _DeleteGroupedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        List<SettingValueRecord> records,
+        string providerName,
+        IReadOnlyCollection<string>? settleKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var removedByKey = _GroupRemovedNames(records);
+        var keysToSettle = settleKeys ?? (IReadOnlyCollection<string>)removedByKey.Keys;
+
+        if (records.Count > 0)
+        {
+            await _repository.SaveEnlistedAsync(unitOfWork, [], [], records, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (keysToSettle.Count == 0)
+        {
+            return _FreezeGroupedNames(removedByKey);
+        }
+
+        var frozen = _FreezeGroupedNames(removedByKey);
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            foreach (var (providerKey, removedNames) in frozen)
+            {
+                await SettingValueCacheInvalidation
+                    .SyncOrRemoveAsync(
+                        cache,
+                        _repository,
+                        removedNames,
+                        providerName,
+                        providerKey,
+                        _cacheExpiration,
+                        logger
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            IReadOnlyList<SettingDefinition>? definitions;
+
+            try
+            {
+                definitions = await definitionManager.GetAllAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // The commit is durable; a cache-check fault must not fail post-commit callbacks.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                logger.LogFailedToCheckSettingCacheAfterDelete(exception);
+
+                return;
+            }
+
+            foreach (var providerKey in keysToSettle)
+            {
+                var settled = frozen.TryGetValue(providerKey, out var names) ? [.. names] : new List<string>();
+
+                try
+                {
+                    await _ClearEntriesWithoutRowAsync(
+                            settled,
+                            providerName,
+                            providerKey,
+                            definitions,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // The commit is durable; a cache-check fault must not fail post-commit callbacks.
+                catch (Exception exception)
+#pragma warning restore CA1031
+                {
+                    logger.LogFailedToCheckSettingCacheAfterDelete(exception);
+                }
+            }
+        });
+
+        return frozen;
     }
 
     /// <summary>
@@ -1216,6 +1556,49 @@ public interface ISettingValueStore
     );
 
     /// <summary>
+    /// Deletes every value stored under all specified <paramref name="providerKeys"/> of
+    /// <paramref name="providerName"/> in one repository delete and refreshes their cache entries.
+    /// </summary>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKeys">The provider-scoped keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted setting names grouped by affected provider key; empty when none existed.</returns>
+    /// <exception cref="NotSupportedException">This store does not implement bulk deletion.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException(
+            $"{GetType().Name} does not implement deleting multiple provider targets' setting values."
+        );
+    }
+
+    /// <summary>
+    /// Deletes every value whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/> in one repository delete and refreshes their cache entries.
+    /// </summary>
+    /// <param name="providerName">The custom composite-key provider name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted setting names grouped by affected provider key; empty when none matched.</returns>
+    /// <exception cref="NotSupportedException">
+    /// <paramref name="providerName"/> is a built-in single-identity provider (<c>"Global"</c>, <c>"Tenant"</c>,
+    /// <c>"Edition"</c>, or <c>"User"</c>), or this store does not implement prefix deletion.
+    /// </exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException(
+            $"{GetType().Name} does not implement deleting setting values by provider key prefix."
+        );
+    }
+
+    /// <summary>
     /// Reads the stored values of <paramref name="names"/> in one scope straight from the repository, with the group's
     /// version.
     /// </summary>
@@ -1349,6 +1732,51 @@ public interface ISettingValueStore
         IUnitOfWork unitOfWork,
         string providerName,
         string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Deletes every value stored under all specified <paramref name="providerKeys"/> inside
+    /// <paramref name="unitOfWork" />'s transaction, and refreshes their cache entries after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKeys">The provider-scoped keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted setting names grouped by affected provider key; empty when none existed.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Deletes every value whose provider key starts with <paramref name="providerKeyPrefix"/> inside
+    /// <paramref name="unitOfWork" />'s transaction, and refreshes their cache entries after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The custom composite-key provider name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The deleted setting names grouped by affected provider key; empty when none matched.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">
+    /// <paramref name="providerName"/> is a built-in single-identity provider (<c>"Global"</c>, <c>"Tenant"</c>,
+    /// <c>"Edition"</c>, or <c>"User"</c>), or this store or its repository cannot run inside a unit of work.
+    /// </exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
         CancellationToken cancellationToken
     )
     {

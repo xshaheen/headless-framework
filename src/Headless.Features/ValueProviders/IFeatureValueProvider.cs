@@ -6,9 +6,9 @@ namespace Headless.Features;
 
 /// <summary>Read-write contract for a feature value provider; extends <see cref="IFeatureValueReadProvider"/> with mutation operations.</summary>
 /// <remarks>
-/// Core mutation members (<see cref="SetAsync"/>, <see cref="ClearAsync"/>, and <see cref="DeleteAllAsync"/>) are
-/// required. A provider whose writes can run inside a unit of work also implements
-/// <see cref="IEnlistableFeatureValueProvider"/>.
+/// Core mutation members (<see cref="SetAsync"/>, <see cref="ClearAsync"/>, and
+/// <see cref="DeleteAllAsync(string?, CancellationToken)"/>) are required. A provider whose writes can run inside a
+/// unit of work also implements <see cref="IEnlistableFeatureValueProvider"/>.
 /// </remarks>
 public interface IFeatureValueProvider : IFeatureValueReadProvider
 {
@@ -47,6 +47,56 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <see langword="null"/>, and no scope key is active.
     /// </exception>
     Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes every value this provider stores under each of <paramref name="providerKeys"/> as one operation.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation calls <see cref="DeleteAllAsync(string?, CancellationToken)"/> once per distinct key;
+    /// override it when the backing source can apply the batch in one operation, as
+    /// <see cref="StoreFeatureValueProvider"/> does.
+    /// </remarks>
+    /// <param name="providerKeys">The provider-specific scope keys to delete.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; a key that stored nothing is absent.</returns>
+    async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var removedByKey = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+        foreach (var providerKey in providerKeys.Distinct(StringComparer.Ordinal))
+        {
+            var removed = await DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+            if (removed.Count > 0)
+            {
+                removedByKey[providerKey] = removed;
+            }
+        }
+
+        return removedByKey;
+    }
+
+    /// <summary>
+    /// Deletes every value this provider stores under a key that starts with <paramref name="providerKeyPrefix"/>,
+    /// matched literally and ordinally.
+    /// </summary>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The deleted names per provider key; empty when no key matched.</returns>
+    /// <exception cref="NotSupportedException">This provider does not support prefix deletion.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException(
+            $"The feature value provider '{Name}' cannot delete values by provider key prefix. Derive it from "
+                + $"{nameof(StoreFeatureValueProvider)}, or implement {nameof(DeleteByProviderKeyPrefixAsync)}."
+        );
+    }
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>

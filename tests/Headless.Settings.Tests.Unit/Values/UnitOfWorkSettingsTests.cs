@@ -67,6 +67,8 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         );
         await settings.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await settings.DeleteAsync("User", "u1", AbortToken);
+        await settings.DeleteAsync("Workspace", ["ws:u1", "ws:u2"], AbortToken);
+        await settings.DeleteByProviderKeyPrefixAsync("Workspace", "ws:", AbortToken);
 
         // then
         await _feature.Received(1).SetVersionedAsync(_unit, batch, "Tenant", "t1", "v1", AbortToken);
@@ -105,6 +107,15 @@ public sealed class UnitOfWorkSettingsTests : TestBase
                 cancellationToken: AbortToken
             );
         await _feature.Received(1).DeleteAsync(_unit, "User", "u1", AbortToken);
+        await _feature
+            .Received(1)
+            .DeleteAsync(
+                _unit,
+                "Workspace",
+                Arg.Is<IReadOnlyCollection<string>>(keys => keys.SequenceEqual(new[] { "ws:u1", "ws:u2" })),
+                AbortToken
+            );
+        await _feature.Received(1).DeleteByProviderKeyPrefixAsync(_unit, "Workspace", "ws:", AbortToken);
     }
 
     [Fact]
@@ -188,7 +199,9 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         [
             (() => settings.SetForTenantAsync(_Theme, "light", null!, AbortToken), "tenantId"),
             (() => settings.SetForUserAsync(_Theme, "blue", null!, AbortToken), "userId"),
-            (() => settings.DeleteAsync("User", null!, AbortToken), "providerKey"),
+            (() => settings.DeleteAsync("User", (string)null!, AbortToken), "providerKey"),
+            (() => settings.DeleteAsync("Workspace", (IReadOnlyCollection<string>)null!, AbortToken), "providerKeys"),
+            (() => settings.DeleteByProviderKeyPrefixAsync("Workspace", null!, AbortToken), "providerKeyPrefix"),
         ];
 
         // when / then

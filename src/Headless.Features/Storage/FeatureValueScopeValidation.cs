@@ -30,6 +30,48 @@ internal static class FeatureValueScopeValidation
         Argument.IsPortableKey(providerKey);
     }
 
+    public static void ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys)
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+    }
+
+    public static void ValidatePrefixScope(string providerName, string providerKeyPrefix)
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+    }
+
+    /// <summary>
+    /// Refuses prefix deletion on built-in single-identity providers (<c>Global</c>, <c>Tenant</c>, <c>Edition</c>,
+    /// and <c>User</c>) before any SQL runs: feature value tables have no separate tenant column, so prefix matching on
+    /// single-identity providers risks cross-scope collisions such as <c>"t1"</c> matching <c>"t10"</c>.
+    /// </summary>
+    public static void EnsurePrefixDeleteAllowed(string providerName)
+    {
+        if (
+            string.Equals(providerName, "Global", StringComparison.Ordinal)
+            || string.Equals(providerName, FeatureValueProviderNames.Tenant, StringComparison.Ordinal)
+            || string.Equals(providerName, FeatureValueProviderNames.Edition, StringComparison.Ordinal)
+            || string.Equals(providerName, "User", StringComparison.Ordinal)
+        )
+        {
+            throw new NotSupportedException(
+                $"Prefix deletion is not supported for built-in single-identity provider '{providerName}'. "
+                    + "Use exact-key deletion, or a custom composite-key provider."
+            );
+        }
+    }
+
     public static void ValidateInsertedScopes(IReadOnlyCollection<FeatureValueRecord> inserted)
     {
         // Validate the whole batch before its first write so a caller-owned unit cannot keep a partial insert.
