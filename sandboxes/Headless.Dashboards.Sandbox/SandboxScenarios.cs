@@ -73,6 +73,8 @@ public static class SandboxScenarios
             "Two saga workflows whose shipping step fails: one rolls back cleanly into Compensated, and one fails its refund undo into CompensationFailed for operator repair.",
         ["workflow-deadline"] =
             "Three workflows with deadlines: one whose deadline passes while waiting with an armed undo (Compensated, cause Deadline), one whose deadline passes before its delayed root is due (Failed, cause Deadline), and one Running with an upcoming deadline.",
+        ["workflow-lateness"] =
+            "Workflow whose root is due five minutes ago with a one-minute maximum lateness: Skipped (end reason MaxLateness) without running.",
         ["workflow-retry"] =
             "Retryable failed workflow whose second step fails after saving a checkpoint and succeeds when an operator retries it from the dashboard.",
         ["cron-no-overlap-failing"] =
@@ -186,6 +188,7 @@ public static class SandboxScenarios
             "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
             "workflow-compensation" => await _RunWorkflowCompensationAsync(jobs, cancellationToken),
             "workflow-deadline" => await _RunWorkflowDeadlineAsync(jobs, services.Clock, cancellationToken),
+            "workflow-lateness" => [await _RunWorkflowLatenessAsync(jobs, services.Clock, cancellationToken)],
             "workflow-retry" => [await _RunWorkflowRetryAsync(jobs, cancellationToken)],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
@@ -456,6 +459,21 @@ public static class SandboxScenarios
         var upcomingId = await jobs.EnqueueAsync(upcoming.Build(), cancellationToken);
 
         return [_Id(compensatedId), _Id(failedId), _Id(upcomingId)];
+    }
+
+    private static async Task<string> _RunWorkflowLatenessAsync(
+        IJobScheduler jobs,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        var workflow = JobWorkflow
+            .Named("order-too-late")
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9961), clock.GetUtcNow().AddMinutes(-5), _NoRetries);
+        workflow.MaxLateness(TimeSpan.FromMinutes(1));
+        workflow.Root.Named(SandboxWorkflowKeys.Quote).Then(new WorkflowPostPaymentStepArgs(OrderId: 9961), _NoRetries);
+
+        return _Id(await jobs.EnqueueAsync(workflow.Build(), cancellationToken));
     }
 
     private static async Task<string> _RunWorkflowRetryAsync(IJobScheduler jobs, CancellationToken cancellationToken)
