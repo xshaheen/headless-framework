@@ -717,6 +717,8 @@ public abstract class JobsPortableClaimConformanceTests<TFixture>(TFixture fixtu
         );
         await using var hostB = await fixture.StartHostAsync(
             "native-cancel-guard-b",
+            resetDatabase: false,
+            createSchema: false,
             waitForStampOwner: true,
             leaseDuration: TimeSpan.FromMinutes(5),
             useNativeClaims: true,
