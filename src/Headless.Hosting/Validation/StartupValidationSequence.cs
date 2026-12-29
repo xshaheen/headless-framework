@@ -41,7 +41,8 @@ internal static class StartupValidationSequence
         await new StartupValidationRunner(validators).StartingAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    // As a real start does, every options validator runs and their failures are reported together.
+    // Mirrors the host: every options validator runs and the failures are reported together. An unexpected failure
+    // stops the loop but is reported beside the ones already collected.
     private static async Task _ValidateOptionsAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         var failures = new List<Exception>();
@@ -52,10 +53,29 @@ internal static class StartupValidationSequence
             {
                 await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (_IsOptionsFailure(exception))
+            catch (OptionsValidationException exception)
             {
                 failures.Add(exception);
             }
+            catch (AggregateException exception)
+                when (exception.InnerExceptions.Count > 0
+                    && exception.InnerExceptions.All(static inner => inner is OptionsValidationException)
+                )
+            {
+                failures.AddRange(exception.InnerExceptions);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+#pragma warning disable CA1031 // False positive: the failure is rethrown below with the ones collected before it.
+            catch (Exception exception)
+            {
+                failures.Add(exception);
+
+                break;
+            }
+#pragma warning restore CA1031
         }
 
         if (failures.Count == 1)
@@ -67,14 +87,5 @@ internal static class StartupValidationSequence
         {
             throw new AggregateException(failures);
         }
-    }
-
-    private static bool _IsOptionsFailure(Exception exception)
-    {
-        return exception is OptionsValidationException
-            || (
-                exception is AggregateException aggregate
-                && aggregate.InnerExceptions.All(static inner => inner is OptionsValidationException)
-            );
     }
 }

@@ -249,6 +249,7 @@ public sealed class HostCompositionValidatorTests : TestBase
         using var host = _Build(services =>
         {
             services.AddOptions<SampleOptions>().Validate(static _ => false, "First.").ValidateOnStart();
+            services.AddOptions<SampleOptions>("other").Validate(static _ => false, "Other.").ValidateOnStart();
             services.AddSingleton<IAsyncStartupValidator>(new FailingOptionsStartupValidator());
         });
 
@@ -257,7 +258,28 @@ public sealed class HostCompositionValidatorTests : TestBase
 
         // then
         var thrown = await act.Should().ThrowAsync<AggregateException>();
-        thrown.Which.InnerExceptions.Should().HaveCount(2).And.AllBeOfType<OptionsValidationException>();
+        thrown.Which.InnerExceptions.Should().HaveCount(3).And.AllBeOfType<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_keep_collected_options_failures_when_a_later_validator_breaks()
+    {
+        // given
+        using var host = _Build(services =>
+        {
+            services.AddOptions<SampleOptions>().Validate(static _ => false, "First.").ValidateOnStart();
+            services.AddSingleton<IAsyncStartupValidator>(new BrokenStartupValidator());
+        });
+
+        // when
+        var act = () => HostCompositionValidator.ValidateAsync(host, cancellationToken: AbortToken);
+
+        // then
+        var thrown = await act.Should().ThrowAsync<AggregateException>();
+        thrown
+            .Which.InnerExceptions.Select(static inner => inner.GetType())
+            .Should()
+            .Equal(typeof(OptionsValidationException), typeof(NotSupportedException));
     }
 
     [Fact]
@@ -363,6 +385,14 @@ public sealed class HostCompositionValidatorTests : TestBase
         public Task ValidateAsync(CancellationToken cancellationToken = default)
         {
             return Task.FromException(new OptionsValidationException("custom", typeof(SampleOptions), ["Second."]));
+        }
+    }
+
+    private sealed class BrokenStartupValidator : IAsyncStartupValidator
+    {
+        public Task ValidateAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromException(new NotSupportedException("broken"));
         }
     }
 

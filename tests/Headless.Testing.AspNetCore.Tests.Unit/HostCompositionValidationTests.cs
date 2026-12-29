@@ -251,6 +251,22 @@ public sealed class HostCompositionValidationTests : TestBase
         tracked.Disposed.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_not_derive_a_factory_when_already_cancelled()
+    {
+        // given
+        await using var factory = new WebApplicationFactory<Program>();
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+
+        // when
+        var act = () => factory.ValidateCompositionAsync(cancellationToken: source.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        factory.Factories.Should().BeEmpty();
+    }
+
     private static WebApplicationBuilder _CreateBuilder() =>
         WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
 

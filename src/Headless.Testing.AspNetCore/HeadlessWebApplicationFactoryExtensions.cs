@@ -119,6 +119,9 @@ public static class HeadlessWebApplicationFactoryExtensions
     {
         Argument.IsNotNull(factory);
 
+        // Before deriving: the factory keeps every derived factory until it is disposed.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var isPartialGraph = scopedServiceTypes is { Count: > 0 } || validateScope is not null;
         var gate = new CompositionValidationGate(scopedServiceTypes, validateScope, cancellationToken);
 
@@ -166,6 +169,10 @@ public static class HeadlessWebApplicationFactoryExtensions
         if (gate.Services is IAsyncDisposable disposable)
         {
             await disposable.DisposeAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            (gate.Services as IDisposable)?.Dispose();
         }
 
         if (!gate.IsReached)
