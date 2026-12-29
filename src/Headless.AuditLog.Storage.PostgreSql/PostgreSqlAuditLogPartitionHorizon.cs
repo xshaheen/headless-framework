@@ -33,8 +33,16 @@ internal static class PostgreSqlAuditLogPartitionHorizon
     {
         Argument.IsGreaterThanOrEqualTo(monthsAhead, 0);
 
-        var current = MonthOf(now);
-        var last = MonthOf(now - TimeSpan.FromDays(1)).AddMonths(monthsAhead);
+        var utcNow = now.ToUniversalTime();
+        var current = MonthOf(utcNow);
+        var graceInstant =
+            utcNow - DateTimeOffset.MinValue >= TimeSpan.FromDays(1)
+                ? utcNow - TimeSpan.FromDays(1)
+                : DateTimeOffset.MinValue;
+        var graceMonth = MonthOf(graceInstant);
+        var maxMonth = new DateOnly(9999, 12, 1);
+        var maxAddableMonths = ((9999 - graceMonth.Year) * 12) + (12 - graceMonth.Month);
+        var last = monthsAhead >= maxAddableMonths ? maxMonth : graceMonth.AddMonths(monthsAhead);
 
         if (last < current)
         {
@@ -42,10 +50,18 @@ internal static class PostgreSqlAuditLogPartitionHorizon
         }
 
         var months = new List<DateOnly>();
+        var month = current;
 
-        for (var month = current; month <= last; month = month.AddMonths(1))
+        while (true)
         {
             months.Add(month);
+
+            if (month >= last || month == maxMonth)
+            {
+                break;
+            }
+
+            month = month.AddMonths(1);
         }
 
         return months;
@@ -96,6 +112,7 @@ internal static class PostgreSqlAuditLogPartitionHorizon
                     connection,
                     dialect,
                     schema,
+                    tableName,
                     expectedNames,
                     commandTimeoutSeconds,
                     cancellationToken
@@ -152,6 +169,7 @@ internal static class PostgreSqlAuditLogPartitionHorizon
         DbConnection connection,
         ISqlDialect dialect,
         string schema,
+        string tableName,
         string[] expectedNames,
         int commandTimeoutSeconds,
         CancellationToken cancellationToken
@@ -160,10 +178,18 @@ internal static class PostgreSqlAuditLogPartitionHorizon
         await using var command = connection.CreateCommand();
         command.CommandTimeout = commandTimeoutSeconds;
         command.CommandText = """
-            SELECT n
+            SELECT t.n
             FROM unnest(@Names) WITH ORDINALITY AS t(n, i)
-            WHERE pg_catalog.to_regclass(pg_catalog.format('%I.%I', @Schema, n)) IS NULL
-            ORDER BY i;
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_inherits AS inh
+                JOIN pg_catalog.pg_class AS c ON c.oid = inh.inhrelid
+                JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+                WHERE inh.inhparent = pg_catalog.to_regclass(pg_catalog.format('%I.%I', @Schema, @Table))
+                    AND ns.nspname = @Schema
+                    AND c.relname = t.n
+            )
+            ORDER BY t.i;
             """;
 
         var namesParam = command.CreateParameter();
@@ -172,6 +198,7 @@ internal static class PostgreSqlAuditLogPartitionHorizon
         command.Parameters.Add(namesParam);
 
         dialect.AddParameter(command, "Schema", SqlColumnType.Text(-1), schema);
+        dialect.AddParameter(command, "Table", SqlColumnType.Text(-1), tableName);
 
         var missing = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

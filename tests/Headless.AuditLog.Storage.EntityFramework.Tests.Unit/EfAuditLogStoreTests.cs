@@ -255,6 +255,79 @@ public sealed class EfAuditLogStoreTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_count_explicit_audit_rows_added_inside_a_save_changes_interceptor(
+        bool acceptAllChangesOnSuccess
+    )
+    {
+        // given — an ISaveChangesInterceptor calls Track (as IAuditLog<TContext>.LogAsync does) during SavingChangesAsync,
+        // which EF Core invokes after DbContext.SavingChanges has already fired (both with and without deferred AcceptAllChanges).
+        using var meterFactory = new IsolatedMeterFactory();
+        var metrics = new AuditLogMetrics(meterFactory);
+        var committed = 0L;
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (
+                ReferenceEquals(instrument.Meter, meterFactory.Meter)
+                && string.Equals(instrument.Name, AuditLogMetrics.RowsWrittenName, StringComparison.Ordinal)
+            )
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, measurement, _, _) => committed += measurement);
+        listener.Start();
+
+        var committedRows = new Headless.AuditLog.Internal.EfAuditLogCommittedRows(metrics);
+        var interceptor = new AuditAddingInterceptor(committedRows);
+
+        await using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync(AbortToken);
+        var options = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(conn)
+            .AddInterceptors(interceptor)
+            .Options;
+        await using var db = new AuditStoreDbContext(options);
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        // when
+        await db.SaveChangesAsync(acceptAllChangesOnSuccess, AbortToken);
+        if (!acceptAllChangesOnSuccess)
+        {
+            db.ChangeTracker.AcceptAllChanges();
+        }
+
+        // then
+        (await db.Set<AuditLogEntry>().AsNoTracking().CountAsync(AbortToken)).Should().Be(1);
+        committed.Should().Be(1);
+    }
+
+    private sealed class AuditAddingInterceptor(Headless.AuditLog.Internal.EfAuditLogCommittedRows committedRows)
+        : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        private bool _added;
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!_added && eventData.Context is { } db)
+            {
+                _added = true;
+                var row = new AuditLogEntry { Action = "interceptor.added", CreatedAt = _Timestamp.UtcDateTime };
+                db.Set<AuditLogEntry>().Add(row);
+                committedRows.Track(db, row);
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
     private sealed class IsolatedMeterFactory : System.Diagnostics.Metrics.IMeterFactory
     {
         public System.Diagnostics.Metrics.Meter? Meter { get; private set; }

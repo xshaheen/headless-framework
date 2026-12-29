@@ -33,6 +33,7 @@ internal static class SqlServerUnitOfWorkFaultInspector
         var primarySeverity = sqlException.Class;
         var hasTransientNumber = false;
         var hasConnectionFailureError = false;
+        var hasInDoubtCommitError = false;
         var anyError = false;
 
         foreach (SqlError error in sqlException.Errors)
@@ -48,6 +49,14 @@ internal static class SqlServerUnitOfWorkFaultInspector
             {
                 hasConnectionFailureError = true;
             }
+
+            if (
+                error.Number == SqlServerTransientFaults.ClientTimeoutErrorNumber
+                || error.Class >= SqlServerTransientFaults.ConnectionClosingSeverity
+            )
+            {
+                hasInDoubtCommitError = true;
+            }
         }
 
         if (!anyError)
@@ -61,13 +70,22 @@ internal static class SqlServerUnitOfWorkFaultInspector
             {
                 hasConnectionFailureError = true;
             }
+
+            if (
+                primaryNumber == SqlServerTransientFaults.ClientTimeoutErrorNumber
+                || primarySeverity >= SqlServerTransientFaults.ConnectionClosingSeverity
+            )
+            {
+                hasInDoubtCommitError = true;
+            }
         }
 
         details = new SqlServerTransientFaults.SqlClientFaultDetails(
             primaryNumber,
             primarySeverity,
             hasTransientNumber,
-            hasConnectionFailureError
+            hasConnectionFailureError,
+            hasInDoubtCommitError
         );
         return true;
     }

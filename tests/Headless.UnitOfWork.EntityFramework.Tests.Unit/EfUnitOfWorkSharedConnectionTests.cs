@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -218,5 +219,75 @@ public sealed class EfUnitOfWorkSharedConnectionTests : TestBase
 
         // then
         enlist.Should().Throw<InvalidOperationException>().WithMessage(_SharedConnectionPattern);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_release_adopted_sibling_transaction_before_on_completed_and_on_failed_callbacks_run(
+        bool complete
+    )
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var owner = host.CreateSession();
+        await using var sibling = host.CreateSession();
+        await using var unit = await owner.Factory.BeginAsync(owner.Db, AbortToken);
+
+        sibling.Db.UnitOfWork().Should().BeSameAs(unit);
+        sibling.Db.Database.CurrentTransaction.Should().NotBeNull();
+
+        IDbContextTransaction? observedInCallback = sibling.Db.Database.CurrentTransaction;
+
+        if (complete)
+        {
+            unit.OnCompleted(() =>
+            {
+                observedInCallback = sibling.Db.Database.CurrentTransaction;
+                return ValueTask.CompletedTask;
+            });
+            await unit.CompleteAsync(AbortToken);
+        }
+        else
+        {
+            unit.OnFailed(_ =>
+            {
+                observedInCallback = sibling.Db.Database.CurrentTransaction;
+                return ValueTask.CompletedTask;
+            });
+            await unit.RollbackAsync();
+        }
+
+        observedInCallback
+            .Should()
+            .BeNull("the sibling context must no longer point at the finished transaction when callbacks run");
+    }
+
+    [Fact]
+    public async Task should_release_adopted_sibling_transaction_before_on_failed_runs_when_marked_rollback_only()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var owner = host.CreateSession();
+        await using var sibling = host.CreateSession();
+        await using var unit = await owner.Factory.BeginAsync(owner.Db, AbortToken);
+
+        sibling.Db.UnitOfWork().Should().BeSameAs(unit);
+        sibling.Db.Database.CurrentTransaction.Should().NotBeNull();
+
+        IDbContextTransaction? observedInCallback = sibling.Db.Database.CurrentTransaction;
+        unit.OnFailed(_ =>
+        {
+            observedInCallback = sibling.Db.Database.CurrentTransaction;
+            return ValueTask.CompletedTask;
+        });
+        unit.MarkRollbackOnly(new ConflictError("test:rollback_only", "Rollback only."));
+
+        await FluentActions
+            .Awaiting(() => unit.CompleteAsync(AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<UnitOfWorkRollbackOnlyException>();
+
+        observedInCallback
+            .Should()
+            .BeNull("the sibling context must no longer point at the rolled-back transaction when OnFailed runs");
     }
 }

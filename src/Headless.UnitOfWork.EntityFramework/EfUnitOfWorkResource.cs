@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using Headless.UnitOfWork;
+using System.Diagnostics;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.UnitOfWork;
@@ -22,6 +24,7 @@ internal sealed class EfUnitOfWorkResource
     : IRelationalUnitOfWorkResource,
         IUnitOfWorkCommitPreparation,
         IUnitOfWorkCommitCleanup,
+        IUnitOfWorkPreDrainCleanup,
         IConnectionBindingResource
 {
     private const string _SupersededLeaseMessage =
@@ -31,7 +34,7 @@ internal sealed class EfUnitOfWorkResource
     private readonly IDbContextTransaction _transaction;
     private readonly DbTransaction? _providerTransaction;
     private readonly DbContextId _contextId;
-    private readonly DbConnection _connection;
+    private SharedConnectionContexts? _sharedContexts;
     private long _bindingGeneration;
     private long _transactionGeneration;
     private int _finished;
@@ -43,8 +46,8 @@ internal sealed class EfUnitOfWorkResource
         _providerTransaction = _TryGetProviderTransaction(transaction);
         IsOwned = owned;
         _contextId = db.ContextId;
-        _connection = db.Database.GetDbConnection();
-        _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(_connection);
+        Connection = db.Database.GetDbConnection();
+        _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(Connection);
         _transactionGeneration = _providerTransaction is not null
             ? DbConnectionUnitOfWorkBinding.CurrentTransactionGeneration(_providerTransaction)
             : 0;
@@ -52,9 +55,9 @@ internal sealed class EfUnitOfWorkResource
 
     public bool IsOwned { get; }
 
-    public DbConnection Connection => _db.Database.GetDbConnection();
+    public DbConnection Connection { get; }
 
-    public DbTransaction Transaction => _transaction.GetDbTransaction();
+    public DbTransaction Transaction => _providerTransaction ?? _transaction.GetDbTransaction();
 
     public bool IsCurrentLease => _MatchesContextLease();
 
@@ -89,6 +92,19 @@ internal sealed class EfUnitOfWorkResource
         }
     }
 
+    internal SharedConnectionContexts GetOrCreateSharedContexts()
+    {
+        if (_sharedContexts is { } existing)
+        {
+            return existing;
+        }
+
+        var created = new SharedConnectionContexts(Transaction);
+        return Interlocked.CompareExchange(ref _sharedContexts, created, comparand: null) ?? created;
+    }
+
+    internal bool HasSiblingContextWithTrackedEntities() => _sharedContexts?.AnyTracksEntities() == true;
+
     public void AttachBinding(long connectionGeneration, long transactionGeneration)
     {
         Volatile.Write(ref _bindingGeneration, connectionGeneration);
@@ -119,6 +135,19 @@ internal sealed class EfUnitOfWorkResource
 
         var providerTransaction = Transaction;
         var cancelledBeforeCommit = cancellationToken.IsCancellationRequested;
+        var transactionCommitted = false;
+        IDisposable? subscription = null;
+
+        if (_TryGetDiagnosticListener(_db) is { } listener)
+        {
+            subscription = listener.Subscribe(
+                new TransactionCommittedObserver(providerTransaction, () =>
+                    Volatile.Write(ref transactionCommitted, true)
+                ),
+                static name =>
+                    string.Equals(name, RelationalEventId.TransactionCommitted.Name, StringComparison.Ordinal)
+            );
+        }
 
         try
         {
@@ -126,13 +155,22 @@ internal sealed class EfUnitOfWorkResource
         }
         catch (Exception exception)
         {
-            var reported = ClassifyCommitFault(providerTransaction, exception, cancelledBeforeCommit);
+            var reported = ClassifyCommitFault(
+                providerTransaction,
+                exception,
+                cancelledBeforeCommit,
+                subscription is null ? null : Volatile.Read(ref transactionCommitted)
+            );
             if (ReferenceEquals(reported, exception))
             {
                 throw;
             }
 
             throw reported;
+        }
+        finally
+        {
+            subscription?.Dispose();
         }
     }
 
@@ -146,10 +184,13 @@ internal sealed class EfUnitOfWorkResource
         return _transaction.DisposeAsync();
     }
 
+    public void ReleaseBeforeDrain() => _sharedContexts?.Dispose();
+
     internal static Exception ClassifyCommitFault(
         DbTransaction providerTransaction,
         Exception exception,
-        bool cancelledBeforeCommit
+        bool cancelledBeforeCommit,
+        bool? transactionCommitted = null
     )
     {
         if (
@@ -160,23 +201,29 @@ internal sealed class EfUnitOfWorkResource
             return exception;
         }
 
-        // EF's commit call also runs transaction notifications and closes its connection. Even a database
-        // exception may come from that work, so its type cannot establish rollback once the transaction ends.
-        try
+        if (transactionCommitted is true)
         {
-            if (providerTransaction.Connection is not null)
-            {
-                // Npgsql keeps Connection populated after completion, but its IsolationLevel getter refuses a finished transaction.
-                _ = providerTransaction.IsolationLevel;
-                return exception;
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            // The provider no longer exposes a usable transaction, so the failure cannot prove rollback.
+            return new UnitOfWorkInDoubtException(exception);
         }
 
-        return new UnitOfWorkInDoubtException(exception);
+        if (InDoubtCommitFaults.Classify(exception, cancelledBeforeCommit) is { } inDoubt)
+        {
+            return inDoubt;
+        }
+
+        // A server-rejected commit (such as PostgreSQL 40001 or a deferred constraint violation, or a SQL Server
+        // statement error) also ends the provider transaction before throwing, so when TransactionCommitted was
+        // observed and did not fire, the database exception itself establishes rollback.
+        if (transactionCommitted is false && RelationalFaults.FindDatabaseException(exception) is not null)
+        {
+            return exception;
+        }
+
+        // When TransactionCommitted was not observed, or for non-database faults (such as post-commit cleanup), an
+        // already-ended provider transaction cannot prove rollback.
+        return _IsProviderTransactionCompleted(providerTransaction)
+            ? new UnitOfWorkInDoubtException(exception)
+            : exception;
     }
 
     public async ValueTask RollbackAsync(CancellationToken cancellationToken)
@@ -199,8 +246,8 @@ internal sealed class EfUnitOfWorkResource
 
         try
         {
-            // The transaction may already have finished (a race with the caller, or a second rollback attempt);
-            // a dispose of a finished IDbContextTransaction is safe, a rollback of one is not.
+            // The transaction may already have finished (a race with the caller, a disposed context, or a second
+            // rollback attempt); a dispose of a finished IDbContextTransaction is safe, a rollback of one is not.
             if (transactionStillCurrent)
             {
                 await _transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
@@ -213,7 +260,14 @@ internal sealed class EfUnitOfWorkResource
             // RunAsync would then refuse its next begin as "already has an active transaction".
             if (_MatchesContextLease())
             {
-                await _transaction.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await _transaction.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The context was disposed before the unit finished rolling back.
+                }
             }
         }
     }
@@ -244,8 +298,8 @@ internal sealed class EfUnitOfWorkResource
             var database = _db.Database;
 
             return _db.ContextId == _contextId
-                && ReferenceEquals(database.GetDbConnection(), _connection)
-                && DbConnectionUnitOfWorkBinding.IsCurrent(_connection, Volatile.Read(ref _bindingGeneration))
+                && ReferenceEquals(database.GetDbConnection(), Connection)
+                && DbConnectionUnitOfWorkBinding.IsCurrent(Connection, Volatile.Read(ref _bindingGeneration))
                 && (
                     _providerTransaction is null
                     || (
@@ -268,7 +322,7 @@ internal sealed class EfUnitOfWorkResource
         {
             var owner = providerTransaction.Connection;
 
-            return owner is null || ReferenceEquals(owner, _connection);
+            return owner is null || ReferenceEquals(owner, Connection);
         }
         catch (InvalidOperationException)
         {
@@ -285,6 +339,61 @@ internal sealed class EfUnitOfWorkResource
         catch (InvalidOperationException)
         {
             return null;
+        }
+    }
+
+    private static bool _IsProviderTransactionCompleted(DbTransaction providerTransaction)
+    {
+        try
+        {
+            if (providerTransaction.Connection is null)
+            {
+                return true;
+            }
+
+            // Npgsql keeps Connection populated after completion, but its IsolationLevel getter refuses a finished transaction.
+            _ = providerTransaction.IsolationLevel;
+            return false;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static DiagnosticListener? _TryGetDiagnosticListener(DbContext db)
+    {
+        try
+        {
+            var logger =
+                db.GetInfrastructure().GetService(typeof(IDiagnosticsLogger<DbLoggerCategory.Database.Transaction>))
+                as IDiagnosticsLogger<DbLoggerCategory.Database.Transaction>;
+
+            return logger?.DiagnosticSource as DiagnosticListener;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class TransactionCommittedObserver(DbTransaction expectedTransaction, Action onCommitted)
+        : IObserver<KeyValuePair<string, object?>>
+    {
+        public void OnCompleted() { }
+
+        public void OnError(Exception error) { }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (
+                string.Equals(value.Key, RelationalEventId.TransactionCommitted.Name, StringComparison.Ordinal)
+                && value.Value is TransactionEndEventData { Transaction: { } committed }
+                && ReferenceEquals(committed, expectedTransaction)
+            )
+            {
+                onCommitted();
+            }
         }
     }
 }

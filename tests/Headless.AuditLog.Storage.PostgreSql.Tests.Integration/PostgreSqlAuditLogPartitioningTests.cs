@@ -138,7 +138,37 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         // 1. All 3 partitions (May, June, July) exist -> Healthy.
         (await healthChecks.CheckHealthAsync(AbortToken)).Status.Should().Be(HealthStatus.Healthy);
 
-        // 2. Advance clock to June 10 (needs June, July, August; August is missing) -> Degraded.
+        // 2. Detach the attached current-month partition (leaving the standalone table in the same schema) ->
+        //    the horizon check must read pg_inherits and treat the detached month as missing, and ensure_partitions
+        //    must fail with duplicate_table instead of silently skipping the detached table.
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
+            $"""ALTER TABLE "{_Schema}"."{_Table}" DETACH PARTITION "{_Schema}"."audit_log_entries_2031_05";""",
+            AbortToken
+        );
+        var detached = await healthChecks.CheckHealthAsync(AbortToken);
+        detached.Status.Should().Be(HealthStatus.Unhealthy);
+        detached
+            .Entries[AuditLogPostgreSqlHealthChecksExtensions.DefaultPartitionsCheckName]
+            .Data["missing"]
+            .Should()
+            .BeEquivalentTo(new[] { "audit_log_entries_2031_05" });
+
+        var ensureOnDetached = () =>
+            host.Services.GetRequiredService<IAuditLogPartitions<object>>().EnsureAsync(AbortToken);
+        (await ensureOnDetached.Should().ThrowAsync<PostgresException>())
+            .Which.SqlState.Should()
+            .Be(PostgresErrorCodes.DuplicateTable);
+
+        // Re-attach May so the remaining horizon transitions run from a clean state.
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
+            $"""ALTER TABLE "{_Schema}"."{_Table}" ATTACH PARTITION "{_Schema}"."audit_log_entries_2031_05" FOR VALUES FROM ('2031-05-01') TO ('2031-06-01');""",
+            AbortToken
+        );
+        (await healthChecks.CheckHealthAsync(AbortToken)).Status.Should().Be(HealthStatus.Healthy);
+
+        // 3. Advance clock to June 10 (needs June, July, August; August is missing) -> Degraded.
         clock.SetUtcNow(new DateTimeOffset(2031, 6, 10, 12, 0, 0, TimeSpan.Zero));
         var degraded = await healthChecks.CheckHealthAsync(AbortToken);
         degraded.Status.Should().Be(HealthStatus.Degraded);
@@ -148,11 +178,11 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
             .Should()
             .BeEquivalentTo(new[] { "audit_log_entries_2031_08" });
 
-        // 3. Advance clock to August 10 (current month August is missing, no DEFAULT partition) -> Unhealthy.
+        // 4. Advance clock to August 10 (current month August is missing, no DEFAULT partition) -> Unhealthy.
         clock.SetUtcNow(new DateTimeOffset(2031, 8, 10, 12, 0, 0, TimeSpan.Zero));
         (await healthChecks.CheckHealthAsync(AbortToken)).Status.Should().Be(HealthStatus.Unhealthy);
 
-        // 4. Add a DEFAULT partition -> missing current month degrades instead of failing unhealthy.
+        // 5. Add a DEFAULT partition -> missing current month degrades instead of failing unhealthy.
         await PostgreSqlTestDatabase.ExecuteAsync(
             fixture.ConnectionString,
             $"""CREATE TABLE "{_Schema}"."{_Table}_default" PARTITION OF "{_Schema}"."{_Table}" DEFAULT;""",

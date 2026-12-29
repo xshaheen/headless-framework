@@ -18,7 +18,7 @@ public abstract class RelationalAuditLogOptions
     /// <summary>Gets or sets the timeout applied to every command this provider runs. Default: 30 seconds.</summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    internal int CommandTimeoutSeconds => (int)CommandTimeout.TotalSeconds;
+    internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
 
     internal virtual bool HasExternalConnection => false;
 
@@ -61,7 +61,7 @@ internal sealed class RelationalAuditLogStorageOptionsValidator : AbstractValida
         // The column type is spliced into DDL, so only a plain type name with an optional precision is accepted.
         RuleFor(x => x.CreatedAtColumnType!)
             .MaximumLength(64)
-            .Matches(@"^[A-Za-z][A-Za-z0-9 ]*(\([0-9]+\))?$")
+            .Matches(@"^[A-Za-z][A-Za-z0-9 ]*(\([0-9]+\))?\z")
             .When(x => !string.IsNullOrEmpty(x.CreatedAtColumnType));
         RuleFor(x => x.PurgeAuthority).IsInEnum();
         RuleFor(x => x.Partitioning).IsInEnum();

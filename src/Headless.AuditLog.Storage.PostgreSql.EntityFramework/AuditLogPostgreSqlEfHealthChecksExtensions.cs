@@ -79,7 +79,10 @@ internal sealed class PostgreSqlEfAuditLogPartitionsHealthCheck<TContext>(
             await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
             var options = storageOptions.Value;
             var entity = db.Model.FindEntityType(typeof(AuditLogEntry));
-            var schema = entity?.GetSchema() is { Length: > 0 } mappedSchema ? mappedSchema : options.Schema;
+            var schema =
+                entity is null ? options.Schema
+                : entity.GetSchema() is { Length: > 0 } mappedSchema ? mappedSchema
+                : "public";
             var tableName = entity?.GetTableName()
                 ?? HeadlessStorageNaming.Resolve(
                     options.TableName,

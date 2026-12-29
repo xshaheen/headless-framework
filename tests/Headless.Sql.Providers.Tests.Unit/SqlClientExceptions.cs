@@ -16,7 +16,10 @@ internal static class SqlClientExceptions
 
     public static SqlException Create(params int[] numbers) => CreateWithSeverity(16, numbers);
 
-    public static SqlException CreateWithSeverity(byte severity, params int[] numbers)
+    public static SqlException CreateWithSeverity(byte severity, params int[] numbers) =>
+        Create([.. numbers.Select(number => (number, severity))]);
+
+    public static SqlException Create(params (int Number, byte Severity)[] entries)
     {
         var errorConstructor = typeof(SqlError)
             .GetConstructors(_NonPublicInstance)
@@ -44,7 +47,7 @@ internal static class SqlClientExceptions
                 "Microsoft.Data.SqlClient no longer exposes SqlErrorCollection.Add."
             );
 
-        foreach (var number in numbers)
+        foreach (var (number, severity) in entries)
         {
             var error = errorConstructor.Invoke([
                 number,

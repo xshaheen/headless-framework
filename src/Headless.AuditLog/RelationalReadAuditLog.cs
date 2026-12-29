@@ -116,7 +116,9 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
         var result = new List<AuditLogEntryData>();
         (DateTime CreatedAtUtc, long Id) last = default;
         await using var connection = table.Options.CreateConnection(_dialect);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalAuditLogCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
@@ -127,9 +129,15 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
             bind(command);
         }
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalAuditLogCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalAuditLogCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             if (result.Count == query.Size)
             {
@@ -153,7 +161,9 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
                     UserAgent = await _GetStringAsync(reader, 5, cancellationToken).ConfigureAwait(false),
                     CorrelationId = await _GetStringAsync(reader, 6, cancellationToken).ConfigureAwait(false),
                     Action = reader.GetString(7),
-                    ChangeType = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false)
+                    ChangeType = await RelationalAuditLogCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(8, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
                         ? null
                         : (AuditChangeType)reader.GetInt32(8),
                     EntityType = await _GetStringAsync(reader, 9, cancellationToken).ConfigureAwait(false),
@@ -199,7 +209,9 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
         CancellationToken cancellationToken
     )
     {
-        return await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false)
+        return await RelationalAuditLogCancellation
+            .ObserveAsync(reader.IsDBNullAsync(ordinal, cancellationToken), cancellationToken)
+            .ConfigureAwait(false)
             ? null
             : reader.GetString(ordinal);
     }
@@ -210,7 +222,11 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
         CancellationToken cancellationToken
     )
     {
-        if (await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false))
+        if (
+            await RelationalAuditLogCancellation
+                .ObserveAsync(reader.IsDBNullAsync(ordinal, cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             return default;
         }

@@ -63,6 +63,13 @@ public static class PostgreSqlAuditLogPartitionFunctions
             nameof(table)
         );
 
+        var ensureFunction = PostgreSqlAuditLogSql.EnsurePartitionsFunction(tableName);
+        Argument.IsTrue(
+            ensureFunction.Length <= maxLength,
+            $"'{tableName}' leaves no room for the partition function '{ensureFunction}' within the PostgreSQL identifier limit ({maxLength} bytes).",
+            nameof(table)
+        );
+
         return PostgreSqlAuditLogSql.GrantPartitionFunctions(schema, tableName, role);
     }
 }

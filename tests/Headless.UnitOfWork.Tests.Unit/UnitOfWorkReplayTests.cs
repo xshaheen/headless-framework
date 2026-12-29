@@ -208,6 +208,57 @@ public sealed class UnitOfWorkReplayTests : TestBase
         (await _DefaultShouldHandleAsync(new FakeDbException(isTransient: true), cancelled.Token)).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_preserve_open_fault_and_replay_when_disposing_failed_attempt_connection_throws()
+    {
+        var factory = new UnitOfWorkFactory();
+        var driver = new DbConnectionUnitOfWorkDriver<FaultingDbConnection>();
+        var attempts = 0;
+
+        var result = await driver.RunPerAttemptConnectionAsync(
+            factory,
+            _ =>
+            {
+                attempts++;
+
+                return ValueTask.FromResult(
+                    new FaultingDbConnection(
+                        openFault: attempts == 1 ? new TransientFaultException() : null,
+                        disposeFault: attempts == 1 ? new InvalidOperationException("dispose failed") : null
+                    )
+                );
+            },
+            (_, _, _) => Task.FromResult(attempts),
+            System.Data.IsolationLevel.ReadCommitted,
+            new RetryStrategyOptions
+            {
+                MaxRetryAttempts = 1,
+                Delay = TimeSpan.Zero,
+                ShouldHandle = static args => ValueTask.FromResult(args.Outcome.Exception is TransientFaultException),
+            },
+            AbortToken
+        );
+
+        result.Should().Be(2);
+        attempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_preserve_begin_transaction_fault_when_closing_newly_opened_connection_throws()
+    {
+        var factory = new UnitOfWorkFactory();
+        var driver = new DbConnectionUnitOfWorkDriver<FaultingDbConnection>();
+        await using var connection = new FaultingDbConnection(
+            beginFault: new InvalidOperationException("begin failed"),
+            closeFault: new InvalidOperationException("close failed")
+        );
+
+        var act = () =>
+            driver.BeginAsync(factory, connection, System.Data.IsolationLevel.ReadCommitted, AbortToken).AsTask();
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("begin failed");
+    }
+
     private static async ValueTask<bool> _DefaultShouldHandleAsync(
         Exception exception,
         CancellationToken cancellationToken
@@ -299,5 +350,92 @@ public sealed class UnitOfWorkReplayTests : TestBase
         public override string? SqlState { get; } = sqlState;
 
         public override bool IsTransient { get; } = isTransient;
+    }
+
+    private sealed class FaultingDbConnection(
+        Exception? openFault = null,
+        Exception? beginFault = null,
+        Exception? closeFault = null,
+        Exception? disposeFault = null
+    ) : DbConnection
+    {
+        private System.Data.ConnectionState _state = System.Data.ConnectionState.Closed;
+
+        [System.Diagnostics.CodeAnalysis.AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+
+        public override string Database => "test";
+
+        public override string DataSource => "localhost";
+
+        public override string ServerVersion => "0";
+
+        public override System.Data.ConnectionState State => _state;
+
+        public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
+
+        public override void Close()
+        {
+            if (closeFault is not null)
+            {
+                throw closeFault;
+            }
+
+            _state = System.Data.ConnectionState.Closed;
+        }
+
+        public override Task CloseAsync()
+        {
+            if (closeFault is not null)
+            {
+                return Task.FromException(closeFault);
+            }
+
+            _state = System.Data.ConnectionState.Closed;
+            return Task.CompletedTask;
+        }
+
+        public override void Open()
+        {
+            if (openFault is not null)
+            {
+                throw openFault;
+            }
+
+            _state = System.Data.ConnectionState.Open;
+        }
+
+        public override Task OpenAsync(CancellationToken cancellationToken)
+        {
+            if (openFault is not null)
+            {
+                return Task.FromException(openFault);
+            }
+
+            _state = System.Data.ConnectionState.Open;
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            if (disposeFault is not null)
+            {
+                return ValueTask.FromException(disposeFault);
+            }
+
+            return base.DisposeAsync();
+        }
+
+        protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel)
+        {
+            if (beginFault is not null)
+            {
+                throw beginFault;
+            }
+
+            return Substitute.For<DbTransaction>();
+        }
+
+        protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 }

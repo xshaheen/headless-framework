@@ -19,6 +19,7 @@ internal static class PostgreSqlAuditLogSchemaContribution
     public const string OwnerPurgeStepVersion = "4";
     public const string PartitionsStepVersion = "5";
     public const string CorrelationWidthStepVersion = "6";
+    public const string PartitionsEnsureAttachmentStepVersion = "7";
 
     public static SchemaContribution Create(
         PostgreSqlAuditLogOptions providerOptions,
@@ -162,6 +163,19 @@ internal static class PostgreSqlAuditLogSchemaContribution
                 """
             )
         );
+
+        // Step 5 shipped checking to_regclass; replace ensure_partitions in step 7 to check pg_inherits without
+        // altering step 5's released checksum.
+        if (storageOptions.Partitioning is AuditLogPartitioning.Monthly)
+        {
+            steps.Add(
+                new(
+                    PartitionsEnsureAttachmentStepVersion,
+                    "Check pg_inherits when ensuring audit log partitions.",
+                    PostgreSqlAuditLogSql.EnsurePartitionsFunctionSql(auditLogTable.Schema, tableName)
+                )
+            );
+        }
 
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(

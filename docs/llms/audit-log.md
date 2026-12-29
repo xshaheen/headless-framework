@@ -385,8 +385,9 @@ Raw storage contributes the table, its indexes, and, when enabled, the append-on
 | `4` | Owner purge function, when `PurgeAuthority` is `Owner`. | Widen `CorrelationId` to 200 characters. It drops `IX_{table}_Correlation`, widens the column, and recreates the index with the same name and columns. |
 | `5` | Partition functions, when `Partitioning` is `Monthly`. | |
 | `6` | Widen `correlation_id` to 200 characters. A catalog-only change that reaches every partition. | |
+| `7` | Update `{table}_ensure_partitions` to verify attachment through `pg_inherits`, when `Partitioning` is `Monthly`. | |
 
-**Upgrade from a release with a 128-character `CorrelationId`:** run `resources provision` (or `deploy`) before the new build starts. It applies only the widening step (`6` on PostgreSQL, `4` on SQL Server). A new host started first fails with `ResourceProvisioningException`: `Steps 6 of AuditLog are not applied` (`4` on SQL Server), naming `resources provision`. A configured `TableName` joins the feature id in that message. Hosts of the earlier build keep starting after the step runs, because they report the new history row as unknown, never as a failure. On SQL Server the step rebuilds the correlation index, so run it in a quiet window on a large table.
+**Upgrade from a release with a 128-character `CorrelationId`:** run `resources provision` (or `deploy`) before the new build starts. It applies only the widening step (`6` on PostgreSQL, `4` on SQL Server). A new host started first fails with `ResourceProvisioningException`: `Steps 6 of AuditLog are not applied` (`4` on SQL Server), naming `resources provision`. A configured `TableName` joins the feature id in that message. Hosts of the earlier build keep starting after the step runs, because they report the new history row as unknown, never as a failure. On SQL Server the step rebuilds the correlation index, so run it in a quiet window on a large table. On PostgreSQL deployments with `Partitioning.Monthly`, `resources provision` also applies step `7` to update `{table}_ensure_partitions` before the new build starts.
 
 ## Choosing a Provider
 

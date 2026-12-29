@@ -1,8 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
-using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -39,6 +40,9 @@ internal static class DbContextUnitOfWorkBinding
 
     private static readonly UnitOfWorkBinding<DbContext> _Binding = new();
 
+    private static readonly ConditionalWeakTable<DbContext, SharedConnectionContexts> _SiblingOwners = [];
+    private static readonly Lock _SiblingOwnersGate = new();
+
     // Incremented after each EF unit binding so change-tracker hot paths skip connection lookups and weak-table
     // probes whenever no new EF unit has been bound since the context last checked.
     private static long _bindGeneration;
@@ -68,7 +72,14 @@ internal static class DbContextUnitOfWorkBinding
     /// </summary>
     public static void Unbind(DbContext db)
     {
-        if (Volatile.Read(ref _bindGeneration) == 0 || _Binding.Unbind(db) is not { } unit)
+        if (Volatile.Read(ref _bindGeneration) == 0)
+        {
+            return;
+        }
+
+        UnregisterSibling(db);
+
+        if (_Binding.Unbind(db) is not { } unit)
         {
             return;
         }
@@ -78,6 +89,41 @@ internal static class DbContextUnitOfWorkBinding
         if (configuredConnection is null)
         {
             DbConnectionUnitOfWorkBinding.Unbind(db.Database.GetDbConnection(), unit);
+        }
+    }
+
+    /// <summary>
+    /// Removes <paramref name="db" /> from any active unit's shared-connection sibling set so a pooled context
+    /// returned to its pool is never inspected or modified across threads on a later lease.
+    /// </summary>
+    public static void UnregisterSibling(DbContext db)
+    {
+        SharedConnectionContexts? shared;
+
+        lock (_SiblingOwnersGate)
+        {
+            _SiblingOwners.TryGetValue(db, out shared);
+        }
+
+        shared?.Unregister(db);
+    }
+
+    internal static void TrackSiblingOwner(DbContext db, SharedConnectionContexts shared)
+    {
+        lock (_SiblingOwnersGate)
+        {
+            _SiblingOwners.AddOrUpdate(db, shared);
+        }
+    }
+
+    internal static void UntrackSiblingOwner(DbContext db, SharedConnectionContexts expected)
+    {
+        lock (_SiblingOwnersGate)
+        {
+            if (_SiblingOwners.TryGetValue(db, out var current) && ReferenceEquals(current, expected))
+            {
+                _SiblingOwners.Remove(db);
+            }
         }
     }
 
@@ -104,7 +150,7 @@ internal static class DbContextUnitOfWorkBinding
             return false;
         }
 
-        _JoinConnectionUnit(db, connectionUnit, resource.Transaction);
+        _JoinConnectionUnit(db, resource);
         unit = connectionUnit;
 
         return true;
@@ -117,7 +163,12 @@ internal static class DbContextUnitOfWorkBinding
     /// <exception cref="InvalidOperationException">
     /// The connection carries a raw-ADO unit or an EF unit on a different transaction than this context.
     /// </exception>
-    public static async ValueTask<IUnitOfWork?> TryGetForRunAsync(DbContext db, UnitOfWorkScopeOption scopeOption)
+    public static async ValueTask<IUnitOfWork?> TryGetForRunAsync(
+        DbContext db,
+        UnitOfWorkScopeOption scopeOption,
+        IsolationLevel isolation,
+        bool hasReplayPolicy
+    )
     {
         if (await _Binding.TryGetAsync(db).ConfigureAwait(false) is { } own)
         {
@@ -139,9 +190,13 @@ internal static class DbContextUnitOfWorkBinding
         }
 
         // A refused call must leave a sibling context free of the owner's transaction.
-        if (scopeOption == UnitOfWorkScopeOption.JoinIfActive && !resource.IsTransactionCompleted)
+        if (
+            scopeOption == UnitOfWorkScopeOption.JoinIfActive
+            && !resource.IsTransactionCompleted
+            && UnitOfWorkRunner.CanHonorJoin(connectionUnit, isolation, hasReplayPolicy)
+        )
         {
-            _JoinConnectionUnit(db, connectionUnit, resource.Transaction);
+            _JoinConnectionUnit(db, resource);
         }
 
         return connectionUnit;
@@ -197,16 +252,12 @@ internal static class DbContextUnitOfWorkBinding
         }
 #pragma warning restore CA2000
 
-        try
+        if (unit.State != UnitOfWorkState.Active)
         {
-            unit.GetOrAdd(resource.Transaction, static (_, transaction) => new SharedConnectionContexts(transaction))
-                .Register(db);
-        }
-        catch (InvalidOperationException)
-        {
-            // The unit ended between the state read and the registration, so no replay of it is left to stop.
             return null;
         }
+
+        resource.GetOrCreateSharedContexts().Register(db);
 
         return unit;
     }
@@ -230,8 +281,7 @@ internal static class DbContextUnitOfWorkBinding
             return false;
         }
 
-        return unit.GetOrAdd(resource.Transaction, static (_, transaction) => new SharedConnectionContexts(transaction))
-            .AnyTracksEntities();
+        return resource.HasSiblingContextWithTrackedEntities();
     }
 
     /// <summary>
@@ -275,109 +325,125 @@ internal static class DbContextUnitOfWorkBinding
         return connectionUnit.Resource is EfUnitOfWorkResource ? SharedConnectionBoundMessage : ConnectionBoundMessage;
     }
 
-    private static void _JoinConnectionUnit(DbContext db, IUnitOfWork connectionUnit, DbTransaction transaction)
+    private static void _JoinConnectionUnit(DbContext db, EfUnitOfWorkResource resource)
     {
         var current = db.Database.CurrentTransaction;
 
-        if (current is not null && !ReferenceEquals(current.GetDbTransaction(), transaction))
+        if (current is not null && !ReferenceEquals(current.GetDbTransaction(), resource.Transaction))
         {
             throw new InvalidOperationException(ForeignTransactionMessage);
         }
 
-        connectionUnit
-            .GetOrAdd(transaction, static (_, transaction) => new SharedConnectionContexts(transaction))
-            .Join(db, current);
+        resource.GetOrCreateSharedContexts().Join(db, current);
+    }
+}
+
+/// <summary>
+/// Tracks every joined or registered sibling context for replay. When the unit ends, releases only the transaction
+/// wrappers created by the framework for those contexts before completion or failure callbacks run.
+/// </summary>
+internal sealed class SharedConnectionContexts(DbTransaction transaction) : IDisposable
+{
+    private readonly Lock _gate = new();
+
+    private readonly Dictionary<DbContext, IDbContextTransaction?> _contexts =
+    [
+        with(ReferenceEqualityComparer.Instance),
+    ];
+
+    private bool _disposed;
+
+    public void Join(DbContext db, IDbContextTransaction? current)
+    {
+        lock (_gate)
+        {
+            Ensure.NotDisposed(_disposed, this);
+
+            if (current is null)
+            {
+                _contexts[db] = db.Database.UseTransaction(transaction);
+            }
+            else
+            {
+                // A pre-existing wrapper belongs to the caller. Keep any framework-owned wrapper from an earlier join.
+                _contexts.TryAdd(db, value: null);
+            }
+
+            DbContextUnitOfWorkBinding.TrackSiblingOwner(db, this);
+        }
     }
 
     /// <summary>
-    /// Tracks every joined or registered context for replay. When the unit ends, releases only the transaction
-    /// wrappers created by the framework for those contexts.
+    /// Adds a context that tracks through the unit's connection without having joined it. It adopts nothing,
+    /// so there is no wrapper to release; a later join replaces the entry with the wrapper it creates.
     /// </summary>
-    private sealed class SharedConnectionContexts(DbTransaction transaction) : IDisposable
+    public void Register(DbContext db)
     {
-        private readonly Lock _gate = new();
-
-        private readonly Dictionary<DbContext, IDbContextTransaction?> _contexts =
-        [
-            with(ReferenceEqualityComparer.Instance),
-        ];
-
-        private bool _disposed;
-
-        public void Join(DbContext db, IDbContextTransaction? current)
+        lock (_gate)
         {
-            lock (_gate)
+            // A unit that is ending replays nothing, so a late registration has nothing to stop.
+            if (!_disposed)
             {
-                Ensure.NotDisposed(_disposed, this);
+                _contexts.TryAdd(db, value: null);
+                DbContextUnitOfWorkBinding.TrackSiblingOwner(db, this);
+            }
+        }
+    }
 
-                if (current is null)
+    /// <summary>Removes a sibling context that was disposed or returned to its pool while the unit remains active.</summary>
+    public void Unregister(DbContext db)
+    {
+        lock (_gate)
+        {
+            _contexts.Remove(db);
+            DbContextUnitOfWorkBinding.UntrackSiblingOwner(db, this);
+        }
+    }
+
+    public bool AnyTracksEntities()
+    {
+        DbContext[] contexts;
+
+        lock (_gate)
+        {
+            contexts = [.. _contexts.Keys];
+        }
+
+        foreach (var db in contexts)
+        {
+            try
+            {
+                if (db.ChangeTracker.Entries().Any())
                 {
-                    _contexts[db] = db.Database.UseTransaction(transaction);
+                    return true;
                 }
-                else
-                {
-                    // A pre-existing wrapper belongs to the caller. Keep any framework-owned wrapper from an earlier join.
-                    _contexts.TryAdd(db, value: null);
-                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // A context disposed inside the attempt cannot serve the replay, which builds its own.
             }
         }
 
-        /// <summary>
-        /// Adds a context that tracks through the unit's connection without having joined it. It adopts nothing,
-        /// so there is no wrapper to release; a later join replaces the entry with the wrapper it creates.
-        /// </summary>
-        public void Register(DbContext db)
+        return false;
+    }
+
+    public void Dispose()
+    {
+        // Hold _gate while detaching adopted wrappers so Unregister(db) cannot return a pooled context to another
+        // request while Dispose is still clearing its CurrentTransaction.
+        lock (_gate)
         {
-            lock (_gate)
+            if (_disposed)
             {
-                // A unit that is ending replays nothing, so a late registration has nothing to stop.
-                if (!_disposed)
-                {
-                    _contexts.TryAdd(db, value: null);
-                }
-            }
-        }
-
-        public bool AnyTracksEntities()
-        {
-            DbContext[] contexts;
-
-            lock (_gate)
-            {
-                contexts = [.. _contexts.Keys];
+                return;
             }
 
-            foreach (var db in contexts)
+            _disposed = true;
+
+            foreach (var (db, adopted) in _contexts)
             {
-                try
-                {
-                    if (db.ChangeTracker.Entries().Any())
-                    {
-                        return true;
-                    }
-                }
-                catch (ObjectDisposedException)
-                {
-                    // A context disposed inside the attempt cannot serve the replay, which builds its own.
-                }
-            }
+                DbContextUnitOfWorkBinding.UntrackSiblingOwner(db, this);
 
-            return false;
-        }
-
-        public void Dispose()
-        {
-            KeyValuePair<DbContext, IDbContextTransaction?>[] contexts;
-
-            lock (_gate)
-            {
-                _disposed = true;
-                contexts = [.. _contexts];
-                _contexts.Clear();
-            }
-
-            foreach (var (db, adopted) in contexts)
-            {
                 if (adopted is null)
                 {
                     continue;
@@ -396,6 +462,8 @@ internal static class DbContextUnitOfWorkBinding
                     // The context's scope ended before the unit did: there is no reference left to release.
                 }
             }
+
+            _contexts.Clear();
         }
     }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Checks;
 using Headless.Internal;
 using Headless.UnitOfWork.Internal;
@@ -27,7 +28,14 @@ internal class EfAuditLogRetention<TContext>(
         Argument.IsPositive(olderThan);
         Argument.IsPositive(limit);
 
-        var cutoff = (timeProvider.GetUtcNow() - olderThan).UtcDateTime;
+        var now = timeProvider.GetUtcNow();
+
+        if (olderThan >= now - DateTimeOffset.MinValue)
+        {
+            return 0;
+        }
+
+        var cutoff = (now - olderThan).UtcDateTime;
 
         // The purge commits on its own, so the caller's TransactionScope must not be able to undo it.
         var deleted = await AmbientTransaction
@@ -100,24 +108,64 @@ internal class EfAuditLogRetention<TContext>(
         CancellationToken cancellationToken
     )
     {
-        await using var transaction = await context
-            .Database.BeginTransactionAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var connection = context.Database.GetDbConnection();
+        var openedHere = connection.State != ConnectionState.Open;
 
-        await OpenPurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
+        if (openedHere)
+        {
+            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-        var deleted = await context
-            .Set<AuditLogEntry>()
-            .Where(entry => entry.CreatedAt < cutoff)
-            .OrderBy(entry => entry.CreatedAt)
-            .ThenBy(entry => entry.Id)
-            .Take(limit)
-            .ExecuteDeleteAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var windowOpened = false;
+        var windowClosed = false;
 
-        await ClosePurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var transaction = await context
+                .Database.BeginTransactionAsync(cancellationToken)
+                .ConfigureAwait(false);
 
-        return deleted;
+            windowOpened = true;
+            await OpenPurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
+
+            var deleted = await context
+                .Set<AuditLogEntry>()
+                .Where(entry => entry.CreatedAt < cutoff)
+                .OrderBy(entry => entry.CreatedAt)
+                .ThenBy(entry => entry.Id)
+                .Take(limit)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            await ClosePurgeWindowAsync(context, cancellationToken).ConfigureAwait(false);
+            windowClosed = true;
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            return deleted;
+        }
+        finally
+        {
+            // Runs after transaction disposal so an aborted SQL Server transaction (XACT_STATE() = -1) rolls back
+            // before clearing session-scoped purge state on the same open connection.
+            if (windowOpened && !windowClosed && connection.State == ConnectionState.Open)
+            {
+                try
+                {
+                    await ClosePurgeWindowAsync(context, CancellationToken.None).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031, ERP022 // Best-effort cleanup of session-scoped purge window on fault path; never mask primary failure.
+                catch (Exception)
+                {
+                    // Cleanup fault is suppressed so the primary delete or cancellation failure propagates intact.
+                }
+#pragma warning restore CA1031, ERP022
+            }
+
+            if (openedHere)
+            {
+                await context.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

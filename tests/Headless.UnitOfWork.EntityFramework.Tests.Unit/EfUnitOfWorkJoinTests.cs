@@ -318,4 +318,60 @@ public sealed class EfUnitOfWorkJoinTests : TestBase
         joined.Should().BeSameAs(owner);
         owner.State.Should().Be(UnitOfWorkState.Active);
     }
+
+    [Fact]
+    public async Task should_leave_sibling_free_of_owners_transaction_when_join_is_refused_for_retry_or_isolation()
+    {
+        // A shared-cache SQLite connection reports IsolationLevel.ReadUncommitted when asked for it, letting the
+        // isolation refusal run against a real transaction without mocking.
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source=join-refusal-{Guid.NewGuid():N};Mode=Memory;Cache=Shared"
+        );
+        await connection.OpenAsync(AbortToken);
+        var options = new DbContextOptionsBuilder<ProbeDbContext>().UseSqlite(connection).Options;
+        await using var ownerDb = new ProbeDbContext(options);
+        await ownerDb.Database.EnsureCreatedAsync(AbortToken);
+        await using var siblingDb = new ProbeDbContext(options);
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        var factory = session.Factory;
+
+        await using var unit = await factory.BeginAsync(ownerDb, IsolationLevel.ReadUncommitted, AbortToken);
+        ((IRelationalUnitOfWorkResource)unit.Resource!)
+            .Transaction.IsolationLevel.Should()
+            .Be(IsolationLevel.ReadUncommitted);
+
+        await FluentActions
+            .Awaiting(() =>
+                factory.RunAsync(
+                    siblingDb,
+                    static (_, _) => Task.CompletedTask,
+                    IsolationLevel.ReadCommitted,
+                    EntityFrameworkConflictRetry.Create(),
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*passed a retry policy*");
+
+        siblingDb.Database.CurrentTransaction.Should().BeNull("a refused retry join must not adopt the transaction");
+
+        await FluentActions
+            .Awaiting(() =>
+                factory.RunAsync(
+                    siblingDb,
+                    static (_, _) => Task.CompletedTask,
+                    IsolationLevel.RepeatableRead,
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*isolation*");
+
+        siblingDb
+            .Database.CurrentTransaction.Should()
+            .BeNull("a refused isolation join must not adopt the transaction");
+    }
 }

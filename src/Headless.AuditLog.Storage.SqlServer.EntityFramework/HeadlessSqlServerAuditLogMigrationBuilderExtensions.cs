@@ -22,8 +22,8 @@ namespace Microsoft.EntityFrameworkCore.Migrations;
 /// <c>AuditLogEntries</c>.
 /// </para>
 /// <para>
-/// The PostgreSQL Entity Framework audit package declares helpers of the same names. An application that references
-/// both packages calls a helper through its class, because the compiler cannot choose between them.
+/// Each database's Entity Framework audit package prefixes its helpers with its database name, so an application can
+/// reference both the PostgreSQL and SQL Server packages together without ambiguity.
 /// </para>
 /// </remarks>
 public static class HeadlessSqlServerAuditLogMigrationBuilderExtensions

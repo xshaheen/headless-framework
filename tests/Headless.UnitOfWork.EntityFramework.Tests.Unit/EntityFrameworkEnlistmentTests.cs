@@ -232,6 +232,71 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no relational resource*");
     }
 
+    [Fact]
+    public async Task should_unregister_pooled_sibling_context_so_a_later_pool_lease_does_not_block_owner_replay()
+    {
+        // given — pool size 1 so Request B leases the exact DbContext instance Request A returned after enlistment
+        await using var owner = await _CreateOwnerAsync();
+        var storeFactory = _PooledFactory(options => options.UseSqlite(_connectionString));
+        var attempts = 0;
+        ProbeDbContext? leasedByOtherRequest = null;
+
+        try
+        {
+            await Factory.RunAsync(
+                owner,
+                async (unit, ct) =>
+                {
+                    attempts++;
+
+                    if (leasedByOtherRequest is not null)
+                    {
+                        await leasedByOtherRequest.DisposeAsync();
+                        leasedByOtherRequest = null;
+                    }
+
+                    await EntityFrameworkEnlistment.RunAsync(
+                        storeFactory,
+                        unit,
+                        "the probe store",
+                        "probe write",
+                        async (db, innerCt) =>
+                        {
+                            db.UnitOfWork().Should().BeSameAs(unit);
+                            db.Probes.Add(new ProbeRow { Name = $"attempt-{attempts}" });
+                            await db.SaveChangesAsync(innerCt);
+                            return 1;
+                        },
+                        ct
+                    );
+
+                    if (attempts == 1)
+                    {
+                        // Another request concurrently holds the pooled instance and tracks an entity while Request A
+                        // hits a retryable fault and its replay guard checks SharedConnectionContexts.
+                        leasedByOtherRequest = await storeFactory.CreateDbContextAsync(ct);
+                        leasedByOtherRequest.Probes.Add(new ProbeRow { Name = "other-request" });
+
+                        throw new DbUpdateConcurrencyException("Simulated retryable conflict.");
+                    }
+                },
+                System.Data.IsolationLevel.ReadCommitted,
+                EntityFrameworkConflictRetry.Create(),
+                AbortToken
+            );
+        }
+        finally
+        {
+            if (leasedByOtherRequest is not null)
+            {
+                await leasedByOtherRequest.DisposeAsync();
+            }
+        }
+
+        attempts.Should().Be(2, "the returned pooled sibling must no longer be tracked by the owner's unit");
+        (await _CountAsync()).Should().Be(1);
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         await _services.DisposeAsync();

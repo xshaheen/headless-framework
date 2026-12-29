@@ -75,13 +75,21 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
         }
 
         await using var connection = table.Options.CreateConnection(_dialect);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalAuditLogCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        var transaction = await RelationalAuditLogCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using (transaction.ConfigureAwait(false))
+        {
+            await _WriteBatchedAsync(entries, connection, transaction, cancellationToken).ConfigureAwait(false);
 
-        await _WriteBatchedAsync(entries, connection, transaction, cancellationToken).ConfigureAwait(false);
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        metrics.RowsCommitted(storage, entries.Count);
+            await RelationalAuditLogCancellation
+                .ObserveAsync(transaction.CommitAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            metrics.RowsCommitted(storage, entries.Count);
+        }
     }
 
     /// <summary>
@@ -159,7 +167,9 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
         for (var offset = 0; offset < entries.Count; offset += _MaxRowsPerCommand)
         {
             await using var command = _CreateCommand(connection, transaction, entries, offset);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalAuditLogCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 

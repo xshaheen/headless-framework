@@ -32,6 +32,27 @@ public sealed class InDoubtCommitTests : TestBase
             new Microsoft.Data.SqlClient.SqlException(10054, severity: 20),
             true
         ),
+        ["SqlClient multi-error with later timeout (-2)"] = (
+            new Microsoft.Data.SqlClient.SqlException(
+                new Microsoft.Data.SqlClient.SqlError(50000, 16),
+                new Microsoft.Data.SqlClient.SqlError(-2, 11)
+            ),
+            true
+        ),
+        ["SqlClient multi-error with later connection-closing severity"] = (
+            new Microsoft.Data.SqlClient.SqlException(
+                new Microsoft.Data.SqlClient.SqlError(50000, 16),
+                new Microsoft.Data.SqlClient.SqlError(10054, 20)
+            ),
+            true
+        ),
+        ["SqlClient multi-error with only mild server errors"] = (
+            new Microsoft.Data.SqlClient.SqlException(
+                new Microsoft.Data.SqlClient.SqlError(50000, 16),
+                new Microsoft.Data.SqlClient.SqlError(3960, 16)
+            ),
+            false
+        ),
         ["serialization failure answered by the server (40001)"] = (new FakeDbException(sqlState: "40001"), false),
         ["deferred constraint answered by the server (23505)"] = (new FakeDbException(sqlState: "23505"), false),
         ["SqlClient server error"] = (new Microsoft.Data.SqlClient.SqlException(3960, severity: 16), false),
