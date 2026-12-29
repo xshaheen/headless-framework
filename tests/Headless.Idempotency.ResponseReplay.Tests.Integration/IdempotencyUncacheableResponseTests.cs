@@ -308,8 +308,15 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
                 app.Use(
                     async (context, next) =>
                     {
-                        await next(context);
-                        settled.TrySetResult();
+                        // In a finally: a middleware that throws must fail the assertions below, not hang the test.
+                        try
+                        {
+                            await next(context);
+                        }
+                        finally
+                        {
+                            settled.TrySetResult();
+                        }
                     }
                 )
         );
