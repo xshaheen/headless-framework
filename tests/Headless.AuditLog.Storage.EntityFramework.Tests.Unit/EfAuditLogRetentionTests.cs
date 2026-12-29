@@ -1,12 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Data;
+using System.Data.Common;
 using System.Diagnostics.Metrics;
 using Headless.AuditLog;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -183,6 +186,69 @@ public sealed class EfAuditLogRetentionTests : TestBase
         retention.ClosedOutsideTransaction.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_keep_connection_string_backed_connection_open_for_finally_cleanup_and_close_afterward()
+    {
+        // given — connection-string-backed DbContext starts closed so EF owns the connection lifecycle
+        var connectionString = $"Data Source=ef_retention_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var tracker = new ConnectionLifecycleInterceptor();
+        var dbOptions = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(connectionString)
+            .AddInterceptors(tracker)
+            .Options;
+        await using var metricServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var retention = new TrackingWindowEfRetention(
+            new SqliteContextFactory(dbOptions),
+            new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)),
+            new AuditLogMetrics(metricServices.GetRequiredService<IMeterFactory>())
+        )
+        {
+            ExecuteSqlOnClose = true,
+        };
+
+        // when — missing AuditLogEntries table makes ExecuteDeleteAsync fail after OpenPurgeWindowAsync
+        var act = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, AbortToken);
+
+        // then — cleanup runs on the exact same open connection without reopening, and the connection closes afterward
+        await act.Should().ThrowAsync<SqliteException>();
+        retention.Opened.Should().Be(1);
+        retention.Closed.Should().Be(1);
+        retention.ClosedOutsideTransaction.Should().BeTrue();
+        retention.ConnectionStateDuringClose.Should().Be(ConnectionState.Open);
+        tracker.OpenedCount.Should().Be(1);
+        tracker.ClosedCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_skip_close_purge_window_when_connection_is_no_longer_open_in_finally()
+    {
+        // given — connection-string-backed DbContext where the underlying connection closes during a fault
+        var connectionString = $"Data Source=ef_retention_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var tracker = new ConnectionLifecycleInterceptor();
+        var dbOptions = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(connectionString)
+            .AddInterceptors(tracker)
+            .Options;
+        await using var metricServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var retention = new TrackingWindowEfRetention(
+            new SqliteContextFactory(dbOptions),
+            new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)),
+            new AuditLogMetrics(metricServices.GetRequiredService<IMeterFactory>())
+        )
+        {
+            CloseConnectionAndThrowOnOpen = true,
+        };
+
+        // when
+        var act = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, AbortToken);
+
+        // then — finally does not run ClosePurgeWindowAsync or reopen a new connection
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Connection dropped");
+        retention.Opened.Should().Be(1);
+        retention.Closed.Should().Be(0);
+        tracker.OpenedCount.Should().Be(1);
+    }
+
     private sealed class TrackingWindowEfRetention(
         IDbContextFactory<AuditStoreDbContext> dbFactory,
         TimeProvider timeProvider,
@@ -198,23 +264,73 @@ public sealed class EfAuditLogRetentionTests : TestBase
         public int Opened { get; private set; }
         public int Closed { get; private set; }
         public bool ClosedOutsideTransaction { get; private set; }
+        public ConnectionState ConnectionStateDuringClose { get; private set; }
         public bool ThrowOnOpen { get; set; }
+        public bool CloseConnectionAndThrowOnOpen { get; set; }
+        public bool ExecuteSqlOnClose { get; set; }
 
-        protected override Task OpenPurgeWindowAsync(AuditStoreDbContext context, CancellationToken cancellationToken)
+        protected override async Task OpenPurgeWindowAsync(
+            AuditStoreDbContext context,
+            CancellationToken cancellationToken
+        )
         {
             Opened++;
+            if (CloseConnectionAndThrowOnOpen)
+            {
+                await context.Database.GetDbConnection().CloseAsync().ConfigureAwait(false);
+                throw new InvalidOperationException("Connection dropped");
+            }
+
             if (ThrowOnOpen)
             {
                 throw new InvalidOperationException("Open timed out");
             }
-
-            return Task.CompletedTask;
         }
 
-        protected override Task ClosePurgeWindowAsync(AuditStoreDbContext context, CancellationToken cancellationToken)
+        protected override async Task ClosePurgeWindowAsync(
+            AuditStoreDbContext context,
+            CancellationToken cancellationToken
+        )
         {
             Closed++;
             ClosedOutsideTransaction = context.Database.CurrentTransaction is null;
+            ConnectionStateDuringClose = context.Database.GetDbConnection().State;
+
+            if (ExecuteSqlOnClose)
+            {
+                await context.Database.ExecuteSqlRawAsync("SELECT 1;", cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private sealed class ConnectionLifecycleInterceptor : DbConnectionInterceptor
+    {
+        public int OpenedCount { get; private set; }
+        public int ClosedCount { get; private set; }
+
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            OpenedCount++;
+        }
+
+        public override Task ConnectionOpenedAsync(
+            DbConnection connection,
+            ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            OpenedCount++;
+            return Task.CompletedTask;
+        }
+
+        public override void ConnectionClosed(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            ClosedCount++;
+        }
+
+        public override Task ConnectionClosedAsync(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            ClosedCount++;
             return Task.CompletedTask;
         }
     }

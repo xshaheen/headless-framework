@@ -33,10 +33,11 @@ internal static class PostgreSqlAuditLogPartitionHorizon
     {
         Argument.IsGreaterThanOrEqualTo(monthsAhead, 0);
 
-        var current = MonthOf(now);
+        var utcNow = now.ToUniversalTime();
+        var current = MonthOf(utcNow);
         var graceInstant =
-            now - DateTimeOffset.MinValue >= TimeSpan.FromDays(1)
-                ? now - TimeSpan.FromDays(1)
+            utcNow - DateTimeOffset.MinValue >= TimeSpan.FromDays(1)
+                ? utcNow - TimeSpan.FromDays(1)
                 : DateTimeOffset.MinValue;
         var graceMonth = MonthOf(graceInstant);
         var maxMonth = new DateOnly(9999, 12, 1);

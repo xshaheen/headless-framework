@@ -266,7 +266,10 @@ internal static class UnitScope
     }
 
     internal static string FormatIdentifier(string name) =>
-        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
+        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None
+        || SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.AwaitKeyword
+            ? "@" + name
+            : name;
 
     private static bool _Reads(ExpressionSyntax expression, ISymbol context, string member) =>
         expression

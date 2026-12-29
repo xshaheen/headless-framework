@@ -66,6 +66,31 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
     }
 
     [Fact]
+    public void should_compute_expected_months_for_non_utc_offsets_near_min_and_max_boundaries()
+    {
+        // UTC instant is 0001-01-02T00:00:00Z (24h after MinValue), while local clock time is 12h after DateTime.MinValue.
+        var negativeOffsetAtRollover = new DateTimeOffset(1, 1, 1, 12, 0, 0, TimeSpan.FromHours(-12));
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(negativeOffsetAtRollover, monthsAhead: 2)
+            .Should()
+            .Equal(new DateOnly(1, 1, 1), new DateOnly(1, 2, 1), new DateOnly(1, 3, 1));
+
+        // UTC instant is 0001-01-01T13:00:00Z (< 1 day after MinValue).
+        var negativeOffsetWithinGrace = new DateTimeOffset(1, 1, 1, 1, 0, 0, TimeSpan.FromHours(-12));
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(negativeOffsetWithinGrace, monthsAhead: 2)
+            .Should()
+            .Equal(new DateOnly(1, 1, 1), new DateOnly(1, 2, 1), new DateOnly(1, 3, 1));
+
+        // Positive offset near MaxValue whose UTC instant is 9999-12-31T00:00:00Z.
+        var positiveOffsetNearMax = new DateTimeOffset(9999, 12, 31, 12, 0, 0, TimeSpan.FromHours(12));
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(positiveOffsetNearMax, monthsAhead: 2)
+            .Should()
+            .Equal(new DateOnly(9999, 12, 1));
+    }
+
+    [Fact]
     public void should_detect_audit_table_and_partition_write_failures_only()
     {
         var tableFault = new PostgresException(

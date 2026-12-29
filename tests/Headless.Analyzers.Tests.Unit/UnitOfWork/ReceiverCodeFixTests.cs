@@ -1,6 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
+using Headless.Analyzers.CodeFixes;
 using Headless.Testing.Tests;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Tests.UnitOfWork;
 
@@ -259,5 +267,164 @@ public sealed class ReceiverCodeFixTests : TestBase
         var fixedSource = await AnalyzerHarness.FixAsync(source, AbortToken);
 
         fixedSource.Should().Contain("await @event.UnitOfWork.Jobs.EnqueueAsync(new OrderPlaced(1), ct);");
+    }
+
+    [Fact]
+    public async Task should_preserve_verbatim_contextual_await_unit_identifier_when_rewriting()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.Messaging;
+            using Headless.UnitOfWork;
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async (@await, token) =>
+                    {
+                        await jobs.EnqueueAsync(new OrderPlaced(1), token);
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+        diagnostics.Should().ContainSingle(d => d.Id == "HF2002").Which.GetMessage().Should().Contain("@await.Jobs");
+
+        var fixedSource = await AnalyzerHarness.FixAsync(source, AbortToken);
+
+        fixedSource.Should().Contain("await @await.Jobs.EnqueueAsync(new OrderPlaced(1), token);");
+        fixedSource.Split("using Headless.UnitOfWork;").Should().HaveCount(2, "the import already exists");
+    }
+
+    [Fact]
+    public async Task should_respect_nullable_flow_state_for_verbatim_contextual_await_unit_identifier()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs)
+            {
+                public async Task Handle(IUnitOfWork? @await, CancellationToken ct)
+                {
+                    await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+
+                    if (@await is not null)
+                    {
+                        await jobs.EnqueueAsync(new OrderPlaced(2), ct);
+                    }
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+
+        diagnostics.Should().ContainSingle(d => d.Id == "HF2002").Which.GetMessage().Should().Contain("@await.Jobs");
+    }
+
+    [Fact]
+    public async Task should_preserve_verbatim_contextual_await_consumer_context_identifier_when_rewriting()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.Messaging;
+            using Headless.UnitOfWork;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
+            {
+                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> @await, CancellationToken ct)
+                {
+                    if (@await.UnitOfWork is null)
+                    {
+                        return;
+                    }
+
+                    await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+        diagnostics
+            .Should()
+            .ContainSingle(d => d.Id == "HF2002")
+            .Which.GetMessage()
+            .Should()
+            .Contain("@await.UnitOfWork.Jobs");
+
+        var fixedSource = await AnalyzerHarness.FixAsync(source, AbortToken);
+
+        fixedSource.Should().Contain("await @await.UnitOfWork.Jobs.EnqueueAsync(new OrderPlaced(1), ct);");
+    }
+
+    [Fact]
+    public async Task should_escape_unescaped_contextual_await_unit_property_in_code_fix_provider()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async (@await, token) =>
+                    {
+                        await jobs.EnqueueAsync(new OrderPlaced(1), token);
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject("Tests.Sources", LanguageNames.CSharp);
+        var document = workspace.AddDocument(project.Id, "Source.cs", SourceText.From(source));
+        var root = (await document.GetSyntaxRootAsync(AbortToken))!;
+        var call = root.DescendantNodes()
+            .OfType<InvocationExpressionSyntax>()
+            .Single(inv => inv.ToString().StartsWith("jobs.EnqueueAsync", StringComparison.Ordinal));
+
+        var descriptor = new DiagnosticDescriptor(
+            "HF2002",
+            "title",
+            "message",
+            "Usage",
+            DiagnosticSeverity.Warning,
+            isEnabledByDefault: true
+        );
+        var properties = ImmutableDictionary<string, string?>.Empty.Add("Unit", "await").Add("Receiver", "Jobs");
+        var diagnostic = Diagnostic.Create(descriptor, call.GetLocation(), properties);
+
+        var actions = new List<CodeAction>();
+        var provider = new EnlistedReceiverCodeFixProvider();
+        await provider.RegisterCodeFixesAsync(
+            new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), AbortToken)
+        );
+
+        var action = actions.Should().ContainSingle().Which;
+        action.Title.Should().Be("Call through '@await.Jobs'");
+
+        var operations = await action.GetOperationsAsync(AbortToken);
+        var changedDoc = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution.GetDocument(document.Id)!;
+        var fixedText = (await changedDoc.GetTextAsync(AbortToken)).ToString();
+
+        fixedText.Should().Contain("await @await.Jobs.EnqueueAsync(new OrderPlaced(1), token);");
     }
 }

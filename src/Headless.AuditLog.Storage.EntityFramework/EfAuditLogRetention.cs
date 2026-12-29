@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Checks;
 using Headless.Internal;
 using Headless.UnitOfWork.Internal;
@@ -107,6 +108,14 @@ internal class EfAuditLogRetention<TContext>(
         CancellationToken cancellationToken
     )
     {
+        var connection = context.Database.GetDbConnection();
+        var openedHere = connection.State != ConnectionState.Open;
+
+        if (openedHere)
+        {
+            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         var windowOpened = false;
         var windowClosed = false;
 
@@ -138,8 +147,8 @@ internal class EfAuditLogRetention<TContext>(
         finally
         {
             // Runs after transaction disposal so an aborted SQL Server transaction (XACT_STATE() = -1) rolls back
-            // before clearing session-scoped purge state on the connection.
-            if (windowOpened && !windowClosed)
+            // before clearing session-scoped purge state on the same open connection.
+            if (windowOpened && !windowClosed && connection.State == ConnectionState.Open)
             {
                 try
                 {
@@ -151,6 +160,11 @@ internal class EfAuditLogRetention<TContext>(
                     // Cleanup fault is suppressed so the primary delete or cancellation failure propagates intact.
                 }
 #pragma warning restore CA1031, ERP022
+            }
+
+            if (openedHere)
+            {
+                await context.Database.CloseConnectionAsync().ConfigureAwait(false);
             }
         }
     }
