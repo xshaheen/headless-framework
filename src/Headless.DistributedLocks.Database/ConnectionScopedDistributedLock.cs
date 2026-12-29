@@ -275,7 +275,7 @@ internal sealed class ConnectionScopedDistributedLock(
     /// </remarks>
     /// <param name="resource">The locked resource.</param>
     /// <param name="leaseId">The lease id the lock must currently be held by.</param>
-    /// <param name="timeUntilExpires">Ignored; connection-scoped locks have no expiry.</param>
+    /// <param name="timeUntilExpires">Validated for cross-provider parity; otherwise ignored because connection-scoped locks have no expiry.</param>
     /// <param name="cancellationToken">Token observed before the ownership check.</param>
     /// <returns>
     /// <see langword="true"/> when this instance holds <paramref name="leaseId"/> on <paramref name="resource"/> and no
@@ -283,6 +283,7 @@ internal sealed class ConnectionScopedDistributedLock(
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="resource"/> or <paramref name="leaseId"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="resource"/> or <paramref name="leaseId"/> is empty or whitespace.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeUntilExpires"/> is non-positive (other than <see cref="Timeout.InfiniteTimeSpan"/>) or exceeds the portable millisecond range.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
     public Task<bool> RenewAsync(
         string resource,
@@ -294,6 +295,7 @@ internal sealed class ConnectionScopedDistributedLock(
         Argument.IsNotNullOrWhiteSpace(resource);
         Argument.IsPortableKey(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
+        _ = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(timeUntilExpires, DefaultTimeUntilExpires);
 
         return storage.IsHeldAsync(resource, leaseId, cancellationToken).AsTask();
     }

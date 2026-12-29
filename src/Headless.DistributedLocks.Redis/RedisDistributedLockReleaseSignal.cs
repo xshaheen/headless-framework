@@ -173,10 +173,11 @@ internal sealed class RedisDistributedLockReleaseSignal : IDistributedLockReleas
         {
             try
             {
-                await _connection
-                    .GetSubscriber()
-                    .SubscribeAsync(Channel, _handler)
-                    .WaitAsync(cancellationToken)
+                await RedisTaskCancellation
+                    .WaitWithCancellationAsync(
+                        _connection.GetSubscriber().SubscribeAsync(Channel, _handler),
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
 
                 return;

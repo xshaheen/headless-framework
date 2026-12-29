@@ -328,6 +328,51 @@ public sealed class LockEndpointsTests : TestBase
         blank.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Theory]
+    [InlineData("foo%20")]
+    [InlineData("%20foo")]
+    [InlineData("foo%00bar")]
+    public async Task should_return_bad_request_for_non_portable_lock_resource_names(string encodedResource)
+    {
+        // given — the real in-memory lock provider enforces portable keys in GetLockInfoAsync
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, locks: true);
+
+        // when
+        using var response = await LeasesDashboardHost.SendAsync(
+            app,
+            _Locks + "/lock?resource=" + encodedResource,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var body = await response.Content.ReadAsStringAsync(AbortToken);
+        body.Should().Contain("\"resource\"");
+    }
+
+    [Fact]
+    public async Task should_return_bad_request_when_provider_rejects_resource_argument()
+    {
+        // given — a provider whose GetLockInfoAsync rejects a resource for provider-specific rules (e.g. max length)
+        var locks = Substitute.For<IDistributedLock>();
+        locks
+            .GetLockInfoAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(_ResourceArgumentException("valid-key"));
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(locks)
+        );
+
+        // when
+        using var response = await LeasesDashboardHost.SendAsync(app, _Locks + "/lock?resource=valid-key", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Contain("\"resource\"");
+    }
+
+    private static ArgumentException _ResourceArgumentException(string resource) =>
+        new($"resource '{resource}' exceeds maximum length", nameof(resource));
+
     [Fact]
     public async Task should_answer_a_failed_list_with_a_server_error_not_an_empty_page()
     {

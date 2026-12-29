@@ -79,7 +79,8 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
                     publicKey,
                     fingerprint,
                     record.Generation!.Value,
-                    record.LeaseExpiresAt!.Value
+                    record.LeaseExpiresAt!.Value,
+                    record.ObservedAt
                 );
             }
         }

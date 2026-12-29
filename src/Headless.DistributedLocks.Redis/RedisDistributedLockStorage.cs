@@ -174,7 +174,8 @@ internal sealed class RedisDistributedLockStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await _WaitWithCancellationAsync(Db.KeyTimeToLiveAsync(_GetLockKey(key)), cancellationToken)
+        return await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.KeyTimeToLiveAsync(_GetLockKey(key)), cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -189,7 +190,8 @@ internal sealed class RedisDistributedLockStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await _WaitWithCancellationAsync(Db.KeyExistsAsync(_GetLockKey(key)), cancellationToken)
+        return await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.KeyExistsAsync(_GetLockKey(key)), cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -205,7 +207,8 @@ internal sealed class RedisDistributedLockStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var value = await _WaitWithCancellationAsync(Db.StringGetAsync(_GetLockKey(key)), cancellationToken)
+        var value = await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.StringGetAsync(_GetLockKey(key)), cancellationToken)
             .ConfigureAwait(false);
 
         return value.HasValue ? value.ToString() : null;
@@ -564,7 +567,9 @@ internal sealed class RedisDistributedLockStorage(
             allTasks[i] = tasks[i].ValueTask;
         }
 
-        await _WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken).ConfigureAwait(false);
+        await RedisTaskCancellation
+            .WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken)
+            .ConfigureAwait(false);
 
         foreach (var (logicalKey, valueTask) in tasks)
         {
@@ -612,7 +617,9 @@ internal sealed class RedisDistributedLockStorage(
             allTasks[(i * 2) + 1] = tasks[i].TtlTask;
         }
 
-        await _WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken).ConfigureAwait(false);
+        await RedisTaskCancellation
+            .WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken)
+            .ConfigureAwait(false);
 
         foreach (var (logicalKey, valueTask, ttlTask) in tasks)
         {
@@ -623,41 +630,5 @@ internal sealed class RedisDistributedLockStorage(
                 result[logicalKey] = (value.ToString(), ttl);
             }
         }
-    }
-
-    private static async Task<T> _WaitWithCancellationAsync<T>(Task<T> task, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            _ObserveAbandonedTask(task);
-            throw;
-        }
-    }
-
-    private static async Task _WaitWithCancellationAsync(Task task, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            _ObserveAbandonedTask(task);
-            throw;
-        }
-    }
-
-    private static void _ObserveAbandonedTask(Task task)
-    {
-        _ = task.ContinueWith(
-            static t => _ = t.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
     }
 }

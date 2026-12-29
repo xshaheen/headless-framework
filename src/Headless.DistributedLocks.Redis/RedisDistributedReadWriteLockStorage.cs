@@ -342,7 +342,9 @@ internal sealed class RedisDistributedReadWriteLockStorage(
         _ValidateLockId(leaseId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var value = await Db.StringGetAsync(writerKey).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var value = await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.StringGetAsync(writerKey), cancellationToken)
+            .ConfigureAwait(false);
 
         return value.HasValue && string.Equals(value.ToString(), leaseId, StringComparison.Ordinal);
     }
@@ -363,7 +365,9 @@ internal sealed class RedisDistributedReadWriteLockStorage(
         var (_, readerKey) = _GetKeys(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await Db.HashLengthAsync(readerKey).WaitAsync(cancellationToken).ConfigureAwait(false) > 0;
+        return await RedisTaskCancellation
+                .WaitWithCancellationAsync(Db.HashLengthAsync(readerKey), cancellationToken)
+                .ConfigureAwait(false) > 0;
     }
 
     /// <summary>
@@ -382,7 +386,9 @@ internal sealed class RedisDistributedReadWriteLockStorage(
         var (writerKey, _) = _GetKeys(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var value = await Db.StringGetAsync(writerKey).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var value = await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.StringGetAsync(writerKey), cancellationToken)
+            .ConfigureAwait(false);
 
         return value.HasValue
             && !value.ToString().EndsWith(DistributedLockCoreHelpers.WriterWaitingSuffix, StringComparison.Ordinal);
@@ -404,7 +410,9 @@ internal sealed class RedisDistributedReadWriteLockStorage(
         var (_, readerKey) = _GetKeys(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await Db.HashLengthAsync(readerKey).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await RedisTaskCancellation
+            .WaitWithCancellationAsync(Db.HashLengthAsync(readerKey), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static (RedisKey WriterKey, RedisKey ReaderKey) _GetKeys(string resource)

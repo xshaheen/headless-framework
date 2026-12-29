@@ -248,7 +248,12 @@ internal sealed class SqlServerConnectionScopedLockStorage(
                 if (held.Connection.State == ConnectionState.Open)
                 {
                     await SqlServerApplicationLock
-                        .ReleaseSessionAsync(held.Connection, held.EncodedResource, CancellationToken.None)
+                        .ReleaseSessionAsync(
+                            held.Connection,
+                            held.EncodedResource,
+                            _options.CommandTimeout,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
                 }
 

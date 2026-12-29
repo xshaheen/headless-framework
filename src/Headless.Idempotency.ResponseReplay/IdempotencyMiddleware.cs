@@ -223,7 +223,7 @@ internal sealed partial class IdempotencyMiddleware(
                 return;
             case IdempotentDisposition.InFlight:
                 LogInFlightReject(request.Key);
-                _SetRetryAfter(context, admission.LeaseExpiresAt);
+                _SetRetryAfter(context, _ResolveLeaseRemaining(admission));
                 var pd = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyInFlight());
                 await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
                 return;
@@ -329,7 +329,8 @@ internal sealed partial class IdempotencyMiddleware(
     {
         var startedAt = timeProvider.GetTimestamp();
         var delay = _InitialPollDelay;
-        var holderLeaseExpiresAt = admission.LeaseExpiresAt;
+        var holderLeaseRemaining = _ResolveLeaseRemaining(admission);
+        var holderLeaseObservedAt = startedAt;
 
         while (true)
         {
@@ -342,10 +343,12 @@ internal sealed partial class IdempotencyMiddleware(
             await Task.Delay(delay < remaining ? delay : remaining, timeProvider, ct).ConfigureAwait(false);
             delay = delay * 2 < _MaxPollDelay ? delay * 2 : _MaxPollDelay;
 
-            // Once the holder's last-known lease expiry has passed, a peek can only ever repeat the stale "in
-            // flight" status it read before that instant: skip straight to the full admission, which alone can
-            // renew, take over, or replay.
-            var leaseMayHaveExpired = holderLeaseExpiresAt is { } expiry && timeProvider.GetUtcNow() >= expiry;
+            // Once the holder's last-known lease remaining time has elapsed on this host's monotonic clock, a peek can
+            // only repeat the stale "in flight" status it read before that instant: skip straight to the full
+            // admission, which alone can renew, take over, or replay.
+            var leaseMayHaveExpired =
+                holderLeaseRemaining is { } leaseRemaining
+                && timeProvider.GetElapsedTime(holderLeaseObservedAt) >= leaseRemaining;
 
             if (!leaseMayHaveExpired)
             {
@@ -401,11 +404,15 @@ internal sealed partial class IdempotencyMiddleware(
                 return;
             }
 
-            holderLeaseExpiresAt = reAdmission.LeaseExpiresAt;
+            holderLeaseRemaining = _ResolveLeaseRemaining(reAdmission);
+            holderLeaseObservedAt = timeProvider.GetTimestamp();
         }
 
         LogInFlightTimeout(request.Key);
-        _SetRetryAfter(context, holderLeaseExpiresAt);
+        var retryAfterRemaining = holderLeaseRemaining is { } lastRemaining
+            ? lastRemaining - timeProvider.GetElapsedTime(holderLeaseObservedAt)
+            : (TimeSpan?)null;
+        _SetRetryAfter(context, retryAfterRemaining);
         var pd = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyInFlightTimeout());
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
@@ -885,16 +892,32 @@ internal sealed partial class IdempotencyMiddleware(
     }
 
     /// <summary>
+    /// Computes how much of the holder's lease remained when <paramref name="admission" /> was observed, using the
+    /// store's own <see cref="IdempotentAdmission.ObservedAt" /> clock when available so host-vs-database clock skew
+    /// neither inflates <c>Retry-After</c> nor collapses it to 1 second. Falls back to the host clock only for stores
+    /// or test stubs that do not report <c>ObservedAt</c>.
+    /// </summary>
+    private TimeSpan? _ResolveLeaseRemaining(IdempotentAdmission admission)
+    {
+        if (admission.LeaseExpiresAt is not { } expiresAt)
+        {
+            return null;
+        }
+
+        return expiresAt - (admission.ObservedAt ?? timeProvider.GetUtcNow());
+    }
+
+    /// <summary>
     /// Tells a client refused because another attempt holds the key when that attempt's lease runs out, the earliest
     /// moment a retry can be admitted (as a takeover) instead of refused again. Omitted when the holder's lease is
     /// unknown.
     /// </summary>
-    private void _SetRetryAfter(HttpContext context, DateTimeOffset? holderLeaseExpiresAt)
+    private static void _SetRetryAfter(HttpContext context, TimeSpan? holderLeaseRemaining)
     {
-        if (holderLeaseExpiresAt is { } expiresAt)
+        if (holderLeaseRemaining is { } remaining)
         {
             context.Response.Headers.RetryAfter = RetryAfterSeconds
-                .From(expiresAt - timeProvider.GetUtcNow())
+                .From(remaining)
                 .ToString(CultureInfo.InvariantCulture);
         }
     }

@@ -68,7 +68,7 @@ The module's routes live at `{base}/api/leases`, JSON with camelCase names and e
 | `GET fenced/kinds` | `{ items }`: the kinds in use, ordinal. The answer is kept 30 seconds per process; a failed read is not kept |
 | `GET fenced/lease?id=` | `{ lease, readAt }` for one lease. `404` when the lease has no row; `400` for an id the module did not mint |
 | `GET locks?after=` | `{ items: [{ id, resource, leaseId, ttlMilliseconds }], nextCursor, total, readAt }`, 100 per page, ordered by resource and lease id. `id` is a server-minted token encoding resource and lease id so every holder keeps a stable, unique id across pages and sibling releases. `leaseId` is `null` when the provider sees the lock but not its holder, and `ttlMilliseconds` is `null` for a lock with no expiry. `total` is the provider's count. Without a lock provider both lock routes answer `404` naming `AddHeadlessDistributedLocks` |
-| `GET locks/lock?resource=&leaseId=` | `{ lock, readAt }` for one held lock; pass optional `leaseId` to select one holder when shared locks share a resource. `404` when it is not held; `400` for a blank resource |
+| `GET locks/lock?resource=&leaseId=` | `{ lock, readAt }` for one held lock; pass optional `leaseId` to select one holder when shared locks share a resource. `404` when it is not held; `400` for a blank or invalid resource |
 
 No response carries a lease's progress bytes or a lock's fencing token: a provider reports a token only on the holder's own handle. Each lock page reads the provider's whole list and pages it in memory.
 

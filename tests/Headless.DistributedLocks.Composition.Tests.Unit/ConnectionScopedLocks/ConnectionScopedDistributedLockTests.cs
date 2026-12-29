@@ -240,7 +240,11 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         await using var handle = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
 
         (await provider.RenewAsync(resource, handle.LeaseId, cancellationToken: AbortToken)).Should().BeTrue();
+        (await provider.RenewAsync(resource, handle.LeaseId, Timeout.InfiniteTimeSpan, AbortToken)).Should().BeTrue();
+        (await provider.RenewAsync(resource, handle.LeaseId, TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
         (await handle.RenewAsync(cancellationToken: AbortToken)).Should().BeTrue();
+        (await handle.RenewAsync(Timeout.InfiniteTimeSpan, AbortToken)).Should().BeTrue();
+        (await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
         handle.RenewalCount.Should().Be(0, "a connection-scoped renewal confirms ownership and extends nothing");
     }
 
@@ -347,6 +351,24 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         var act = async () => await provider.RenewAsync(resource!, leaseId!, cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(-5_000d)]
+    [InlineData((double)int.MaxValue + 1)]
+    public async Task should_reject_invalid_time_until_expires_on_renew(double milliseconds)
+    {
+        var provider = _CreateProvider();
+        var resource = _NewResource();
+        await using var handle = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
+        var invalid = TimeSpan.FromMilliseconds(milliseconds);
+
+        var providerRenew = async () => await provider.RenewAsync(resource, handle.LeaseId, invalid, AbortToken);
+        var handleRenew = async () => await handle.RenewAsync(invalid, AbortToken);
+
+        await providerRenew.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await handleRenew.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Theory]

@@ -128,13 +128,14 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
             return null;
         }
 
+        HeldLock? held = null;
         var ownershipTransferred = false;
 
         try
         {
-            var connectionLostToken = observeLoss ? engineHandle.LostToken : CancellationToken.None;
-
-            var held = new HeldLock(resource, leaseId, engineHandle, connectionLostToken);
+#pragma warning disable CA2000 // Ownership transfers to _heldByLockId on success; disposed in finally on failure.
+            held = new HeldLock(resource, leaseId, engineHandle, observeLoss);
+#pragma warning restore CA2000
             _heldByLockId[leaseId] = held;
 
             // Close the dispose race: register before re-checking _disposed so either DisposeAsync claims the entry,
@@ -147,7 +148,7 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
 
             ownershipTransferred = true;
 
-            return new ConnectionScopedLockHandle(resource, leaseId, ReleaseAsync, connectionLostToken)
+            return new ConnectionScopedLockHandle(resource, leaseId, ReleaseAsync, held.ConnectionLostToken)
             {
                 FencingToken = engineHandle.FencingToken,
             };
@@ -156,7 +157,14 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         {
             if (!ownershipTransferred)
             {
-                await engineHandle.DisposeAsync().ConfigureAwait(false);
+                if (held is not null)
+                {
+                    await held.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    await engineHandle.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
     }
@@ -378,7 +386,9 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
 
             try
             {
-                await held.DisposeAsync().ConfigureAwait(false);
+                // Still-registered here means still held without the holder releasing it: cancel LostToken before
+                // freeing the advisory lock so active holders observe loss immediately.
+                await held.DisposeAsLostAsync().ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -419,36 +429,71 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
 
     /// <summary>
     /// A single held lock: owns the engine handle (which owns the connection lifecycle, the advisory unlock, and the
-    /// connection-monitoring registration). Disposal is idempotent and delegates entirely to the engine handle.
+    /// connection-monitoring registration) and, for monitored locks, a linked loss token source so storage teardown
+    /// can cancel <see cref="ConnectionScopedLockHandle.ConnectionLostToken"/> before freeing the advisory lock.
     /// </summary>
-    /// <param name="connectionLostToken">
-    /// The loss token captured at acquire: the engine's token for a monitored lock, otherwise
-    /// <see cref="CancellationToken.None"/>. It is captured rather than read from the engine handle on demand because
-    /// that getter registers connection monitoring on first read and throws once the handle is disposed.
-    /// </param>
-    private sealed class HeldLock(
-        string resource,
-        string leaseId,
-        IDistributedLease engineHandle,
-        CancellationToken connectionLostToken
-    ) : IAsyncDisposable
+    private sealed class HeldLock : IAsyncDisposable
     {
+        private readonly IDistributedLease _engineHandle;
+        private readonly CancellationTokenSource? _lossTokenSource;
         private int _disposed;
 
-        public string Resource { get; } = resource;
+        public HeldLock(string resource, string leaseId, IDistributedLease engineHandle, bool observeLoss)
+        {
+            Resource = resource;
+            LeaseId = leaseId;
+            _engineHandle = engineHandle;
+            _lossTokenSource = observeLoss
+                ? CancellationTokenSource.CreateLinkedTokenSource(engineHandle.LostToken)
+                : null;
+            ConnectionLostToken = _lossTokenSource?.Token ?? CancellationToken.None;
+        }
 
-        public string LeaseId { get; } = leaseId;
+        public string Resource { get; }
 
-        public bool IsLost => connectionLostToken.IsCancellationRequested;
+        public string LeaseId { get; }
 
-        public async ValueTask DisposeAsync()
+        public CancellationToken ConnectionLostToken { get; }
+
+        public bool IsLost => ConnectionLostToken.IsCancellationRequested;
+
+        public ValueTask DisposeAsync()
+        {
+            return _DisposeAsync(signalLost: false);
+        }
+
+        public ValueTask DisposeAsLostAsync()
+        {
+            return _DisposeAsync(signalLost: true);
+        }
+
+        private async ValueTask _DisposeAsync(bool signalLost)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
-            await engineHandle.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                if (signalLost && _lossTokenSource is not null)
+                {
+                    // Run callbacks before unlocking so holders see loss before another host can acquire, while
+                    // suppressing user callback faults so teardown never leaks the advisory lock or connection.
+                    await _lossTokenSource.CancelAsync().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    await _engineHandle.DisposeAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _lossTokenSource?.Dispose();
+                }
+            }
         }
     }
 }

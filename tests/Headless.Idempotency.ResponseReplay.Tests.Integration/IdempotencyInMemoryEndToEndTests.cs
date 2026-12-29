@@ -7,6 +7,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 #pragma warning disable CA2025 // False positive: _PostAsync awaits SendAsync before its request disposes; tests only hold the outer task.
 
@@ -119,6 +120,183 @@ public sealed class IdempotencyInMemoryEndToEndTests : TestBase
             .Headers.Contains(HttpHeaderNames.IdempotentReplayed)
             .Should()
             .BeFalse("a 5xx releases the admission, so the retry runs the handler again");
+    }
+
+    [Theory]
+    [InlineData(-600)]
+    [InlineData(600)]
+    public async Task should_compute_retry_after_from_store_clock_when_app_clock_is_skewed(int appSkewSeconds)
+    {
+        // given — the store runs on its own clock while the HTTP host's TimeProvider is skewed by 10 minutes
+        var storeClock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 8, 12, 0, 0, TimeSpan.Zero));
+        var appClock = new FakeTimeProvider(storeClock.GetUtcNow().AddSeconds(appSkewSeconds));
+
+        var storeServices = new ServiceCollection();
+        storeServices.AddSingleton<TimeProvider>(storeClock);
+        storeServices.AddHeadlessIdempotency(static setup =>
+        {
+            setup.UseInMemory();
+            setup.ConfigureOptions(static options => options.PurgeInterval = null);
+        });
+        await using var storeProvider = storeServices.BuildServiceProvider();
+        var storeOperations = storeProvider.GetRequiredService<IIdempotentOperations>();
+
+        var key = _UniqueKey();
+        var gate = new IdempotencyTestApp.TestHandlerGate();
+        await using var app = await IdempotencyTestApp.CreateAsync(
+            configureStore: services => services.AddSingleton(storeOperations),
+            configure: static options => options.InFlightLease = TimeSpan.FromSeconds(30),
+            handlerGate: gate,
+            configureServices: services => services.AddSingleton<TimeProvider>(appClock)
+        );
+        using var client = IdempotencyTestApp.CreateClient(app);
+
+        var winnerTask = _PostAsync(client, "/echo", key, "hello");
+        await gate.WaitForInvocationsAsync(1, TimeSpan.FromSeconds(5));
+
+        // when
+        using var loser = await _PostAsync(client, "/echo", key, "hello");
+
+        gate.Release();
+        using var winner = await winnerTask;
+
+        // then
+        winner.StatusCode.Should().Be(HttpStatusCode.Created);
+        loser.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        loser.Headers.RetryAfter.Should().NotBeNull();
+        loser.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task should_keep_using_peek_during_wait_and_replay_when_app_clock_leads_store_clock()
+    {
+        // given — app clock leads the store clock by 10 minutes while the holder's 30s lease is still live
+        var storeClock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 8, 12, 0, 0, TimeSpan.Zero));
+        var appClock = new TimerSignalingFakeTimeProvider(storeClock.GetUtcNow().AddMinutes(10));
+
+        var storeServices = new ServiceCollection();
+        storeServices.AddSingleton<TimeProvider>(storeClock);
+        storeServices.AddHeadlessIdempotency(static setup =>
+        {
+            setup.UseInMemory();
+            setup.ConfigureOptions(static options => options.PurgeInterval = null);
+        });
+        await using var storeProvider = storeServices.BuildServiceProvider();
+        var spy = new CountingOperations(storeProvider.GetRequiredService<IIdempotentOperations>());
+
+        var key = _UniqueKey();
+        var gate = new IdempotencyTestApp.TestHandlerGate();
+        await using var app = await IdempotencyTestApp.CreateAsync(
+            configureStore: services => services.AddSingleton<IIdempotentOperations>(spy),
+            configure: static options =>
+            {
+                options.InFlightLease = TimeSpan.FromSeconds(30);
+                options.InFlightStrategy = InFlightStrategy.WaitAndReplay;
+                options.InFlightLockTimeout = TimeSpan.FromMilliseconds(200);
+            },
+            handlerGate: gate,
+            configureServices: services => services.AddSingleton<TimeProvider>(appClock)
+        );
+        using var client = IdempotencyTestApp.CreateClient(app);
+
+        var winnerTask = _PostAsync(client, "/echo", key, "hello");
+        await gate.WaitForInvocationsAsync(1, TimeSpan.FromSeconds(5));
+
+        // when — loser polls until its 200ms wait budget runs out
+        var loserTask = _PostAsync(client, "/echo", key, "hello");
+        await appClock.AdvanceUntilCompletedAsync(loserTask, AbortToken);
+        using var loser = await loserTask;
+
+        gate.Release();
+        using var winner = await winnerTask;
+
+        // then — the waiter polled with PeekAsync instead of issuing AdmitAsync on every tick
+        winner.StatusCode.Should().Be(HttpStatusCode.Created);
+        loser.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        spy.PeekCalls.Should().BeGreaterThanOrEqualTo(2);
+        spy.AdmitCalls.Should().Be(2, "one admit for the winner and one initial admit for the loser");
+        loser.Headers.RetryAfter.Should().NotBeNull();
+        loser.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    private sealed class CountingOperations(IIdempotentOperations inner) : IIdempotentOperations
+    {
+        private int _admitCalls;
+        private int _peekCalls;
+
+        public int AdmitCalls => Volatile.Read(ref _admitCalls);
+        public int PeekCalls => Volatile.Read(ref _peekCalls);
+
+        public ValueTask<IdempotentAdmission> AdmitAsync(
+            string key,
+            IdempotencyFingerprint fingerprint,
+            string? expectedContract = null,
+            TimeSpan? leaseDuration = null,
+            TimeSpan? retention = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _admitCalls);
+            return inner.AdmitAsync(key, fingerprint, expectedContract, leaseDuration, retention, cancellationToken);
+        }
+
+        public ValueTask CompleteAsync(
+            IdempotentAdmission admission,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            TimeSpan? retention = null,
+            CancellationToken cancellationToken = default
+        ) => inner.CompleteAsync(admission, result, contract, retention, cancellationToken);
+
+        public ValueTask SetRecoveryPointAsync(
+            IdempotentAdmission admission,
+            string point,
+            ReadOnlyMemory<byte> state,
+            string contract,
+            CancellationToken cancellationToken = default
+        ) => inner.SetRecoveryPointAsync(admission, point, state, contract, cancellationToken);
+
+        public ValueTask<IdempotentLeaseStatus> ReleaseAsync(
+            IdempotentAdmission admission,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseAsync(admission, cancellationToken);
+
+        public ValueTask<IdempotentLeaseRenewal> RenewAsync(
+            IdempotentAdmission admission,
+            TimeSpan duration,
+            CancellationToken cancellationToken = default
+        ) => inner.RenewAsync(admission, duration, cancellationToken);
+
+        public ValueTask<IdempotencyPeekStatus> PeekAsync(string key, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _peekCalls);
+            return inner.PeekAsync(key, cancellationToken);
+        }
+
+        public ValueTask<IdempotentResult?> GetResultAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.GetResultAsync(key, cancellationToken);
+
+        public ValueTask AddTagsAsync(
+            IdempotentAdmission admission,
+            IReadOnlyCollection<string> tags,
+            CancellationToken cancellationToken = default
+        ) => inner.AddTagsAsync(admission, tags, cancellationToken);
+
+        public ValueTask<bool> ReplaceResultAsync(
+            string key,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        ) => inner.ReplaceResultAsync(key, result, contract, expectedContract, cancellationToken);
+
+        public ValueTask<int> ReplaceResultsByTagAsync(
+            string tag,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        ) => inner.ReplaceResultsByTagAsync(tag, result, contract, expectedContract, cancellationToken);
     }
 
     private static Task<WebApplication> _CreateAppAsync(

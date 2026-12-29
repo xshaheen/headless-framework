@@ -144,6 +144,60 @@ public sealed class PostgresConnectionDeathTests(PostgreSqlDistributedLockFixtur
         handle.LostToken.IsCancellationRequested.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_cancel_lost_token_when_storage_disposes_with_still_held_monitored_lock()
+    {
+        // given — a monitored lock still held by active work when the provider tears down
+        await using var provider = _CreateProvider();
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+        var handle = await locks.AcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { Monitoring = LockMonitoringMode.Monitor },
+            AbortToken
+        );
+        var callbackFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = handle.LostToken.Register(() => callbackFired.TrySetResult());
+
+        // when — the provider disposes without the holder releasing the lock
+        await provider.DisposeAsync();
+
+        // then — the holder's LostToken is cancelled and its loss callback fires, and another host can acquire
+        handle.LostToken.IsCancellationRequested.Should().BeTrue();
+        await callbackFired.Task.Bounded();
+
+        await using var otherProvider = _CreateProvider();
+        await using var reacquired = await otherProvider
+            .GetRequiredService<IDistributedLock>()
+            .TryAcquireAsync(
+                resource,
+                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                AbortToken
+            );
+        reacquired.Should().NotBeNull("teardown freed the advisory lock server-side");
+    }
+
+    [Fact]
+    public async Task should_not_cancel_lost_token_when_monitored_lock_is_released_cleanly_before_storage_disposes()
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+        var handle = await locks.AcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { Monitoring = LockMonitoringMode.Monitor },
+            AbortToken
+        );
+
+        // when — holder releases cleanly before storage teardown
+        await handle.DisposeAsync();
+        await provider.DisposeAsync();
+
+        // then — clean release is not lock loss
+        handle.LostToken.IsCancellationRequested.Should().BeFalse();
+    }
+
     private const string _KeyPrefix = "death:";
 
     private async Task<(string State, string Query)> _GetHoldingSessionAsync(string resource)
