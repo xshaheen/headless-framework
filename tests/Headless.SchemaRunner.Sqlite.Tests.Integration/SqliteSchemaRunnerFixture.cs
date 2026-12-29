@@ -82,29 +82,9 @@ public sealed class SqliteSchemaRunnerFixture
         return builder.Build();
     }
 
-    public async Task DropSchemaAsync(string schema, CancellationToken cancellationToken)
+    public Task DropSchemaAsync(string schema, CancellationToken cancellationToken)
     {
-        await using var connection = await _OpenAsync(cancellationToken);
-        var tables = new List<string>();
-
-        await using (var list = connection.CreateCommand())
-        {
-            list.CommandText = $"SELECT name FROM sqlite_schema WHERE type = 'table' AND {_InSchema(schema)}";
-            await using var reader = await list.ExecuteReaderAsync(cancellationToken);
-
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                tables.Add(reader.GetString(0));
-            }
-        }
-
-        // Dropping a table drops its indexes and triggers with it.
-        foreach (var table in tables)
-        {
-            await using var drop = connection.CreateCommand();
-            drop.CommandText = $"DROP TABLE IF EXISTS {SqliteDialect.Instance.Quote(table)}";
-            await drop.ExecuteNonQueryAsync(cancellationToken);
-        }
+        return _database.DropSchemaAsync(schema, cancellationToken);
     }
 
     public async Task ExecuteScriptWithPlainClientAsync(string script, CancellationToken cancellationToken)

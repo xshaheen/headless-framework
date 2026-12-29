@@ -120,36 +120,56 @@ public sealed class SqlitePermissionsStorageTests(SqlitePermissionsFixture fixtu
         await using var connection = fixture.CreateConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        // when — enlisted write holds SQLite's write lock; starting an autonomous write must yield instead of
+        // when — enlisted write holds SQLite's write lock; starting an autonomous write must detach onto the
+        // ThreadPool in the repository method itself instead of racing OpenAutonomousAsync completion and
         // synchronously self-deadlocking the calling thread inside BEGIN IMMEDIATE
-        await fixture.RunUnitOfWorkAsync(
-            factory,
-            connection,
-            async unit =>
-            {
-                await grantRepository.InsertManyEnlistedAsync(
-                    unit,
-                    [new PermissionGrantRecord(Guid.NewGuid(), "Enlisted.Grant", "Role", "admin", isGranted: true)],
-                    AbortToken
-                );
+        for (var i = 0; i < 32; i++)
+        {
+            await fixture.RunUnitOfWorkAsync(
+                factory,
+                connection,
+                async unit =>
+                {
+                    await grantRepository.InsertManyEnlistedAsync(
+                        unit,
+                        [
+                            new PermissionGrantRecord(
+                                Guid.NewGuid(),
+                                $"Enlisted.Grant.{i}",
+                                "Role",
+                                "admin",
+                                isGranted: true
+                            ),
+                        ],
+                        AbortToken
+                    );
 
-                autonomousWrite = grantRepository.InsertAsync(
-                    new PermissionGrantRecord(Guid.NewGuid(), "Autonomous.Grant", "Role", "editor", isGranted: true),
-                    AbortToken
-                );
+                    autonomousWrite = grantRepository.InsertAsync(
+                        new PermissionGrantRecord(
+                            Guid.NewGuid(),
+                            $"Autonomous.Grant.{i}",
+                            "Role",
+                            "editor",
+                            isGranted: true
+                        ),
+                        AbortToken
+                    );
 
-                autonomousWrite
-                    .IsCompleted.Should()
-                    .BeFalse("OpenAutonomousAsync must yield before SQLite waits on the active unit's write lock");
-            },
-            AbortToken
-        );
+                    autonomousWrite
+                        .IsCompleted.Should()
+                        .BeFalse(
+                            "the repository must detach SQLite work onto the ThreadPool before waiting on the active unit's write lock"
+                        );
+                },
+                AbortToken
+            );
 
-        await autonomousWrite!;
+            await autonomousWrite!;
+        }
 
         // then — both writes committed cleanly
-        (await grantRepository.FindAsync("Enlisted.Grant", "Role", "admin", AbortToken)).Should().NotBeNull();
-        (await grantRepository.FindAsync("Autonomous.Grant", "Role", "editor", AbortToken)).Should().NotBeNull();
+        (await grantRepository.FindAsync("Enlisted.Grant.31", "Role", "admin", AbortToken)).Should().NotBeNull();
+        (await grantRepository.FindAsync("Autonomous.Grant.31", "Role", "editor", AbortToken)).Should().NotBeNull();
     }
 
     private async Task<string> _ReadTableDdlAsync(string tableName)

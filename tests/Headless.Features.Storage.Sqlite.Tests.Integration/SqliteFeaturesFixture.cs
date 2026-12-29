@@ -48,37 +48,9 @@ public sealed class SqliteFeaturesFixture
         setup.UseSqlite(connectionString);
     }
 
-    public async Task DropSchemaAsync(string schema, CancellationToken cancellationToken)
+    public Task DropSchemaAsync(string schema, CancellationToken cancellationToken)
     {
-        await using var connection = new SqliteConnection(ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        var prefix = schema + "_";
-        var tables = new List<string>();
-
-        await using (var select = connection.CreateCommand())
-        {
-            select.CommandText =
-                "SELECT name FROM sqlite_schema WHERE type = 'table' AND substr(name, 1, length(@prefix)) = @prefix AND name <> @lockTable";
-            select.Parameters.AddWithValue("prefix", prefix);
-            select.Parameters.AddWithValue("lockTable", SqliteSchemaDialect.LockTableName);
-
-            await using var reader = await select.ExecuteReaderAsync(cancellationToken);
-
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                tables.Add(reader.GetString(0));
-            }
-        }
-
-        foreach (var table in tables)
-        {
-            await using var drop = connection.CreateCommand();
-#pragma warning disable CA2100 // Test cleanup SQL over quoted sqlite_schema table names.
-            drop.CommandText = $"DROP TABLE IF EXISTS {SqliteDialect.Instance.Quote(table)};";
-#pragma warning restore CA2100
-            await drop.ExecuteNonQueryAsync(cancellationToken);
-        }
+        return _database.DropSchemaAsync(schema, cancellationToken);
     }
 
     public async Task<bool> TableExistsAsync(string schema, string tableName, CancellationToken cancellationToken)

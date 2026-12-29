@@ -117,41 +117,47 @@ public sealed class SqliteFeaturesStorageTests(SqliteFeaturesFixture fixture) : 
         await using var connection = fixture.CreateConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        // when — enlisted write holds SQLite's write lock; starting an autonomous write must yield instead of
+        // when — enlisted write holds SQLite's write lock; starting an autonomous write must detach onto the
+        // ThreadPool in the repository method itself instead of racing OpenAutonomousAsync completion and
         // synchronously self-deadlocking the calling thread inside BEGIN IMMEDIATE
-        await fixture.RunUnitOfWorkAsync(
-            factory,
-            connection,
-            async unit =>
-            {
-                await repository.SaveEnlistedAsync(
-                    unit,
-                    [new FeatureValueRecord(Guid.NewGuid(), "Enlisted.Feature", "1", "Tenant", "t1")],
-                    [],
-                    [],
-                    AbortToken
-                );
+        for (var i = 0; i < 32; i++)
+        {
+            await fixture.RunUnitOfWorkAsync(
+                factory,
+                connection,
+                async unit =>
+                {
+                    await repository.SaveEnlistedAsync(
+                        unit,
+                        [new FeatureValueRecord(Guid.NewGuid(), $"Enlisted.Feature.{i}", "1", "Tenant", "t1")],
+                        [],
+                        [],
+                        AbortToken
+                    );
 
-                autonomousWrite = repository.InsertAsync(
-                    new FeatureValueRecord(Guid.NewGuid(), "Autonomous.Feature", "2", "Tenant", "t2"),
-                    AbortToken
-                );
+                    autonomousWrite = repository.InsertAsync(
+                        new FeatureValueRecord(Guid.NewGuid(), $"Autonomous.Feature.{i}", "2", "Tenant", "t2"),
+                        AbortToken
+                    );
 
-                autonomousWrite
-                    .IsCompleted.Should()
-                    .BeFalse("OpenAutonomousAsync must yield before SQLite waits on the active unit's write lock");
-            },
-            AbortToken
-        );
+                    autonomousWrite
+                        .IsCompleted.Should()
+                        .BeFalse(
+                            "the repository must detach SQLite work onto the ThreadPool before waiting on the active unit's write lock"
+                        );
+                },
+                AbortToken
+            );
 
-        await autonomousWrite!;
+            await autonomousWrite!;
+        }
 
         // then — both writes committed cleanly
-        var enlisted = await repository.FindAsync("Enlisted.Feature", "Tenant", "t1", AbortToken);
+        var enlisted = await repository.FindAsync("Enlisted.Feature.31", "Tenant", "t1", AbortToken);
         enlisted.Should().NotBeNull();
         enlisted!.Value.Should().Be("1");
 
-        var autonomous = await repository.FindAsync("Autonomous.Feature", "Tenant", "t2", AbortToken);
+        var autonomous = await repository.FindAsync("Autonomous.Feature.31", "Tenant", "t2", AbortToken);
         autonomous.Should().NotBeNull();
         autonomous!.Value.Should().Be("2");
     }

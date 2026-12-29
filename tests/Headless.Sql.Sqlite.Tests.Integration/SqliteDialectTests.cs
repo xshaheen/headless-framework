@@ -177,6 +177,62 @@ public sealed class SqliteDialectTests : TestBase
     }
 
     [Fact]
+    public async Task should_clear_pooled_schema_cache_when_dropping_sqlite_schema()
+    {
+        await using var database = SqliteTestDatabase.Create();
+        var unpooled = new SqliteConnectionStringBuilder(database.ConnectionString) { Pooling = false }.ToString();
+
+        // Prime a pooled connection whose cached SQLite schema does not include the table created after DropSchemaAsync.
+        await using (var stale = new SqliteConnection(database.ConnectionString))
+        {
+            await stale.OpenAsync(AbortToken);
+            await using var prime = stale.CreateCommand();
+            prime.CommandText = "SELECT count(*) FROM sqlite_schema;";
+            await prime.ExecuteScalarAsync(AbortToken);
+        }
+
+        await database.DropSchemaAsync("cache_reset", AbortToken);
+
+        await using (var creator = new SqliteConnection(unpooled))
+        {
+            await creator.OpenAsync(AbortToken);
+            await using var create = creator.CreateCommand();
+            create.CommandText = """CREATE TABLE "cache_reset_items" (id INTEGER PRIMARY KEY);""";
+            await create.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        // Hold an exclusive lock on a separate connection; if DropSchemaAsync left stale handles in the pool,
+        // sqlite3_prepare_v2 fails immediately with SQLITE_ERROR (1, "no such table") instead of honoring CommandTimeout
+        // and reporting SQLITE_BUSY (5).
+        await using var writer = new SqliteConnection(unpooled);
+        await writer.OpenAsync(AbortToken);
+        await using (var begin = writer.CreateCommand())
+        {
+            begin.CommandText = "BEGIN EXCLUSIVE;";
+            await begin.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        try
+        {
+            await using var reader = new SqliteConnection(database.ConnectionString);
+            await reader.OpenAsync(AbortToken);
+            await using var select = reader.CreateCommand();
+            select.CommandTimeout = 1;
+            select.CommandText = """SELECT count(*) FROM "cache_reset_items";""";
+
+            var act = () => select.ExecuteScalarAsync(AbortToken);
+
+            (await act.Should().ThrowAsync<SqliteException>()).Which.SqliteErrorCode.Should().Be(5);
+        }
+        finally
+        {
+            await using var commit = writer.CreateCommand();
+            commit.CommandText = "COMMIT;";
+            await commit.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task should_detach_sqlite_yields_from_single_threaded_synchronization_context()
     {
         await _ExecuteAsync("CREATE TABLE sync_probe (id INTEGER PRIMARY KEY)");
@@ -195,34 +251,59 @@ public sealed class SqliteDialectTests : TestBase
                 var postsBeforeOpen = syncContext.PostCount;
                 await using (var openConn = new SqliteConnection(shortTimeoutConnectionString))
                 {
+                    openConn.RequiresAutonomousThreadPoolDetach.Should().BeTrue();
                     var openTask = openConn.OpenAutonomousAsync(AbortToken);
-                    openTask.IsCompleted.Should().BeFalse();
                     syncContext.PostCount.Should().Be(postsBeforeOpen);
                     await openTask;
                 }
 
-                // 2. SqlAutonomousRead.RunAsync must execute on the ThreadPool, not on syncContext.
-                var postsBeforeRead = syncContext.PostCount;
-                SynchronizationContext? readCallbackContext = syncContext;
-                var readTask = SqlAutonomousRead
-                    .RunAsync(
-                        "sync-ctx-read",
-                        () => new SqliteConnection(shortTimeoutConnectionString),
-                        (conn, ct) =>
-                        {
-                            readCallbackContext = SynchronizationContext.Current;
-                            using var cmd = conn.CreateCommand();
-                            cmd.CommandText = "SELECT count(*) FROM sync_probe";
-                            return Task.FromResult(Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture));
-                        },
-                        TimeProvider.System,
-                        AbortToken
-                    )
-                    .AsTask();
-                readTask.IsCompleted.Should().BeFalse();
-                syncContext.PostCount.Should().Be(postsBeforeRead);
-                (await readTask).Should().Be(0);
-                readCallbackContext.Should().BeNull();
+                // 2. SqlAutonomousRead.RunAsync must execute on the ThreadPool without blocking syncContext while a
+                // writer holds an exclusive lock.
+                var unpooledConnectionString = new SqliteConnectionStringBuilder(_database.ConnectionString)
+                {
+                    Pooling = false,
+                }.ToString();
+                await using (var exclusiveHolder = new SqliteConnection(unpooledConnectionString))
+                {
+                    await exclusiveHolder.OpenAsync(AbortToken);
+                    await using (var begin = exclusiveHolder.CreateCommand())
+                    {
+                        begin.CommandText = "BEGIN EXCLUSIVE;";
+                        await begin.ExecuteNonQueryAsync(AbortToken);
+                    }
+
+                    var postsBeforeRead = syncContext.PostCount;
+                    SynchronizationContext? readCallbackContext = syncContext;
+                    var readTask = SqlAutonomousRead
+                        .RunAsync(
+                            "sync-ctx-read",
+                            () => new SqliteConnection(shortTimeoutConnectionString),
+                            (conn, ct) =>
+                            {
+                                readCallbackContext = SynchronizationContext.Current;
+                                using var cmd = conn.CreateCommand();
+                                cmd.CommandText = "SELECT count(*) FROM sync_probe";
+                                return Task.FromResult(
+                                    Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture)
+                                );
+                            },
+                            TimeProvider.System,
+                            AbortToken
+                        )
+                        .AsTask();
+                    readTask.IsCompleted.Should().BeFalse();
+                    syncContext.PostCount.Should().Be(postsBeforeRead);
+
+                    await Task.Yield();
+                    await using (var commit = exclusiveHolder.CreateCommand())
+                    {
+                        commit.CommandText = "COMMIT;";
+                        await commit.ExecuteNonQueryAsync(AbortToken);
+                    }
+
+                    (await readTask).Should().Be(0);
+                    readCallbackContext.Should().BeNull();
+                }
 
                 // 3. SqlAutonomousTransaction.RunAsync must detach onto the ThreadPool without blocking syncContext or retrying.
                 await using (var holder = await _OpenAsync())
