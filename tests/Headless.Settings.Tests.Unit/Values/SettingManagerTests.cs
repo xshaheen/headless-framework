@@ -1449,6 +1449,72 @@ public sealed class SettingManagerTests : TestBase
 
     #endregion
 
+    [Fact]
+    public async Task should_publish_resolved_provider_key_for_ambient_writes_and_global_deletes()
+    {
+        // given — Tenant, User, and Global store providers with ambient tenant and user
+        const string settingName = "App.Theme";
+        _definitionManager.FindAsync(settingName, AbortToken).Returns(new SettingDefinition(settingName));
+
+        var store = Substitute.For<ISettingValueStore>();
+        store
+            .SetAllVersionedAsync(
+                Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                SettingValueProviderNames.Tenant,
+                "tenant-a",
+                "v1",
+                AbortToken
+            )
+            .Returns("v2");
+        store.DeleteAsync(SettingValueProviderNames.Global, providerKey: null, AbortToken).Returns([settingName]);
+
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var currentUser = Substitute.For<ICurrentUser>();
+        currentUser.UserId.Returns(new UserId("user-1"));
+
+        var tenantProvider = new TenantSettingValueProvider(store, currentTenant);
+        var userProvider = new UserSettingValueProvider(store, currentUser);
+        var globalProvider = new GlobalSettingValueProvider(store);
+
+        _valueProviderManager.Providers.Returns([userProvider, tenantProvider, globalProvider]);
+
+        var published = new List<SettingChangedMessage>();
+        _ = _bus.PublishAsync(
+            SettingTopics.Changed,
+            Arg.Do<SettingChangedMessage>(published.Add),
+            Arg.Any<PublishOptions>(),
+            Arg.Any<CancellationToken>()
+        );
+
+        // when
+        await _sut.SetAndCommitAsync(_Key(settingName), "dark", SettingValueProviderNames.Tenant, null, AbortToken);
+        await _sut.UnsetAndCommitAsync(_Key(settingName), SettingValueProviderNames.Tenant, null, AbortToken);
+        await _sut.SetVersionedAndCommitAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [settingName] = "light" },
+            SettingValueProviderNames.Tenant,
+            providerKey: null,
+            expectedVersion: "v1",
+            cancellationToken: AbortToken
+        );
+        await _sut.SetAndCommitAsync(_Key(settingName), "sepia", SettingValueProviderNames.User, null, AbortToken);
+        await _sut.SetAndCommitAsync(_Key(settingName), "default", SettingValueProviderNames.Global, "x", AbortToken);
+        await _sut.DeleteAndCommitAsync(SettingValueProviderNames.Global, "x", AbortToken);
+
+        // then — each announcement carries the normalized key written to or deleted from the store
+        published
+            .Select(m => (m.ProviderName, m.ProviderKey))
+            .Should()
+            .Equal(
+                (SettingValueProviderNames.Tenant, "tenant-a"),
+                (SettingValueProviderNames.Tenant, "tenant-a"),
+                (SettingValueProviderNames.Tenant, "tenant-a"),
+                (SettingValueProviderNames.User, "user-1"),
+                (SettingValueProviderNames.Global, null),
+                (SettingValueProviderNames.Global, null)
+            );
+    }
+
     #region Helpers
 
     private static Setting<string?> _Key(string name) => Setting.FromRuntimeName<string?>(name);

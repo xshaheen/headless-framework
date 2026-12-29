@@ -162,6 +162,13 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
+        // Deletes run before inserts because a replacement reuses the deleted row's unique Name.
+        foreach (var record in deletedGroups)
+        {
+            await _DeleteAsync(connection, transaction, _deleteGroup, record.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         foreach (var record in newGroups)
         {
             await _WriteGroupAsync(connection, transaction, _insertGroup, record, cancellationToken)
@@ -174,9 +181,9 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
                 .ConfigureAwait(false);
         }
 
-        foreach (var record in deletedGroups)
+        foreach (var record in deletedPermissions)
         {
-            await _DeleteAsync(connection, transaction, _deleteGroup, record.Id, cancellationToken)
+            await _DeleteAsync(connection, transaction, _deletePermission, record.Id, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -189,12 +196,6 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         foreach (var record in updatedPermissions)
         {
             await _WritePermissionAsync(connection, transaction, _updatePermission, record, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        foreach (var record in deletedPermissions)
-        {
-            await _DeleteAsync(connection, transaction, _deletePermission, record.Id, cancellationToken)
                 .ConfigureAwait(false);
         }
 

@@ -274,6 +274,117 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     }
 
     [Fact]
+    public async Task should_replace_a_value_row_atomically_when_deleting_and_inserting_the_same_key()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var original = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "v1", "Tenant", "t1");
+        await repository.InsertAsync(original, AbortToken);
+
+        // when replacing via SaveAsync (delete old row + insert replacement with new Id for the same natural key)
+        var replacement = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "v2", "Tenant", "t1");
+        await repository.SaveAsync([replacement], [], [original], AbortToken);
+
+        // then
+        var afterSave = await repository.FindAsync("Checkout.Enabled", "Tenant", "t1", AbortToken);
+        afterSave.Should().NotBeNull();
+        afterSave!.Id.Should().Be(replacement.Id);
+        afterSave.Value.Should().Be("v2");
+
+        // when replacing again via SaveIfVersionAsync
+        var version = FeatureValueVersion.Compute("Tenant", "t1", ["Checkout.Enabled"], [afterSave]);
+        var versionedReplacement = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "v3", "Tenant", "t1");
+        await repository.SaveIfVersionAsync(
+            ["Checkout.Enabled"],
+            "Tenant",
+            "t1",
+            version,
+            [versionedReplacement],
+            [],
+            [afterSave],
+            AbortToken
+        );
+
+        // then
+        var afterVersioned = await repository.FindAsync("Checkout.Enabled", "Tenant", "t1", AbortToken);
+        afterVersioned.Should().NotBeNull();
+        afterVersioned!.Id.Should().Be(versionedReplacement.Id);
+        afterVersioned.Value.Should().Be("v3");
+    }
+
+    [Fact]
+    public async Task should_advance_updated_at_on_consecutive_updates()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var t0 = new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(t0);
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<TimeProvider>(clock)
+        );
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var store = new FeatureValueStore(
+            Substitute.For<IFeatureDefinitionManager>(),
+            repository,
+            new SequentialGuidGenerator(SequentialGuidType.Version7),
+            host.Services.GetRequiredService<ICache>(),
+            NullLogger<FeatureValueStore>.Instance
+        );
+
+        await store.SetAsync("Checkout.Enabled", "v0", "Tenant", "t1", AbortToken);
+        await store.SetAsync("Reports.Enabled", "r0", "Tenant", "t1", AbortToken);
+        var initial = await repository.FindAsync("Checkout.Enabled", "Tenant", "t1", AbortToken);
+        initial.Should().NotBeNull();
+        initial!.CreatedAt.Should().Be(t0);
+        initial.UpdatedAt.Should().BeNull();
+
+        // when — first update at t1
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var t1 = clock.GetUtcNow();
+        await store.SetAsync("Checkout.Enabled", "v1", "Tenant", "t1", AbortToken);
+        await store.SetAsync("Reports.Enabled", "r1", "Tenant", "t1", AbortToken);
+
+        var firstUpdate = await repository.FindAsync("Checkout.Enabled", "Tenant", "t1", AbortToken);
+        firstUpdate.Should().NotBeNull();
+        firstUpdate!.CreatedAt.Should().Be(t0);
+        firstUpdate.UpdatedAt.Should().Be(t1);
+
+        // when — second update at t2 (single-row update on a record hydrated with UpdatedAt = t1)
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var t2 = clock.GetUtcNow();
+        await store.SetAsync("Checkout.Enabled", "v2", "Tenant", "t1", AbortToken);
+
+        // then
+        var secondUpdate = await repository.FindAsync("Checkout.Enabled", "Tenant", "t1", AbortToken);
+        secondUpdate.Should().NotBeNull();
+        secondUpdate!.CreatedAt.Should().Be(t0);
+        secondUpdate.UpdatedAt.Should().Be(t2);
+
+        // when — third update at t3 (multi-row batch update on records hydrated with non-null UpdatedAt)
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var t3 = clock.GetUtcNow();
+        await store.SetAllAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Checkout.Enabled"] = "v3",
+                ["Reports.Enabled"] = "r3",
+            },
+            "Tenant",
+            "t1",
+            AbortToken
+        );
+
+        // then
+        var batchUpdated = await repository.GetListAsync("Tenant", "t1", AbortToken);
+        batchUpdated.Should().HaveCount(2);
+        batchUpdated.Should().OnlyContain(x => x.CreatedAt == t0 && x.UpdatedAt == t3);
+    }
+
+    [Fact]
     public async Task should_read_only_the_requested_names_from_a_scope()
     {
         // given three values in one scope and a same-named value in another scope
@@ -1055,5 +1166,14 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     private static string _NormalizeName(string name)
     {
         return name.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan delta) => _utcNow += delta;
     }
 }

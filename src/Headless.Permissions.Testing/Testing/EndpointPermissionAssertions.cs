@@ -43,10 +43,10 @@ namespace Headless.Permissions.Testing;
 /// <c>[Authorize]</c>, <c>RequireAuthorization()</c>, or <c>[Authorize(Roles = "...")]</c>, which leave the decision to
 /// the default policy and any roles), or when a policy name it carries does not resolve, even beside
 /// <c>[AllowAnonymous]</c>, because the authorization middleware resolves every named policy first. It also fails when
-/// an <c>[AllowAnonymous]</c> from an outer scope (a route group, a controller, or <c>MapControllers()</c>) voids a
-/// policy the endpoint declares nearer to itself, because the middleware then skips that policy; an
-/// <c>[AllowAnonymous]</c> on the endpoint or action itself, inside an authorized group or controller, passes. The
-/// fallback policy does not count, because
+/// an <c>[AllowAnonymous]</c> from an outer scope (a route group, a controller, or <c>MapControllers()</c>) voids
+/// authorization (a policy, permission, or <c>[Authorize]</c>) the endpoint declares nearer to itself, because the
+/// middleware then skips it; an <c>[AllowAnonymous]</c> on the endpoint or action itself, inside an authorized group
+/// or controller, passes. The fallback policy does not count, because
 /// it is not declared on the endpoint. Only endpoint metadata is read: an MVC <c>AuthorizeFilter</c> added to
 /// <c>MvcOptions.Filters</c> is not seen.
 /// </para>
@@ -320,6 +320,8 @@ public static class EndpointPermissionAssertions
             }
         }
 
+        string? fallbackVoided = null;
+
         for (var i = lastAnonymous + 1; i < scoped.Length; i++)
         {
             switch (scoped[i])
@@ -331,10 +333,30 @@ public static class EndpointPermissionAssertions
                 case IAuthorizationRequirementData data
                     when data.GetRequirements().ToArray() is { Length: > 0 } requirements:
                     return _DescribePermissions(requirements) ?? _DescribeRequirements(data, requirements);
+                case IAuthorizeData authorize:
+                    // RequireAuthorization(policy => ...) adds a bare IAuthorizeData beside its AuthorizationPolicy,
+                    // so prefer a named policy, permission, or requirement when one appears later in the same scope.
+                    fallbackVoided ??= _DescribeAuthorizeData(authorize);
+                    break;
             }
         }
 
-        return null;
+        return fallbackVoided;
+    }
+
+    private static string _DescribeAuthorizeData(IAuthorizeData authorize)
+    {
+        if (!string.IsNullOrWhiteSpace(authorize.Roles))
+        {
+            return $"[Authorize(Roles = \"{authorize.Roles}\")]";
+        }
+
+        if (!string.IsNullOrWhiteSpace(authorize.AuthenticationSchemes))
+        {
+            return $"[Authorize(AuthenticationSchemes = \"{authorize.AuthenticationSchemes}\")]";
+        }
+
+        return "[Authorize]";
     }
 
     private static string? _DescribePermissions(IEnumerable<IAuthorizationRequirement> requirements)

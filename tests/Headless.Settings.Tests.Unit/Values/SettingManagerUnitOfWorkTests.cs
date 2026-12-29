@@ -391,6 +391,48 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         _bus.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_publish_resolved_provider_key_after_commit_for_enlisted_ambient_write_and_global_delete()
+    {
+        // given
+        _Define("App.Theme");
+        _currentTenant.Id.Returns("tenant-a");
+        var store = Substitute.For<ISettingValueStore>();
+        store
+            .DeleteEnlistedAsync(_unit, SettingValueProviderNames.Global, providerKey: null, AbortToken)
+            .Returns(["App.Theme"]);
+        var tenantProvider = new TenantSettingValueProvider(store, _currentTenant);
+        var globalProvider = new GlobalSettingValueProvider(store);
+        _valueProviderManager.Providers.Returns([tenantProvider, globalProvider]);
+
+        var published = new List<SettingChangedMessage>();
+        _ = _bus.PublishAsync(
+            SettingTopics.Changed,
+            Arg.Do<SettingChangedMessage>(published.Add),
+            Arg.Any<PublishOptions>(),
+            Arg.Any<CancellationToken>()
+        );
+
+        // when — ambient tenant is active at write time, then cleared before commit;
+        // Global delete passes a non-null key that normalizes to null.
+        await _sut.SetAsync(
+            _unit,
+            _Values("App.Theme", "dark"),
+            SettingValueProviderNames.Tenant,
+            providerKey: null,
+            cancellationToken: AbortToken
+        );
+        await _sut.DeleteAsync(_unit, SettingValueProviderNames.Global, "x", AbortToken);
+        _currentTenant.Id.Returns((string?)null);
+        await _CommitAsync();
+
+        // then
+        published
+            .Select(m => (m.ProviderName, m.ProviderKey))
+            .Should()
+            .Equal((SettingValueProviderNames.Tenant, "tenant-a"), (SettingValueProviderNames.Global, null));
+    }
+
     private SettingDefinition _Define(string name)
     {
         var definition = new SettingDefinition(name);

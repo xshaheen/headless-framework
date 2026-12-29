@@ -654,6 +654,16 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken
     )
     {
+        // The delete runs first because a replacement reuses the deleted row's unique key.
+        if (deleted.Count != 0)
+        {
+            await using var command = _CreateCommand(connection, transaction, _delete);
+            _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, deleted.Select(x => x.Id).ToList());
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (inserted.Count != 0)
         {
             await _InsertAsync(connection, transaction, inserted, cancellationToken).ConfigureAwait(false);
@@ -662,15 +672,6 @@ internal sealed class RelationalSettingValueRecordRepository(
         if (updated.Count != 0)
         {
             await _UpdateAsync(connection, transaction, updated, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (deleted.Count != 0)
-        {
-            await using var command = _CreateCommand(connection, transaction, _delete);
-            _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, deleted.Select(x => x.Id).ToList());
-            await RelationalSqlCancellation
-                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
         }
     }
 
@@ -792,12 +793,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     {
         _dialect.AddParameter(command, "Id", SqlColumnType.Guid, setting.Id);
         _dialect.AddParameter(command, "Value", _Written, setting.Value);
-        _dialect.AddParameter(
-            command,
-            "UpdatedAt",
-            SqlColumnType.Timestamp,
-            setting.UpdatedAt is { } updatedAt && updatedAt != default ? updatedAt : timeProvider.GetUtcNow()
-        );
+        _dialect.AddParameter(command, "UpdatedAt", SqlColumnType.Timestamp, timeProvider.GetUtcNow());
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _Enlist(IUnitOfWork unitOfWork)

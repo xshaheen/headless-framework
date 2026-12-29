@@ -130,6 +130,16 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
             .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
+        // Deletes run before inserts because a replacement reuses the deleted row's unique Name.
+        foreach (var record in deletedRecords)
+        {
+            await using var command = _CreateCommand(connection, transaction, _delete);
+            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, record.Id);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         foreach (var record in addedRecords)
         {
             await _WriteAsync(connection, transaction, _insert, record, cancellationToken).ConfigureAwait(false);
@@ -138,15 +148,6 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         foreach (var record in changedRecords)
         {
             await _WriteAsync(connection, transaction, _update, record, cancellationToken).ConfigureAwait(false);
-        }
-
-        foreach (var record in deletedRecords)
-        {
-            await using var command = _CreateCommand(connection, transaction, _delete);
-            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, record.Id);
-            await RelationalSqlCancellation
-                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);

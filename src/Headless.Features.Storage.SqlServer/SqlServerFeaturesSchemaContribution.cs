@@ -126,8 +126,9 @@ internal static class SqlServerFeaturesSchemaContribution
             """
         );
 
-        // Feature, group, and provider names are compared ordinally in memory, in cache keys, and on PostgreSQL.
-        // Apply the same binary collation on SQL Server and rebuild the indexes and scope key around each column change.
+        // Feature, group, parent, and provider names are compared ordinally in memory, in cache keys, and on
+        // PostgreSQL. Apply the same binary collation on SQL Server and rebuild the indexes and scope key around each
+        // column change.
         var ordinalNamesSql = string.Create(
             CultureInfo.InvariantCulture,
             $"""
@@ -139,6 +140,7 @@ internal static class SqlServerFeaturesSchemaContribution
             DROP INDEX IF EXISTS [IX_{definitionsName}_Name] ON {definitionsTable};
             ALTER TABLE {definitionsTable} ALTER COLUMN [GroupName] nvarchar({lengths.FeatureGroupDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
             ALTER TABLE {definitionsTable} ALTER COLUMN [Name] nvarchar({lengths.FeatureDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {definitionsTable} ALTER COLUMN [ParentName] nvarchar({lengths.FeatureDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NULL;
             CREATE NONCLUSTERED INDEX [IX_{definitionsName}_GroupName] ON {definitionsTable} ([GroupName] ASC);
             CREATE UNIQUE NONCLUSTERED INDEX [IX_{definitionsName}_Name] ON {definitionsTable} ([Name] ASC);
 
@@ -180,7 +182,7 @@ internal static class SqlServerFeaturesSchemaContribution
                 new SchemaStep(_ScopesStepVersion, "Create the feature value scope lock table.", scopesSql),
                 new SchemaStep(
                     _OrdinalNamesStepVersion,
-                    "Compare feature, group, and provider names ordinally.",
+                    "Compare feature, group, parent, and provider names ordinally.",
                     ordinalNamesSql
                 ),
             ],

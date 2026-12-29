@@ -129,6 +129,41 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_resolved_provider_key_after_commit_for_enlisted_ambient_tenant_write()
+    {
+        // given
+        _Define("Reports");
+        _currentTenant.Id.Returns("tenant-a");
+        var store = Substitute.For<IFeatureValueStore>();
+        var tenantProvider = new TenantFeatureValueProvider(store, _currentTenant);
+        _valueProviderManager.ValueProviders.Returns([tenantProvider]);
+
+        // when — ambient tenant is active at write time, then cleared before the unit commits
+        await _sut.SetAsync(
+            _unit,
+            _Values("Reports", "true"),
+            FeatureValueProviderNames.Tenant,
+            providerKey: null,
+            cancellationToken: AbortToken
+        );
+        _currentTenant.Id.Returns((string?)null);
+        await _CommitAsync();
+
+        // then
+        await _bus.Received(1)
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Is<FeatureChangedMessage>(m =>
+                    m.FeatureNames.Single() == "Reports"
+                    && m.ProviderName == FeatureValueProviderNames.Tenant
+                    && m.ProviderKey == "tenant-a"
+                ),
+                Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
+    [Fact]
     public async Task should_reject_a_stale_versioned_save_in_a_unit_and_register_no_announcement()
     {
         // given

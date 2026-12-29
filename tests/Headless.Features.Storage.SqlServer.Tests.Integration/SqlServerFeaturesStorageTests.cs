@@ -57,11 +57,18 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
         var upperFeature = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "upper", "Plan", "t1");
         var upperNullKey = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "upper-null", "Global", null);
         var upperGroup = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "Billing", "Billing");
-        var upperDef = new FeatureDefinitionRecord(Guid.NewGuid(), "Billing", "Billing.Export", null, "Export");
+        var upperParent = new FeatureDefinitionRecord(Guid.NewGuid(), "Billing", "Billing.Manage", null, "Manage");
+        var upperDef = new FeatureDefinitionRecord(
+            Guid.NewGuid(),
+            "Billing",
+            "Billing.Export",
+            "Billing.Manage",
+            "Export"
+        );
 
         await values.InsertAsync(upperFeature, AbortToken);
         await values.InsertAsync(upperNullKey, AbortToken);
-        await definitions.SaveAsync([upperGroup], [], [], [upperDef], [], [], AbortToken);
+        await definitions.SaveAsync([upperGroup], [], [], [upperParent, upperDef], [], [], AbortToken);
 
         var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
         provisioned.Mismatches.Should().BeEmpty();
@@ -80,13 +87,20 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
         var lowerProvider = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "lower-prov", "plan", "t1");
         var lowerNullKey = new FeatureValueRecord(Guid.NewGuid(), "reports.export", "lower-null", "Global", null);
         var lowerGroup = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "billing", "billing");
-        var lowerDef = new FeatureDefinitionRecord(Guid.NewGuid(), "billing", "billing.export", null, "export");
+        var lowerParent = new FeatureDefinitionRecord(Guid.NewGuid(), "billing", "billing.manage", null, "manage");
+        var lowerDef = new FeatureDefinitionRecord(
+            Guid.NewGuid(),
+            "billing",
+            "billing.export",
+            "billing.manage",
+            "export"
+        );
 
         // when
         await values.InsertAsync(lowerFeature, AbortToken);
         await values.InsertAsync(lowerProvider, AbortToken);
         await values.InsertAsync(lowerNullKey, AbortToken);
-        await definitions.SaveAsync([lowerGroup], [], [], [lowerDef], [], [], AbortToken);
+        await definitions.SaveAsync([lowerGroup], [], [], [lowerParent, lowerDef], [], [], AbortToken);
 
         // then
         var foundUpperFeature = await values.FindAsync("Reports.Export", "Plan", "t1", AbortToken);
@@ -119,9 +133,42 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
             .Should()
             .BeEquivalentTo(["Billing", "billing"]);
         (await definitions.GetFeaturesListAsync(AbortToken))
-            .Select(x => (x.GroupName, x.Name))
+            .Select(x => (x.GroupName, x.Name, x.ParentName))
             .Should()
-            .BeEquivalentTo([("Billing", "Billing.Export"), ("billing", "billing.export")]);
+            .BeEquivalentTo([
+                ("Billing", "Billing.Manage", null),
+                ("Billing", "Billing.Export", "Billing.Manage"),
+                ("billing", "billing.manage", null),
+                ("billing", "billing.export", "billing.manage"),
+            ]);
+
+        // ParentName must compare ordinally in SQL Server queries and carry the binary collation.
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+
+            await using var matchCmd = new SqlCommand(
+                $"SELECT [Name] FROM [{_Schema}].[FeatureDefinitions] WHERE [ParentName] = N'Billing.Manage'",
+                connection
+            );
+            var matched = new List<string>();
+            await using (var reader = await matchCmd.ExecuteReaderAsync(AbortToken))
+            {
+                while (await reader.ReadAsync(AbortToken))
+                {
+                    matched.Add(reader.GetString(0));
+                }
+            }
+
+            matched.Should().Equal("Billing.Export");
+
+            await using var collationCmd = new SqlCommand(
+                $"SELECT collation_name FROM sys.columns "
+                    + $"WHERE object_id = OBJECT_ID(N'{_Schema}.FeatureDefinitions') AND name = N'ParentName'",
+                connection
+            );
+            (await collationCmd.ExecuteScalarAsync(AbortToken)).Should().Be("Latin1_General_100_BIN2");
+        }
     }
 
     [Fact]

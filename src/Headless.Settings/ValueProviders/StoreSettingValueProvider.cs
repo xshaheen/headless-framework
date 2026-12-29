@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Threading;
 using Headless.UnitOfWork;
 
 namespace Headless.Settings;
@@ -401,6 +402,8 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
             throw CreateMissingProviderKeyException();
         }
 
+        CapturedSettingProviderKey.Report(pk);
+
         return pk;
     }
 
@@ -457,4 +460,28 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
     /// </summary>
     /// <param name="providerKeyPrefix">The non-empty, portable literal prefix supplied by the caller.</param>
     protected virtual void ValidateDeletePrefix(string providerKeyPrefix) { }
+}
+
+/// <summary>
+/// Captures the normalized provider key a <see cref="StoreSettingValueProvider"/> writes or deletes under so
+/// <see cref="SettingManager"/> announces the actual stored scope without invoking normalization a second time.
+/// </summary>
+internal sealed class CapturedSettingProviderKey
+{
+    private static readonly AmbientValue<CapturedSettingProviderKey> _Current = new();
+
+    public bool HasValue { get; private set; }
+
+    public string? Value { get; private set; }
+
+    public static IDisposable CaptureInto(CapturedSettingProviderKey target) => _Current.Push(target);
+
+    public static void Report(string? providerKey)
+    {
+        if (_Current.Current is { } target)
+        {
+            target.Value = providerKey;
+            target.HasValue = true;
+        }
+    }
 }
