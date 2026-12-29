@@ -26,11 +26,12 @@ internal sealed class JobsSerializationStartupValidator(IServiceProvider service
         {
             registry = services.GetRequiredService<JobFunctionRegistry>();
         }
-#pragma warning disable ERP022 // Not swallowed: the catalog check, the seed check, or the initializer reports it
+#pragma warning disable ERP022 // Deliberate: the catalog check, the seed check, or the initializer owns this failure
         catch (Exception)
         {
             // A catalog that cannot be built has no argument types to check. Failing here too would report one mistake
-            // twice and turn its InvalidOperationException into an aggregate.
+            // twice and turn its InvalidOperationException into an aggregate. On a default host with no recurring jobs
+            // the initializer is what reports it, so a command that starts no service, such as `check`, does not.
             return Task.CompletedTask;
         }
 #pragma warning restore ERP022
@@ -66,8 +67,8 @@ internal sealed class JobsSerializationStartupValidator(IServiceProvider service
                 + Environment.NewLine
                 + string.Join(Environment.NewLine, missing)
                 + Environment.NewLine
-                + "Declare each on a JsonSerializerContext with [JsonSerializable] and add that context through "
-                + "ConfigureRequestJsonOptions."
+                + "Declare each missing type on a JsonSerializerContext with [JsonSerializable] and add that context "
+                + "through ConfigureRequestJsonOptions. Where an entry carries an error, fix the contract it names."
         );
     }
 }
