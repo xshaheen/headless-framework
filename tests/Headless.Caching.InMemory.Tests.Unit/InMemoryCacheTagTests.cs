@@ -584,4 +584,67 @@ public sealed class InMemoryCacheTagTests : TestBase
         results["p:live"].HasValue.Should().BeTrue();
         results["p:live"].Value.Should().Be("live-value");
     }
+
+    [Fact]
+    public async Task should_accept_and_serve_direct_writes_after_clock_ahead_clear_marker()
+    {
+        // given — a remote Clear marker 30s ahead of this node's local clock
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        cache.SeedClearMarker(_timeProvider.GetUtcNow() + TimeSpan.FromSeconds(30));
+        var ttl = TimeSpan.FromMinutes(5);
+
+        // when / then — every direct write succeeds and is immediately readable
+        (await cache.UpsertAsync("upsert", "v1", ttl, AbortToken)).Should().BeTrue();
+        (await cache.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1");
+
+        (
+            await cache.UpsertAllAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["upsert-all"] = "v2" },
+                ttl,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        (await cache.GetAsync<string>("upsert-all", AbortToken)).Value.Should().Be("v2");
+
+        (await cache.TryInsertAsync("try-insert", "v3", ttl, AbortToken)).Should().BeTrue();
+        (await cache.GetAsync<string>("try-insert", AbortToken)).Value.Should().Be("v3");
+
+        (
+            await cache.TryInsertAllAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["try-insert-all"] = "v4" },
+                ttl,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        (await cache.GetAsync<string>("try-insert-all", AbortToken)).Value.Should().Be("v4");
+
+        (await cache.TryReplaceAsync("upsert", "v1-replaced", ttl, AbortToken)).Should().BeTrue();
+        (await cache.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1-replaced");
+
+        (await cache.TryReplaceIfEqualAsync("upsert", "v1-replaced", "v1-cas", ttl, AbortToken)).Should().BeTrue();
+        (await cache.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1-cas");
+    }
+
+    [Fact]
+    public async Task should_not_fire_set_event_when_upsert_is_rejected_by_entry_size()
+    {
+        // given
+        using var cache = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions { MaxEntrySize = 4, SizeCalculator = _ => 10 }
+        );
+        var fired = 0;
+        cache.Events.Set.AddHandler(_ => fired++);
+
+        // when
+        var committed = await cache.UpsertAsync("oversized", "value", TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        committed.Should().BeFalse();
+        fired.Should().Be(0);
+    }
 }

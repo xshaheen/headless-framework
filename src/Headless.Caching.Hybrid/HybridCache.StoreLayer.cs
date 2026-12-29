@@ -404,6 +404,7 @@ public sealed partial class HybridCache
         // The coordinator's expected stamp identifies a snapshot from exactly one tier; route it to that tier so
         // its compare-and-set actually runs (a late factory must not resurrect a concurrently removed key).
         var (expectedL1Stamp, expectedL2Stamp) = _SplitStamp(entry.ExpectedConcurrencyStamp);
+        var clearOrFlushGeneration = _CaptureClearOrFlushGeneration();
         var writeGeneration = RecoveryQueue?.NextWriteGeneration();
         var writeTimestamp = _timeProvider.GetUtcNow();
 
@@ -417,13 +418,13 @@ public sealed partial class HybridCache
         // immutable state.
         if (cacheOptions.AllowBackgroundDistributedCacheOperations && expectedL2Stamp is null)
         {
-            var (localCommitted, localPhysicalStamp, localConcurrencyStamp) = await _WriteSetEntryToLocalAsync(
-                    key,
-                    entry,
-                    expectedL1Stamp,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var (
+                localCommitted,
+                localPhysicalStamp,
+                localConcurrencyStamp,
+                localGeneration,
+                localSubscriptionGapFlushGeneration
+            ) = await _WriteSetEntryToLocalAsync(key, entry, expectedL1Stamp, cancellationToken).ConfigureAwait(false);
 
             if (!localCommitted)
             {
@@ -437,6 +438,9 @@ public sealed partial class HybridCache
                         entry,
                         localPhysicalStamp,
                         localConcurrencyStamp,
+                        localGeneration,
+                        clearOrFlushGeneration,
+                        localSubscriptionGapFlushGeneration,
                         expectedL2Stamp,
                         writeGeneration,
                         writeTimestamp
@@ -453,6 +457,8 @@ public sealed partial class HybridCache
         var guardedTierIsL1 = expectedL1Stamp is not null;
         DateTime? physicalStamp = null;
         string? concurrencyStamp = null;
+        (long Global, long Key) l1Generation = default;
+        var subscriptionGapFlushGeneration = 0L;
 
         // The caller's token reaches the first tier that is written: once that one holds the value, a caller that
         // cancels must not keep it from the other tier and the peers. A restamp is the exception. It changes no value
@@ -497,17 +503,18 @@ public sealed partial class HybridCache
                         return false;
                     }
 
-                    _QueueSetEntryRecovery(
-                        key,
-                        entry with
-                        {
-                            ExpectedConcurrencyStamp = null,
-                        },
-                        physicalStamp,
-                        concurrencyStamp,
-                        writeGeneration,
-                        writeTimestamp
-                    );
+                    await _QueueFramedWriteRecoveryAsync(
+                            key,
+                            entry,
+                            physicalStamp,
+                            concurrencyStamp,
+                            l1Generation,
+                            clearOrFlushGeneration,
+                            subscriptionGapFlushGeneration,
+                            writeGeneration,
+                            writeTimestamp
+                        )
+                        .ConfigureAwait(false);
                 }
                 finally
                 {
@@ -540,6 +547,9 @@ public sealed partial class HybridCache
                 l2WriteSucceeded,
                 physicalStamp,
                 concurrencyStamp,
+                l1Generation,
+                clearOrFlushGeneration,
+                subscriptionGapFlushGeneration,
                 writeGeneration,
                 writeTimestamp
             )
@@ -549,15 +559,12 @@ public sealed partial class HybridCache
 
         async ValueTask<bool> _TryWriteLocalAsync(CancellationToken ct)
         {
-            var (committed, stamp, l1ConcurrencyStamp) = await _WriteSetEntryToLocalAsync(
-                    key,
-                    entry,
-                    expectedL1Stamp,
-                    ct
-                )
-                .ConfigureAwait(false);
+            var (committed, stamp, l1ConcurrencyStamp, generation, gapFlushGeneration) =
+                await _WriteSetEntryToLocalAsync(key, entry, expectedL1Stamp, ct).ConfigureAwait(false);
             physicalStamp = stamp;
             concurrencyStamp = l1ConcurrencyStamp;
+            l1Generation = generation;
+            subscriptionGapFlushGeneration = gapFlushGeneration;
 
             return committed;
         }
@@ -573,7 +580,9 @@ public sealed partial class HybridCache
     private async ValueTask<(
         bool Committed,
         DateTime? PhysicalStamp,
-        string? ConcurrencyStamp
+        string? ConcurrencyStamp,
+        (long Global, long Key) L1Generation,
+        long SubscriptionGapFlushGeneration
     )> _WriteSetEntryToLocalAsync<T>(
         string key,
         CacheStoreEntryWrite<T> entry,
@@ -581,15 +590,17 @@ public sealed partial class HybridCache
         CancellationToken cancellationToken
     )
     {
+        var subscriptionGapFlushGeneration = _CaptureSubscriptionGapFlushGeneration();
+
         // Bump the key's L1 generation before mutating (or even on L2-only writes) so any concurrent in-flight
         // stale L2 read drops its fill instead of overwriting this newer write.
-        _ = _L1For(key);
+        _ = _L1For(key, out var l1Generation);
 
         // Per-call tier control: skip the L1 (memory) write entirely. The L2 mirror and the peer invalidation
         // publish still run, so peers drop their stale L1 copy even though this node wrote nothing to L1.
         if (entry.SkipMemoryCacheWrite)
         {
-            return (true, null, null);
+            return (true, null, null, l1Generation, subscriptionGapFlushGeneration);
         }
 
         if (LocalCache is IFactoryCacheStore l1Store)
@@ -612,7 +623,7 @@ public sealed partial class HybridCache
                 Tags = entry.Tags,
             };
 
-            var (localCommitted, physicalStamp) = await _SetLocalEntryAsync(
+            var (localCommitted, physicalStamp, stampedConcurrencyStamp) = await _SetLocalEntryAsync(
                     l1Store,
                     key,
                     l1Entry,
@@ -626,22 +637,22 @@ public sealed partial class HybridCache
             // asked for reports failure, which is what the coordinator logs as a lost write.
             if (expectedConcurrencyStamp is not null && !localCommitted)
             {
-                return (false, null, null);
+                return (false, null, null, l1Generation, subscriptionGapFlushGeneration);
             }
 
             if (!localCommitted)
             {
-                return (true, null, null);
+                return (true, null, null, l1Generation, subscriptionGapFlushGeneration);
             }
 
-            string? concurrencyStamp = null;
+            var concurrencyStamp = stampedConcurrencyStamp;
 
-            if (RecoveryQueue is not null && !entry.SkipDistributedCacheWrite)
+            if (concurrencyStamp is null && RecoveryQueue is not null && !entry.SkipDistributedCacheWrite)
             {
                 concurrencyStamp = await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key).ConfigureAwait(false);
             }
 
-            return (true, physicalStamp, concurrencyStamp);
+            return (true, physicalStamp, concurrencyStamp, l1Generation, subscriptionGapFlushGeneration);
         }
 
         await LocalCache
@@ -653,7 +664,7 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        return (true, null, null);
+        return (true, null, null, l1Generation, subscriptionGapFlushGeneration);
     }
 
     private async Task _SetEntryL2TailAsync<T>(
@@ -661,6 +672,9 @@ public sealed partial class HybridCache
         CacheStoreEntryWrite<T> entry,
         DateTime? l1PhysicalStamp,
         string? l1ConcurrencyStamp,
+        (long Global, long Key) l1Generation,
+        long clearOrFlushGeneration,
+        long subscriptionGapFlushGeneration,
         string? expectedL2Stamp,
         long? writeGeneration,
         DateTimeOffset writeTimestamp
@@ -703,6 +717,9 @@ public sealed partial class HybridCache
                 l2WriteSucceeded,
                 l1PhysicalStamp,
                 l1ConcurrencyStamp,
+                l1Generation,
+                clearOrFlushGeneration,
+                subscriptionGapFlushGeneration,
                 writeGeneration,
                 writeTimestamp
             )
@@ -731,6 +748,9 @@ public sealed partial class HybridCache
         bool l2WriteSucceeded,
         DateTime? l1PhysicalStamp,
         string? l1ConcurrencyStamp,
+        (long Global, long Key) l1Generation,
+        long clearOrFlushGeneration,
+        long subscriptionGapFlushGeneration,
         long? writeGeneration,
         DateTimeOffset writeTimestamp
     )
@@ -754,17 +774,18 @@ public sealed partial class HybridCache
 
                 try
                 {
-                    _QueueSetEntryRecovery(
-                        key,
-                        entry with
-                        {
-                            ExpectedConcurrencyStamp = null,
-                        },
-                        l1PhysicalStamp,
-                        l1ConcurrencyStamp,
-                        writeGeneration,
-                        writeTimestamp
-                    );
+                    await _QueueFramedWriteRecoveryAsync(
+                            key,
+                            entry,
+                            l1PhysicalStamp,
+                            l1ConcurrencyStamp,
+                            l1Generation,
+                            clearOrFlushGeneration,
+                            subscriptionGapFlushGeneration,
+                            writeGeneration,
+                            writeTimestamp
+                        )
+                        .ConfigureAwait(false);
                 }
                 finally
                 {
@@ -959,7 +980,7 @@ public sealed partial class HybridCache
     /// <paramref name="expectedConcurrencyStamp"/> and ignore the committed flag; the factory write path passes the
     /// L1 stamp it read so the write becomes a compare-and-set.
     /// </summary>
-    private async ValueTask<(bool Committed, DateTime? PhysicalStamp)> _SetLocalEntryAsync<T>(
+    private async ValueTask<(bool Committed, DateTime? PhysicalStamp, string? ConcurrencyStamp)> _SetLocalEntryAsync<T>(
         IFactoryCacheStore l1Store,
         string key,
         CacheStoreEntry<T> entry,
@@ -969,14 +990,14 @@ public sealed partial class HybridCache
     {
         if (!entry.Found)
         {
-            return (false, null);
+            return (false, null, null);
         }
 
         // Redis can confirm that a sliding entry is live without exposing its current idle deadline.
         // A local copy would need that deadline as well as the absolute cap to expire correctly.
         if (entry.SlidingExpiration.HasValue && (!entry.LogicalExpiresAt.HasValue || !entry.PhysicalExpiresAt.HasValue))
         {
-            return (false, null);
+            return (false, null, null);
         }
 
         var now = _GetUtcNow();
@@ -991,7 +1012,7 @@ public sealed partial class HybridCache
         {
             if (!localCeiling.HasValue)
             {
-                return (false, null);
+                return (false, null, null);
             }
 
             var ceiling = entry.PhysicalExpiresAt is { } physical
@@ -1018,11 +1039,19 @@ public sealed partial class HybridCache
                 ExpectedConcurrencyStamp = expectedConcurrencyStamp,
             };
 
-            var ceilingCommitted = await l1Store
+            if (l1Store is IStampedCacheStore stampedCeilingStore)
+            {
+                var (ceilingCommitted, ceilingStamp) = await stampedCeilingStore
+                    .SetEntryWithStampAsync(key, in ceilingWrite, cancellationToken)
+                    .ConfigureAwait(false);
+                return (ceilingCommitted, ceilingWrite.PhysicalExpiresAt, ceilingStamp);
+            }
+
+            var legacyCeilingCommitted = await l1Store
                 .SetEntryAsync(key, in ceilingWrite, cancellationToken)
                 .ConfigureAwait(false);
 
-            return (ceilingCommitted, ceilingWrite.PhysicalExpiresAt);
+            return (legacyCeilingCommitted, ceilingWrite.PhysicalExpiresAt, null);
         }
 
         var logicalExpiresAt = localCeiling.HasValue
@@ -1053,9 +1082,17 @@ public sealed partial class HybridCache
             ExpectedConcurrencyStamp = expectedConcurrencyStamp,
         };
 
+        if (l1Store is IStampedCacheStore stampedStore)
+        {
+            var (stampedCommitted, concurrencyStamp) = await stampedStore
+                .SetEntryWithStampAsync(key, in localWrite, cancellationToken)
+                .ConfigureAwait(false);
+            return (stampedCommitted, localWrite.PhysicalExpiresAt, concurrencyStamp);
+        }
+
         var committed = await l1Store.SetEntryAsync(key, in localWrite, cancellationToken).ConfigureAwait(false);
 
-        return (committed, localWrite.PhysicalExpiresAt);
+        return (committed, localWrite.PhysicalExpiresAt, null);
     }
 
     /// <summary>

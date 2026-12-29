@@ -75,4 +75,79 @@ public sealed class HybridCacheRecoveryQueueMarkerBumpTests : TestBase
 
         queue.Count.Should().Be(1);
     }
+
+    [Fact]
+    public async Task enqueue_does_not_overwrite_newer_queued_marker_bump_with_older_timestamp()
+    {
+        using var queue = _CreateQueue();
+        const string key = "\0hybrid-marker:tag:orders";
+        var tOld = _timeProvider.GetUtcNow();
+        var tNew = tOld + TimeSpan.FromSeconds(10);
+        DateTimeOffset? replayedTimestamp = null;
+
+        // Newer bump fails and enqueues first, then older bump fails out of order.
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.MarkerBump,
+            tNew + queue.DefaultRetention,
+            _ =>
+            {
+                replayedTimestamp = tNew;
+                return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
+            },
+            enqueuedAt: tNew
+        );
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.MarkerBump,
+            tOld + queue.DefaultRetention,
+            _ =>
+            {
+                replayedTimestamp = tOld;
+                return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
+            },
+            enqueuedAt: tOld
+        );
+
+        await queue.ProcessAsync(AbortToken);
+
+        replayedTimestamp.Should().Be(tNew, "an out-of-order older marker bump must not overwrite a newer queued bump");
+    }
+
+    [Fact]
+    public async Task enqueue_replaces_older_queued_marker_bump_with_newer_timestamp()
+    {
+        using var queue = _CreateQueue();
+        const string key = "\0hybrid-marker:tag:orders";
+        var tOld = _timeProvider.GetUtcNow();
+        var tNew = tOld + TimeSpan.FromSeconds(10);
+        DateTimeOffset? replayedTimestamp = null;
+
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.MarkerBump,
+            tOld + queue.DefaultRetention,
+            _ =>
+            {
+                replayedTimestamp = tOld;
+                return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
+            },
+            enqueuedAt: tOld
+        );
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.MarkerBump,
+            tNew + queue.DefaultRetention,
+            _ =>
+            {
+                replayedTimestamp = tNew;
+                return new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed);
+            },
+            enqueuedAt: tNew
+        );
+
+        await queue.ProcessAsync(AbortToken);
+
+        replayedTimestamp.Should().Be(tNew, "a newer marker bump must replace an older queued bump");
+    }
 }

@@ -26,6 +26,28 @@ public sealed partial class HybridCache
     private long _l1GlobalGeneration;
     private long _l1ClearOrFlushGeneration;
     private long _l1SubscriptionGapFlushGeneration;
+    private long _newestPeerClearTicks;
+
+    private void _RecordPeerClearTimestamp(DateTimeOffset invalidatedAt)
+    {
+        var ticks = invalidatedAt.UtcTicks;
+
+        long current;
+        do
+        {
+            current = Interlocked.Read(ref _newestPeerClearTicks);
+            if (ticks <= current)
+            {
+                return;
+            }
+        } while (Interlocked.CompareExchange(ref _newestPeerClearTicks, ticks, current) != current);
+    }
+
+    private bool _IsBeforePeerClear(DateTimeOffset timestamp)
+    {
+        var clearTicks = Interlocked.Read(ref _newestPeerClearTicks);
+        return clearTicks != 0 && timestamp.UtcTicks < clearTicks;
+    }
 
     private long _CaptureClearOrFlushGeneration()
     {
@@ -110,7 +132,7 @@ public sealed partial class HybridCache
             return;
         }
 
-        var (committed, writtenPhysicalStamp) = await _SetLocalEntryAsync(
+        var (committed, writtenPhysicalStamp, writtenConcurrencyStamp) = await _SetLocalEntryAsync(
                 l1Store,
                 key,
                 entry,
@@ -121,6 +143,14 @@ public sealed partial class HybridCache
 
         if (committed && !_L1GenerationHolds(key, captured))
         {
+            if (writtenConcurrencyStamp is not null && LocalCache is IStampedCacheStore stampedStore)
+            {
+                await stampedStore
+                    .RemoveIfStampMatchesAsync(key, writtenConcurrencyStamp, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             await _DropEntryFillIfStillOwnedAsync(l1Store, key, entry, writtenPhysicalStamp).ConfigureAwait(false);
         }
     }
@@ -201,6 +231,23 @@ public sealed partial class HybridCache
     {
         if (!_L1GenerationHolds(key, captured))
         {
+            return;
+        }
+
+        if (LocalCache is IStampedCacheStore stampedStore)
+        {
+            var (committed, concurrencyStamp, _, _) = await stampedStore
+                .UpsertWithStampAsync(key, value, localExpiration, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (committed && concurrencyStamp is not null && !_L1GenerationHolds(key, captured))
+            {
+                // Stamp-matched removal avoids comparing cloned reference-equality values when CloneValues is enabled.
+                await stampedStore
+                    .RemoveIfStampMatchesAsync(key, concurrencyStamp, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
             return;
         }
 

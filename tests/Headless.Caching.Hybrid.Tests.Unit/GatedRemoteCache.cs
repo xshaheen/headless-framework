@@ -63,6 +63,8 @@ internal sealed class GatedRemoteCache(TimeProvider timeProvider)
 
     public int ReadAttempts { get; private set; }
 
+    public int SetEntryAttempts { get; private set; }
+
     public override async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
         string key,
         FactoryCacheReadOptions readOptions = default,
@@ -126,6 +128,8 @@ internal sealed class GatedRemoteCache(TimeProvider timeProvider)
         CancellationToken cancellationToken
     )
     {
+        SetEntryAttempts++;
+
         if (WriteFault is { } fault)
         {
             throw fault;

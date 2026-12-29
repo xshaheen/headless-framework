@@ -1131,6 +1131,116 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Theory]
+    [InlineData("remove")]
+    [InlineData("expire")]
+    [InlineData("upsert")]
+    [InlineData("upsert-all")]
+    [InlineData("try-replace")]
+    [InlineData("try-replace-if-equal")]
+    [InlineData("increment")]
+    [InlineData("set-if-higher")]
+    [InlineData("set-if-lower")]
+    [InlineData("set-add")]
+    [InlineData("set-remove")]
+    [InlineData("remove-if-equal")]
+    public async Task should_wipe_l1_when_l2_mutation_fails_under_default_options(string operation)
+    {
+        // given — default options (circuit breaker off, auto-recovery off); L2 mutation throws an unknown-outcome error
+        var (cache, l1, l2, publisher) = CreateTogglableCache(new HybridCacheOptions());
+        var key = Faker.Random.AlphaNumeric(10);
+        var otherKey = Faker.Random.AlphaNumeric(10);
+        var ttl = TimeSpan.FromMinutes(5);
+
+        switch (operation)
+        {
+            case "increment":
+            case "set-if-higher":
+            case "set-if-lower":
+                await cache.IncrementAsync(key, 7L, ttl, AbortToken);
+                _ = await cache.GetAsync<long>(key, AbortToken);
+                (await l1.GetAsync<long>(key, AbortToken)).HasValue.Should().BeTrue();
+                break;
+            case "expire":
+                await cache.UpsertEntryAsync(
+                    key,
+                    7,
+                    new CacheEntryOptions
+                    {
+                        Duration = TimeSpan.FromMinutes(1),
+                        IsFailSafeEnabled = true,
+                        FailSafeMaxDuration = TimeSpan.FromMinutes(5),
+                    },
+                    AbortToken
+                );
+                (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeTrue();
+                break;
+            case "upsert-all":
+                await cache.UpsertAsync(key, 7, ttl, AbortToken);
+                await cache.UpsertAsync(otherKey, 8, ttl, AbortToken);
+                break;
+            default:
+                await cache.UpsertAsync(key, 7, ttl, AbortToken);
+                (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeTrue();
+                break;
+        }
+
+        publisher.ClearReceivedCalls();
+
+        // when — L2 throws
+        l2.FailWrites = true;
+        Func<Task> act = operation switch
+        {
+            "remove" => async () => await cache.RemoveAsync(key, AbortToken),
+            "expire" => async () => await cache.ExpireAsync(key, AbortToken),
+            "upsert" => async () => await cache.UpsertAsync(key, 9, ttl, AbortToken),
+            "upsert-all" => async () =>
+                await cache.UpsertAllAsync(
+                    new Dictionary<string, int>(StringComparer.Ordinal) { [key] = 9, [otherKey] = 10 },
+                    ttl,
+                    AbortToken
+                ),
+            "try-replace" => async () => await cache.TryReplaceAsync(key, 9, ttl, AbortToken),
+            "try-replace-if-equal" => async () => await cache.TryReplaceIfEqualAsync(key, 7, 9, ttl, AbortToken),
+            "increment" => async () => await cache.IncrementAsync(key, 1L, ttl, AbortToken),
+            "set-if-higher" => async () => await cache.SetIfHigherAsync(key, 10L, ttl, AbortToken),
+            "set-if-lower" => async () => await cache.SetIfLowerAsync(key, 2L, ttl, AbortToken),
+            "set-add" => async () => await cache.SetAddAsync<string>(key, ["c"], ttl, AbortToken),
+            "set-remove" => async () => await cache.SetRemoveAsync<string>(key, ["a"], ttl, AbortToken),
+            "remove-if-equal" => async () => await cache.RemoveIfEqualAsync(key, 7, AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        // then — failure propagates and L1 no longer serves the pre-mutation value
+        await act.Should().ThrowAsync<InvalidOperationException>();
+
+        if (operation is "increment" or "set-if-higher" or "set-if-lower")
+        {
+            (await l1.GetAsync<long>(key, AbortToken)).HasValue.Should().BeFalse();
+        }
+        else if (string.Equals(operation, "expire", StringComparison.Ordinal))
+        {
+            (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+            var reserve = await ((IFactoryCacheStore)l1).TryGetEntryAsync<int>(key, cancellationToken: AbortToken);
+            reserve.Found.Should().BeTrue("ExpireAsync preserves the fail-safe reserve in L1");
+        }
+        else if (string.Equals(operation, "upsert-all", StringComparison.Ordinal))
+        {
+            (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+            (await l1.GetAsync<int>(otherKey, AbortToken)).HasValue.Should().BeFalse();
+            await publisher
+                .Received(1)
+                .PublishAsync(
+                    Arg.Is<CacheInvalidationMessage>(m => m.Keys != null && m.Keys.Contains(key)),
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        else
+        {
+            (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task should_resurrect_key_when_factory_write_lands_after_concurrent_removal(bool viaInvalidation)
