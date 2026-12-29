@@ -97,6 +97,67 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             );
     }
 
+    [Fact]
+    public async Task should_keep_a_row_past_the_error_budget_invalid_and_from_the_handler()
+    {
+        var (sp, _, state) = await _CreateHostAsync();
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        ((TabularReader)sp.GetRequiredService<ITabularReader>()).DetailedFormulaErrorBudget = 1;
+
+        // Row 2 spends the budget, so row 3 lists only the first of its two error cells.
+        await using var content = new MemoryStream(
+            await _BuildProductWorkbookAsync(
+                sp,
+                _ProductRow(2, null, null) + _ProductRow(3, null, null) + _ProductRow(4, "F3", "3.00")
+            )
+        );
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Xlsx,
+                FileName = "formula-errors.xlsx",
+                Content = content,
+            },
+            AbortToken
+        );
+
+        var preview = await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        preview.Run.Progress.PreviewInvalidCount.Should().Be(2);
+        preview.Run.Progress.PreviewNewCount.Should().Be(1);
+        // Only the reader produces this code, so a handler that saw row 3 would report its own instead.
+        preview
+            .Errors.Select(static e => (e.RowNumber, e.Column, e.Code))
+            .Should()
+            .Equal(
+                (2, "sku", TabularErrors.Codes.TabularFormulaError),
+                (2, "price", TabularErrors.Codes.TabularFormulaError),
+                (3, "sku", TabularErrors.Codes.TabularFormulaError)
+            );
+
+        var confirmed = await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+                AllowInvalidRows = true,
+            },
+            AbortToken
+        );
+
+        confirmed.Run.Progress.CommittedInvalidCount.Should().Be(2);
+        state.CommittedSkus.Should().Equal("F3");
+        var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        results
+            .Items.Select(static r => (r.RowNumber, r.Code))
+            .Should()
+            .Equal((2, TabularErrors.Codes.TabularFormulaError), (3, TabularErrors.Codes.TabularFormulaError));
+    }
+
     // A null argument writes that cell as a formula error.
     private static string _ProductRow(int number, string? sku, string? price)
     {

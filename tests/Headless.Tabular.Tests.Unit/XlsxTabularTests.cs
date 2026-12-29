@@ -665,6 +665,37 @@ public sealed class XlsxTabularTests : TestBase
         withheld.Should().ContainSingle().Which.RawValue.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(100, new[] { "A2", "B2", "A3", "B3", "A4", "B4" })]
+    // The budget is checked when a row starts, so the row that crosses it still lists all of its cells.
+    [InlineData(1, new[] { "A2", "B2", "A3", "A4" })]
+    [InlineData(2, new[] { "A2", "B2", "A3", "A4" })]
+    public async Task should_list_only_the_first_error_cell_of_a_row_once_the_budget_is_spent(
+        int budget,
+        string[] expectedCells
+    )
+    {
+        var workbook = _BuildWorkbook(
+            _Row(1, _Text("A1", "a"), _Text("B1", "b"))
+                + _Row(2, _Error("A2", "#N/A"), _Error("B2", "#N/A"))
+                + _Row(3, _Error("A3", "#N/A"), _Error("B3", "#N/A"))
+                + _Row(4, _Error("A4", "#N/A"), _Error("B4", "#N/A"))
+        );
+        var (reader, _) = _CreateServices();
+        ((TabularReader)reader).DetailedFormulaErrorBudget = budget;
+        await using var stream = new MemoryStream(workbook);
+        await using var rows = await reader.OpenAsync(stream, TabularFormat.Xlsx, cancellationToken: AbortToken);
+
+        var values = new List<IReadOnlyList<string?>>();
+        await foreach (var row in rows.ReadRowsAsync(AbortToken))
+        {
+            values.Add(row.Values);
+        }
+
+        rows.Errors.Select(static e => $"{e.Column!.ToUpperInvariant()}{e.RowNumber}").Should().Equal(expectedCells);
+        values.Should().HaveCount(3).And.OnlyContain(static v => v[0] == null && v[1] == null);
+    }
+
     [Fact]
     public async Task should_keep_rows_that_hold_only_errors_and_name_synthetic_columns_from_the_first_row()
     {

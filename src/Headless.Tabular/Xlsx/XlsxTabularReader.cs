@@ -26,6 +26,7 @@ internal sealed class XlsxTabularReader : ITabularRowReader
     private readonly Dictionary<string, int> _headerIndex;
     private readonly int _startRow;
     private readonly bool _ownsWorkbookSession;
+    private readonly int _detailedErrorBudget;
     private TabularRow? _preReadFirstDataRow;
     private bool _disposed;
 
@@ -39,9 +40,11 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         int startRow,
         TabularRow? preReadFirstDataRow,
         List<TabularRowError> errors,
-        bool ownsWorkbookSession
+        bool ownsWorkbookSession,
+        int detailedErrorBudget
     )
     {
+        _detailedErrorBudget = detailedErrorBudget;
         _workbookSession = workbookSession;
         _reader = reader;
         _limits = limits;
@@ -64,11 +67,12 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         Stream stream,
         TabularReadOptions options,
         TabularLimitsOptions limits,
+        int detailedErrorBudget,
         CancellationToken cancellationToken
     )
     {
         var session = await XlsxTabularWorkbookSession
-            .OpenAsync(stream, options, limits, cancellationToken)
+            .OpenAsync(stream, options, limits, detailedErrorBudget, cancellationToken)
             .ConfigureAwait(false);
 
         try
@@ -139,7 +143,14 @@ internal sealed class XlsxTabularReader : ITabularRowReader
             }
 
             // Listed before the row is yielded, so a consumer that reads Errors per row finds this row's cells.
-            XlsxTabularWorkbookSession.AddFormulaErrors(_errors, excelRowNumber, _headers, formulaErrors, _options);
+            XlsxTabularWorkbookSession.AddFormulaErrors(
+                _errors,
+                excelRowNumber,
+                _headers,
+                formulaErrors,
+                _options,
+                _detailedErrorBudget
+            );
 
             yield return new TabularRow(excelRowNumber, _headers, values, _headerIndex);
         }
@@ -180,7 +191,13 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
         var limits = effectiveOptions.Limits ?? options.Value.Limits;
 
         return await XlsxTabularWorkbookSession
-            .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+            .OpenAsync(
+                stream,
+                effectiveOptions,
+                limits,
+                XlsxTabularWorkbookSession.DefaultDetailedFormulaErrorBudget,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 }
@@ -188,6 +205,10 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
 /// <summary>Active multi-sheet <c>.xlsx</c> workbook reading session over a single <see cref="ExcelDataReader" />.</summary>
 internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 {
+    // A small compressed sheet can hold millions of error cells, so the entry per cell stops here. The value matches
+    // the highest DefaultMaxPreviewErrors the import options accept.
+    internal const int DefaultDetailedFormulaErrorBudget = 100_000;
+
     private static readonly SearchValues<char> _ElapsedTimeChars = SearchValues.Create("hHmMsS");
 
     private readonly ExcelDataReader _reader;
@@ -195,6 +216,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     private readonly TabularReadOptions _defaultOptions;
     private readonly string[] _rawWorksheetNames;
     private readonly string[] _worksheetNames;
+    private readonly int _detailedErrorBudget;
     private bool _disposed;
 
     private XlsxTabularWorkbookSession(
@@ -202,9 +224,11 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         TabularLimitsOptions defaultLimits,
         TabularReadOptions defaultOptions,
         string[] rawWorksheetNames,
-        string[] worksheetNames
+        string[] worksheetNames,
+        int detailedErrorBudget
     )
     {
+        _detailedErrorBudget = detailedErrorBudget;
         _reader = reader;
         _defaultLimits = defaultLimits;
         _defaultOptions = defaultOptions;
@@ -218,6 +242,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         Stream stream,
         TabularReadOptions options,
         TabularLimitsOptions limits,
+        int detailedErrorBudget,
         CancellationToken cancellationToken
     )
     {
@@ -249,7 +274,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 decodedNames[i] = XlsxTabularWriter.DecodeXstring(rawNames[i]);
             }
 
-            return new XlsxTabularWorkbookSession(reader, limits, options, rawNames, decodedNames);
+            return new XlsxTabularWorkbookSession(reader, limits, options, rawNames, decodedNames, detailedErrorBudget);
         }
         catch (Exception ex)
         {
@@ -471,7 +496,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             }
 
             // After the synthetic headers exist, so the first row names its columns the same way later rows do.
-            AddFormulaErrors(errors, excelRowNumber, headers, formulaErrors, options);
+            AddFormulaErrors(errors, excelRowNumber, headers, formulaErrors, options, _detailedErrorBudget);
 
             preReadFirstDataRow = new TabularRow(excelRowNumber, headers, values, _BuildHeaderIndex(headers));
             break;
@@ -488,7 +513,8 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             startRow,
             preReadFirstDataRow,
             errors,
-            ownsWorkbookSession
+            ownsWorkbookSession,
+            _detailedErrorBudget
         );
     }
 
@@ -612,7 +638,8 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         int excelRowNumber,
         string[] headers,
         List<(int Ordinal, string? Token)>? formulaErrors,
-        TabularReadOptions options
+        TabularReadOptions options,
+        int detailedErrorBudget
     )
     {
         if (formulaErrors is null)
@@ -623,8 +650,12 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         // One string for the row: a broken formula filled down a sheet would otherwise allocate one per cell.
         var message = TabularErrors.TabularFormulaError(excelRowNumber).Message;
 
-        foreach (var (ordinal, token) in formulaErrors)
+        // Past the budget a row still gets its first entry: a row with none would be imported as if its cells were blank.
+        var count = errors.Count < detailedErrorBudget ? formulaErrors.Count : 1;
+
+        for (var i = 0; i < count; i++)
         {
+            var (ordinal, token) = formulaErrors[i];
             errors.Add(
                 new TabularRowError
                 {
