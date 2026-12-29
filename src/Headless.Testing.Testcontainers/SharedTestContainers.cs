@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using Docker.DotNet;
@@ -243,6 +244,126 @@ public static class SharedTestContainers
     }
 
     /// <summary>
+    /// Disposes a fixture's ownership handle and, for private containers, its container once across concurrent or
+    /// repeated calls. Concurrent callers await the in-flight disposal so the container stays available until ownership
+    /// disposal finishes, private container disposal always runs even if ownership release throws, and both failures
+    /// are combined in an <see cref="AggregateException"/> when both fail.
+    /// </summary>
+    internal static ValueTask DisposeOwnedContainerAsync<TOwnership>(
+        ref Task? disposeTask,
+        Func<TOwnership?> takeOwnership,
+        bool shared,
+        Func<TOwnership, ValueTask> releasePrivateOwnership,
+        Func<IAsyncDisposable?> takeContainer
+    )
+        where TOwnership : class, IAsyncDisposable
+    {
+        var existing = Volatile.Read(ref disposeTask);
+
+        if (existing is not null)
+        {
+            return existing.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(existing);
+        }
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        existing = Interlocked.CompareExchange(ref disposeTask, completion.Task, comparand: null);
+
+        if (existing is not null)
+        {
+            return existing.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(existing);
+        }
+
+        return _DisposeOwnedContainerCoreAsync(
+            completion,
+            takeOwnership,
+            shared,
+            releasePrivateOwnership,
+            takeContainer
+        );
+    }
+
+    private static async ValueTask _DisposeOwnedContainerCoreAsync<TOwnership>(
+        TaskCompletionSource completion,
+        Func<TOwnership?> takeOwnership,
+        bool shared,
+        Func<TOwnership, ValueTask> releasePrivateOwnership,
+        Func<IAsyncDisposable?> takeContainer
+    )
+        where TOwnership : class, IAsyncDisposable
+    {
+        try
+        {
+            Exception? ownershipFailure = null;
+            Exception? containerFailure = null;
+
+            var ownership = takeOwnership();
+
+            if (ownership is not null)
+            {
+                if (shared)
+                {
+                    try
+                    {
+                        await ownership.DisposeAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _ = takeContainer();
+                    }
+
+                    return;
+                }
+
+                try
+                {
+                    await releasePrivateOwnership(ownership).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Private container disposal still runs below; the failure is rethrown afterward.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    ownershipFailure = ex;
+                }
+            }
+
+            var container = takeContainer();
+
+            if (container is not null && !shared)
+            {
+                try
+                {
+                    await container.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Combined with ownershipFailure when both fail, or rethrown below.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    containerFailure = ex;
+                }
+            }
+
+            if (ownershipFailure is not null && containerFailure is not null)
+            {
+                throw new AggregateException(ownershipFailure, containerFailure);
+            }
+
+            if (ownershipFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(ownershipFailure).Throw();
+            }
+
+            if (containerFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(containerFailure).Throw();
+            }
+        }
+        finally
+        {
+            completion.TrySetResult();
+        }
+    }
+
+    /// <summary>
     /// Starts the shared container <paramref name="sharedName"/> for one fixture at a time in this process. Every
     /// collection fixture of a test assembly initializes at once, so without the gate a cold host sees dozens of
     /// creates for one name: all but one get 409 Conflict while the winner's container is still being created, and
@@ -324,7 +445,7 @@ public static class SharedTestContainers
                     .WithLabel(LeaseLabel, containerName)
                     .WithLabel(LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
                     .Build(),
-            static (containerName, dir, ct) => _RegisterActivityAsync(containerName, dir, ct),
+            static (containerName, dir, ct) => RegisterActivityAsync(containerName, dir, ct),
             _EnsureReleaseOnExit,
             cancellationToken
         );
@@ -417,14 +538,18 @@ public static class SharedTestContainers
     // The host holds the same exclusive lock through its lease check and removal. If it got there first,
     // wait until the old server is gone before doing any lookup. The directory mtime records even a short
     // run between sweeps. A crash leaves a marker for the host to retire after checking the Docker leases.
-    private static async Task _RegisterActivityAsync(
+    internal static async Task RegisterActivityAsync(
         string name,
         string leaseDirectory,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? retryDelay = null,
+        int maxAttempts = 400,
+        Action<int>? beforeOpenGate = null
     )
     {
-        var directory = Directory.CreateDirectory(Path.Combine(leaseDirectory, name));
-        var gate = Path.Combine(directory.FullName, "gate");
+        var delay = retryDelay ?? TimeSpan.FromMilliseconds(100);
+        var directoryPath = Path.Combine(leaseDirectory, name);
+        var gate = Path.Combine(directoryPath, "gate");
 
         for (var attempt = 0; ; attempt++)
         {
@@ -432,15 +557,20 @@ public static class SharedTestContainers
 
             try
             {
+                Directory.CreateDirectory(directoryPath);
+                beforeOpenGate?.Invoke(attempt);
                 using var handle = File.OpenHandle(gate, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                Directory.CreateDirectory(
-                    Path.Combine(directory.FullName, ResourceReaper.DefaultSessionId.ToString("N"))
-                );
+                Directory.CreateDirectory(Path.Combine(directoryPath, ResourceReaper.DefaultSessionId.ToString("N")));
                 return;
             }
-            catch (IOException) when (attempt < 400)
+            catch (IOException) when (attempt < maxAttempts)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+                if (delay > TimeSpan.Zero)
+                {
+#pragma warning disable MA0166 // Retry backoff waits real time; tests pass TimeSpan.Zero.
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+#pragma warning restore MA0166
+                }
             }
         }
     }

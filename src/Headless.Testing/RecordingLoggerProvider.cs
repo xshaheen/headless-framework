@@ -113,7 +113,10 @@ public sealed class RecordingLoggerProvider(
             {
                 return await waiter.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
             }
+            // Check exception identity rather than !waiter.Task.IsCompleted so a WaitAsync timeout still gets the
+            // diagnostic message while a TimeoutException thrown by the predicate passes through unchanged.
             catch (TimeoutException ex)
+                when (!(waiter.Task.IsFaulted && ReferenceEquals(waiter.Task.Exception?.InnerException, ex)))
             {
                 throw new TimeoutException(
                     string.Create(

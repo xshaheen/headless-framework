@@ -32,7 +32,15 @@ public static class TenantIsolationHttpAssertions
     // Codes are literals so this package does not reference Headless.Api or Headless.MultiTenancy.
     private const string _TenantRequiredCode = "g:tenant_required";
     private const string _CrossTenantWriteCode = "g:cross_tenant_write";
-    private const string _TenantResolutionFailedCode = "g:tenant_resolution_failed";
+
+    private static readonly string[] _TenantResolutionRejectionCodes =
+    [
+        "g:tenant_resolution_failed",
+        "g:tenant_unknown",
+        "g:tenant_disabled",
+        "g:tenant_identifier_mismatch",
+        "g:tenant_identifier_invalid",
+    ];
 
     // Stands in for each response's own request path, which framework 404 details quote.
     private const string _PathPlaceholder = "{path}";
@@ -226,10 +234,13 @@ public static class TenantIsolationHttpAssertions
                 + "cross-tenant leak. Authenticate the client as the probing tenant so the request carries a tenant.";
         }
 
-        if (codes.Contains(_TenantResolutionFailedCode, StringComparer.Ordinal))
+        if (
+            _TenantResolutionRejectionCodes.FirstOrDefault(code => codes.Contains(code, StringComparer.Ordinal)) is
+            { } resolutionCode
+        )
         {
             return $"Expected {answer.Target} to reach the endpoint as the probing tenant, but it answered {status} "
-                + $"{_TenantResolutionFailedCode}. Tenant resolution rejected the request before the endpoint ran, so "
+                + $"{resolutionCode}. Tenant resolution rejected the request before the endpoint ran, so "
                 + "matching 404s would prove nothing. Seed the probing tenant in the tenant catalog, or send the "
                 + "request under an identifier that matches the client's tenant claim.";
         }

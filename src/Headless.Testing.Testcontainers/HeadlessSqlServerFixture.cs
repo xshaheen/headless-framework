@@ -58,6 +58,7 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
 
     private IContainer? _container;
     private SqlServerDatabaseOwnership? _ownership;
+    private Task? _disposeTask;
     private bool _shared;
 
     /// <summary>
@@ -145,6 +146,7 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     protected virtual async ValueTask InitializeAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
+        Volatile.Write(ref _disposeTask, null);
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("sqlserver", image, "sa") : null;
@@ -192,26 +194,17 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     /// <c>DisposeAsync</c> removes it, and Ryuk removes it if the test process dies first. A shared container is left
     /// running for the next fixture; disposing it would stop it under every other run.
     /// </remarks>
-    protected virtual async ValueTask DisposeAsyncCore()
+    protected virtual ValueTask DisposeAsyncCore()
     {
-        if (_ownership is not null)
-        {
-            // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
-            // when a test left the server stopped.
-            if (_shared)
-            {
-                await _ownership.DisposeAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                await _ownership.ReleaseLockAsync().ConfigureAwait(false);
-            }
-        }
-
-        if (_container is not null && !_shared)
-        {
-            await _container.DisposeAsync().ConfigureAwait(false);
-        }
+        // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
+        // when a test left the server stopped.
+        return SharedTestContainers.DisposeOwnedContainerAsync(
+            ref _disposeTask,
+            () => Interlocked.Exchange(ref _ownership, value: null),
+            _shared,
+            static ownership => ownership.ReleaseLockAsync(),
+            () => Interlocked.Exchange(ref _container, value: null)
+        );
     }
 
     private static IContainer _Build(string image, string? sharedName)

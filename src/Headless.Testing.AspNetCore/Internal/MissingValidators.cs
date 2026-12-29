@@ -3,6 +3,7 @@
 using System.Reflection;
 using FluentValidation;
 using Headless.Mediator;
+using Headless.Testing.AspNetCore.Internal.ErrorCodes;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Testing.AspNetCore.Internal;
@@ -23,7 +24,7 @@ internal static class MissingValidators
 
         var isService = services.GetRequiredService<IServiceProviderIsService>();
         var unvalidated = options
-            .ValidatedAssemblies.SelectMany(static x => x.GetTypes())
+            .ValidatedAssemblies.SelectMany(static x => CodeAssembly.Of(x).Types)
             .Where(x => _IsValidated(x) && !isService.IsService(typeof(IValidator<>).MakeGenericType(x)))
             .ToHashSet();
 

@@ -61,6 +61,14 @@ public sealed class SqlServerDatabaseOwnershipTests(SqlServerOwnershipFixture fi
     }
 
     [Fact]
+    public async Task should_refuse_a_derived_database_name_with_an_unchecked_suffix()
+    {
+        var act = () => fixture.CreateDatabaseAsync($"{fixture.DatabaseName}_a'b", AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
     public async Task should_continue_sweeping_and_creating_database_when_one_dead_owner_cannot_be_dropped()
     {
         var stuckOrphan = TestDatabaseOwner.NewId();

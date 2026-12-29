@@ -34,6 +34,7 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
 
     private RabbitMqContainer? _container;
     private RabbitMqVirtualHostOwnership? _ownership;
+    private Task? _disposeTask;
     private bool _shared;
 
     /// <summary>
@@ -112,6 +113,7 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     protected virtual async ValueTask InitializeAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
+        Volatile.Write(ref _disposeTask, null);
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
 
         if (ShareContainer && _OverridesConfigureContainer())
@@ -181,26 +183,17 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     /// </summary>
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
     /// <exception cref="TimeoutException">The shared broker did not delete the virtual host within a minute.</exception>
-    protected virtual async ValueTask DisposeAsyncCore()
+    protected virtual ValueTask DisposeAsyncCore()
     {
-        if (_ownership is not null)
-        {
-            // Removing a private container deletes its virtual host anyway, so its fixture skips the delete, the one
-            // teardown step that runs a command in the container.
-            if (_shared)
-            {
-                await _ownership.DisposeAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                await _ownership.ReleaseLeaseAsync().ConfigureAwait(false);
-            }
-        }
-
-        if (_container is not null && !_shared)
-        {
-            await _container.DisposeAsync().ConfigureAwait(false);
-        }
+        // Removing a private container deletes its virtual host anyway, so its fixture skips the delete, the one
+        // teardown step that runs a command in the container.
+        return SharedTestContainers.DisposeOwnedContainerAsync(
+            ref _disposeTask,
+            () => Interlocked.Exchange(ref _ownership, value: null),
+            _shared,
+            static ownership => ownership.ReleaseLeaseAsync(),
+            () => Interlocked.Exchange(ref _container, value: null)
+        );
     }
 
     // The log-based wait can pass on a restarted broker before the rabbit app runs, and every rabbitmqctl command

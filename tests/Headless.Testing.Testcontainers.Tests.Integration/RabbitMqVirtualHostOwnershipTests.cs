@@ -38,6 +38,17 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
     }
 
     [Fact]
+    public async Task should_succeed_when_disposed_twice()
+    {
+        var other = await _CreateOwnershipAsync();
+
+        await other.DisposeAsync();
+        await other.DisposeAsync();
+
+        (await _VirtualHostsAsync()).Should().NotContain(other.VirtualHost).And.Contain(fixture.VirtualHost);
+    }
+
+    [Fact]
     public async Task should_fail_dispose_within_its_bound_when_the_delete_never_returns()
     {
         var stalled = StalledExecContainer.Create(fixture.Container, "delete_vhost");

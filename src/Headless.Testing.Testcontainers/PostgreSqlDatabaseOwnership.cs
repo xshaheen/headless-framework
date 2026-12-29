@@ -137,7 +137,8 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
             return;
         }
 
-        var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\";", connection);
+        var escaped = TestDatabaseOwner.EscapePostgreSqlIdentifier(database);
+        var create = new NpgsqlCommand($"CREATE DATABASE \"{escaped}\";", connection);
         await using (create.ConfigureAwait(false))
         {
             await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -255,16 +256,17 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
             return;
         }
 
-        var connection = new NpgsqlConnection(_adminConnectionString());
-        await using var _ = connection.ConfigureAwait(false);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-
         foreach (var database in databases)
         {
             try
             {
+                var escaped = TestDatabaseOwner.EscapePostgreSqlIdentifier(database);
+                var connection = new NpgsqlConnection(_adminConnectionString());
+                await using var _ = connection.ConfigureAwait(false);
+                await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
                 // FORCE ends any session still in the database, which DROP DATABASE otherwise refuses.
-                var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", connection);
+                var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{escaped}\" WITH (FORCE);", connection);
                 await using (drop.ConfigureAwait(false))
                 {
                     drop.CommandTimeout = 120;

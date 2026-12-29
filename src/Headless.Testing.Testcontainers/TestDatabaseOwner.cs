@@ -39,16 +39,36 @@ internal static class TestDatabaseOwner
     /// <summary>Returns the owner id <paramref name="database"/> belongs to, or <see langword="null"/> when none.</summary>
     public static string? OwnerOf(string database)
     {
-        if (database.Length < IdLength || !database.StartsWith(Prefix, StringComparison.Ordinal))
+        if (
+            string.IsNullOrEmpty(database)
+            || database.Length < IdLength
+            || database.Length > _MaxNameLength
+            || !database.StartsWith(Prefix, StringComparison.Ordinal)
+        )
         {
             return null;
         }
 
         var id = database[..IdLength];
 
-        return id.AsSpan(Prefix.Length).ContainsAnyExcept(_HexDigits) ? null
-            : database.Length == IdLength || database[IdLength] == '_' ? id
-            : null;
+        if (id.AsSpan(Prefix.Length).ContainsAnyExcept(_HexDigits))
+        {
+            return null;
+        }
+
+        if (database.Length == IdLength)
+        {
+            return id;
+        }
+
+        if (database[IdLength] != '_')
+        {
+            return null;
+        }
+
+        var suffix = database.AsSpan(IdLength + 1);
+
+        return suffix.Length > 0 && !suffix.ContainsAnyExcept(_SuffixCharacters) ? id : null;
     }
 
     /// <summary>Returns the name of a database derived from owner <paramref name="ownerId"/>.</summary>
@@ -58,7 +78,7 @@ internal static class TestDatabaseOwner
     public static string Derived(string ownerId, string suffix)
     {
         if (
-            suffix.Length == 0
+            string.IsNullOrEmpty(suffix)
             || suffix.AsSpan().ContainsAnyExcept(_SuffixCharacters)
             || ownerId.Length + 1 + suffix.Length > _MaxNameLength
         )
@@ -70,6 +90,18 @@ internal static class TestDatabaseOwner
         }
 
         return ownerId + "_" + suffix;
+    }
+
+    /// <summary>Escapes a PostgreSQL double-quoted identifier.</summary>
+    public static string EscapePostgreSqlIdentifier(string identifier)
+    {
+        return identifier.Replace("\"", "\"\"", StringComparison.Ordinal);
+    }
+
+    /// <summary>Escapes a SQL Server bracket-quoted identifier.</summary>
+    public static string EscapeSqlServerIdentifier(string identifier)
+    {
+        return identifier.Replace("]", "]]", StringComparison.Ordinal);
     }
 
     /// <summary>The name of the session lock owner <paramref name="ownerId"/> holds while it lives.</summary>

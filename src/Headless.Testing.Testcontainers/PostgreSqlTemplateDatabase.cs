@@ -103,8 +103,10 @@ internal static class PostgreSqlTemplateDatabase
         }
 
         // Holding the lock, an unmarked database can only be what a dead builder left behind.
+        var escapedName = TestDatabaseOwner.EscapePostgreSqlIdentifier(name);
         await _DropAsync(lockConnection, name, cancellationToken).ConfigureAwait(false);
-        await _ExecuteAsync(lockConnection, $"CREATE DATABASE \"{name}\";", cancellationToken).ConfigureAwait(false);
+        await _ExecuteAsync(lockConnection, $"CREATE DATABASE \"{escapedName}\";", cancellationToken)
+            .ConfigureAwait(false);
 
         var templateConnectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
         {
@@ -159,9 +161,11 @@ internal static class PostgreSqlTemplateDatabase
             {
                 try
                 {
+                    var escapedDatabase = TestDatabaseOwner.EscapePostgreSqlIdentifier(database);
+                    var escapedTemplate = TestDatabaseOwner.EscapePostgreSqlIdentifier(template);
                     await _ExecuteAsync(
                             connection,
-                            $"CREATE DATABASE \"{database}\" TEMPLATE \"{template}\";",
+                            $"CREATE DATABASE \"{escapedDatabase}\" TEMPLATE \"{escapedTemplate}\";",
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -206,7 +210,12 @@ internal static class PostgreSqlTemplateDatabase
             NpgsqlConnection.ClearPool(pooled);
         }
 
-        await _ExecuteAsync(connection, $"ALTER DATABASE \"{name}\" WITH ALLOW_CONNECTIONS false;", cancellationToken)
+        var escapedName = TestDatabaseOwner.EscapePostgreSqlIdentifier(name);
+        await _ExecuteAsync(
+                connection,
+                $"ALTER DATABASE \"{escapedName}\" WITH ALLOW_CONNECTIONS false;",
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         var terminate = new NpgsqlCommand(
@@ -219,7 +228,7 @@ internal static class PostgreSqlTemplateDatabase
             await terminate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await _ExecuteAsync(connection, $"ALTER DATABASE \"{name}\" WITH IS_TEMPLATE true;", cancellationToken)
+        await _ExecuteAsync(connection, $"ALTER DATABASE \"{escapedName}\" WITH IS_TEMPLATE true;", cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -322,14 +331,25 @@ internal static class PostgreSqlTemplateDatabase
         }
 
         // PostgreSQL refuses to drop a database still marked as a template.
+        var escapedName = TestDatabaseOwner.EscapePostgreSqlIdentifier(name);
+
         if (isTemplate is true)
         {
-            await _ExecuteAsync(connection, $"ALTER DATABASE \"{name}\" WITH IS_TEMPLATE false;", cancellationToken)
+            await _ExecuteAsync(
+                    connection,
+                    $"ALTER DATABASE \"{escapedName}\" WITH IS_TEMPLATE false;",
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
         // FORCE ends a provisioning session a dead builder's pool may still hold.
-        await _ExecuteAsync(connection, $"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);", cancellationToken, 120)
+        await _ExecuteAsync(
+                connection,
+                $"DROP DATABASE IF EXISTS \"{escapedName}\" WITH (FORCE);",
+                cancellationToken,
+                120
+            )
             .ConfigureAwait(false);
     }
 

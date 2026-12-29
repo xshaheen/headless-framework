@@ -149,6 +149,35 @@ public sealed class RecordingLoggerProviderTests : TestBase
     }
 
     [Fact]
+    public async Task should_propagate_timeout_exception_thrown_by_predicate_without_wrapping()
+    {
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger("MyApp.Orders");
+        var finitePredicateTimeout = new TimeoutException("finite predicate timeout");
+        var infinitePredicateTimeout = new TimeoutException("infinite predicate timeout");
+
+        var finiteWait = provider.WaitForEntryAsync(
+            _ => throw finitePredicateTimeout,
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+        var infiniteWait = provider.WaitForEntryAsync(
+            _ => throw infinitePredicateTimeout,
+            Timeout.InfiniteTimeSpan,
+            AbortToken
+        );
+
+        logger.LogInformation("Order 7 created");
+
+        (await finiteWait.Awaiting(w => w).Should().ThrowExactlyAsync<TimeoutException>())
+            .Which.Should()
+            .BeSameAs(finitePredicateTimeout);
+        (await infiniteWait.Awaiting(w => w).Should().ThrowExactlyAsync<TimeoutException>())
+            .Which.Should()
+            .BeSameAs(infinitePredicateTimeout);
+    }
+
+    [Fact]
     public void should_filter_by_dot_delimited_category_prefix_and_min_level()
     {
         using var provider = new RecordingLoggerProvider("Tests.Probes", LogLevel.Warning);
