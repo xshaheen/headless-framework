@@ -84,16 +84,14 @@ public static class HeadlessSqliteSharedConnectionExtensions
                 section!.Bind(options);
             }
 
-            if (hasConnection(options))
+            var hasConnectionStringKey = section?.GetSection("ConnectionString").Value is not null;
+
+            if (hasConnection(options) || hasConnectionStringKey)
             {
                 return;
             }
 
-            if (services.GetService<ISqlConnectionFactory>() is SqliteConnectionFactory factory)
-            {
-                setConnectionString(options, factory.GetConnectionString());
-            }
-            else if (!hasSection)
+            if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
             {
                 setConnectionString(options, services.GetSqliteConnectionString());
             }

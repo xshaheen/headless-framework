@@ -379,7 +379,8 @@ Gap-free units begin over a PostgreSQL connection or an EF `DbContext` (`AddUnit
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `ConnectionString` | required | The database that holds the counters and that gap-free units must run on |
+| `ConnectionString` | required unless `DataSource` is set | The database that holds the counters and that gap-free units must run on |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Also bounds how long a gap-free call waits for another unit's row lock |
 | `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL identifiers. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
 

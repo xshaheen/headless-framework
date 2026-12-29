@@ -207,8 +207,103 @@ public sealed class UnitOfWorkBindingTests : TestBase
         await activeUnit.CompleteAsync(AbortToken);
     }
 
+    [Fact]
+    public async Task should_invalidate_connection_resource_immediately_on_unbind_and_across_recycled_transaction_connections()
+    {
+        await using var conn1 = new SqliteConnection("Data Source=:memory:");
+        await using var conn2 = new SqliteConnection("Data Source=:memory:");
+        await conn1.OpenAsync(AbortToken);
+        await conn2.OpenAsync(AbortToken);
+
+        var factory = new UnitOfWorkFactory();
+
+        // 1. Unbind immediately invalidates the detached resource before any successor binds the connection.
+        var unboundTx = new SpyDbTransaction(conn1, throwOnCommit: null);
+        var unboundResource = new DbConnectionUnitOfWorkResource(
+            conn1,
+            unboundTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var unboundUnit = factory.Enlist(unboundResource);
+        DbConnectionUnitOfWorkBinding.Bind(conn1, unboundUnit);
+        DbConnectionUnitOfWorkBinding.Unbind(conn1, unboundUnit);
+
+        unboundResource
+            .IsTransactionCompleted.Should()
+            .BeTrue("Unbind must advance the binding generation immediately");
+        await unboundResource.RollbackAsync(AbortToken);
+        await unboundResource.ReleaseAfterCommitAsync();
+        unboundTx.RollbackCalls.Should().Be(0);
+        unboundTx.DisposeCalls.Should().Be(0);
+
+        var unboundPrepare = () => unboundResource.PrepareCommitAsync(AbortToken).AsTask();
+        await unboundPrepare
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        var unboundCommit = () => unboundResource.CommitAsync(AbortToken).AsTask();
+        await unboundCommit
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        unboundTx.CommitCalls.Should().Be(0);
+        await unboundUnit.DisposeAsync();
+
+        // 2. Pooled connector recycling the same DbTransaction instance onto a distinct DbConnection wrapper (conn2)
+        // must neutralize conn1's leaked resource even when conn1's own connection generation never changed.
+        var recycledTx = new SpyDbTransaction(conn1, throwOnCommit: null);
+        var conn1Resource = new DbConnectionUnitOfWorkResource(
+            conn1,
+            recycledTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var unit1 = factory.Enlist(conn1Resource);
+        DbConnectionUnitOfWorkBinding.Bind(conn1, unit1);
+
+        // Simulate Npgsql returning the physical connector to the pool and conn2 starting a new transaction on the
+        // recycled NpgsqlTransaction object without Unbind(conn1, unit1) having run.
+        recycledTx.RebindConnection(conn2);
+        var conn2Resource = new DbConnectionUnitOfWorkResource(
+            conn2,
+            recycledTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var unit2 = factory.Enlist(conn2Resource);
+        DbConnectionUnitOfWorkBinding.Bind(conn2, unit2);
+
+        conn1Resource
+            .IsTransactionCompleted.Should()
+            .BeTrue("a recycled transaction rebound to another connection must neutralize the earlier unit");
+        await conn1Resource.RollbackAsync(AbortToken);
+        await conn1Resource.ReleaseAfterCommitAsync();
+        recycledTx.RollbackCalls.Should().Be(0);
+        recycledTx.DisposeCalls.Should().Be(0);
+
+        var conn1Prepare = () => conn1Resource.PrepareCommitAsync(AbortToken).AsTask();
+        await conn1Prepare
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        var conn1Commit = () => conn1Resource.CommitAsync(AbortToken).AsTask();
+        await conn1Commit
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        recycledTx.CommitCalls.Should().Be(0);
+
+        await unit1.DisposeAsync();
+        conn2Resource.IsTransactionCompleted.Should().BeFalse();
+        await unit2.CompleteAsync(AbortToken);
+        recycledTx.CommitCalls.Should().Be(1);
+    }
+
     private sealed class SpyDbTransaction(DbConnection connection, Exception? throwOnCommit) : DbTransaction
     {
+        private DbConnection _connection = connection;
+
         public bool IsCompleted { get; private set; }
         public int CommitCalls { get; private set; }
         public int RollbackCalls { get; private set; }
@@ -216,7 +311,9 @@ public sealed class UnitOfWorkBindingTests : TestBase
 
         public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
 
-        protected override DbConnection DbConnection => connection;
+        protected override DbConnection DbConnection => _connection;
+
+        public void RebindConnection(DbConnection nextConnection) => _connection = nextConnection;
 
         public override void Commit()
         {

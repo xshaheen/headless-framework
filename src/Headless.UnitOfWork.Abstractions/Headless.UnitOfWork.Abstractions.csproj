@@ -3,6 +3,7 @@
     <Description>Contracts and shared abstractions for Headless unit-of-work packages.</Description>
     <PackageTags>headless;unit-of-work;transactions;dotnet</PackageTags>
     <RootNamespace>Headless.UnitOfWork</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

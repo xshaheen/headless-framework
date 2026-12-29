@@ -238,4 +238,127 @@ public sealed class SharedConnectionSectionBindingTests
             opts.ConnectionString.Should().Be("Host=override;Database=db");
         }
     }
+
+    [Fact]
+    public async Task section_binding_helpers_preserve_explicit_blank_connection_string_and_report_mismatched_shared_provider()
+    {
+        await using var dataSource = NpgsqlDataSource.Create("Host=shared;Database=db");
+
+        // Explicit blank ConnectionString in config must NOT be silently overwritten by shared registration.
+        var blankConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Test:PostgreSql:ConnectionString"] = "",
+                    ["Test:SqlServer:ConnectionString"] = "",
+                    ["Test:Sqlite:ConnectionString"] = "",
+                }
+            )
+            .Build();
+
+        var pgBlank = new ServiceCollection();
+        pgBlank.AddSingleton<IConfiguration>(blankConfig);
+        pgBlank.AddPostgreSqlSql(dataSource);
+        await using (var sp = pgBlank.BuildServiceProvider())
+        {
+            var opts = new TestSqlOptions();
+            sp.BindSectionOrSharedPostgreSqlConnection(
+                opts,
+                "Test:PostgreSql",
+                static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                static (o, cs) => o.ConnectionString = cs,
+                setDataSource: static (o, ds) => o.DataSource = ds
+            );
+            opts.DataSource.Should().BeNull();
+            opts.ConnectionString.Should().BeEmpty();
+        }
+
+        var ssBlank = new ServiceCollection();
+        ssBlank.AddSingleton<IConfiguration>(blankConfig);
+        ssBlank.AddSqlServerSql("Server=shared;Database=db");
+        using (var sp = ssBlank.BuildServiceProvider())
+        {
+            var opts = new TestSqlOptions();
+            sp.BindSectionOrSharedSqlServerConnection(
+                opts,
+                "Test:SqlServer",
+                static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                static (o, cs) => o.ConnectionString = cs
+            );
+            opts.ConnectionString.Should().BeEmpty();
+        }
+
+        var sqliteBlank = new ServiceCollection();
+        sqliteBlank.AddSingleton<IConfiguration>(blankConfig);
+        sqliteBlank.AddSqliteSql("Data Source=shared.db");
+        using (var sp = sqliteBlank.BuildServiceProvider())
+        {
+            var opts = new TestSqlOptions();
+            sp.BindSectionOrSharedSqliteConnection(
+                opts,
+                "Test:Sqlite",
+                static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                static (o, cs) => o.ConnectionString = cs
+            );
+            opts.ConnectionString.Should().BeEmpty();
+        }
+
+        // Partial section + wrong shared ISqlConnectionFactory must throw actionable provider-mismatch error.
+        var partialConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Test:PostgreSql:CommandTimeout"] = "00:00:15",
+                    ["Test:SqlServer:CommandTimeout"] = "00:00:15",
+                    ["Test:Sqlite:CommandTimeout"] = "00:00:15",
+                }
+            )
+            .Build();
+
+        var pgWithSqlServer = new ServiceCollection();
+        pgWithSqlServer.AddSingleton<IConfiguration>(partialConfig);
+        pgWithSqlServer.AddSqlServerSql("Server=wrong;Database=db");
+        using (var sp = pgWithSqlServer.BuildServiceProvider())
+        {
+            var act = () =>
+                sp.BindSectionOrSharedPostgreSqlConnection(
+                    new TestSqlOptions(),
+                    "Test:PostgreSql",
+                    static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                    static (o, cs) => o.ConnectionString = cs,
+                    setDataSource: static (o, ds) => o.DataSource = ds
+                );
+            act.Should().Throw<InvalidOperationException>().WithMessage("*NpgsqlConnectionFactory*");
+        }
+
+        var ssWithPg = new ServiceCollection();
+        ssWithPg.AddSingleton<IConfiguration>(partialConfig);
+        ssWithPg.AddPostgreSqlSql(dataSource);
+        await using (var sp = ssWithPg.BuildServiceProvider())
+        {
+            var act = () =>
+                sp.BindSectionOrSharedSqlServerConnection(
+                    new TestSqlOptions(),
+                    "Test:SqlServer",
+                    static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                    static (o, cs) => o.ConnectionString = cs
+                );
+            act.Should().Throw<InvalidOperationException>().WithMessage("*SqlServerConnectionFactory*");
+        }
+
+        var sqliteWithPg = new ServiceCollection();
+        sqliteWithPg.AddSingleton<IConfiguration>(partialConfig);
+        sqliteWithPg.AddPostgreSqlSql(dataSource);
+        await using (var sp = sqliteWithPg.BuildServiceProvider())
+        {
+            var act = () =>
+                sp.BindSectionOrSharedSqliteConnection(
+                    new TestSqlOptions(),
+                    "Test:Sqlite",
+                    static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                    static (o, cs) => o.ConnectionString = cs
+                );
+            act.Should().Throw<InvalidOperationException>().WithMessage("*SqliteConnectionFactory*");
+        }
+    }
 }

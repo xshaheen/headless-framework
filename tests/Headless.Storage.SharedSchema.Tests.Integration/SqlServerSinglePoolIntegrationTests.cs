@@ -3,6 +3,7 @@
 using Headless.Caching;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
+using Headless.Features;
 using Headless.Hosting.Schema;
 using Headless.Permissions;
 using Headless.Settings;
@@ -43,6 +44,8 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
             builder.Services.AddSettingDefinitionProvider<SinglePoolSettingDefinitionProvider>();
             builder.Services.AddHeadlessPermissions(setup => setup.UseSqlServer());
             builder.Services.AddPermissionDefinitionProvider<SinglePoolPermissionDefinitionProvider>();
+            builder.Services.AddHeadlessFeatures(setup => setup.UseSqlServer());
+            builder.Services.AddFeatureDefinitionProvider<SinglePoolFeatureDefinitionProvider>();
             builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
                 options.UseSqlServer(connectionString, static sql =>
                     sql.EnableRetryOnFailure(
@@ -125,6 +128,12 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                                             a1Role,
                                             ct
                                         );
+                                        await unit.Features.SetForTenantAsync(
+                                            SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                                            $"f1-{index}",
+                                            tenantId,
+                                            cancellationToken: ct
+                                        );
 
                                         await using var fault = new SqlCommand(
                                             $"THROW {_InjectedTransientErrorNumber}, 'injected transient retry', 1;",
@@ -151,6 +160,12 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                                         a2Role,
                                         ct
                                     );
+                                    await unit.Features.SetForTenantAsync(
+                                        SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                                        $"f2-{index}",
+                                        tenantId,
+                                        cancellationToken: ct
+                                    );
                                 },
                                 AbortToken
                             );
@@ -168,6 +183,7 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
 
                     var settingManager = verifyScope.ServiceProvider.GetRequiredService<ISettingManager>();
                     var grantStore = verifyScope.ServiceProvider.GetRequiredService<IPermissionGrantStore>();
+                    var featureManager = verifyScope.ServiceProvider.GetRequiredService<IFeatureManager>();
 
                     for (var i = 0; i < _ConcurrentUnits; i++)
                     {
@@ -179,6 +195,15 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                             AbortToken
                         );
                         setting.Value.Should().Be($"v2-{i}");
+
+                        var feature = await featureManager.GetValueAsync(
+                            SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                            FeatureValueProviderNames.Tenant,
+                            $"tenant-{i}",
+                            fallback: false,
+                            AbortToken
+                        );
+                        feature.Value.Should().Be($"f2-{i}");
 
                         (
                             await grantStore.IsGrantedAsync(

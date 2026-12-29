@@ -29,19 +29,25 @@ internal sealed class EfUnitOfWorkResource
 
     private readonly DbContext _db;
     private readonly IDbContextTransaction _transaction;
+    private readonly DbTransaction? _providerTransaction;
     private readonly DbContextId _contextId;
     private readonly DbConnection _connection;
     private long _bindingGeneration;
+    private long _transactionGeneration;
     private int _finished;
 
     public EfUnitOfWorkResource(DbContext db, IDbContextTransaction transaction, bool owned)
     {
         _db = db;
         _transaction = transaction;
+        _providerTransaction = _TryGetProviderTransaction(transaction);
         IsOwned = owned;
         _contextId = db.ContextId;
         _connection = db.Database.GetDbConnection();
         _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(_connection);
+        _transactionGeneration = _providerTransaction is not null
+            ? DbConnectionUnitOfWorkBinding.CurrentTransactionGeneration(_providerTransaction)
+            : 0;
     }
 
     public bool IsOwned { get; }
@@ -50,22 +56,44 @@ internal sealed class EfUnitOfWorkResource
 
     public DbTransaction Transaction => _transaction.GetDbTransaction();
 
-    /// <summary>
-    /// True once the context no longer holds this transaction, the pooled context moved to a new lease, or a newer
-    /// unit bound the underlying connection. Shapes the forgotten-completion warning for an observed unit disposed
-    /// without a completion verb.
-    /// </summary>
-    public bool IsTransactionCompleted =>
-        Volatile.Read(ref _finished) != 0
-        || !_MatchesContextLease()
-        || _db.Database.CurrentTransaction is null
-        || !ReferenceEquals(_db.Database.CurrentTransaction, _transaction);
+    public bool IsCurrentLease => _MatchesContextLease();
 
-    public void AttachBinding(long generation) => Volatile.Write(ref _bindingGeneration, generation);
+    /// <summary>
+    /// True once the context no longer holds this transaction, the context was disposed or returned to a pool, or a
+    /// newer unit bound the underlying connection or recycled transaction. Shapes the forgotten-completion warning
+    /// for an observed unit disposed without a completion verb.
+    /// </summary>
+    public bool IsTransactionCompleted
+    {
+        get
+        {
+            if (Volatile.Read(ref _finished) != 0 || !_MatchesContextLease())
+            {
+                return true;
+            }
+
+            try
+            {
+                var current = _db.Database.CurrentTransaction;
+
+                return current is null || !ReferenceEquals(current, _transaction);
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+    }
+
+    public void AttachBinding(long connectionGeneration, long transactionGeneration)
+    {
+        Volatile.Write(ref _bindingGeneration, connectionGeneration);
+        Volatile.Write(ref _transactionGeneration, transactionGeneration);
+    }
 
     public ValueTask PrepareCommitAsync(CancellationToken cancellationToken)
     {
-        if (!_MatchesContextLease())
+        if (!_HasActiveContextTransaction())
         {
             throw new InvalidOperationException(_SupersededLeaseMessage);
         }
@@ -80,7 +108,7 @@ internal sealed class EfUnitOfWorkResource
             return;
         }
 
-        if (!_MatchesContextLease())
+        if (!_HasActiveContextTransaction())
         {
             throw new InvalidOperationException(_SupersededLeaseMessage);
         }
@@ -106,7 +134,7 @@ internal sealed class EfUnitOfWorkResource
 
     public ValueTask ReleaseAfterCommitAsync()
     {
-        if (!_MatchesContextLease() || Interlocked.Exchange(ref _finished, 1) != 0)
+        if (!IsOwned || !_MatchesContextLease() || Interlocked.Exchange(ref _finished, 1) != 0)
         {
             return ValueTask.CompletedTask;
         }
@@ -154,9 +182,16 @@ internal sealed class EfUnitOfWorkResource
             return;
         }
 
-        var transactionStillCurrent =
-            _db.Database.CurrentTransaction is not null
-            && ReferenceEquals(_db.Database.CurrentTransaction, _transaction);
+        bool transactionStillCurrent;
+        try
+        {
+            var current = _db.Database.CurrentTransaction;
+            transactionStillCurrent = current is not null && ReferenceEquals(current, _transaction);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
 
         try
         {
@@ -179,16 +214,73 @@ internal sealed class EfUnitOfWorkResource
         }
     }
 
-    private bool _MatchesContextLease()
+    private bool _HasActiveContextTransaction()
     {
+        if (!_MatchesContextLease())
+        {
+            return false;
+        }
+
         try
         {
-            return _db.ContextId == _contextId
-                && DbConnectionUnitOfWorkBinding.IsCurrent(_connection, Volatile.Read(ref _bindingGeneration));
+            return ReferenceEquals(_db.Database.CurrentTransaction, _transaction);
         }
         catch (ObjectDisposedException)
         {
             return false;
+        }
+    }
+
+    private bool _MatchesContextLease()
+    {
+        try
+        {
+            // Probe _db.Database first: EF Core's DbContext.ContextId does not call CheckDisposed(), whereas
+            // DbContext.Database throws ObjectDisposedException on both disposed and idle-in-pool contexts.
+            var database = _db.Database;
+
+            return _db.ContextId == _contextId
+                && ReferenceEquals(database.GetDbConnection(), _connection)
+                && DbConnectionUnitOfWorkBinding.IsCurrent(_connection, Volatile.Read(ref _bindingGeneration))
+                && (
+                    _providerTransaction is null
+                    || (
+                        DbConnectionUnitOfWorkBinding.IsCurrentTransaction(
+                            _providerTransaction,
+                            Volatile.Read(ref _transactionGeneration)
+                        ) && _IsTransactionNotRebound(_providerTransaction)
+                    )
+                );
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    private bool _IsTransactionNotRebound(DbTransaction providerTransaction)
+    {
+        try
+        {
+            var owner = providerTransaction.Connection;
+
+            return owner is null || ReferenceEquals(owner, _connection);
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    private static DbTransaction? _TryGetProviderTransaction(IDbContextTransaction transaction)
+    {
+        try
+        {
+            return transaction.GetDbTransaction();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
         }
     }
 }

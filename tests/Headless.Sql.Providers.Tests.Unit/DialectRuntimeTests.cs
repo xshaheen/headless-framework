@@ -573,5 +573,39 @@ public sealed class DialectRuntimeTests : TestBase
             (string)SqlServerDialect.Instance.CreateListParameter("ts", SqlColumnType.Timestamp, [instant]).Value!
         );
         tsDoc.RootElement[0].GetDateTimeOffset().Should().Be(instant);
+
+        // Null elements serialize as JSON null and unsupported CLR element types throw ArgumentException.
+        SqlServerDialect
+            .Instance.CreateListParameter("nullable", SqlColumnType.Text(32), new string?[] { "a", null, "b" })
+            .Value.Should()
+            .Be("[\"a\",null,\"b\"]");
+
+        FluentActions
+            .Invoking(() =>
+                SqlServerDialect.Instance.CreateListParameter("bad", SqlColumnType.Text(32), [new object()])
+            )
+            .Should()
+            .Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_classify_real_sql_server_and_sqlite_driver_exceptions_via_registered_aot_inspectors()
+    {
+        // Trigger both provider assemblies' module initializers and verify typed fault inspection works directly.
+        _ = SqlServerDialect.Instance;
+        _ = SqliteDialect.Instance;
+
+        var sqlBusy = new SqliteException("database is locked", 5);
+        var sqlLocked = new SqliteException("table is locked", 6);
+        var sqlConstraint = new SqliteException("constraint failed", 19);
+
+        RelationalTransientFaults.IsTransient(sqlBusy, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlLocked, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlConstraint, AbortToken).Should().BeFalse();
+
+        var sqlDeadlock = SqlClientExceptions.Create(1205);
+        var sqlUnique = SqlClientExceptions.Create(2627);
+        RelationalTransientFaults.IsTransient(sqlDeadlock, AbortToken).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(sqlUnique, AbortToken).Should().BeFalse();
     }
 }

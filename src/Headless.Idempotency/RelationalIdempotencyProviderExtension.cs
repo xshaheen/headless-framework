@@ -87,13 +87,12 @@ internal sealed class RelationalIdempotencyProviderExtension<TOptions, TOptionsV
             return new RelationalIdempotencyStorage(
                 provider.Dialect,
                 provider.PackageName,
-                options.ConnectionString,
+                () => options.CreateConnection(provider.Dialect),
                 options.CommandTimeoutSeconds,
                 new IdempotencyTable(provider.Dialect, schema),
                 provider.BeginOwnedUnit,
                 provider.ByteLengthFunction,
-                provider.EnlistedAdmissionRefusal,
-                () => options.CreateConnection(provider.Dialect)
+                provider.EnlistedAdmissionRefusal
             );
         });
 

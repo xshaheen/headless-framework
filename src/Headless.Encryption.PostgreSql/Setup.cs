@@ -34,41 +34,13 @@ public static class SetupEncryptionPostgreSql
             setup.RegisterKeyStore(
                 new PostgreSqlKeyStoreOptionsExtension(
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(PostgreSqlEncryptionKeyStoreOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        var hasConnectionStringKey =
-                            section?.GetSection(nameof(PostgreSqlEncryptionKeyStoreOptions.ConnectionString)).Value
-                            is not null;
-
-                        if (
-                            options.DataSource is null
-                            && !hasConnectionStringKey
-                            && string.IsNullOrWhiteSpace(options.ConnectionString)
-                        )
-                        {
-                            if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
-                            {
-                                var shared = services.GetPostgreSqlDataSourceOrConnectionString();
-
-                                if (shared.DataSource is { } dataSource)
-                                {
-                                    options.DataSource = dataSource;
-                                }
-                                else
-                                {
-                                    options.ConnectionString = shared.ConnectionString!;
-                                }
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlEncryptionKeyStoreOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString,
+                            setDataSource: static (o, dataSource) => o.DataSource = dataSource
+                        ),
                     PostgreSqlEncryptionKeyStoreOptions.SectionPath
                 )
             );

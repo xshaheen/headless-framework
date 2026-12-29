@@ -610,7 +610,8 @@ builder.Services.AddHeadlessEncryption(setup =>
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `ConnectionString` | required | The application's database by default. A separate database is allowed |
+| `ConnectionString` | required unless `DataSource` is set | The application's database by default. A separate database is allowed |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | |
 | `Schema` / `TableName` / `ScopesTableName` | `headless` / `encryption_keys` / `encryption_scopes` | Validated as PostgreSQL identifiers. The two table names must differ |
 

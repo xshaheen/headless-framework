@@ -791,7 +791,8 @@ Run `dotnet app.dll resources provision` (or `deploy`) on every release. It appl
 
 | Option | Default | Description |
 |---|---|---|
-| `ConnectionString` | `""` | Npgsql connection string. Required. |
+| `ConnectionString` | `""` | Npgsql connection string. Required unless `DataSource` is set. |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source. |
 | `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Configure schema and table names through `PermissionsStorageOptions` with `setup.ConfigureStorage(...)`. Table names are checked against PostgreSQL identifier rules.

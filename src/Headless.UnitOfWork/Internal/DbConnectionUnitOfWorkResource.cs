@@ -26,6 +26,7 @@ internal sealed class DbConnectionUnitOfWorkResource(
         "This unit of work is no longer the active binding for its connection and cannot commit.";
 
     private long _bindingGeneration = DbConnectionUnitOfWorkBinding.CurrentGeneration(connection);
+    private long _transactionGeneration = DbConnectionUnitOfWorkBinding.CurrentTransactionGeneration(transaction);
     private int _finished;
 
     public bool IsOwned { get; } = owned;
@@ -34,10 +35,16 @@ internal sealed class DbConnectionUnitOfWorkResource(
 
     public DbTransaction Transaction => transaction;
 
+    public bool IsCurrentLease => _IsCurrentBinding();
+
     public bool IsTransactionCompleted =>
         Volatile.Read(ref _finished) != 0 || !_IsCurrentBinding() || isTransactionCompleted(transaction);
 
-    public void AttachBinding(long generation) => Volatile.Write(ref _bindingGeneration, generation);
+    public void AttachBinding(long connectionGeneration, long transactionGeneration)
+    {
+        Volatile.Write(ref _bindingGeneration, connectionGeneration);
+        Volatile.Write(ref _transactionGeneration, transactionGeneration);
+    }
 
     public ValueTask PrepareCommitAsync(CancellationToken cancellationToken)
     {
@@ -95,7 +102,24 @@ internal sealed class DbConnectionUnitOfWorkResource(
     }
 
     private bool _IsCurrentBinding() =>
-        DbConnectionUnitOfWorkBinding.IsCurrent(connection, Volatile.Read(ref _bindingGeneration));
+        DbConnectionUnitOfWorkBinding.IsCurrent(connection, Volatile.Read(ref _bindingGeneration))
+        && DbConnectionUnitOfWorkBinding.IsCurrentTransaction(transaction, Volatile.Read(ref _transactionGeneration))
+        && _IsTransactionNotRebound();
+
+    private bool _IsTransactionNotRebound()
+    {
+        try
+        {
+            var owner = transaction.Connection;
+
+            return owner is null || ReferenceEquals(owner, connection);
+        }
+        catch (InvalidOperationException)
+        {
+            // Disposed or completed transaction no longer bound to any connection (not actively recycled elsewhere).
+            return true;
+        }
+    }
 
     private async ValueTask _FinishCoreAsync()
     {

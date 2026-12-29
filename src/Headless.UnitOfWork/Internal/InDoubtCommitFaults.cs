@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 
 namespace Headless.UnitOfWork.Internal;
@@ -58,8 +57,17 @@ internal static class InDoubtCommitFaults
 
         if (SqlServerTransientFaults.IsSqlClientException(databaseException))
         {
-            return SqlServerTransientFaults.GetErrorNumber(databaseException) == _SqlClientTimeoutNumber
-                || _GetSqlClientSeverity(databaseException) >= _SqlClientConnectionClosingSeverity;
+            var errorNumber = SqlServerTransientFaults.GetErrorNumber(databaseException);
+            var severity = SqlServerTransientFaults.GetSeverity(databaseException);
+
+            // Fail closed: if neither error number nor severity could be read (for example in a trimmed build
+            // without Headless.Sql.SqlServer loaded), classify as in-doubt rather than risking a duplicate retry.
+            if (errorNumber is null && severity is null)
+            {
+                return true;
+            }
+
+            return errorNumber == _SqlClientTimeoutNumber || severity >= _SqlClientConnectionClosingSeverity;
         }
 
         if (databaseException.SqlState is { } sqlState)
@@ -88,15 +96,5 @@ internal static class InDoubtCommitFaults
         }
 
         return false;
-    }
-
-    [UnconditionalSuppressMessage(
-        "Trimming",
-        "IL2075:UnrecognizedReflectionPattern",
-        Justification = "SqlException.Class is a public property on SqlClient exceptions already rooted by the SQL Server driver; if trimmed or absent, null degrades safely."
-    )]
-    private static byte? _GetSqlClientSeverity(DbException exception)
-    {
-        return exception.GetType().GetProperty("Class")?.GetValue(exception) as byte?;
     }
 }

@@ -134,7 +134,9 @@ public static class HeadlessPostgreSqlSharedConnectionExtensions
                 section!.Bind(options);
             }
 
-            if (hasConnection(options))
+            var hasConnectionStringKey = section?.GetSection("ConnectionString").Value is not null;
+
+            if (hasConnection(options) || hasConnectionStringKey)
             {
                 return;
             }
@@ -144,9 +146,11 @@ public static class HeadlessPostgreSqlSharedConnectionExtensions
                 return;
             }
 
-            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
+            if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
             {
-                if (factory.DataSource is { } dataSource)
+                var shared = services.GetPostgreSqlDataSourceOrConnectionString();
+
+                if (shared.DataSource is { } dataSource)
                 {
                     if (setDataSource is not null)
                     {
@@ -159,12 +163,8 @@ public static class HeadlessPostgreSqlSharedConnectionExtensions
                 }
                 else
                 {
-                    setConnectionString(options, factory.GetConnectionString());
+                    setConnectionString(options, shared.ConnectionString!);
                 }
-            }
-            else if (!hasSection)
-            {
-                setConnectionString(options, services.GetPostgreSqlConnectionString());
             }
         }
     }

@@ -6,10 +6,17 @@ namespace Headless.UnitOfWork.Internal;
 
 /// <summary>
 /// Implemented by connection-backed unit-of-work resources so <see cref="DbConnectionUnitOfWorkBinding" /> can stamp
-/// the monotonic binding generation before publishing the unit, neutralizing stale handles if a provider (such as
-/// Npgsql) later reuses the same <see cref="DbTransaction" /> instance on the same connection.
+/// monotonic connection and transaction binding generations before publishing the unit, and so
+/// <see cref="UnitOfWorkBinding{TKey}" /> can evict stale handles whose context lease or binding has expired even
+/// when <see cref="IUnitOfWorkResource.IsOwned" /> is <see langword="false" />.
 /// </summary>
 internal interface IConnectionBindingResource
 {
-    void AttachBinding(long generation);
+    /// <summary>
+    /// True while the underlying context/connection lease and binding generations that created this resource remain
+    /// current.
+    /// </summary>
+    bool IsCurrentLease { get; }
+
+    void AttachBinding(long connectionGeneration, long transactionGeneration);
 }

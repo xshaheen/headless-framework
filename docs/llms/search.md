@@ -182,7 +182,8 @@ Canonical section `Headless:Search:PostgreSql` (`PostgreSqlSearchOptions.Section
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `ConnectionString` | required | The database that receives the function. |
+| `ConnectionString` | required unless `DataSource` is set | The database that receives the function. |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source. |
 | `Schema` | `headless` | Validated as a PostgreSQL identifier. An EF Core model passes the same schema to `HasHeadlessArabicSearch`. |
 
 ### Design and runtime behavior

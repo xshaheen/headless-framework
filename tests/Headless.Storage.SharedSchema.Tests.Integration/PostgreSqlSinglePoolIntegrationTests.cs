@@ -4,6 +4,7 @@ using System.Data;
 using Headless.Caching;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
+using Headless.Features;
 using Headless.Hosting.Schema;
 using Headless.Permissions;
 using Headless.Settings;
@@ -53,6 +54,8 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
             builder.Services.AddSettingDefinitionProvider<SinglePoolSettingDefinitionProvider>();
             builder.Services.AddHeadlessPermissions(setup => setup.UsePostgreSql());
             builder.Services.AddPermissionDefinitionProvider<SinglePoolPermissionDefinitionProvider>();
+            builder.Services.AddHeadlessFeatures(setup => setup.UsePostgreSql());
+            builder.Services.AddFeatureDefinitionProvider<SinglePoolFeatureDefinitionProvider>();
             builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
                 options.UseNpgsql(dataSource, static npgsql =>
                     npgsql.EnableRetryOnFailure(
@@ -145,6 +148,12 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                                             a1Role,
                                             ct
                                         );
+                                        await unit.Features.SetForTenantAsync(
+                                            SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                                            $"f1-{index}",
+                                            tenantId,
+                                            cancellationToken: ct
+                                        );
 
                                         await using var fault = new NpgsqlCommand(
                                             "DO $$ BEGIN RAISE EXCEPTION 'injected conflict' USING ERRCODE = 'serialization_failure'; END $$",
@@ -171,6 +180,12 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                                         a2Role,
                                         ct
                                     );
+                                    await unit.Features.SetForTenantAsync(
+                                        SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                                        $"f2-{index}",
+                                        tenantId,
+                                        cancellationToken: ct
+                                    );
                                 },
                                 AbortToken
                             );
@@ -183,7 +198,8 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                 _RecordMax(ref maxObservedConnections, finalConnections);
                 maxObservedConnections
                     .Should()
-                    .BeLessThanOrEqualTo(
+                    .BeInRange(
+                        1,
                         _MaxPoolSize,
                         "EF Core and all raw-SQL stores share one NpgsqlDataSource capped at Max Pool Size=10"
                     );
@@ -197,6 +213,7 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
 
                     var settingManager = verifyScope.ServiceProvider.GetRequiredService<ISettingManager>();
                     var grantStore = verifyScope.ServiceProvider.GetRequiredService<IPermissionGrantStore>();
+                    var featureManager = verifyScope.ServiceProvider.GetRequiredService<IFeatureManager>();
 
                     for (var i = 0; i < _ConcurrentUnits; i++)
                     {
@@ -208,6 +225,15 @@ public sealed class PostgreSqlSinglePoolIntegrationTests(PostgreSqlSharedSchemaF
                             AbortToken
                         );
                         setting.Value.Should().Be($"v2-{i}");
+
+                        var feature = await featureManager.GetValueAsync(
+                            SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                            FeatureValueProviderNames.Tenant,
+                            $"tenant-{i}",
+                            fallback: false,
+                            AbortToken
+                        );
+                        feature.Value.Should().Be($"f2-{i}");
 
                         (
                             await grantStore.IsGrantedAsync(

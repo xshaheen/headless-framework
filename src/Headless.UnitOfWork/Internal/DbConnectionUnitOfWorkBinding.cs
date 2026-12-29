@@ -17,14 +17,20 @@ internal static class DbConnectionUnitOfWorkBinding
 
     private static readonly UnitOfWorkBinding<DbConnection> _Binding = new();
     private static readonly ConditionalWeakTable<DbConnection, StrongBox<long>> _Generations = [];
+    private static readonly ConditionalWeakTable<DbTransaction, StrongBox<long>> _TransactionGenerations = [];
 
     public static void Bind(DbConnection connection, IUnitOfWork unit)
     {
-        var generation = _NextGeneration(connection);
+        var connectionGeneration = _NextGeneration(connection);
+        var transactionGeneration =
+            unit.Resource is IRelationalUnitOfWorkResource relational
+            && _TryGetTransaction(relational, out var transaction)
+                ? _NextTransactionGeneration(transaction)
+                : 0;
 
         if (unit.Resource is IConnectionBindingResource resource)
         {
-            resource.AttachBinding(generation);
+            resource.AttachBinding(connectionGeneration, transactionGeneration);
         }
 
         _Binding.Bind(connection, unit);
@@ -40,6 +46,16 @@ internal static class DbConnectionUnitOfWorkBinding
         return CurrentGeneration(connection) == bindingGeneration;
     }
 
+    public static long CurrentTransactionGeneration(DbTransaction transaction)
+    {
+        return _TransactionGenerations.TryGetValue(transaction, out var box) ? Volatile.Read(ref box.Value) : 0;
+    }
+
+    public static bool IsCurrentTransaction(DbTransaction transaction, long transactionGeneration)
+    {
+        return CurrentTransactionGeneration(transaction) == transactionGeneration;
+    }
+
     private static long _NextGeneration(DbConnection connection)
     {
         var box = _Generations.GetOrCreateValue(connection);
@@ -47,13 +63,54 @@ internal static class DbConnectionUnitOfWorkBinding
         return Interlocked.Increment(ref box.Value);
     }
 
+    private static long _NextTransactionGeneration(DbTransaction transaction)
+    {
+        var box = _TransactionGenerations.GetOrCreateValue(transaction);
+
+        return Interlocked.Increment(ref box.Value);
+    }
+
+    private static bool _TryGetTransaction(IRelationalUnitOfWorkResource resource, out DbTransaction transaction)
+    {
+        try
+        {
+            transaction = resource.Transaction;
+
+            return transaction is not null;
+        }
+        catch (InvalidOperationException)
+        {
+            transaction = null!;
+
+            return false;
+        }
+    }
+
     public static bool TryGet(DbConnection connection, out IUnitOfWork unit) => _Binding.TryGet(connection, out unit);
 
     /// <summary>Reads the active unit bound to <paramref name="connection" /> without evicting, abandoning, or throwing.</summary>
     public static bool TryPeek(DbConnection connection, out IUnitOfWork unit) => _Binding.TryPeek(connection, out unit);
 
-    /// <summary>Removes the binding of <paramref name="connection" /> when it is still bound to <paramref name="unit" />.</summary>
-    public static void Unbind(DbConnection connection, IUnitOfWork unit) => _Binding.Unbind(connection, unit);
+    /// <summary>
+    /// Removes the binding of <paramref name="connection" /> when it is still bound to <paramref name="unit" />,
+    /// advancing the connection and transaction generations immediately so detached handles cannot act before a
+    /// successor binds.
+    /// </summary>
+    public static void Unbind(DbConnection connection, IUnitOfWork unit)
+    {
+        if (_Binding.Unbind(connection, unit) is not null)
+        {
+            _NextGeneration(connection);
+
+            if (
+                unit.Resource is IRelationalUnitOfWorkResource relational
+                && _TryGetTransaction(relational, out var transaction)
+            )
+            {
+                _NextTransactionGeneration(transaction);
+            }
+        }
+    }
 
     /// <summary>The lookup for a caller about to begin on <paramref name="connection" />: a stale unit is abandoned before this returns.</summary>
     public static ValueTask<IUnitOfWork?> TryGetAsync(DbConnection connection) => _Binding.TryGetAsync(connection);

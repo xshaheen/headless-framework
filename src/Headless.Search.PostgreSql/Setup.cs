@@ -224,29 +224,13 @@ public static class SetupSearchPostgreSql
                     .AddOptions<PostgreSqlSearchOptions, PostgreSqlSearchOptionsValidator>()
                     .Configure<IServiceProvider>(
                         static (options, sp) =>
-                        {
-                            var section = sp.GetService<IConfiguration>()
-                                ?.GetSection(PostgreSqlSearchOptions.SectionPath);
-                            section?.Bind(options);
-
-                            if (options.DataSource is null && string.IsNullOrWhiteSpace(options.ConnectionString))
-                            {
-                                var hasSharedFactory = sp.GetService<ISqlConnectionFactory>() is not null;
-                                if (hasSharedFactory || section is null || !section.Exists())
-                                {
-                                    var shared = sp.GetPostgreSqlDataSourceOrConnectionString();
-
-                                    if (shared.DataSource is { } dataSource)
-                                    {
-                                        options.DataSource = dataSource;
-                                    }
-                                    else
-                                    {
-                                        options.ConnectionString = shared.ConnectionString!;
-                                    }
-                                }
-                            }
-                        }
+                            sp.BindSectionOrSharedPostgreSqlConnection(
+                                options,
+                                PostgreSqlSearchOptions.SectionPath,
+                                static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                                static (o, connectionString) => o.ConnectionString = connectionString,
+                                setDataSource: static (o, dataSource) => o.DataSource = dataSource
+                            )
                     )
                     .TrackConfigurationSection(PostgreSqlSearchOptions.SectionPath);
             }

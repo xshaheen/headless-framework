@@ -9,7 +9,7 @@ namespace Headless.Fencing;
 /// <summary>What a relational provider package supplies: its dialect, its database, and how it begins an owned unit.</summary>
 /// <param name="Dialect">The engine's dialect.</param>
 /// <param name="PackageName">The provider package, for messages.</param>
-/// <param name="ConnectionString">The connection string of the database that holds the leases.</param>
+/// <param name="CreateConnection">Creates an unopened connection to the database that holds the leases.</param>
 /// <param name="CommandTimeoutSeconds">The timeout of every command.</param>
 /// <param name="Table">The lease table, named by the dialect in the configured schema.</param>
 /// <param name="BeginOwnedUnit">
@@ -22,15 +22,10 @@ namespace Headless.Fencing;
 internal sealed record RelationalFencingStorage(
     ISqlDialect Dialect,
     string PackageName,
-    string ConnectionString,
+    Func<DbConnection> CreateConnection,
     int CommandTimeoutSeconds,
     FencingTable Table,
     Func<IUnitOfWorkFactory, DbConnection, CancellationToken, ValueTask<IUnitOfWork>> BeginOwnedUnit,
     FencingReadDialect ReadDialect,
-    string? EnlistedGrantRefusal = null,
-    Func<DbConnection>? CreateConnectionFactory = null
-)
-{
-    public DbConnection CreateConnection() =>
-        CreateConnectionFactory is not null ? CreateConnectionFactory() : Dialect.CreateConnection(ConnectionString);
-}
+    string? EnlistedGrantRefusal = null
+);

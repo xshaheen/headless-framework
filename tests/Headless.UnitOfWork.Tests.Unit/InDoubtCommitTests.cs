@@ -67,6 +67,18 @@ public sealed class InDoubtCommitTests : TestBase
     }
 
     [Fact]
+    public void should_fail_closed_as_in_doubt_when_sql_client_exception_exposes_no_readable_number_or_severity()
+    {
+        // Simulates a Native AOT trimmed build where neither Number nor Class could be read from a SqlException.
+        var unreadable = new Microsoft.Data.SqlClient.SqlException();
+
+        InDoubtCommitFaults
+            .IsInDoubt(unreadable, cancelledBeforeCommit: false)
+            .Should()
+            .BeTrue("an unreadable SqlClient commit fault must fail closed as in-doubt rather than invite a retry");
+    }
+
+    [Fact]
     public async Task should_fail_the_unit_as_in_doubt_and_throw_the_in_doubt_exception_when_the_connection_drops_during_the_commit()
     {
         var logger = new CapturingLogger<UnitOfWorkFactory>();

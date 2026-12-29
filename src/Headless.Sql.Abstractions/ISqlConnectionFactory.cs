@@ -5,7 +5,7 @@ using System.Data.Common;
 namespace Headless.Sql;
 
 /// <summary>
-/// Creates and opens raw database connections from a fixed connection string.
+/// Creates and opens raw database connections from a configured connection string or data source.
 /// </summary>
 /// <remarks>
 /// Prefer injecting <see cref="ISqlCurrentConnection"/> when a single shared, lazily-opened connection
@@ -18,6 +18,11 @@ public interface ISqlConnectionFactory
     /// Returns the connection string this factory was configured with.
     /// </summary>
     /// <returns>The raw ADO.NET connection string.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the factory is backed by an external data source (such as <c>NpgsqlDataSource</c>) that does not
+    /// expose a reusable credential-bearing connection string. Call <see cref="CreateNewConnectionAsync"/> or a
+    /// provider-specific data-source accessor instead.
+    /// </exception>
     string GetConnectionString();
 
     /// <summary>

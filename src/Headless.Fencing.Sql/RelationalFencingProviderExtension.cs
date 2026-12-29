@@ -97,13 +97,12 @@ internal sealed class RelationalFencingProviderExtension<
             return new RelationalFencingStorage(
                 provider.Dialect,
                 provider.PackageName,
-                options.ConnectionString,
+                () => options.CreateConnection(provider.Dialect),
                 options.CommandTimeoutSeconds,
                 new FencingTable(provider.Dialect, schema),
                 provider.BeginOwnedUnit,
                 provider.ReadDialect,
-                provider.EnlistedGrantRefusal,
-                () => options.CreateConnection(provider.Dialect)
+                provider.EnlistedGrantRefusal
             );
         });
 

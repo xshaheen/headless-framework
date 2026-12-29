@@ -137,4 +137,53 @@ public sealed class PostgreSqlUnitOfWorkTests(PostgreSqlUnitOfWorkFixture fixtur
         await unit2.CompleteAsync(AbortToken);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
     }
+
+    [Fact]
+    public async Task should_not_corrupt_active_transaction_when_npgsql_recycles_transaction_across_distinct_pooled_connections()
+    {
+        // given — Npgsql pools one physical connector and its single NpgsqlTransaction instance across distinct
+        // NpgsqlConnection checkouts from the same NpgsqlDataSource.
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = PostgreSqlUnitOfWorkFixture.BuildProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var csb = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { MaxPoolSize = 1 };
+        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+
+        IUnitOfWork unit1;
+        NpgsqlTransaction tx1;
+        await using (var conn1 = await dataSource.OpenConnectionAsync(AbortToken))
+        {
+            unit1 = await factory.BeginAsync(conn1, AbortToken);
+            tx1 = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit1.Resource!).Transaction;
+            await PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(conn1, tx1, "conn1-rolled-back", AbortToken);
+
+            // Simulate the transaction being disposed and conn1 returning its physical connector to the pool
+            // while unit1 was leaked (never unbound and never disposed).
+            await tx1.RollbackAsync(AbortToken);
+            await tx1.DisposeAsync();
+        }
+
+        await using var conn2 = await dataSource.OpenConnectionAsync(AbortToken);
+        await using var unit2 = await factory.BeginAsync(conn2, AbortToken);
+        var tx2 = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit2.Resource!).Transaction;
+        ReferenceEquals(tx1, tx2)
+            .Should()
+            .BeTrue("Npgsql recycles the connector's NpgsqlTransaction across pooled connections");
+        await PostgreSqlUnitOfWorkFixture.InsertProbeRowAsync(conn2, tx2, "conn2-committed", AbortToken);
+
+        // when — leaked unit1 tries to inspect, complete, roll back, and dispose while unit2 is active on conn2.
+        ((IRelationalUnitOfWorkResource)unit1.Resource!).IsTransactionCompleted.Should().BeTrue();
+        var staleComplete = () => unit1.CompleteAsync(AbortToken).AsTask();
+        await staleComplete
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        await unit1.RollbackAsync();
+        await unit1.DisposeAsync();
+
+        // then — unit2 on conn2 remains intact and commits durably.
+        await unit2.CompleteAsync(AbortToken);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
+    }
 }

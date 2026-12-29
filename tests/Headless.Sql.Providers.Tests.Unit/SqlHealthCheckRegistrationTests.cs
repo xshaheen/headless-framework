@@ -35,9 +35,19 @@ public sealed class SqlHealthCheckRegistrationTests
 
         // when
         services.AddPostgreSqlSql(dataSource);
+        services.AddHeadlessHealthCheck(
+            "shared-db-probe",
+            HeadlessHealthCheckResource.Shared(static _ =>
+                HeadlessHealthCheckResource.DatabaseKey("postgresql", "Host=localhost;Database=app")
+            ),
+            static (_, _) => Task.CompletedTask,
+            "shared-probe-tag"
+        );
 
-        // then
-        _Registration(services).Name.Should().Be("sql-postgresql");
+        // then — forces DatabaseKey evaluation and proves the DataSource-backed check deduplicates with the shared probe.
+        var registration = _Registration(services);
+        registration.Name.Should().Be("sql-postgresql");
+        registration.Tags.Should().Contain("shared-probe-tag");
     }
 
     [Fact]

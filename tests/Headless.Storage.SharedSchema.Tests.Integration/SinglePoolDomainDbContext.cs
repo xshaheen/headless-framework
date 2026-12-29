@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.EntityFramework;
+using Headless.Features;
 using Headless.Permissions;
 using Headless.Settings;
 using Microsoft.EntityFrameworkCore;
@@ -52,5 +53,16 @@ internal sealed class SinglePoolPermissionDefinitionProvider : IPermissionDefini
     {
         var group = context.AddGroup("SinglePool");
         group.AddChild(MarkerPermission);
+    }
+}
+
+internal sealed class SinglePoolFeatureDefinitionProvider : IFeatureDefinitionProvider
+{
+    public static readonly Feature<string?> MarkerFeature = Feature.FromRuntimeName<string?>("SinglePool.Feature");
+
+    public void Define(IFeatureDefinitionContext context)
+    {
+        var group = context.AddGroup("SinglePool");
+        group.AddChild(MarkerFeature, defaultValue: null);
     }
 }

@@ -545,7 +545,8 @@ Enlisted calls need a unit begun over an Npgsql connection or an EF `DbContext` 
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `ConnectionString` | required | The database that holds the leases and that enlisted units must run on |
+| `ConnectionString` | required unless `DataSource` is set | The database that holds the leases and that enlisted units must run on |
+| `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Also bounds how long a grant waits behind another transaction's open fence |
 
 The lease row stores progress as `progress bytea` plus `progress_contract varchar(256)` (both null or both set), the count as `takeover_count integer NOT NULL DEFAULT 0`, and the holder as `holder varchar(200) COLLATE "C"`.
