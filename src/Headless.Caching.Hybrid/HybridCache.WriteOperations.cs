@@ -224,7 +224,7 @@ public sealed partial class HybridCache
                     .UpsertAllAsync(snapshot, expiration, CancellationToken.None)
                     .ConfigureAwait(false);
 
-                if (setCount > 0 && RecoveryQueue is not null)
+                if (setCount == snapshot.Count && RecoveryQueue is not null)
                 {
                     foreach (var key in keys)
                     {
@@ -344,7 +344,7 @@ public sealed partial class HybridCache
             {
                 setCount = await l2Cache.UpsertAllAsync(value, expiration, cancellationToken).ConfigureAwait(false);
 
-                if (setCount > 0 && RecoveryQueue is not null)
+                if (setCount == value.Count && RecoveryQueue is not null)
                 {
                     foreach (var key in value.Keys)
                     {
@@ -498,16 +498,74 @@ public sealed partial class HybridCache
             return 0;
         }
 
+        var insertedCount = 0;
+        var bulkValues = value;
+
+        // Pending recovery keys need per-key insert outcomes: a bulk partial count cannot tell whether a pending key
+        // was inserted (superseding its queued item) or rejected because L2 already held it (where its queued item
+        // and L1 entry must stay intact).
+        if (RecoveryQueue is { IsEmpty: false } queue)
+        {
+            List<KeyValuePair<string, T>>? pending = null;
+            HashSet<string>? pendingKeys = null;
+
+            foreach (var pair in value)
+            {
+                if (queue.Contains(pair.Key))
+                {
+                    pending ??= [];
+                    pendingKeys ??= [with(StringComparer.Ordinal)];
+                    pending.Add(pair);
+                    pendingKeys.Add(pair.Key);
+                }
+            }
+
+            if (pending is not null)
+            {
+                Dictionary<string, T>? remaining = null;
+
+                if (pending.Count < value.Count)
+                {
+                    remaining = new Dictionary<string, T>(value.Count - pending.Count, StringComparer.Ordinal);
+
+                    foreach (var pair in value)
+                    {
+                        if (!pendingKeys!.Contains(pair.Key))
+                        {
+                            remaining[pair.Key] = pair.Value;
+                        }
+                    }
+                }
+
+                foreach (var pair in pending)
+                {
+                    if (await TryInsertAsync(pair.Key, pair.Value, expiration, cancellationToken).ConfigureAwait(false))
+                    {
+                        insertedCount++;
+                    }
+                }
+
+                if (remaining is null || remaining.Count == 0 || !_IsDistributedCacheCircuitClosed())
+                {
+                    return insertedCount;
+                }
+
+                bulkValues = remaining;
+            }
+        }
+
         var writeGeneration = RecoveryQueue?.NextWriteGeneration();
-        int insertedCount;
+        int bulkInsertedCount;
 
         try
         {
-            insertedCount = await l2Cache.TryInsertAllAsync(value, expiration, cancellationToken).ConfigureAwait(false);
+            bulkInsertedCount = await l2Cache
+                .TryInsertAllAsync(bulkValues, expiration, cancellationToken)
+                .ConfigureAwait(false);
 
-            if (insertedCount > 0 && RecoveryQueue is not null)
+            if (bulkInsertedCount == bulkValues.Count && RecoveryQueue is not null)
             {
-                foreach (var key in value.Keys)
+                foreach (var key in bulkValues.Keys)
                 {
                     RecoveryQueue.OnSuccessfulL2Operation(key, writeGeneration);
                 }
@@ -517,14 +575,14 @@ public sealed partial class HybridCache
         {
             if (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
             {
-                _OpenDistributedCacheCircuit(exception, value.Keys.First());
-                _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
+                _OpenDistributedCacheCircuit(exception, bulkValues.Keys.First());
+                _logger.LogFailedBulkL2CacheOperation(exception, bulkValues.Count);
             }
 
             // L2 inserts in more than one step, so it may have stored some of the keys before it stopped.
-            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
+            await _L1ForAll().RemoveAllAsync(bulkValues.Keys, CancellationToken.None).ConfigureAwait(false);
             await _PublishUnfinishedBulkAsync(
-                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] }
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. bulkValues.Keys] }
                 )
                 .ConfigureAwait(false);
 
@@ -535,33 +593,33 @@ public sealed partial class HybridCache
                 && (RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero)
             )
         {
-            _OpenDistributedCacheCircuit(exception, value.Keys.First());
-            _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
-            return 0;
+            _OpenDistributedCacheCircuit(exception, bulkValues.Keys.First());
+            _logger.LogFailedBulkL2CacheOperation(exception, bulkValues.Count);
+            return insertedCount;
         }
 
-        if (insertedCount == value.Count)
+        if (bulkInsertedCount == bulkValues.Count)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1ForAll().UpsertAllAsync(value, localExpiration, CancellationToken.None).ConfigureAwait(false);
+            await _L1ForAll().UpsertAllAsync(bulkValues, localExpiration, CancellationToken.None).ConfigureAwait(false);
         }
-        else if (insertedCount > 0)
+        else if (bulkInsertedCount > 0)
         {
             // Partial insert: the aggregate count does not identify which subset won in L2, so drop all keys from
             // L1 to avoid serving a rejected value for an existing key or a stale copy for an inserted key.
-            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
+            await _L1ForAll().RemoveAllAsync(bulkValues.Keys, CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (insertedCount > 0)
+        if (bulkInsertedCount > 0)
         {
             await _PublishInvalidationAsync(
-                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] },
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. bulkValues.Keys] },
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
 
-        return insertedCount;
+        return insertedCount + bulkInsertedCount;
     }
 
     /// <inheritdoc />

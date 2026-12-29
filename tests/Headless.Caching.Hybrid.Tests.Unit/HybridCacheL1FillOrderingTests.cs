@@ -338,12 +338,83 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
         cache.LocalCacheHits.Should().Be(1);
     }
 
-    private sealed class PostSetHookInMemoryCache(InMemoryCache inner) : IInMemoryCache, IFactoryCacheStore
+    private sealed class PostSetHookInMemoryCache(InMemoryCache inner)
+        : IInMemoryCache,
+            IFactoryCacheStore,
+            IStampedCacheStore
     {
+        private int _removeIfStampMatchesCalls;
+
         public Func<string, ValueTask>? AfterSetEntry { get; set; }
+
+        public Func<string, ValueTask>? AfterUpsert { get; set; }
+
+        public int RemoveIfStampMatchesCalls => Volatile.Read(ref _removeIfStampMatchesCalls);
 
         public CacheEntryOptions? DefaultEntryOptions => inner.DefaultEntryOptions;
         public ICacheEvents Events => inner.Events;
+
+        ValueTask<(bool Committed, string? ConcurrencyStamp)> IStampedCacheStore.SetEntryWithStampAsync<T>(
+            string key,
+            in CacheStoreEntryWrite<T> entry,
+            CancellationToken cancellationToken
+        )
+            where T : default => _SetEntryWithStampCoreAsync(key, entry, cancellationToken);
+
+        private async ValueTask<(bool Committed, string? ConcurrencyStamp)> _SetEntryWithStampCoreAsync<T>(
+            string key,
+            CacheStoreEntryWrite<T> entry,
+            CancellationToken cancellationToken
+        )
+        {
+            var result = await ((IStampedCacheStore)inner)
+                .SetEntryWithStampAsync(key, in entry, cancellationToken)
+                .ConfigureAwait(false);
+            if (result.Committed && AfterSetEntry is not null)
+            {
+                await AfterSetEntry(key).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+
+        async ValueTask<(
+            bool Committed,
+            string? ConcurrencyStamp,
+            DateTime? PhysicalExpiresAt,
+            DateTime? CreatedAt
+        )> IStampedCacheStore.UpsertWithStampAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken
+        )
+            where T : default
+        {
+            var result = await ((IStampedCacheStore)inner)
+                .UpsertWithStampAsync(key, value, expiration, cancellationToken)
+                .ConfigureAwait(false);
+            if (result.Committed && AfterUpsert is not null)
+            {
+                await AfterUpsert(key).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+
+        ValueTask<bool> IStampedCacheStore.RemoveIfStampMatchesAsync(
+            string key,
+            string expectedConcurrencyStamp,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref _removeIfStampMatchesCalls);
+            return ((IStampedCacheStore)inner).RemoveIfStampMatchesAsync(
+                key,
+                expectedConcurrencyStamp,
+                cancellationToken
+            );
+        }
 
         ValueTask<bool> IFactoryCacheStore.SetEntryAsync<T>(
             string key,
@@ -714,8 +785,50 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
         // when
         _ = await hybrid.GetAsync<MutableBox>(key, AbortToken);
 
-        // then — rollback of the overtaken fill must keep the newer concurrent write intact
+        // then — rollback of the overtaken fill must use stamp-matched removal and keep the newer concurrent write intact
         replaced.Should().BeTrue();
+        l1.RemoveIfStampMatchesCalls.Should().Be(1);
+        (await innerL1.GetAsync<MutableBox>(key, AbortToken)).Value!.Value.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_preserve_newer_concurrent_write_over_overtaken_plain_l1_fill_under_clone_values()
+    {
+        // given — plain IRemoteCache (non-IFactoryCacheStore); a newer write lands right after the stale fill commits
+        var key = Faker.Random.AlphaNumeric(10);
+        using var innerL1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
+        var l1 = new PostSetHookInMemoryCache(innerL1);
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<MutableBox>(key, Arg.Any<CancellationToken>())
+            .Returns(
+                new ValueTask<CacheValueWithExpiration<MutableBox>>(
+                    new CacheValueWithExpiration<MutableBox>(
+                        new CacheValue<MutableBox>(new MutableBox { Value = 1 }, hasValue: true),
+                        TimeSpan.FromMinutes(5)
+                    )
+                )
+            );
+        l2.UpsertAsync(key, Arg.Any<MutableBox?>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>()).Returns(true);
+        await using var hybrid = _CreateCache(l1, l2);
+
+        var replaced = false;
+        l1.AfterUpsert = async hookKey =>
+        {
+            if (replaced || !string.Equals(hookKey, key, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            await hybrid.UpsertAsync(key, new MutableBox { Value = 2 }, TimeSpan.FromMinutes(5), AbortToken);
+        };
+
+        // when
+        _ = await hybrid.GetAsync<MutableBox>(key, AbortToken);
+
+        // then — stamp-matched rollback of the overtaken plain fill must keep the newer concurrent write intact
+        replaced.Should().BeTrue();
+        l1.RemoveIfStampMatchesCalls.Should().Be(1);
         (await innerL1.GetAsync<MutableBox>(key, AbortToken)).Value!.Value.Should().Be(2);
     }
 

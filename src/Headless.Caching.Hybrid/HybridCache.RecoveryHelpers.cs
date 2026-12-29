@@ -442,6 +442,7 @@ public sealed partial class HybridCache
                 var wipedOnlyBySubscriptionGap =
                     _L1KeyGenerationHolds(key, write.Generation.Key)
                     && _CaptureClearOrFlushGeneration() == write.ClearOrFlushGeneration
+                    && !_IsBeforePeerClear(write.WrittenAt)
                     && _CaptureSubscriptionGapFlushGeneration() != write.SubscriptionGapFlushGeneration
                     && !await _HasL1EntryAsync<T>(key).ConfigureAwait(false);
 
@@ -653,6 +654,7 @@ public sealed partial class HybridCache
             var wipedOnlyBySubscriptionGap =
                 _L1KeyGenerationHolds(key, l1Generation.Key)
                 && _CaptureClearOrFlushGeneration() == clearOrFlushGeneration
+                && !_IsBeforePeerClear(writeTimestamp)
                 && _CaptureSubscriptionGapFlushGeneration() != subscriptionGapFlushGeneration
                 && !await _HasL1EntryAsync<T>(key).ConfigureAwait(false);
 

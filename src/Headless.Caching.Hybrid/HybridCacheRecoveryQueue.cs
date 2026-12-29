@@ -28,7 +28,9 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
     private readonly ConcurrentDictionary<string, RecoveryItem> _items = new(StringComparer.Ordinal);
     private readonly Lock _admissionLock = new();
     private readonly Lock _lifecycleLock = new();
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _flushGate while FlushPreservingPendingAsync or ProcessAsync holds or awaits it throws ObjectDisposedException; SemaphoreSlim allocates no WaitHandle unless AvailableWaitHandle is read.
     private readonly SemaphoreSlim _flushGate = new(1, 1);
+#pragma warning restore CA2213
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _disposeToken;
     private readonly ITimer _timer;
@@ -649,7 +651,6 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
         if (Interlocked.Exchange(ref _ctsDisposed, 1) == 0)
         {
             _disposeCts.Dispose();
-            _flushGate.Dispose();
         }
     }
 

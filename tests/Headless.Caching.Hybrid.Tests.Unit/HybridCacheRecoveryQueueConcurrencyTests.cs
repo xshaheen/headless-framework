@@ -249,6 +249,63 @@ public sealed class HybridCacheRecoveryQueueConcurrencyTests : TestBase
         queue.Count.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_throw_object_disposed_when_disposed_during_flush_preserving_pending_and_process(
+        bool useDisposeAsync
+    )
+    {
+        // given — FlushPreservingPendingAsync holds _flushGate and direct ProcessAsync awaits it
+        var queue = _CreateQueue();
+        var flushEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFlush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        queue.Enqueue(
+            "k",
+            HybridCacheRecoveryKind.SetEntry,
+            _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5),
+            _ => new ValueTask<HybridCacheRecoveryReplayOutcome>(HybridCacheRecoveryReplayOutcome.Replayed),
+            isCurrent: _ => new ValueTask<bool>(true),
+            restoreToL1: _ => ValueTask.CompletedTask
+        );
+
+        var flushTask = queue
+            .FlushPreservingPendingAsync(
+                async ct =>
+                {
+                    flushEntered.TrySetResult();
+                    await releaseFlush.Task.WaitAsync(ct);
+                },
+                AbortToken
+            )
+            .AsTask();
+
+        await flushEntered.Task.WaitAsync(AbortToken);
+        var processTask = queue.ProcessAsync(AbortToken);
+        await Task.Yield();
+
+        // when — concurrent Dispose/DisposeAsync runs while both callers are actively using _flushGate
+        if (useDisposeAsync)
+        {
+            await queue.DisposeAsync();
+        }
+        else
+        {
+            queue.Dispose();
+        }
+
+        releaseFlush.TrySetResult();
+
+        // then — neither in-flight caller throws ObjectDisposedException
+        var act = async () =>
+        {
+            await flushTask.WaitAsync(AbortToken);
+            await processTask.WaitAsync(AbortToken);
+        };
+        await act.Should().NotThrowAsync();
+    }
+
     private HybridCacheRecoveryQueue _CreateQueue()
     {
         return new(

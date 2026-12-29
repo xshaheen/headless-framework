@@ -9,6 +9,7 @@
     <InternalsVisibleTo Include="Headless.Caching.InMemory" />
     <InternalsVisibleTo Include="Headless.Caching.Redis" />
     <InternalsVisibleTo Include="Headless.Caching.Hybrid" />
+    <InternalsVisibleTo Include="Headless.Caching.Hybrid.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Caching.Bcl" />
     <InternalsVisibleTo Include="Headless.Caching.Bcl.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Caching.OutputCache" />
