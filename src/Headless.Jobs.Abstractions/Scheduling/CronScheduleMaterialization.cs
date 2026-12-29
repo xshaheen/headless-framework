@@ -20,6 +20,12 @@ public sealed record CronScheduleMaterialization
 
     /// <summary>The exact scheduled UTC instant whose durable occurrence is being accounted for.</summary>
     public required DateTimeOffset ScheduledAt { get; init; }
+
+    /// <summary>
+    /// The workflow to start at this instant; required exactly when the definition stores a
+    /// <see cref="CronJobEntity.WorkflowTemplate"/>.
+    /// </summary>
+    public RecurringWorkflowRun? Workflow { get; init; }
 }
 
 /// <summary>Outcome of an atomic cron schedule-position and occurrence transition.</summary>
@@ -69,4 +75,7 @@ public sealed record CronScheduleMaterializationResult
 
     /// <summary>The current definition policy committed with or applied to the occurrence.</summary>
     public NodeDeathPolicy? OnNodeDeath { get; init; }
+
+    /// <summary>The workflow the firing started, or <see langword="null"/> when it started none.</summary>
+    public Guid? WorkflowInstanceId { get; init; }
 }

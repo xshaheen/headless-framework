@@ -84,10 +84,21 @@ Do not re-derive the missed-run decision. Snapshot the window `CronRecoveryPlann
 - Load only rows whose `InitIdentifier` starts with `headless.jobs.seed:{owner}:`, and match them by `Id`, never by function.
 - For an owned row missing from the set, delete its `Idle` and `Queued` occurrences. While any occurrence is `InProgress`, retire the row: set `IsPaused = true`, refresh `UpdatedAt`, and change the marker to `headless.jobs.seed:{owner}:retired:{kind}:{name}` without changing the id. Delete the definition and its remaining occurrences once none is `InProgress`.
 - Insert missing entries with every creation value (policies, retries, `Request`, `Description`, `OnNodeDeath`, lineage), and treat a lost insert race on the id as success.
+- Store `WorkflowTemplate` and `WorkflowTemplateHash` on insert and on a restore, and only from seeding. A removed row with an unfinished workflow retires the same way as one with an `InProgress` occurrence.
 - Restore a drifted expression or zone. Restore `Function`, `Request`, and `ContractVersion` together when the row names another job. For an entry with a `RequestHash`, rewrite `Request` and `ContractVersion` together when the stored version differs, the stored payload has no canonical form, or its canonical hash differs.
 - Re-declaring a retired entry restores the live marker and unpauses the row, even without drift. Any restore bumps the revision, resets the schedule position, and retires pending occurrences. Keep existing policies and an operator's pause on a live row.
 
 `CronSeedDefinition` is positional. Code that deconstructs it must include every member.
+
+### Recurring workflows
+
+A definition with a `WorkflowTemplate` starts a workflow on each fire. The provider never reads the template: the scheduler passes the built graph as `RecurringWorkflowRun`.
+
+- **One transaction.** `MaterializeCronScheduleOccurrenceAsync` (request `Workflow`), the recovery pass (`CronRecoveryRequest.Workflow`), and `MaterializeRunNowRecurringWorkflowAsync` each write the workflow (as `AddWorkflowAsync` does) with the occurrence. That occurrence is `Succeeded`, with `ExecutedAt`, `WorkflowInstanceId`, and `IsWorkflowOccurrence` set, and is never claimable. A skipped one has `IsWorkflowOccurrence` set and no workflow.
+- **Candidates** set `CronDispatchCandidate.IsWorkflow`.
+- **Overlap.** Under the definition lock, `Skip` also blocks while a workflow with this `CronJobId` is `Running`, `Compensating`, or `CompensationFailed`, or has a non-terminal step. Read rows other transactions hold by waiting for them, never by skipping them; index `WorkflowInstances` on `(CronJobId, Status)`.
+- **Guards.** `HasUnfinishedRecurringWorkflowAsync` answers the same question for callers; `RemoveIdleCronJobAsync` refuses while it is true. Requeue returns `JobRequeueOutcome.RecurringWorkflow` for every occurrence of the definition.
+- **Reads.** `JobRunSummary` and `CronJobLastRun` carry `WorkflowInstanceId` and the workflow's live `WorkflowStatus`.
 
 ## Fan-out groups
 

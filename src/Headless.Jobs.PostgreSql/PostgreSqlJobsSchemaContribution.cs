@@ -258,6 +258,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.Retries} integer NOT NULL,
                 {t.RetryDelays} text NULL,
                 {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
+                {t.WorkflowTemplate} bytea NULL,
+                {t.WorkflowTemplateHash} {_Text(64)} NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id})
             );
 
@@ -310,6 +312,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.CreatedAt} timestamptz NOT NULL,
                 {t.UpdatedAt} timestamptz NOT NULL,
                 {t.ChangedAt} timestamptz NOT NULL DEFAULT (clock_timestamp()),
+                {t.WorkflowInstanceId} uuid NULL,
+                {t.IsWorkflowOccurrence} boolean NOT NULL DEFAULT FALSE,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id}),
                 CONSTRAINT {t.Identifier(t.CronJobForeignKey)} FOREIGN KEY ({t.CronJobId})
                     REFERENCES {cron.Sql} ({cron.Id}) ON DELETE CASCADE
@@ -318,7 +322,7 @@ internal static class PostgreSqlJobsSchemaContribution
             {_Index(
                 t,
                 t.CronJobScheduledAtIndex,
-                $"{t.CronJobId}, {t.ScheduledAt} DESC, {t.Id} DESC, {t.Status}, {t.ExecutedAt}"
+                $"{t.CronJobId}, {t.ScheduledAt} DESC, {t.Id} DESC, {t.Status}, {t.ExecutedAt}, {t.WorkflowInstanceId}"
             )}
             {_Index(t, t.ScheduledAtIndex, $"{t.ScheduledAt}, {t.Id}, {t.Status}")}
             {_Index(t, t.ClaimableIndex, $"{t.ScheduledAt}, {t.Id}", $"{t.Status} IN ('Idle', 'Queued')")}
@@ -409,10 +413,12 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.CreatedAt} timestamptz NOT NULL,
                 {t.CompletedAt} timestamptz NULL,
                 {t.ChangedAt} timestamptz NOT NULL DEFAULT (clock_timestamp()),
+                {t.CronJobId} uuid NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id})
             );
 
             {_Index(t, t.StatusIndex, $"{t.Status}, {t.CreatedAt}")}
+            {_Index(t, t.CronJobIdIndex, $"{t.CronJobId}, {t.Status}")}
             {_Index(
                 t,
                 t.DeadlineIndex,

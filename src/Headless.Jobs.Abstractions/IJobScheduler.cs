@@ -452,6 +452,44 @@ public interface IJobScheduler
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Creates a recurring workflow: each firing starts a new workflow from <paramref name="workflow"/>.</summary>
+    /// <param name="workflow">The workflow to repeat.</param>
+    /// <param name="cronExpression">Six-field cron expression.</param>
+    /// <param name="cancellationToken">Token to observe while creating the definition.</param>
+    /// <returns>The identifier of the recurring definition.</returns>
+    /// <inheritdoc cref="ScheduleRecurringAsync(JobWorkflow,string,RecurringJobOptions?,CancellationToken)" path="/exception"/>
+    Task<Guid> ScheduleRecurringAsync(
+        JobWorkflow workflow,
+        string cronExpression,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Creates a recurring workflow with explicit options: each firing starts a new workflow from
+    /// <paramref name="workflow"/>.
+    /// </summary>
+    /// <param name="workflow">
+    /// The workflow to repeat. It is compiled and stored now, so later changes to the job classes' defaults do not
+    /// alter it.
+    /// </param>
+    /// <param name="cronExpression">Six-field cron expression.</param>
+    /// <param name="options">
+    /// Options of the recurring definition. Retries, retry delays, and node-death policy belong to each step's own
+    /// options and are rejected here.
+    /// </param>
+    /// <param name="cancellationToken">Token to observe while creating the definition.</param>
+    /// <returns>The identifier of the recurring definition.</returns>
+    /// <exception cref="JobValidationException">
+    /// The workflow has an absolute deadline or scheduled time, waits for a signal, or names a tenant: none of these
+    /// can repeat. Or <paramref name="options"/> sets a per-step setting.
+    /// </exception>
+    Task<Guid> ScheduleRecurringAsync(
+        JobWorkflow workflow,
+        string cronExpression,
+        RecurringJobOptions? options,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Creates a typed recurring definition and returns the persisted cron-definition identifier.</summary>
     Task<Guid> ScheduleRecurringAsync<TArgs>(
         TArgs request,

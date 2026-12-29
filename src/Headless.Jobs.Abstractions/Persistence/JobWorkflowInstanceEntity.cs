@@ -21,6 +21,12 @@ public class JobWorkflowInstanceEntity
     /// <summary>Registered function name of the workflow's root step.</summary>
     public virtual string RootFunction { get; set; } = null!;
 
+    /// <summary>
+    /// The recurring workflow definition that started this workflow, or <see langword="null"/> when it was enqueued
+    /// directly. Kept after the definition is deleted.
+    /// </summary>
+    public virtual Guid? CronJobId { get; set; }
+
     /// <summary>Current lifecycle status of the workflow instance.</summary>
     public virtual JobWorkflowStatus Status { get; set; }
 

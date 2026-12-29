@@ -602,13 +602,13 @@ public partial interface IJobPersistenceProvider
 
     /// <summary>
     /// Deletes a cron job and every stored occurrence, only while none of its occurrences is
-    /// <see cref="JobStatus.InProgress"/>.
+    /// <see cref="JobStatus.InProgress"/> and no workflow it started is unfinished.
     /// </summary>
     /// <param name="cronJobId">Identifier of the cron job to delete.</param>
     /// <param name="cancellationToken">Token that aborts the delete.</param>
     /// <returns>
     /// The number of stored occurrences the delete removed with the job, or <see langword="null"/> when the job does
-    /// not exist or an occurrence is in progress.
+    /// not exist, an occurrence is in progress, or a workflow it started is unfinished.
     /// </returns>
     /// <remarks>
     /// The check and the delete commit together, so an occurrence that starts after the caller read the job refuses

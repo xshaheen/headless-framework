@@ -31,6 +31,8 @@ internal sealed partial class JobScheduler : IJobScheduler
     private readonly JobSchedulingPolicies _policies;
     private readonly IJobPersistenceProvider? _persistenceProvider;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly Func<string, JobFunctionRegistration?> _registrationByName;
+    private readonly SchedulerOptionsBuilder _creationDefaults;
 
     public JobScheduler(
         ITimeJobManager timeJobManager,
@@ -67,7 +69,9 @@ internal sealed partial class JobScheduler : IJobScheduler
             schedulerOptions?.MaxWorkflowCompensationBytes
                 ?? SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes,
             persistenceProvider,
-            currentTenant
+            currentTenant,
+            name => functionRegistry.Functions.GetValueOrDefault(name),
+            schedulerOptions
         ) { }
 
     internal JobScheduler(
@@ -91,9 +95,13 @@ internal sealed partial class JobScheduler : IJobScheduler
         int maxCompensationPayloadBytes = SchedulerOptionsBuilder.DefaultMaxCompensationPayloadBytes,
         int maxWorkflowCompensationBytes = SchedulerOptionsBuilder.DefaultMaxWorkflowCompensationBytes,
         IJobPersistenceProvider? persistenceProvider = null,
-        ICurrentTenant? currentTenant = null
+        ICurrentTenant? currentTenant = null,
+        Func<string, JobFunctionRegistration?>? registrationByName = null,
+        SchedulerOptionsBuilder? creationDefaults = null
     )
     {
+        _registrationByName = registrationByName ?? (static _ => null);
+        _creationDefaults = creationDefaults ?? new SchedulerOptionsBuilder();
         _persistenceProvider = persistenceProvider;
         _currentTenant = currentTenant;
         _timeJobManager = Argument.IsNotNull(timeJobManager);
@@ -654,6 +662,12 @@ internal sealed partial class JobScheduler : IJobScheduler
     )
     {
         var policy = _policies.ResolveRecurring(descriptor, options);
+        var (onMissedRun, graceSeconds, onOverlap) = CronCreationPolicies.Resolve(
+            descriptor.FunctionName,
+            _registrationByName(descriptor.FunctionName),
+            options,
+            _creationDefaults
+        );
         var entity = new CronJobEntity
         {
             Function = descriptor.FunctionName,
@@ -670,6 +684,9 @@ internal sealed partial class JobScheduler : IJobScheduler
             Retries = policy.Retries ?? 0,
             RetryDelays = policy.RetryDelays,
             OnNodeDeath = policy.OnNodeDeath ?? NodeDeathPolicy.Retry,
+            OnMissedRun = onMissedRun,
+            MissedRunGraceSeconds = graceSeconds,
+            OnOverlap = onOverlap,
         };
 
         var persisted = await _cronJobManager.AddAsync(entity, cancellationToken).ConfigureAwait(false);

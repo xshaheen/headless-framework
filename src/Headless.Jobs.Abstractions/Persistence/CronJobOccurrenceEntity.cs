@@ -76,6 +76,18 @@ public class CronJobOccurrenceEntity
     /// </summary>
     public virtual RowLeaseSnapshot Lease { get; internal set; }
 
+    /// <summary>
+    /// The workflow this occurrence started, or <see langword="null"/> when it ran no workflow: an ordinary
+    /// occurrence, or a recurring-workflow occurrence skipped for overlap.
+    /// </summary>
+    public virtual Guid? WorkflowInstanceId { get; internal set; }
+
+    /// <summary>
+    /// Whether the occurrence belongs to a recurring workflow definition. Such a row is a record of one firing, never
+    /// a unit of work: no node claims it and it cannot be requeued.
+    /// </summary>
+    public virtual bool IsWorkflowOccurrence { get; internal set; }
+
     /// <summary>UTC timestamp when this occurrence was scheduled to run.</summary>
     public virtual DateTimeOffset ScheduledAt { get; set; }
 

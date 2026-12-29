@@ -63,6 +63,7 @@ var absoluteId = await scheduler.ScheduleAsync(
 | `ScheduleAfterAsync(args, delay, ct)`, `ScheduleAfterAsync<TJob>(delay, ct)` | The store's now plus `delay` |
 | `ScheduleAsync(args, dueAt, ct)`, `ScheduleAsync<TJob>(dueAt, ct)` | The `DateTimeOffset` you pass, stored in UTC |
 | `ScheduleRecurringAsync(args, cron, ct)`, `ScheduleRecurringAsync<TJob>(cron, ct)` | Each cron occurrence; see [recurring.md](recurring.md) |
+| `ScheduleRecurringAsync(workflow, cron, ct)` | A new workflow on each fire; see [recurring workflows](recurring.md#recurring-workflows) |
 
 - **Return value.** Immediate, delayed, and absolute calls return the persisted time job's `Guid`. `ScheduleRecurringAsync` returns the cron definition's id. Once the row is stored, the call returns it even when immediate start fails or the cancellation token is cancelled, and the scheduler starts the job.
 - **Unknown job.** An argument type or job class that no added module declares throws `JobFunctionNotFoundException` before anything is persisted.

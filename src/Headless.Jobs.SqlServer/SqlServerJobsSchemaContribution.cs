@@ -271,6 +271,8 @@ internal static class SqlServerJobsSchemaContribution
                     {t.Retries} int NOT NULL,
                     {t.RetryDelays} nvarchar(max) NULL,
                     {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
+                    {t.WorkflowTemplate} varbinary(max) NULL,
+                    {t.WorkflowTemplateHash} {_Text(64)} NULL,
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Id})
                 );
 
@@ -325,6 +327,8 @@ internal static class SqlServerJobsSchemaContribution
                     {t.CreatedAt} datetimeoffset(7) NOT NULL,
                     {t.UpdatedAt} datetimeoffset(7) NOT NULL,
                     {t.ChangedAt} datetimeoffset(7) NOT NULL {_Default(t, t.ChangedAt, "SYSUTCDATETIME()")},
+                    {t.WorkflowInstanceId} uniqueidentifier NULL,
+                    {t.IsWorkflowOccurrence} bit NOT NULL {_Default(t, t.IsWorkflowOccurrence, "0")},
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Id}),
                     CONSTRAINT {t.Identifier(t.CronJobForeignKey)} FOREIGN KEY ({t.CronJobId})
                         REFERENCES {cron.Sql} ({cron.Id}) ON DELETE CASCADE
@@ -332,7 +336,7 @@ internal static class SqlServerJobsSchemaContribution
 
             {index(
                 t.CronJobScheduledAtIndex,
-                $"{t.CronJobId}, {t.ScheduledAt} DESC, {t.Id} DESC, {t.Status}, {t.ExecutedAt}"
+                $"{t.CronJobId}, {t.ScheduledAt} DESC, {t.Id} DESC, {t.Status}, {t.ExecutedAt}, {t.WorkflowInstanceId}"
             )}
             {index(t.ScheduledAtIndex, $"{t.ScheduledAt}, {t.Id}, {t.Status}")}
             {index(t.ClaimableIndex, $"{t.ScheduledAt}, {t.Id}", $"{t.Status} IN ('Idle', 'Queued')")}
@@ -428,10 +432,12 @@ internal static class SqlServerJobsSchemaContribution
                     {t.CreatedAt} datetimeoffset(7) NOT NULL,
                     {t.CompletedAt} datetimeoffset(7) NULL,
                     {t.ChangedAt} datetimeoffset(7) NOT NULL {_Default(t, t.ChangedAt, "SYSUTCDATETIME()")},
+                    {t.CronJobId} uniqueidentifier NULL,
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Id})
                 );
 
             {_Index(schema, t, t.StatusIndex, $"{t.Status}, {t.CreatedAt}")}
+            {_Index(schema, t, t.CronJobIdIndex, $"{t.CronJobId}, {t.Status}")}
             {_Index(
                 schema,
                 t,

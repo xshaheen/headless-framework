@@ -2407,6 +2407,41 @@ public partial interface IJobPersistenceProvider
     );
 
     /// <summary>
+    /// Starts a recurring workflow definition on demand: under the definition's lock, checks overlap and writes the
+    /// workflow with a succeeded occurrence that records the firing, all in one transaction.
+    /// </summary>
+    /// <param name="occurrence">
+    /// The occurrence to record, with <c>Id</c> and <c>CronJobId</c> set. The provider stamps its due and completion
+    /// times from the store clock.
+    /// </param>
+    /// <param name="workflow">The workflow built from the definition's template.</param>
+    /// <param name="expectedScheduleRevision">
+    /// The <see cref="CronJobEntity.ScheduleRevision"/> <paramref name="workflow"/> was built from.
+    /// </param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>What happened. Only <see cref="RecurringWorkflowRunNowOutcome.Started"/> writes anything.</returns>
+    /// <remarks>
+    /// The overlap rule is the same one the scheduled firing applies: with <see cref="CronOverlapPolicy.Skip"/>, any
+    /// workflow of this definition that is not final, or still has an unfinished job, refuses the start.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<RecurringWorkflowRunNowResult> MaterializeRunNowRecurringWorkflowAsync(
+        CronJobOccurrenceEntity occurrence,
+        RecurringWorkflowRun workflow,
+        long expectedScheduleRevision,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Whether any workflow started by the definition is not final, or still has an unfinished job. A definition in
+    /// that state cannot be deleted, and under <see cref="CronOverlapPolicy.Skip"/> starts nothing new.
+    /// </summary>
+    /// <param name="cronJobId">Identifier of the recurring workflow definition.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<bool> HasUnfinishedRecurringWorkflowAsync(Guid cronJobId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Deletes cron occurrence rows — the history-pruning path for the dashboard.
     /// </summary>
     /// <param name="cronJobOccurrences">Identifiers of the occurrences to delete.</param>

@@ -26,6 +26,13 @@ internal static class CronJobOccurrenceFactory
 
         return scheduleAnchor =>
         {
+            // A workflow definition owes nothing in advance: its firing starts a workflow, and an ordinary row here would
+            // run the root step alone.
+            if (definition.WorkflowTemplate is not null)
+            {
+                return null;
+            }
+
             var storeAnchoredNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                 definition.Expression,
                 scheduleAnchor,

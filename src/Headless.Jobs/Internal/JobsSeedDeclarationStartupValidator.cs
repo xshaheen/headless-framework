@@ -53,24 +53,44 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
                 continue;
             }
 
-            var descriptor = declaration.TryResolve(registry, out var error);
+            JobFunctionDescriptor? descriptor = null;
 
-            if (descriptor is null)
+            if (declaration.Workflow is null)
             {
-                errors.Add(error!);
-                continue;
+                descriptor = declaration.TryResolve(registry, out var error);
+
+                if (descriptor is null)
+                {
+                    errors.Add(error!);
+                    continue;
+                }
             }
 
             try
             {
-                _ = policies.ResolveRecurring(descriptor, declaration.Options);
+                if (declaration.Workflow is { } workflow)
+                {
+                    _ = services
+                        .GetRequiredService<JobScheduler>()
+                        .CompileRecurringWorkflow(workflow, declaration.Options);
+                }
+                else
+                {
+                    _ = policies.ResolveRecurring(descriptor!, declaration.Options);
+                }
                 _ = JobCultureValidation.ResolveForSchedule(
                     declaration.Options?.Culture,
                     declaration.Options?.UICulture,
                     captureAmbient: false
                 );
             }
-            catch (Exception ex) when (ex is ArgumentException or JobValidationException)
+            catch (Exception ex)
+                when (ex
+                        is ArgumentException
+                            or JobValidationException
+                            or InvalidOperationException
+                            or JobFunctionNotFoundException
+                )
             {
                 errors.Add($"Recurring job declaration '{declaration.Key}' has invalid options: {ex.Message}");
             }

@@ -45,6 +45,28 @@ public sealed class HF2002JobsTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_recurring_workflow_schedule_and_fix_it_onto_the_unit_jobs()
+    {
+        const string body = """
+            public sealed class Handler(IJobScheduler scheduler, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, JobWorkflow workflow, CancellationToken ct) =>
+                    factory.RunAsync(db, async (unit, token) =>
+                    {
+                        await scheduler.ScheduleRecurringAsync(workflow, "0 2 * * *", token);
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        var diagnostics = await _AnalyzeAsync(body);
+
+        _ShouldReport(diagnostics, "unit.Jobs");
+        (await AnalyzerHarness.FixAsync(_Prelude + body, AbortToken))
+            .Should()
+            .Contain("await unit.Jobs.ScheduleRecurringAsync(workflow, \"0 2 * * *\", token);");
+    }
+
+    [Fact]
     public async Task should_report_signal_async_and_fix_it_onto_the_unit_jobs()
     {
         const string body = """

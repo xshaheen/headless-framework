@@ -684,6 +684,40 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     }
 
     /// <summary>
+    /// Declares a recurring workflow: each firing starts a new workflow from <paramref name="workflow"/>. The seed
+    /// writes it as its own cron definition, identified by <paramref name="key"/>.
+    /// </summary>
+    /// <remarks>
+    /// The reconcile rules are those of <see cref="SeedRecurringJob{TArgs}(string, TArgs, string, RecurringJobOptions)"/>,
+    /// with the whole workflow in the place of the arguments: a changed step, payload, step option, compensation,
+    /// deadline duration, or maximum lateness rewrites the stored definition on the next seed. Keys share one namespace
+    /// with <c>SeedRecurringJob</c>. A retired declaration is deleted only once every workflow it started is final.
+    /// </remarks>
+    /// <param name="key">The declaration's key, unique within the app. It is hashed into the seeded row's id.</param>
+    /// <param name="workflow">The workflow each firing starts.</param>
+    /// <param name="cronExpression">
+    /// A six-field cron expression, or a <c>%name%</c> value that resolves from configuration as a <c>[Job(Cron)]</c>
+    /// value does.
+    /// </param>
+    /// <param name="options">
+    /// The zone, description, and other recurring options, or <see langword="null"/>. Retries, retry delays, and
+    /// node-death policy belong to each step's own options and are rejected here.
+    /// </param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/>, <paramref name="workflow"/>, or <paramref name="cronExpression"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> or <paramref name="cronExpression"/> is empty or whitespace.</exception>
+    public JobsOptionsBuilder SeedRecurringWorkflow(
+        string key,
+        JobWorkflow workflow,
+        string cronExpression,
+        RecurringJobOptions? options = null
+    )
+    {
+        _recurringJobDeclarations.Add(RecurringJobDeclaration.ForWorkflow(key, workflow, cronExpression, options));
+        return this;
+    }
+
+    /// <summary>
     /// Names the owner of the cron definitions this host seeds. The seed reconciles only rows seeded under this owner:
     /// it never matches, rewrites, or deletes a row another owner seeded or a row created at runtime.
     /// </summary>

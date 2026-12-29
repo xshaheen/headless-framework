@@ -4570,7 +4570,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     }
                 }
 
-                if (_cronOccurrences.Values.Any(x => x.CronJobId == removedId && x.Status == JobStatus.InProgress))
+                if (
+                    _cronOccurrences.Values.Any(x => x.CronJobId == removedId && x.Status == JobStatus.InProgress)
+                    || _HasUnfinishedRecurringWorkflow(removedId)
+                )
                 {
                     if (_cronJobs.TryGetValue(removedId, out var current))
                     {
@@ -4632,6 +4635,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                                 updated.Function = entry.Function;
                                 updated.Request = entry.Request?.ToArray() ?? [];
                                 updated.ContractVersion = entry.ContractVersion;
+
+                                // A workflow's retry columns mirror its root step, so they follow the declaration.
+                                if (entry.WorkflowTemplate is not null)
+                                {
+                                    updated.Retries = entry.Retries;
+                                    updated.RetryDelays = entry.RetryDelays?.ToArray();
+                                    updated.OnNodeDeath = entry.OnNodeDeath;
+                                }
+
+                                updated.WorkflowTemplate = entry.WorkflowTemplate?.ToArray();
+                                updated.WorkflowTemplateHash = entry.WorkflowTemplateHash;
                             }
 
                             updated.ScheduleRevision++;
@@ -4704,6 +4718,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 OnNodeDeath = entry.OnNodeDeath,
                 Description = entry.Description,
                 EvaluationFingerprint = entry.EvaluationFingerprint,
+                WorkflowTemplate = entry.WorkflowTemplate?.ToArray(),
+                WorkflowTemplateHash = entry.WorkflowTemplateHash,
             };
 
             lock (_cronJobIdIndexLock)
@@ -4863,6 +4879,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             OnNodeDeath = definition.OnNodeDeath,
             MissedRunGraceSeconds = definition.MissedRunGraceSeconds,
             OnMissedRun = definition.OnMissedRun,
+            IsWorkflow = definition.WorkflowTemplate is not null,
             EvaluationFingerprint = definition.EvaluationFingerprint,
             FingerprintFailureCount = definition.FingerprintFailureCount,
             FingerprintRetryAfter = definition.FingerprintRetryAfter,
@@ -4952,6 +4969,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             // The decision itself is storage-agnostic and shared with every other provider (#834). What remains below
             // is this backend's mechanics, applied under the per-definition lock already held.
             var plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
+            var isWorkflow = current.WorkflowTemplate is not null;
+
+            if (plan.RunSteps.Count > 0 && isWorkflow != (request.Workflow is not null))
+            {
+                return Task.FromResult<CronRecoveryResult?>(null);
+            }
+
             CronJobOccurrenceEntity? coalescedRun = null;
             var preservedOccurrenceId = Guid.Empty;
 
@@ -5043,10 +5067,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             if (
                 coalescedRun is not null
                 && CronOverlapRule.ForbidsOverlap(current.OnOverlap)
-                && _cronOccurrences.Values.Any(x =>
-                    x.CronJobId == request.CronJobId
-                    && x.Id != coalescedRun.Id
-                    && CronOverlapRule.IsUnfinished(x.Status)
+                && (
+                    _cronOccurrences.Values.Any(x =>
+                        x.CronJobId == request.CronJobId
+                        && x.Id != coalescedRun.Id
+                        && CronOverlapRule.IsUnfinished(x.Status)
+                    ) || (isWorkflow && _HasUnfinishedRecurringWorkflow(request.CronJobId))
                 )
             )
             {
@@ -5057,9 +5083,21 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 skippedRun.ChangedAt = _NextChangeMarker();
                 skippedRun.SkippedReason = CronOverlapRule.SkippedReason;
                 skippedRun.Disposition = CronOccurrenceDisposition.Accounted;
+                skippedRun.IsWorkflowOccurrence = isWorkflow;
                 _SetCronOccurrence(skippedRun.Id, skippedRun);
                 overlapSkippedRun = _CloneCronOccurrence(skippedRun);
                 coalescedRun = null;
+            }
+
+            // Started last: a workflow cannot be taken back, so the backlog and the overlap rule are settled first.
+            if (coalescedRun is not null && request.Workflow is { } workflow)
+            {
+                var receipt = _CloneCronOccurrence(_cronOccurrences[coalescedRun.Id]);
+                _StartRecurringWorkflow(receipt, workflow, _timeProvider.GetUtcNow());
+                receipt.Lease = _Revoked(receipt.Lease);
+                receipt.ChangedAt = _NextChangeMarker();
+                _SetCronOccurrence(receipt.Id, receipt);
+                coalescedRun = _CloneCronOccurrence(receipt);
             }
 
             var updated = _CloneCronJob(current);
@@ -5141,6 +5179,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                         MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                         OnMissedRun = x.OnMissedRun,
                         EvaluationFingerprint = x.EvaluationFingerprint,
+                        IsWorkflow = x.WorkflowTemplate is not null,
                     }),
             ];
         }
@@ -5240,6 +5279,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 || current.ScheduleRevision != advance.ExpectedScheduleRevision
                 || current.ReconciledThrough != advance.ObservedReconciledThrough
                 || current.NextDueAt != advance.ObservedNextDueAt
+                || (current.WorkflowTemplate is not null) != (materialization.Workflow is not null)
             )
             {
                 return Task.FromResult(
@@ -5274,6 +5314,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             Guid occurrenceId;
             DateTimeOffset occurrenceCreatedAt;
             CronScheduleMaterializationOutcome outcome;
+            Guid? workflowInstanceId = null;
 
             if (!CronOccurrenceAccounting.IsInstantAccountedFor(rowsAtInstant))
             {
@@ -5282,8 +5323,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 // The per-definition lock held here is the materialization mutex the overlap rule relies on.
                 var skipForOverlap =
                     CronOverlapRule.ForbidsOverlap(current.OnOverlap)
-                    && _cronOccurrences.Values.Any(x =>
-                        x.CronJobId == current.Id && CronOverlapRule.IsUnfinished(x.Status)
+                    && (
+                        _cronOccurrences.Values.Any(x =>
+                            x.CronJobId == current.Id && CronOverlapRule.IsUnfinished(x.Status)
+                        ) || (materialization.Workflow is not null && _HasUnfinishedRecurringWorkflow(current.Id))
                     );
                 CronJobOccurrenceEntity created;
 
@@ -5310,7 +5353,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     }
 
                     created.SnapshotContract(current);
+                    created.IsWorkflowOccurrence = materialization.Workflow is not null;
                 } while (!_TryAddCronOccurrence(created.Id, created));
+
+                if (!skipForOverlap && materialization.Workflow is { } workflow)
+                {
+                    var receipt = _CloneCronOccurrence(created);
+                    _StartRecurringWorkflow(receipt, workflow, storeNow);
+                    receipt.ChangedAt = _NextChangeMarker();
+                    _SetCronOccurrence(receipt.Id, receipt);
+                    workflowInstanceId = receipt.WorkflowInstanceId;
+                }
 
                 occurrenceId = created.Id;
                 occurrenceCreatedAt = created.CreatedAt;
@@ -5373,6 +5426,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     OccurrenceId = occurrenceId,
                     OccurrenceCreatedAt = occurrenceCreatedAt,
                     OnNodeDeath = current.OnNodeDeath,
+                    WorkflowInstanceId = workflowInstanceId,
                 }
             );
         }
@@ -6969,6 +7023,75 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         return occurrence.ScheduledAt;
     }
 
+    public Task<RecurringWorkflowRunNowResult> MaterializeRunNowRecurringWorkflowAsync(
+        CronJobOccurrenceEntity occurrence,
+        RecurringWorkflowRun workflow,
+        long expectedScheduleRevision,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(occurrence);
+        Argument.IsNotNull(workflow);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_GetCronDefinitionLock(occurrence.CronJobId))
+        {
+            if (
+                !_cronJobs.TryGetValue(occurrence.CronJobId, out var current)
+                || current.WorkflowTemplate is null
+                || current.ScheduleRevision != expectedScheduleRevision
+            )
+            {
+                return Task.FromResult(
+                    new RecurringWorkflowRunNowResult { Outcome = RecurringWorkflowRunNowOutcome.DefinitionChanged }
+                );
+            }
+
+            if (
+                CronOverlapRule.ForbidsOverlap(current.OnOverlap)
+                && (
+                    _cronOccurrences.Values.Any(x =>
+                        x.CronJobId == current.Id && CronOverlapRule.IsUnfinished(x.Status)
+                    ) || _HasUnfinishedRecurringWorkflow(current.Id)
+                )
+            )
+            {
+                return Task.FromResult(
+                    new RecurringWorkflowRunNowResult { Outcome = RecurringWorkflowRunNowOutcome.Overlap }
+                );
+            }
+
+            var storeNow = _timeProvider.GetUtcNow();
+            var receipt = _CloneCronOccurrence(occurrence);
+            receipt.CronJob = current;
+            receipt.ScheduledAt = storeNow;
+            receipt.OnNodeDeath = current.OnNodeDeath;
+            receipt.SnapshotContract(current);
+            _StartRecurringWorkflow(receipt, workflow, storeNow);
+            receipt.ChangedAt = _NextChangeMarker();
+
+            if (!_TryAddCronOccurrence(receipt.Id, receipt))
+            {
+                throw new InvalidOperationException($"Cron occurrence '{receipt.Id}' already exists.");
+            }
+
+            return Task.FromResult(
+                new RecurringWorkflowRunNowResult
+                {
+                    Outcome = RecurringWorkflowRunNowOutcome.Started,
+                    StartedAt = storeNow,
+                }
+            );
+        }
+    }
+
+    public Task<bool> HasUnfinishedRecurringWorkflowAsync(Guid cronJobId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return Task.FromResult(_HasUnfinishedRecurringWorkflow(cronJobId));
+    }
+
     public Task<int> RemoveCronJobOccurrencesAsync(
         Guid[] cronJobOccurrences,
         CancellationToken cancellationToken = default
@@ -7477,6 +7600,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         return new CronJobOccurrenceEntity
         {
             Id = occurrence.Id,
+            WorkflowInstanceId = occurrence.WorkflowInstanceId,
+            IsWorkflowOccurrence = occurrence.IsWorkflowOccurrence,
             Function = occurrence.Function,
             ContractVersion = occurrence.ContractVersion,
             Request = occurrence.Request?.ToArray(),

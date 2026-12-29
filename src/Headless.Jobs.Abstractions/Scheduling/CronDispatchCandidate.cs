@@ -63,6 +63,12 @@ public sealed record CronDispatchCandidate
 
     /// <summary>UTC retry boundary, on the provider's clock, for a previously deferred definition.</summary>
     public DateTimeOffset? FingerprintRetryAfter { get; init; }
+
+    /// <summary>
+    /// Whether the definition stores a workflow template. The template is read only for a definition that is due, so
+    /// candidate pages stay small.
+    /// </summary>
+    public bool IsWorkflow { get; init; }
 }
 
 /// <summary>

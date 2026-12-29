@@ -302,7 +302,9 @@ public static class SetupJobs
         services.AddSingleton<ICronJobManager>(provider => new JobsManagerFacade(
             provider.GetRequiredService<JobsManager>()
         ));
-        services.AddSingleton<IJobScheduler, JobScheduler>();
+        // The seed compiles recurring workflows through the same scheduler a runtime call uses.
+        services.AddSingleton<JobScheduler>();
+        services.AddSingleton<IJobScheduler>(provider => provider.GetRequiredService<JobScheduler>());
         services.AddSingleton<IJobInspector, JobInspector>();
         services.AddSingleton<IUnitOfWorkJobs, UnitOfWorkJobsFeature>();
         services.AddSingleton<IInternalJobManager, InternalJobsManager>();

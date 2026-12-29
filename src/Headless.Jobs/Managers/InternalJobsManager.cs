@@ -900,6 +900,19 @@ internal sealed partial class InternalJobsManager(
             candidate.TimeZoneId
         );
 
+        RecurringWorkflowRun? workflow = null;
+
+        if (candidate.IsWorkflow && candidate.OnMissedRun == MissedRunPolicy.Coalesce)
+        {
+            // Due at the recovery instant, so maximum lateness measures the wait from now, not the outage.
+            workflow = await _BuildRecurringWorkflowAsync(candidate, storeNow, cancellationToken).ConfigureAwait(false);
+
+            if (workflow is null)
+            {
+                return null;
+            }
+        }
+
         var recovery = await persistenceProvider
             .ApplyCronRecoveryAsync(
                 new CronRecoveryRequest
@@ -920,6 +933,7 @@ internal sealed partial class InternalJobsManager(
                     CoalescedOccurrenceId = guidGenerator.Create(),
                     OnNodeDeath = candidate.OnNodeDeath,
                     AuditAt = storeNow,
+                    Workflow = workflow,
                 },
                 cancellationToken
             )
@@ -976,6 +990,13 @@ internal sealed partial class InternalJobsManager(
         {
             // Skip materialized nothing, or coalesce found every missed instant already accounted for by executing or
             // terminal rows. Either way there is nothing for this wake to claim.
+            return null;
+        }
+
+        if (recovery.CoalescedRun.WorkflowInstanceId is { } recoveredWorkflowId)
+        {
+            // The occurrence only records the firing; the workflow's time jobs carry the work.
+            await _SignalRecurringWorkflowStartedAsync(recoveredWorkflowId, storeNow).ConfigureAwait(false);
             return null;
         }
 
@@ -1050,6 +1071,19 @@ internal sealed partial class InternalJobsManager(
                     candidate.TimeZoneId
                 );
 
+        RecurringWorkflowRun? dueWorkflow = null;
+
+        if (candidate.IsWorkflow)
+        {
+            dueWorkflow = await _BuildRecurringWorkflowAsync(candidate, candidate.NextDueAt, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (dueWorkflow is null)
+            {
+                return null;
+            }
+        }
+
         var materialized = await persistenceProvider
             .MaterializeCronScheduleOccurrenceAsync(
                 new CronScheduleMaterialization
@@ -1071,6 +1105,7 @@ internal sealed partial class InternalJobsManager(
                         RequireProjectionDue = true,
                     },
                     ScheduledAt = candidate.NextDueAt,
+                    Workflow = dueWorkflow,
                 },
                 cancellationToken
             )
@@ -1111,6 +1146,17 @@ internal sealed partial class InternalJobsManager(
         {
             // A losing/future definition changes nothing; a terminal occurrence already accounts for the instant.
             // All are ordinary scheduler outcomes and none should reach the claim path.
+            return null;
+        }
+
+        if (dueWorkflow is not null)
+        {
+            if (materialized.WorkflowInstanceId is { } startedWorkflowId)
+            {
+                await _SignalRecurringWorkflowStartedAsync(startedWorkflowId, candidate.NextDueAt)
+                    .ConfigureAwait(false);
+            }
+
             return null;
         }
 

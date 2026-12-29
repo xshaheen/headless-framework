@@ -13,6 +13,7 @@ public class CronJobEntity : BaseJobEntity
         var clone = (CronJobEntity)MemberwiseClone();
         clone.Request = Request?.ToArray();
         clone.RetryDelays = RetryDelays?.ToArray();
+        clone.WorkflowTemplate = WorkflowTemplate?.ToArray();
         return clone;
     }
 
@@ -126,4 +127,17 @@ public class CronJobEntity : BaseJobEntity
     /// generated <see cref="CronJobOccurrenceEntity"/> at materialization. Defaults to <see cref="NodeDeathPolicy.Retry"/>.
     /// </summary>
     public virtual NodeDeathPolicy OnNodeDeath { get; set; } = NodeDeathPolicy.Retry;
+
+    /// <summary>
+    /// The compiled workflow this definition materializes on each firing, or <see langword="null"/> for a definition
+    /// that runs one job. <c>Function</c>, <c>ContractVersion</c>, and <c>Request</c> then describe the workflow's root
+    /// step. Only <c>ScheduleRecurringAsync</c> and <c>SeedRecurringWorkflow</c> write it.
+    /// </summary>
+    public virtual byte[]? WorkflowTemplate { get; internal set; }
+
+    /// <summary>
+    /// Canonical hash of <see cref="WorkflowTemplate"/>, the value the seed compares to detect a changed workflow.
+    /// <see langword="null"/> when the definition runs one job.
+    /// </summary>
+    public virtual string? WorkflowTemplateHash { get; internal set; }
 }

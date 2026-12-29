@@ -368,6 +368,7 @@ public static async Task<bool> TryRequeueOccurrenceAsync(IJobScheduler scheduler
 | `NotFound` | No such row |
 | `NotFailed` | The row is not failed, cancelled, or skipped. A repeated or concurrent requeue lands here, so requeue is safe to repeat |
 | `ChainMember` | The time job has a parent or a child |
+| `RecurringWorkflow` | The occurrence belongs to a [recurring workflow](recurring.md#recurring-workflows). Retry the workflow or run the definition again |
 | `SupersededGeneration` | A keyed time job that is no longer its key's current generation |
 | `Overlap` | The occurrence's definition forbids overlap and another occurrence is unfinished |
 | `Conflict` | The row changed during the request, or another live occurrence holds the instant |

@@ -195,6 +195,21 @@ public sealed class UnitOfWorkJobs
         CancellationToken cancellationToken = default
     ) => Scheduler.ScheduleAfterAsync<TArgs>(request, delay, options, cancellationToken);
 
+    /// <inheritdoc cref="IJobScheduler.ScheduleRecurringAsync(JobWorkflow, string, CancellationToken)"/>
+    public Task<Guid> ScheduleRecurringAsync(
+        JobWorkflow workflow,
+        string cronExpression,
+        CancellationToken cancellationToken = default
+    ) => Scheduler.ScheduleRecurringAsync(workflow, cronExpression, cancellationToken);
+
+    /// <inheritdoc cref="IJobScheduler.ScheduleRecurringAsync(JobWorkflow, string, RecurringJobOptions, CancellationToken)"/>
+    public Task<Guid> ScheduleRecurringAsync(
+        JobWorkflow workflow,
+        string cronExpression,
+        RecurringJobOptions? options,
+        CancellationToken cancellationToken = default
+    ) => Scheduler.ScheduleRecurringAsync(workflow, cronExpression, options, cancellationToken);
+
     /// <inheritdoc cref="IJobScheduler.ScheduleRecurringAsync{TArgs}(TArgs, string, CancellationToken)"/>
     public Task<Guid> ScheduleRecurringAsync<TArgs>(
         TArgs request,

@@ -59,7 +59,10 @@ internal static class JobsSeedDrift
     /// </returns>
     public static bool PayloadDiffers(CronJobEntity stored, in CronSeedDefinition entry)
     {
-        if (!string.Equals(stored.Function, entry.Function, StringComparison.Ordinal))
+        if (
+            !string.Equals(stored.Function, entry.Function, StringComparison.Ordinal)
+            || !string.Equals(stored.WorkflowTemplateHash, entry.WorkflowTemplateHash, StringComparison.Ordinal)
+        )
         {
             return true;
         }

@@ -167,6 +167,7 @@ internal static class JobsRows
             CreatedAt = row.Instant(),
             CompletedAt = row.NullableInstant(),
             ChangedAt = row.Instant(),
+            CronJobId = row.NullableGuid(),
         };
     }
 
@@ -300,6 +301,8 @@ internal static class JobsRows
             Retries = row.Int32(),
             RetryDelays = JobsStoreJson.DeserializeDelays(row.NullableString()),
             OnNodeDeath = row.Enum<NodeDeathPolicy>(),
+            WorkflowTemplate = row.NullableBinary(),
+            WorkflowTemplateHash = row.NullableString(),
         };
     }
 
@@ -336,6 +339,8 @@ internal static class JobsRows
             CreatedAt = row.Instant(),
             UpdatedAt = row.Instant(),
             ChangedAt = row.Instant(),
+            WorkflowInstanceId = row.NullableGuid(),
+            IsWorkflowOccurrence = row.Boolean(),
         };
     }
 
