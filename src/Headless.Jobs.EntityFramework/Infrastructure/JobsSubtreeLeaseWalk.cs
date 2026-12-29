@@ -117,7 +117,7 @@ internal static class JobsSubtreeLeaseWalk
             }
 
             var children = await context
-                .RunStatementAsync(
+                .RunCancellableStatementAsync(
                     ct => childrenQuery.Select(x => new { x.Id, x.ParentId }).ToArrayAsync(ct),
                     cancellationToken
                 )

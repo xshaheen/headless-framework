@@ -56,7 +56,9 @@ internal static class JobsHeldConnection
 
             try
             {
-                return await state.statements(state.cancellationToken).ConfigureAwait(false);
+                return await SqlCancellation
+                    .ObserveAsync(state.statements(state.cancellationToken), state.cancellationToken)
+                    .ConfigureAwait(false);
             }
             finally
             {

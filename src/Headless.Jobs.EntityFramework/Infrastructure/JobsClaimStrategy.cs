@@ -367,7 +367,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
         // The due-time arm uses the DATABASE clock (EF translates DateTime.UtcNow), matching the lease arm in the
         // same predicate — a node with a fast local clock must not claim jobs before they are due.
         var timeJobsToUpdate = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     context
                         .AsNoTracking()
@@ -392,7 +392,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
             .ConfigureAwait(false);
 
         await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 async ct =>
                 {
                     await MappingExtensions
@@ -481,7 +481,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
         var context = dbContext.Set<CronJobOccurrenceEntity>();
         // Due-time arm on the DATABASE clock, matching the lease arm (see ClaimTimedOutTimeJobsAsync).
         var cronJobsToUpdate = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     context
                         .AsNoTracking()
@@ -543,7 +543,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var updatedAt = await dbContext
-                    .RunStatementAsync(
+                    .RunCancellableStatementAsync(
                         ct =>
                             context
                                 .AsNoTracking()
@@ -830,7 +830,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
 
             var grantedIds = grants.Keys.ToArray();
             var updatedAts = await dbContext
-                .RunStatementAsync(
+                .RunCancellableStatementAsync(
                     ct =>
                         context
                             .AsNoTracking()
@@ -909,7 +909,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
         // still heals once the root's lease lapses and the next claim grants every idle descendant afresh.
         var jobs = dbContext.Set<TimeJobEntity>();
         var candidate = await dbContext
-            .RunStatementAsync(
+            .RunCancellableStatementAsync(
                 ct =>
                     rootGate(jobs.AsNoTracking().Where(x => x.Id == rootId))
                         .Select(x => new { x.UpdatedAt })
@@ -993,7 +993,7 @@ internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext>(
             cancellationToken.ThrowIfCancellationRequested();
 
             var updatedAt = await dbContext
-                .RunStatementAsync(
+                .RunCancellableStatementAsync(
                     ct =>
                         jobs.AsNoTracking()
                             .Where(x => x.Id == rootId)

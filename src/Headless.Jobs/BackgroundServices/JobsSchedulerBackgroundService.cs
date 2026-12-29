@@ -73,8 +73,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     // Polls in a row that a restart cancelled and that ended with an error of the store's own. Only the loop touches it.
     private int _cancelledPollErrors;
 
-    // A store that reports a cancelled command as its own error looks the same as one that is failing, so this many in
-    // a row are taken as cancellations before the loop reports the error and backs off.
+    // A store that reports a cancelled command as its own error, bare or inside the cancellation, looks the same as one
+    // that is failing, so this many in a row are taken as cancellations before the loop reports the error and backs off.
     private const int _MaxCancelledPollErrors = 3;
 
     // Store clock minus node clock, as observed on the last poll that reached the store. Zero until the first such
@@ -280,7 +280,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                     && _IsCancelledPoll(ex)
                 )
             {
-                if (ex is not OperationCanceledException)
+                if (_CountsAsPollError(ex))
                 {
                     _cancelledPollErrors++;
                 }
@@ -304,7 +304,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                     .Delay(TimeSpan.FromMilliseconds(100), loopToken)
                     .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
-            catch (OperationCanceledException) when (loopToken.IsCancellationRequested)
+            catch (Exception ex) when (loopToken.IsCancellationRequested && JobsStoreCancellation.Explains(ex))
             {
                 // Host shutdown or local membership loss - release this wake's claims and exit. Same explicit-ids
                 // rule as the restart path; rows whose admissions are already parked in the pool are recovered by
@@ -560,7 +560,13 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     private bool _IsCancelledPoll(Exception exception)
     {
-        return exception is OperationCanceledException || _cancelledPollErrors < _MaxCancelledPollErrors;
+        return !_CountsAsPollError(exception) || _cancelledPollErrors < _MaxCancelledPollErrors;
+    }
+
+    private static bool _CountsAsPollError(Exception exception)
+    {
+        return exception is not OperationCanceledException canceled
+            || JobsStoreCancellation.MayHideStoreFault(canceled);
     }
 
     // Claims the loop still holds are released with the due time they already had, so the wake is owed from the oldest.

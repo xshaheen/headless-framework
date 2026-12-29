@@ -22,7 +22,7 @@ namespace Tests;
 /// <c>ExecuteTask</c> run to completion even when membership is lost while it waits out a restart or an error delay
 /// inside one of its <see langword="catch"/> blocks, where its clean-exit handler cannot catch the cancellation.
 /// </summary>
-public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
+public sealed partial class JobsMembershipLossDuringRetryDelayTests : TestBase
 {
     private const int _SchedulerStoppedOnMembershipLossEventId = 3220;
     private const int _FallbackStoppedOnMembershipLossEventId = 3201;

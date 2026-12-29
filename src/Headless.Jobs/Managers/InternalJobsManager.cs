@@ -197,7 +197,8 @@ internal sealed partial class InternalJobsManager(
                     .ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
+            when (cancellationToken.IsCancellationRequested && JobsStoreCancellation.Explains(exception))
         {
             throw;
         }

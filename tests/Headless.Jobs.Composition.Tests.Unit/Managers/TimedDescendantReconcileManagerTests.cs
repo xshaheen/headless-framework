@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -204,5 +205,48 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             .Status.Should()
             .Be(JobStatus.Skipped, "the poll-time safety net skips a stranded non-matching timed child");
         scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTimeOffset?>());
+    }
+
+    [Fact]
+    public async Task get_next_jobs_surfaces_a_store_fault_the_cancel_caused_in_the_safety_net()
+    {
+        var time = new FakeTimeProvider(_Now);
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
+        await using var sp = services.BuildServiceProvider();
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var fault = Substitute.For<DbException>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
+        provider
+            .SkipStrandedTimedChildrenAsync(Arg.Any<CancellationToken>())
+            .Returns<int>(_ =>
+            {
+                stop.Cancel();
+
+                throw fault;
+            });
+
+        var manager = new InternalJobsManager(
+            provider,
+            time,
+            Substitute.For<IJobsNotificationHubSender>(),
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager>.Instance,
+            JobsRequestSerializationOptions.Default,
+            sp.GetRequiredService<IGuidGenerator>(),
+            sp,
+            sp.GetRequiredService<SchedulerOptionsBuilder>()
+        );
+
+        var thrown = await FluentActions
+            .Awaiting(() => manager.GetNextJobs(stop.Token))
+            .Should()
+            .ThrowAsync<DbException>();
+
+        thrown.Which.Should().BeSameAs(fault);
+        await provider.DidNotReceive().GetEarliestTimeJobsAsync(Arg.Any<CancellationToken>());
     }
 }
