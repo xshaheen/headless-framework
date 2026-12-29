@@ -162,7 +162,7 @@ jobs:
             postgres="$(image PostgreSql)"
             docker pull "$postgres"
           fi
-          if [[ "$PROJECTS" =~ SqlServer|Testing|EntityFramework ]]; then
+          if [[ "$PROJECTS" =~ SqlServer|Testing ]]; then
             sqlserver="$(image MsSqlServer)"
             docker pull "$sqlserver"
           fi
