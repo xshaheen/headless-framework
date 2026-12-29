@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\Headless.Coordination.SqlServer\Headless.Coordination.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.PostgreSql\Headless.DistributedLocks.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.SqlServer\Headless.DistributedLocks.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Storage.PostgreSql\Headless.Features.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Storage.SqlServer\Headless.Features.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.PostgreSql\Headless.Fencing.PostgreSql.csproj" />
@@ -40,5 +41,6 @@
     <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
 </Project>

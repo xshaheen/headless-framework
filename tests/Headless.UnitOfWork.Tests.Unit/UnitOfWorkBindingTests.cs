@@ -146,6 +146,103 @@ public sealed class UnitOfWorkBindingTests : TestBase
         unit.State.Should().Be(UnitOfWorkState.Failed, "the synchronous lookup abandons the stale unit as before");
     }
 
+    [Fact]
+    public async Task should_guard_connection_resource_against_superseded_binding_and_preserve_pre_commit_rollback()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        // 1. Pre-commit fault on live binding still rolls back and disposes once (atomic _finished).
+        var failingTx = new SpyDbTransaction(connection, throwOnCommit: new InvalidOperationException("commit failed"));
+        var liveResource = new DbConnectionUnitOfWorkResource(
+            connection,
+            failingTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var factory = new UnitOfWorkFactory();
+        await using (var unit = factory.Enlist(liveResource))
+        {
+            DbConnectionUnitOfWorkBinding.Bind(connection, unit);
+            var complete = () => unit.CompleteAsync(AbortToken).AsTask();
+            await complete.Should().ThrowAsync<InvalidOperationException>().WithMessage("commit failed");
+        }
+
+        failingTx.RollbackCalls.Should().Be(1, "pre-commit fault must still roll back the live transaction");
+        failingTx.DisposeCalls.Should().Be(1, "atomic finished guard must dispose the transaction exactly once");
+
+        // 2. Superseded binding neutralizes stale resource so late rollback, cleanup, and commit never touch reused tx.
+        var reusedTx = new SpyDbTransaction(connection, throwOnCommit: null);
+        var staleResource = new DbConnectionUnitOfWorkResource(
+            connection,
+            reusedTx,
+            static tx => ((SpyDbTransaction)tx).IsCompleted,
+            owned: true
+        );
+        var staleUnit = factory.Enlist(staleResource);
+        DbConnectionUnitOfWorkBinding.Bind(connection, staleUnit);
+
+        var activeUnit = factory.Enlist(new FakeUnitOfWorkResource());
+        DbConnectionUnitOfWorkBinding.Bind(connection, activeUnit);
+
+        staleResource.IsTransactionCompleted.Should().BeTrue();
+        await staleResource.RollbackAsync(AbortToken);
+        await staleResource.ReleaseAfterCommitAsync();
+        reusedTx.RollbackCalls.Should().Be(0);
+        reusedTx.DisposeCalls.Should().Be(0);
+
+        var stalePrepare = () => staleResource.PrepareCommitAsync(AbortToken).AsTask();
+        await stalePrepare
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        var staleCommit = () => staleResource.CommitAsync(AbortToken).AsTask();
+        await staleCommit
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no longer the active binding*");
+        reusedTx.CommitCalls.Should().Be(0);
+
+        await staleUnit.DisposeAsync();
+        await activeUnit.CompleteAsync(AbortToken);
+    }
+
+    private sealed class SpyDbTransaction(DbConnection connection, Exception? throwOnCommit) : DbTransaction
+    {
+        public bool IsCompleted { get; private set; }
+        public int CommitCalls { get; private set; }
+        public int RollbackCalls { get; private set; }
+        public int DisposeCalls { get; private set; }
+
+        public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
+
+        protected override DbConnection DbConnection => connection;
+
+        public override void Commit()
+        {
+            CommitCalls++;
+            if (throwOnCommit is not null)
+            {
+                throw throwOnCommit;
+            }
+
+            IsCompleted = true;
+        }
+
+        public override void Rollback()
+        {
+            RollbackCalls++;
+            IsCompleted = true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            DisposeCalls++;
+            IsCompleted = true;
+            base.Dispose(disposing);
+        }
+    }
+
     /// <summary>An owned resource whose rollback blocks until the test releases it.</summary>
     private sealed class GatedResource : IRelationalUnitOfWorkResource
     {

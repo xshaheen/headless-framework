@@ -737,13 +737,17 @@ For a message that is a post-commit notification and must not be atomic with the
 
 **Conflict replay needs a concurrency token and a block that reads inside itself.** The replay cures a conflict only because the block re-reads the row. An entity loaded before `RunAsync` would keep its stale token, so the call refuses a context that already tracks one. Without a concurrency token (`IsConcurrencyToken()`, `IsRowVersion()`, or the provider's native row version), EF Core raises no conflict and the last writer silently wins, so the policy has nothing to handle. The second-context rules in [Agent Rules](#agent-rules) apply here too.
 
-**A pooled context never carries a stale unit.** `db.UnitOfWork()` returns only an `Active` unit. An owned unit whose EF transaction ended without it (`CurrentTransaction` is `null` or a different transaction) is abandoned on the next read, so a reset pooled context begins fresh.
+**A pooled context never carries a stale unit.** `db.UnitOfWork()` returns only an `Active` unit. An owned unit tracks the context's `DbContextId` lease and underlying connection binding generation: once a pooled context resets onto a new lease or a newer unit binds the connection, any leaked handle from the earlier lease reports its transaction as completed, refuses completion with `InvalidOperationException`, and turns late rollback or disposal into a no-op so it cannot touch the active lease's transaction.
+
+**Single-pool PostgreSQL setup with `AddHeadlessDbContextPool<T>`:** build one caller-owned `NpgsqlDataSource`, pass it to both `UseNpgsql(dataSource, npgsql => npgsql.EnableRetryOnFailure())` on `AddHeadlessDbContextPool<T>` and `services.AddPostgreSqlSql(dataSource)`, and wire raw PostgreSQL Headless stores with parameterless `UsePostgreSql()`. EF Core owns each `RunAsync(db, …)` transaction inside its execution strategy, and enlisted `unit.*` writes (`unit.Settings`, `unit.Permissions`, `unit.Outbox`, `unit.Sequences`, etc.) execute on that same connection and transaction without opening a second pool. See [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features) for pool headroom guidance.
 
 ---
 
 ## Raw ADO on PostgreSQL
 
 The raw-ADO overloads ship in [`Headless.Sql.PostgreSql`](sql.md#headlesssqlpostgresql), beside its connection factory, and register through the core `AddUnitOfWork()`. Outbox rows and job rows written inside the transaction commit with it, dispatch after it commits, and are discarded when it rolls back.
+
+Npgsql reuses a single `NpgsqlTransaction` instance per physical connection across consecutive transactions. Units opened through `IUnitOfWorkFactory` track the connection's binding generation so a stale or leaked unit handle cannot roll back, dispose, or commit a newer factory-managed unit's reused transaction. Bypassing `IUnitOfWorkFactory` with a direct `NpgsqlConnection.BeginTransactionAsync()` on a connection that still has an undisposed unit handle cannot be detected client-side through Npgsql's public API; always dispose the earlier unit first.
 
 ### Setup
 

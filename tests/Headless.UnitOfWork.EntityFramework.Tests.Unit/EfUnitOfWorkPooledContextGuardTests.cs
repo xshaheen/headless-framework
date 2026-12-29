@@ -1,0 +1,221 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data;
+using System.Data.Common;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+/// <summary>
+/// Proves that a pooled <see cref="DbContext" /> lease rollover neutralizes any leaked <see cref="IUnitOfWork" />
+/// handle from an earlier lease so late disposal, rollback, or completion cannot touch the active lease's transaction.
+/// </summary>
+public sealed class EfUnitOfWorkPooledContextGuardTests : TestBase
+{
+    [Fact]
+    public async Task should_refuse_completion_and_skip_rollback_or_dispose_after_pooled_context_lease_rollover()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddUnitOfWork();
+        services.AddEntityFrameworkUnitOfWork();
+        services.AddDbContextPool<ProbeDbContext>(options => options.UseSqlite(connection));
+
+        await using var root = services.BuildServiceProvider();
+        await using (var initScope = root.CreateAsyncScope())
+        {
+            await initScope
+                .ServiceProvider.GetRequiredService<ProbeDbContext>()
+                .Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        ProbeDbContext db1;
+        DbContextId lease1Id;
+        IUnitOfWork leakedUnit;
+        SpyDbContextTransaction spyTransaction;
+        EfUnitOfWorkResource spyResource;
+
+        // Lease 1: begin an owned unit and leak the handle past scope disposal.
+        var scope1 = root.CreateAsyncScope();
+        var factory = scope1.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        db1 = scope1.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        lease1Id = db1.ContextId;
+        leakedUnit = await factory.BeginAsync(db1, AbortToken);
+
+        // Also capture an EfUnitOfWorkResource over a spy transaction on lease 1 to assert zero driver calls after rollover.
+        var realTx1 = db1.Database.CurrentTransaction!;
+        spyTransaction = new SpyDbContextTransaction(realTx1);
+        spyResource = new EfUnitOfWorkResource(db1, spyTransaction, owned: true);
+
+        // Return db1 to the pool without disposing leakedUnit (simulating a leaked handle / Unbind on scope end).
+        DbContextUnitOfWorkBinding.Unbind(db1);
+        await scope1.DisposeAsync();
+
+        // Lease 2: re-acquire the exact same pooled DbContext instance under a new ContextId lease.
+        await using var scope2 = root.CreateAsyncScope();
+        var db2 = scope2.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        ReferenceEquals(db2, db1).Should().BeTrue("AddDbContextPool should hand back the same DbContext instance");
+        db2.ContextId.Should().NotBe(lease1Id, "each pool checkout must receive a distinct ContextId lease");
+
+        await factory.RunAsync(
+            db2,
+            async (unit2, ct) =>
+            {
+                db2.Probes.Add(new ProbeRow { Name = "lease-2-committed" });
+                await db2.SaveChangesAsync(ct);
+
+                // Spy resource from lease 1 must report completed and never touch commit, rollback, or dispose.
+                spyResource.IsTransactionCompleted.Should().BeTrue();
+                await spyResource.RollbackAsync(ct);
+                await spyResource.ReleaseAfterCommitAsync();
+                spyTransaction.RollbackCalls.Should().Be(0);
+                spyTransaction.DisposeCalls.Should().Be(0);
+
+                var spyPrepare = () => spyResource.PrepareCommitAsync(ct).AsTask();
+                await spyPrepare.Should().ThrowAsync<InvalidOperationException>().WithMessage("*lease*");
+
+                var spyCommit = () => spyResource.CommitAsync(ct).AsTask();
+                await spyCommit.Should().ThrowAsync<InvalidOperationException>().WithMessage("*lease*");
+                spyTransaction.CommitCalls.Should().Be(0);
+
+                // Leaked unit from lease 1 was already abandoned when lease 2 probed the shared connection binding,
+                // so completing it throws ObjectDisposedException and late disposal leaves lease 2 intact.
+                var leakedComplete = () => leakedUnit.CompleteAsync(ct).AsTask();
+                await leakedComplete.Should().ThrowAsync<ObjectDisposedException>();
+                await leakedUnit.DisposeAsync();
+
+                db2.Database.CurrentTransaction.Should().NotBeNull();
+                unit2.State.Should().Be(UnitOfWorkState.Active);
+            },
+            AbortToken
+        );
+
+        await using var verifyScope = root.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        (await verifyDb.Probes.AsNoTracking().Select(x => x.Name).ToListAsync(AbortToken))
+            .Should()
+            .Equal("lease-2-committed");
+    }
+
+    [Fact]
+    public async Task should_refuse_completion_with_lease_error_when_unbound_leaked_unit_survives_into_next_pool_lease()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"headless-uow-pool-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddUnitOfWork();
+            services.AddEntityFrameworkUnitOfWork();
+            services.AddDbContextPool<ProbeDbContext>(options => options.UseSqlite(connectionString));
+
+            await using var root = services.BuildServiceProvider();
+            await using (var initScope = root.CreateAsyncScope())
+            {
+                await initScope
+                    .ServiceProvider.GetRequiredService<ProbeDbContext>()
+                    .Database.EnsureCreatedAsync(AbortToken);
+            }
+
+            ProbeDbContext db1;
+            DbContextId lease1Id;
+            IUnitOfWork leakedUnit;
+
+            var scope1 = root.CreateAsyncScope();
+            var factory = scope1.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+            db1 = scope1.ServiceProvider.GetRequiredService<ProbeDbContext>();
+            lease1Id = db1.ContextId;
+            leakedUnit = await factory.BeginAsync(db1, AbortToken);
+
+            // Configured with a connection string (EF owns the connection), so Unbind removes both context and
+            // connection bindings — matching HeadlessDbContext disposal on scope end — leaving leakedUnit undisposed.
+            DbContextUnitOfWorkBinding.Unbind(db1);
+            await scope1.DisposeAsync();
+
+            await using var scope2 = root.CreateAsyncScope();
+            var db2 = scope2.ServiceProvider.GetRequiredService<ProbeDbContext>();
+            ReferenceEquals(db2, db1).Should().BeTrue();
+            db2.ContextId.Should().NotBe(lease1Id);
+
+            await factory.RunAsync(
+                db2,
+                async (unit2, ct) =>
+                {
+                    db2.Probes.Add(new ProbeRow { Name = "lease-2-file-committed" });
+                    await db2.SaveChangesAsync(ct);
+
+                    var leakedComplete = () => leakedUnit.CompleteAsync(ct).AsTask();
+                    await leakedComplete.Should().ThrowAsync<InvalidOperationException>().WithMessage("*lease*");
+                    await leakedUnit.DisposeAsync();
+
+                    db2.Database.CurrentTransaction.Should().NotBeNull();
+                    unit2.State.Should().Be(UnitOfWorkState.Active);
+                },
+                AbortToken
+            );
+
+            await using var verifyScope = root.CreateAsyncScope();
+            var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ProbeDbContext>();
+            (await verifyDb.Probes.AsNoTracking().Select(x => x.Name).ToListAsync(AbortToken))
+                .Should()
+                .Equal("lease-2-file-committed");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+
+            if (File.Exists(dbPath))
+            {
+                File.Delete(dbPath);
+            }
+        }
+    }
+
+    private sealed class SpyDbContextTransaction(IDbContextTransaction inner)
+        : IDbContextTransaction,
+            IInfrastructure<DbTransaction>
+    {
+        public int CommitCalls { get; private set; }
+        public int RollbackCalls { get; private set; }
+        public int DisposeCalls { get; private set; }
+
+        public Guid TransactionId => inner.TransactionId;
+
+        public DbTransaction Instance => inner.GetDbTransaction();
+
+        public void Commit() => CommitCalls++;
+
+        public Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            CommitCalls++;
+            return Task.CompletedTask;
+        }
+
+        public void Rollback() => RollbackCalls++;
+
+        public Task RollbackAsync(CancellationToken cancellationToken = default)
+        {
+            RollbackCalls++;
+            return Task.CompletedTask;
+        }
+
+        public void Dispose() => DisposeCalls++;
+
+        public ValueTask DisposeAsync()
+        {
+            DisposeCalls++;
+            return ValueTask.CompletedTask;
+        }
+    }
+}

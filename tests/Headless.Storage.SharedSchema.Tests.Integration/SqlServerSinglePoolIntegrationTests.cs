@@ -1,0 +1,258 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Caching;
+using Headless.DistributedLocks;
+using Headless.EntityFramework;
+using Headless.Hosting.Schema;
+using Headless.Permissions;
+using Headless.Settings;
+using Headless.Sql;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+namespace Tests;
+
+[Collection<SqlServerSharedSchemaFixture>]
+public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFixture fixture) : TestBase
+{
+    private const int _ConcurrentUnits = 10;
+    private const int _InjectedTransientErrorNumber = 50001;
+
+    [Fact]
+    public async Task should_commit_pooled_ef_and_raw_sql_enlistment_atomically_across_retries_with_zero_leaked_transactions()
+    {
+        var database = fixture.DerivedDatabaseName($"sp_{Guid.NewGuid():N}");
+        await fixture.CreateDatabaseAsync(database, AbortToken);
+        var connectionString = fixture.ConnectionStringFor(database);
+
+        try
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton(Substitute.For<IDistributedLock>());
+            builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+            builder.Services.AddSqlServerSql(connectionString);
+            builder.Services.AddHeadlessSettings(setup => setup.UseSqlServer());
+            builder.Services.AddSettingDefinitionProvider<SinglePoolSettingDefinitionProvider>();
+            builder.Services.AddHeadlessPermissions(setup => setup.UseSqlServer());
+            builder.Services.AddPermissionDefinitionProvider<SinglePoolPermissionDefinitionProvider>();
+            builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
+                options.UseSqlServer(connectionString, static sql =>
+                    sql.EnableRetryOnFailure(
+                        maxRetryCount: 3,
+                        maxRetryDelay: TimeSpan.FromMilliseconds(50),
+                        errorNumbersToAdd: [_InjectedTransientErrorNumber]
+                    )
+                )
+            );
+            builder.Services.AddEntityFrameworkUnitOfWork();
+
+            using (var host = builder.Build())
+            {
+                await using (var initScope = host.Services.CreateAsyncScope())
+                {
+                    var db = initScope.ServiceProvider.GetRequiredService<SinglePoolDomainDbContext>();
+                    await db.Database.EnsureCreatedAsync(AbortToken);
+                    db.Model.GetEntityTypes().Select(e => e.ClrType).Should().Equal(typeof(SinglePoolDomainItem));
+
+                    await using var baselineDb = new SinglePoolDomainDbContext(
+                        new DbContextOptionsBuilder<SinglePoolDomainDbContext>().UseSqlServer(connectionString).Options
+                    );
+                    var differ = db.GetService<IMigrationsModelDiffer>();
+                    var differences = differ.GetDifferences(
+                        baselineDb.GetService<IDesignTimeModel>().Model.GetRelationalModel(),
+                        db.GetService<IDesignTimeModel>().Model.GetRelationalModel()
+                    );
+                    differences.Should().BeEmpty();
+                }
+
+                await host.Services.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
+
+                await host.StartAsync(AbortToken);
+
+                var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+                var attempts = new int[_ConcurrentUnits];
+
+                await Task.WhenAll(
+                    Enumerable
+                        .Range(0, _ConcurrentUnits)
+                        .Select(async index =>
+                        {
+                            var tenantId = $"tenant-{index}";
+                            var a1Code = $"item-{index}-a1";
+                            var a2Code = $"item-{index}-a2";
+                            var a1Role = $"role-a1-{index}";
+                            var a2Role = $"role-a2-{index}";
+
+                            await using var scope = host.Services.CreateAsyncScope();
+                            var db = scope.ServiceProvider.GetRequiredService<SinglePoolDomainDbContext>();
+
+                            await factory.RunAsync(
+                                db,
+                                async (unit, ct) =>
+                                {
+                                    var attempt = Interlocked.Increment(ref attempts[index]);
+                                    var efConnection = (SqlConnection)db.Database.GetDbConnection();
+                                    var resource = (IRelationalUnitOfWorkResource)unit.Resource!;
+                                    var uowConnection = (SqlConnection)resource.Connection;
+                                    var uowTransaction = (SqlTransaction)resource.Transaction;
+
+                                    var efSpid = await _SessionIdAsync(efConnection, uowTransaction, ct);
+                                    var uowSpid = await _SessionIdAsync(uowConnection, uowTransaction, ct);
+                                    uowSpid
+                                        .Should()
+                                        .Be(efSpid, "EF and enlisted raw SQL must share one SQL Server session");
+
+                                    if (attempt == 1)
+                                    {
+                                        db.Items.Add(new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a1Code });
+                                        await db.SaveChangesAsync(ct);
+                                        await unit.Settings.SetForTenantAsync(
+                                            SinglePoolSettingDefinitionProvider.MarkerSetting,
+                                            $"v1-{index}",
+                                            tenantId,
+                                            cancellationToken: ct
+                                        );
+                                        await unit.Permissions.GrantToRoleAsync(
+                                            SinglePoolPermissionDefinitionProvider.MarkerPermission,
+                                            a1Role,
+                                            ct
+                                        );
+
+                                        await using var fault = new SqlCommand(
+                                            $"THROW {_InjectedTransientErrorNumber}, 'injected transient retry', 1;",
+                                            uowConnection,
+                                            uowTransaction
+                                        );
+                                        await fault.ExecuteNonQueryAsync(ct);
+                                    }
+
+                                    (await db.Items.AsNoTracking().AnyAsync(x => x.Code == a1Code, ct))
+                                        .Should()
+                                        .BeFalse("attempt 1 must have rolled back cleanly before attempt 2");
+
+                                    db.Items.Add(new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a2Code });
+                                    await db.SaveChangesAsync(ct);
+                                    await unit.Settings.SetForTenantAsync(
+                                        SinglePoolSettingDefinitionProvider.MarkerSetting,
+                                        $"v2-{index}",
+                                        tenantId,
+                                        cancellationToken: ct
+                                    );
+                                    await unit.Permissions.GrantToRoleAsync(
+                                        SinglePoolPermissionDefinitionProvider.MarkerPermission,
+                                        a2Role,
+                                        ct
+                                    );
+                                },
+                                AbortToken
+                            );
+                        })
+                );
+
+                attempts.Should().OnlyContain(static count => count == 2);
+
+                await using (var verifyScope = host.Services.CreateAsyncScope())
+                {
+                    var db = verifyScope.ServiceProvider.GetRequiredService<SinglePoolDomainDbContext>();
+                    var codes = await db.Items.AsNoTracking().Select(x => x.Code).ToListAsync(AbortToken);
+                    codes.Should().HaveCount(_ConcurrentUnits);
+                    codes.Should().OnlyContain(static c => c.EndsWith("-a2", StringComparison.Ordinal));
+
+                    var settingManager = verifyScope.ServiceProvider.GetRequiredService<ISettingManager>();
+                    var grantStore = verifyScope.ServiceProvider.GetRequiredService<IPermissionGrantStore>();
+
+                    for (var i = 0; i < _ConcurrentUnits; i++)
+                    {
+                        var setting = await settingManager.GetValueAsync(
+                            SinglePoolSettingDefinitionProvider.MarkerSetting,
+                            SettingValueProviderNames.Tenant,
+                            $"tenant-{i}",
+                            fallback: false,
+                            AbortToken
+                        );
+                        setting.Value.Should().Be($"v2-{i}");
+
+                        (
+                            await grantStore.IsGrantedAsync(
+                                SinglePoolPermissionDefinitionProvider.MarkerPermission.Name,
+                                PermissionGrantProviderNames.Role,
+                                $"role-a1-{i}",
+                                AbortToken
+                            )
+                        )
+                            .Should()
+                            .Be(PermissionGrantStatus.Undefined);
+
+                        (
+                            await grantStore.IsGrantedAsync(
+                                SinglePoolPermissionDefinitionProvider.MarkerPermission.Name,
+                                PermissionGrantProviderNames.Role,
+                                $"role-a2-{i}",
+                                AbortToken
+                            )
+                        )
+                            .Should()
+                            .Be(PermissionGrantStatus.Granted);
+                    }
+                }
+
+                await host.StopAsync(AbortToken);
+            }
+
+            // Confirm zero leaked active transactions remain in this database after pooled contexts are returned.
+            await using var probe = new SqlConnection(connectionString);
+            await probe.OpenAsync(AbortToken);
+            await using var txCount = new SqlCommand(
+                """
+                SELECT COUNT(*)
+                FROM sys.dm_tran_session_transactions st
+                JOIN sys.dm_exec_sessions s ON s.session_id = st.session_id
+                WHERE s.database_id = DB_ID()
+                  AND st.session_id <> @@SPID;
+                """,
+                probe
+            );
+            var openTransactions = Convert.ToInt32(
+                await txCount.ExecuteScalarAsync(AbortToken),
+                CultureInfo.InvariantCulture
+            );
+            openTransactions.Should().Be(0);
+        }
+        finally
+        {
+            SqlConnection.ClearAllPools();
+            await using var admin = new SqlConnection(fixture.AdminConnectionString);
+            await admin.OpenAsync(AbortToken);
+            await using var drop = new SqlCommand(
+                $"""
+                IF DB_ID(N'{database}') IS NOT NULL
+                BEGIN
+                    ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [{database}];
+                END;
+                """,
+                admin
+            );
+            await drop.ExecuteNonQueryAsync(AbortToken);
+        }
+    }
+
+    private static async Task<int> _SessionIdAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = new SqlCommand("SELECT @@SPID;", connection, transaction);
+
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+    }
+}

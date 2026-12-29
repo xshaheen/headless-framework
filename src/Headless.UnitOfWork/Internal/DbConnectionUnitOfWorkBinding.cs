@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 
 namespace Headless.UnitOfWork.Internal;
 
@@ -15,8 +16,36 @@ internal static class DbConnectionUnitOfWorkBinding
         "This connection already carries an active unit of work. Run the block with RunAsync(connection, …) to join it, or pass that unit to the code that needs it (read it with connection.UnitOfWork()), instead of beginning a second one on the same connection.";
 
     private static readonly UnitOfWorkBinding<DbConnection> _Binding = new();
+    private static readonly ConditionalWeakTable<DbConnection, StrongBox<long>> _Generations = [];
 
-    public static void Bind(DbConnection connection, IUnitOfWork unit) => _Binding.Bind(connection, unit);
+    public static void Bind(DbConnection connection, IUnitOfWork unit)
+    {
+        var generation = _NextGeneration(connection);
+
+        if (unit.Resource is IConnectionBindingResource resource)
+        {
+            resource.AttachBinding(generation);
+        }
+
+        _Binding.Bind(connection, unit);
+    }
+
+    public static long CurrentGeneration(DbConnection connection)
+    {
+        return _Generations.TryGetValue(connection, out var box) ? Volatile.Read(ref box.Value) : 0;
+    }
+
+    public static bool IsCurrent(DbConnection connection, long bindingGeneration)
+    {
+        return CurrentGeneration(connection) == bindingGeneration;
+    }
+
+    private static long _NextGeneration(DbConnection connection)
+    {
+        var box = _Generations.GetOrCreateValue(connection);
+
+        return Interlocked.Increment(ref box.Value);
+    }
 
     public static bool TryGet(DbConnection connection, out IUnitOfWork unit) => _Binding.TryGet(connection, out unit);
 

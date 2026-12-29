@@ -48,6 +48,14 @@ namespace Headless.UnitOfWork;
 /// <see cref="UnitOfWorkRollbackOnlyException" /> when it returned a success. A failure inside a tuple, a record, or an
 /// ASP.NET Core result is not seen.
 /// </para>
+/// <para>
+/// Npgsql reuses one <see cref="NpgsqlTransaction" /> object per physical connection across consecutive transactions.
+/// Units created through <see cref="IUnitOfWorkFactory" /> track the connection's binding generation so a stale or
+/// leaked unit handle cannot roll back, dispose, or commit a newer factory-managed unit's reused transaction. Bypassing
+/// <see cref="IUnitOfWorkFactory" /> by calling <see cref="NpgsqlConnection.BeginTransactionAsync(CancellationToken)" />
+/// directly on a connection that still has an undisposed unit handle cannot be detected client-side through Npgsql's
+/// public API; always dispose the earlier unit before beginning a raw transaction outside the factory.
+/// </para>
 /// </remarks>
 public static class UnitOfWorkFactoryPostgreSqlExtensions
 {
