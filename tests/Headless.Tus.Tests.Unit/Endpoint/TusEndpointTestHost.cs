@@ -420,7 +420,7 @@ internal sealed class TusEndpointTestHost : IAsyncDisposable
             {
                 await app.StopAsync();
             }
-#pragma warning disable ERP022 // The startup failure the caller rethrows is the one to report.
+#pragma warning disable ERP022 // Reporting it would be worse: it would replace the startup failure the caller rethrows.
             catch (Exception) when (startupFailed) { }
 #pragma warning restore ERP022
 
