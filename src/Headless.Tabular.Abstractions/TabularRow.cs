@@ -39,7 +39,8 @@ public sealed class TabularRow
 
     /// <summary>
     /// Gets the raw cell values in ordinal order. An <c>.xlsx</c> date cell holds ISO 8601 text, and a formula error
-    /// cell holds <see langword="null" /> with an entry in <see cref="ITabularRowReader.Errors" />.
+    /// cell holds <see langword="null" />, and its row has at least one entry in
+    /// <see cref="ITabularRowReader.Errors" />. A large enough number of errors stops one entry per cell; see that member.
     /// </summary>
     public IReadOnlyList<string?> Values { get; }
 

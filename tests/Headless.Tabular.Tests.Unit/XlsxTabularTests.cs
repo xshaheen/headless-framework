@@ -682,6 +682,8 @@ public sealed class XlsxTabularTests : TestBase
                 + _Row(4, _Error("A4", "#N/A"), _Error("B4", "#N/A"))
         );
         var (reader, _) = _CreateServices();
+        // The documented default, which every other case here overrides.
+        ((TabularReader)reader).DetailedFormulaErrorBudget.Should().Be(100_000);
         ((TabularReader)reader).DetailedFormulaErrorBudget = budget;
         await using var stream = new MemoryStream(workbook);
         await using var rows = await reader.OpenAsync(stream, TabularFormat.Xlsx, cancellationToken: AbortToken);
