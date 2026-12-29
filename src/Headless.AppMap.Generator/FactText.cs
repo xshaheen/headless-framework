@@ -79,7 +79,7 @@ internal static class FactText
             _ => name,
         };
 
-    // ConsumedElsewhere is "consumed elsewhere".
+    // IsReadOnly is "is read only".
     private static string _Words(string name)
     {
         var words = new StringBuilder();

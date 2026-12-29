@@ -48,12 +48,6 @@
   <data name="TwoTopicsMessage" xml:space="preserve">
     <value>The message '{0}' has two topics in this host, so the application does not start: {1}; keep one, in the project that owns the message, and use it in both projects; if the host never adds both modules at once, add {2}</value>
   </data>
-  <data name="UnconsumedTopicTitle" xml:space="preserve">
-    <value>Topic that nobody consumes</value>
-  </data>
-  <data name="UnconsumedTopicMessage" xml:space="preserve">
-    <value>Nothing in this host consumes the topic {0}, so a message of type '{1}' is lost once it is published; write a consumer class for it, or reference the project that has one and add its module; if another host or service consumes it, pass consumedElsewhere: true to the topic; otherwise delete the topic, or add {2}</value>
-  </data>
   <data name="MissingTopicTitle" xml:space="preserve">
     <value>Consumer of a message without a topic</value>
   </data>

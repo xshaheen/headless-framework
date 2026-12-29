@@ -29,7 +29,7 @@ internal static class HostDiagnosticDescriptors
         _Resource("TwoOwnersTitle"),
         _Resource("TwoOwnersMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("TwoOwnersMessage"),
         helpLinkUri: _HelpLinkBase + "ha020",
@@ -41,7 +41,7 @@ internal static class HostDiagnosticDescriptors
         _Resource("ForgottenModuleTitle"),
         _Resource("ForgottenModuleMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("ForgottenModuleMessage"),
         helpLinkUri: _HelpLinkBase + "ha021",
@@ -53,7 +53,7 @@ internal static class HostDiagnosticDescriptors
         _Resource("UnhandledRequestTitle"),
         _Resource("UnhandledRequestMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("UnhandledRequestMessage"),
         helpLinkUri: _HelpLinkBase + "ha022",
@@ -89,22 +89,10 @@ internal static class HostDiagnosticDescriptors
         _Resource("TwoTopicsTitle"),
         _Resource("TwoTopicsMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("TwoTopicsMessage"),
         helpLinkUri: _HelpLinkBase + "ha033",
-        customTags: _CustomTags
-    );
-
-    public static readonly DiagnosticDescriptor UnconsumedTopic = new(
-        "HA034",
-        _Resource("UnconsumedTopicTitle"),
-        _Resource("UnconsumedTopicMessage"),
-        _Category,
-        DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: _Resource("UnconsumedTopicMessage"),
-        helpLinkUri: _HelpLinkBase + "ha034",
         customTags: _CustomTags
     );
 
@@ -113,7 +101,7 @@ internal static class HostDiagnosticDescriptors
         _Resource("MissingTopicTitle"),
         _Resource("MissingTopicMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("MissingTopicMessage"),
         helpLinkUri: _HelpLinkBase + "ha035",

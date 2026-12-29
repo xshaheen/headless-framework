@@ -26,7 +26,7 @@ public static class JobMiddlewarePriority
     public const int Late = 1000;
 }
 
-/// <summary>Declares schedule middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
+/// <summary>Declares schedule middleware globally, for one job by identity, or on a <c>[Job]</c> class.</summary>
 /// <remarks>
 /// The generated module registers <typeparamref name="TMiddleware"/> as scoped when it belongs to the same project and that
 /// lifetime is safe for it. Otherwise register it in DI.
@@ -37,8 +37,8 @@ public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobScheduleMiddleware
 {
     /// <summary>
-    /// Targets a function declared in another assembly. Omit for global assembly middleware or
-    /// class-level middleware, whose target is the <c>[Job]</c> class it decorates.
+    /// Targets one job by identity, declared in this assembly or a referenced one. Omit for global assembly
+    /// middleware or class-level middleware, whose target is the <c>[Job]</c> class it decorates.
     /// </summary>
     public string? Function { get; init; }
 
@@ -46,7 +46,7 @@ public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
     public int Priority { get; init; }
 }
 
-/// <summary>Declares execute middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
+/// <summary>Declares execute middleware globally, for one job by identity, or on a <c>[Job]</c> class.</summary>
 /// <remarks>
 /// The generated module registers <typeparamref name="TMiddleware"/> as scoped when it belongs to the same project and that
 /// lifetime is safe for it. Otherwise register it in DI.
@@ -57,8 +57,8 @@ public sealed class JobExecuteMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobExecuteMiddleware
 {
     /// <summary>
-    /// Targets a function declared in another assembly. Omit for global assembly middleware or
-    /// class-level middleware, whose target is the <c>[Job]</c> class it decorates.
+    /// Targets one job by identity, declared in this assembly or a referenced one. Omit for global assembly
+    /// middleware or class-level middleware, whose target is the <c>[Job]</c> class it decorates.
     /// </summary>
     public string? Function { get; init; }
 

@@ -59,8 +59,6 @@ internal static class AnalyzerHarness
             typeof(ICache).Assembly,
             typeof(IDistributedLock).Assembly,
             typeof(DistributedLockExtensions).Assembly,
-            typeof(Headless.DistributedLocks.SqlServer.SqlServerDistributedLock).Assembly,
-            typeof(Microsoft.Data.SqlClient.SqlTransaction).Assembly,
             typeof(Headless.UnitOfWork.IUnitOfWork).Assembly,
             typeof(IEmailSender).Assembly,
             typeof(ISmsSender).Assembly,
@@ -149,7 +147,6 @@ internal static class AnalyzerHarness
                         new IgnoredResultAnalyzer(),
                         new HiddenBlockFailureAnalyzer(),
                         new RawResultEndpointAnalyzer(),
-                        new TypedKeyAnalyzer(),
                         new LoneValidationRuleAnalyzer(),
                     ]
                     : [analyzer]

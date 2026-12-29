@@ -18,12 +18,6 @@
   <data name="ModuleNameTakenMessage" xml:space="preserve">
     <value>The type '{0}' has the name of the module generated for this project, so nothing this project declares can be registered; rename the type, or set the MSBuild property GenerateHeadlessAppModule to false if the project needs no module</value>
   </data>
-  <data name="UnresolvedDependencyTitle" xml:space="preserve">
-    <value>Constructor dependency not resolved</value>
-  </data>
-  <data name="UnresolvedDependencyMessage" xml:space="preserve">
-    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
-  </data>
   <data name="UnknownModuleRequestTitle" xml:space="preserve">
     <value>Unknown value of GenerateHeadlessAppModule</value>
   </data>

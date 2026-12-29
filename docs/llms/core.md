@@ -18,10 +18,10 @@ packages: Checks, Domain
 
 ## Agent Rules
 
-- When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error. A message topic has the same call: `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)`. A `CacheEntry` or `LockKey` has none: give the part that varies as its key.
+- Declare each typed key and topic in a `static readonly` field with a constant name. The start checks a permission, setting, or feature key against its definitions only when a static field or property holds it, and the module registers a topic only when a `static readonly` field holds it. Nothing reports one made anywhere else. Call `FromRuntimeName` for a name that comes from data: `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)` for a topic. A `CacheEntry` or `LockKey` has no such call: give the part that varies as its key.
 - Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
 - When the build says that `AppMap.txt` is not what a host declares, read the lines it lists. Run the command it names only if you meant each change. Never edit the file by hand. See [App map](#app-map).
-- When the build reports `HF3001`, handle the returned value: return the result, check the outcome, throw its error, or assign the returned query. Write `_ =` only where dropping the value is intentional, never to get past the error.
+- When the build reports `HF3001`, handle the returned value: return the result, check the outcome, throw its error, or assign the returned query. Write `_ =` only where dropping the value is intentional, never to get past the warning.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
 - Treat an event payload as immutable after you raise it. The framework does not copy it.
@@ -138,26 +138,25 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
 - The `ModuleManifest`, `ModuleFact`, `ModuleFacts`, and `ModuleFactPairs` attributes the build adds to the assembly are for build tools: the [host checks](#host-checks) and the [app map](#app-map). The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA019](diagnostics.md#ha019) names a validator or definition provider that the module cannot register. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA019](diagnostics.md#ha019) names a validator or definition provider that the module cannot register. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class or key.
 
 ### Host checks
 
-The build of the host reads what every referenced project declares, and fails on a mistake that no single project can see:
+The build of the host reads what every referenced project declares, and warns about a mistake that no single project can see. Every host check is a warning:
 
 | Rule | Reports |
 | --- | --- |
-| [HA020](diagnostics.md#ha020), error | One job, message consumer, or request that two projects own. |
-| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. A module that holds only keys or topics counts when the host references a package that uses them. |
-| [HA022](diagnostics.md#ha022), error | A request that a project sends and no project handles. |
-| [HA023](diagnostics.md#ha023), warning | A reference whose facts this build cannot read, because its Headless packages have another version. |
-| [HA024](diagnostics.md#ha024), warning | An exemption that excuses nothing. |
-| [HA033](diagnostics.md#ha033), error | Two different topics for one message type, in two projects. |
-| [HA034](diagnostics.md#ha034), warning | A topic whose message nothing in the host consumes. |
-| [HA035](diagnostics.md#ha035), error | A consumer of a message that has no topic. |
+| [HA020](diagnostics.md#ha020) | One job, message consumer, or request that two projects own. |
+| [HA021](diagnostics.md#ha021) | A referenced module that nobody adds. A module that holds only keys or topics counts when the host references a package that uses them. |
+| [HA022](diagnostics.md#ha022) | A request that a project sends and no project handles. |
+| [HA023](diagnostics.md#ha023) | A reference whose facts this build cannot read, because its Headless packages have another version. |
+| [HA024](diagnostics.md#ha024) | An exemption that excuses nothing. |
+| [HA033](diagnostics.md#ha033) | Two different topics for one message type, in two projects. |
+| [HA035](diagnostics.md#ha035) | A consumer of a message that has no topic. |
 
-- **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. An application that calls `UseHeadless()` and adds no module gets HA021 alone, so a host that lost its only `AddModule` line fails the build. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a worker, a migration tool, or a console tool that adds no module and does not call `UseHeadless()`.
+- **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. An application that calls `UseHeadless()` and adds no module gets HA021 alone, so the build reports a host that lost its only `AddModule` line. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a worker, a migration tool, or a console tool that adds no module and does not call `UseHeadless()`.
 - **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as a type argument of a wrapper of your own, such as `AddFeature<Orders.Application.AppModule>()`. So every module that a generic call names counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
 - **To leave something out on purpose, exempt it by name, with the reason.** The message ends with the line to paste, in any file of the host. The rule stays on for everything else:
 
@@ -171,7 +170,7 @@ The build of the host reads what every referenced project declares, and fails on
   A type takes `typeof`. The identity of a job or a consumer, and a type the host cannot name, takes a string.
 - **They read declarations, not the running application.** A handler that an assembly scan registers, or a module that a plugin loader adds, is out of sight: exempt it.
 
-**Verify:** delete one `AddModule` line and build the host. The build fails with HA021 and names the module.
+**Verify:** delete one `AddModule` line and build the host. The build warns with HA021 and names the module.
 
 ### App map
 
@@ -263,19 +262,18 @@ No definition provider defines a permission that the code declares:
 
 ### Build rules
 
-The package adds analyzers to every C# project that reaches it, through any number of packages, once each. Mark your own outcome types or methods with `[MustUse]` (in `Headless.Checks`) so ignoring their return value fails the build with `HF3001`; pass optional guidance text (`[MustUse("check IsAccepted before continuing")]`) to include it in the message. All rules report errors, except HF2006, which warns. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
+The package adds analyzers to every C# project that reaches it, through any number of packages, once each. Mark your own outcome types or methods with `[MustUse]` (in `Headless.Checks`) so the build warns with `HF3001` when their return value is ignored; pass optional guidance text (`[MustUse("check IsAccepted before continuing")]`) to include it in the message. All of these rules are warnings, except HF3005, which is an error. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
 
 - [HE004](diagnostics.md#he004): a Minimal API handler returns a raw `Result`.
-- [HE006](diagnostics.md#he006): an endpoint group is mapped by hand.
 - [HE008](diagnostics.md#he008): a middleware is added before one that has to see the request first.
-- [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005) and [HF2007](diagnostics.md#hf2007)–[HF2010](diagnostics.md#hf2010): a write, a send, or an enqueue that [leaves the unit of work](unit-of-work.md#build-errors-for-a-write-that-leaves-the-unit).
+- [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005) and [HF2007](diagnostics.md#hf2007)–[HF2010](diagnostics.md#hf2010): a write, a send, or an enqueue that [leaves the unit of work](unit-of-work.md#build-warnings-for-a-write-that-leaves-the-unit).
 - [HF2006](diagnostics.md#hf2006): a unit of work that would begin on a context already tracking entities.
 - [HF3001](diagnostics.md#hf3001): a `[MustUse]` value (such as `Result`, `Result<T>`, email/SMS/push send responses, or query-builder extensions) that nobody reads.
 - [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
-- [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, definition key, or message topic that is not declared once.
+- [HF3005](diagnostics.md#hf3005): a typed key or message topic that its constructor always refuses.
 - [HF3007](diagnostics.md#hf3007): a validation rule returned or thrown without the field it belongs to.
 
-**Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.
+**Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build warns with HF3001.
 
 ### Configuration
 
@@ -503,7 +501,7 @@ A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha
 - [HA016](diagnostics.md#ha016): a struct event or handler.
 - [HA017](diagnostics.md#ha017): a handler of an abstract class, an interface, or `object`, which would never run.
 
-A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002). A handler whose constructor takes the handler it implements, or a collection of them, reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
+A handler whose constructor takes the handler it implements, or a collection of them, reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
 
 One source generator cannot see what another one writes. When a generator writes the event type itself, the build can fail with CS0246 in `AppModule.DomainEventHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 

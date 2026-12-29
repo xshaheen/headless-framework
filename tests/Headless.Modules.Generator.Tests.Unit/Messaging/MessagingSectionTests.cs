@@ -1112,7 +1112,7 @@ public sealed class MessagingSectionTests : TestBase
     }
 
     [Fact]
-    public void should_report_a_consumer_dependency_that_does_not_exist_yet()
+    public void should_register_a_consumer_whose_dependency_does_not_exist_yet()
     {
         // given - a type another source generator writes, which this one cannot see
         const string source =
@@ -1133,7 +1133,8 @@ public sealed class MessagingSectionTests : TestBase
         var driver = GeneratorTestHelper.Run(source);
 
         // then
-        _Single(driver, "HA002").GetMessage(CultureInfo.InvariantCulture).Should().Contain("Generated.Clock");
+        GeneratorTestHelper.GeneratorDiagnostics(driver).Should().BeEmpty();
+        string.Join('\n', driver.GetRunResult().GeneratedTrees).Should().Contain("Billing.Projection");
     }
 
     [Fact]

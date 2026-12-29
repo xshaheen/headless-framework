@@ -6,8 +6,8 @@ using Microsoft.CodeAnalysis;
 namespace Tests;
 
 /// <summary>
-/// Covers what the projects of a host say about topics together: two topics for one message (HA033), a topic nobody
-/// consumes (HA034), and a consumer whose message has no topic (HA035).
+/// Covers what the projects of a host say about topics together: two topics for one message (HA033), and a consumer
+/// whose message has no topic (HA035).
 /// </summary>
 public sealed class HostTopicCheckTests : TestBase
 {
@@ -70,6 +70,32 @@ public sealed class HostTopicCheckTests : TestBase
         }
         """;
 
+    [Theory]
+    [InlineData(
+        _Placed,
+        "public static class SalesTopics { public static readonly CommittedTopic<Placed> Placed = new(\"sales.placed\"); }"
+    )]
+    [InlineData(null, _Job)]
+    public void should_warn_and_not_fail_the_build(string? one, string two)
+    {
+        var driver = HostTestProjects.Drive(
+            HostTestProjects.Compile(
+                "Shop.Host",
+                _Add,
+                _References(one ?? _Consumer(), two),
+                OutputKind.ConsoleApplication
+            ),
+            out _
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle()
+            .Which.Severity.Should()
+            .Be(DiagnosticSeverity.Warning);
+    }
+
     #region Two topics (HA033)
 
     [Theory]
@@ -116,107 +142,20 @@ public sealed class HostTopicCheckTests : TestBase
 
     #endregion
 
-    #region A topic that nobody consumes (HA034)
-
-    [Fact]
-    public void should_report_a_topic_that_no_project_consumes()
-    {
-        _Host(_Add, _Placed, _Job)
-            .Should()
-            .Equal(
-                "HA034: Nothing in this host consumes the topic 'Shop.One.OrderTopics.Placed' in project 'Shop.One', so a message of type 'Shop.Contracts.Placed' is lost once it is published; write a consumer class for it, or reference the project that has one and add its module; if another host or service consumes it, pass consumedElsewhere: true to the topic; otherwise delete the topic, or add [assembly: Headless.Hosting.HostCheckExemption(\"HA034\", typeof(Shop.Contracts.Placed), \"why this is deliberate\")]"
-            );
-    }
-
-    [Fact]
-    public void should_not_fail_the_build_for_a_topic_that_nobody_consumes()
-    {
-        var driver = HostTestProjects.Drive(
-            HostTestProjects.Compile("Shop.Host", _Add, _References(_Placed, _Job), OutputKind.ConsoleApplication),
-            out _
-        );
-
-        driver
-            .GetRunResult()
-            .Diagnostics.Should()
-            .ContainSingle()
-            .Which.Severity.Should()
-            .Be(DiagnosticSeverity.Warning);
-    }
+    #region A consumer without a topic (HA035)
 
     public static TheoryData<string> Consumers =>
         [_Consumer(), _Consumer().Replace("Bus", "Queue", StringComparison.Ordinal), _Responder, _BatchConsumer];
 
     [Theory]
     [MemberData(nameof(Consumers))]
-    public void should_accept_a_topic_that_a_class_of_another_project_consumes(string consumer)
+    public void should_accept_a_consumer_whose_topic_another_project_declares(string consumer)
     {
         _Host(_Add, _Placed, consumer).Should().BeEmpty();
     }
 
-    [Theory]
-    [InlineData("static void Go(IRuntimeSubscriber bus) => bus.SubscribeAsync(Shop.One.OrderTopics.Placed, null!);")]
-    [InlineData(
-        "static void Go<T>(IRuntimeSubscriber bus, Topic<T> topic) where T : class => bus.SubscribeAsync(topic, null!);"
-    )]
-    public void should_accept_a_topic_that_code_may_subscribe_to_at_run_time(string method)
-    {
-        _Host(_Add + method, _Placed, _Job).Should().BeEmpty();
-    }
-
     [Fact]
-    public void should_accept_a_topic_that_says_another_host_consumes_it()
-    {
-        _Host(
-                _Add,
-                _Placed.Replace(
-                    "\"orders.placed\"",
-                    "\"orders.placed\", consumedElsewhere: true",
-                    StringComparison.Ordinal
-                ),
-                _Job
-            )
-            .Should()
-            .BeEmpty();
-    }
-
-    [Fact]
-    public void should_stay_silent_when_a_consumer_may_be_in_facts_this_build_cannot_read()
-    {
-        // given a project that a newer version of the packages built
-        var newer = HostTestProjects.Library(
-            "Shop.Newer",
-            "[assembly: ModuleManifest(99)] namespace Shop.Newer; public static class Nothing;",
-            property: ""
-        );
-
-        _Host(_Add, _Placed + _Consumer("Quote", "Letter"), _Job, more: newer)
-            .Should()
-            .ContainSingle("the project may have the consumer, and the topic of the other one")
-            .Which.Should()
-            .StartWith("HA023:");
-    }
-
-    [Fact]
-    public void should_stay_silent_when_an_added_module_is_out_of_sight()
-    {
-        // given a library that adds the module of a project the host does not reference
-        var hidden = HostTestProjects.Library(
-            "Shop.Hidden",
-            $"using Shop.Contracts;\nnamespace Shop.Hidden;\n{_Consumer()}",
-            [_Contracts]
-        );
-        var setup = HostTestProjects.Library(
-            "Shop.Setup",
-            "namespace Shop.Setup; public static class Registration { public static void Add(IServiceCollection services) => services.AddModule<Shop.Hidden.AppModule>(); }",
-            [hidden, _Contracts]
-        );
-
-        _Host(_Add, _Placed, _Job, more: setup).Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_not_ask_the_application_to_consume_the_topics_of_an_installed_library()
+    public void should_accept_a_consumer_of_a_topic_that_an_installed_library_declares()
     {
         // given a package that adds its own internal module, and publishes what an application may listen to
         var package = HostTestProjects.Library(
@@ -230,15 +169,16 @@ public sealed class HostTopicCheckTests : TestBase
             property: "internal"
         );
 
-        _Host(_Add, _Placed + _Consumer(), _Job, more: package).Should().BeEmpty();
         _Host(_Add, _Placed + _Consumer(), _Consumer("Headless.Sample.Changed", "Cache"), more: package)
             .Should()
-            .BeEmpty("the topic is there for an application that listens");
+            .BeEmpty();
     }
 
-    #endregion
-
-    #region A consumer without a topic (HA035)
+    [Fact]
+    public void should_accept_a_topic_that_no_project_consumes()
+    {
+        _Host(_Add, _Placed, _Job).Should().BeEmpty();
+    }
 
     [Fact]
     public void should_report_a_consumer_whose_message_has_no_topic()
@@ -302,15 +242,13 @@ public sealed class HostTopicCheckTests : TestBase
 
     #endregion
 
-    [Theory]
-    [InlineData("HA034", _Placed)]
-    [InlineData("HA035", null)]
-    public void should_exempt_one_message_from_one_check(string rule, string? topic)
+    [Fact]
+    public void should_exempt_one_message_from_one_check()
     {
-        var exemption =
-            $"[assembly: HostCheckExemption(\"{rule}\", typeof(Shop.Contracts.Placed), \"It is known.\")]\n";
+        const string exemption =
+            "[assembly: HostCheckExemption(\"HA035\", typeof(Shop.Contracts.Placed), \"It is known.\")]\n";
 
-        _Host(exemption + _Add, topic ?? _Consumer(), _Job).Should().BeEmpty();
+        _Host(exemption + _Add, _Consumer(), _Job).Should().BeEmpty();
     }
 
     private static IReadOnlyList<string> _Host(

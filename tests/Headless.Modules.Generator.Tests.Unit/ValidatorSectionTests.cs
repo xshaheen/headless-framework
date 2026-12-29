@@ -240,11 +240,11 @@ public sealed partial class ValidatorSectionTests : TestBase
     }
 
     [Fact]
-    public void should_warn_about_a_constructor_dependency_that_does_not_exist()
+    public void should_register_a_validator_whose_constructor_dependency_does_not_exist()
     {
         var driver = _Run("public sealed class V(IMissing missing) : AbstractValidator<Order>;", out _);
 
-        GeneratorTestHelper.Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA002");
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
         _Registered(driver).Should().Equal(_OrderScoped);
     }
 

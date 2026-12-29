@@ -30,34 +30,10 @@ internal static class DiagnosticDescriptors
         _Resource("IgnoredResultTitle"),
         _Resource("IgnoredResultMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("IgnoredResultDescription"),
         helpLinkUri: _HelpLinkBase + "hf3001",
-        customTags: _CustomTags
-    );
-
-    public static readonly DiagnosticDescriptor DirectEndpointGroupMap = new(
-        "HE006",
-        _Resource("DirectEndpointGroupMapTitle"),
-        _Resource("DirectEndpointGroupMapMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("DirectEndpointGroupMapDescription"),
-        helpLinkUri: _HelpLinkBase + "he006",
-        customTags: _CustomTags
-    );
-
-    public static readonly DiagnosticDescriptor LiteralKey = new(
-        "HF3004",
-        _Resource("LiteralKeyTitle"),
-        _Resource("LiteralKeyMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("LiteralKeyDescription"),
-        helpLinkUri: _HelpLinkBase + "hf3004",
         customTags: _CustomTags
     );
 
@@ -78,22 +54,10 @@ internal static class DiagnosticDescriptors
         _Resource("HiddenBlockFailureTitle"),
         _Resource("HiddenBlockFailureMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("HiddenBlockFailureDescription"),
         helpLinkUri: _HelpLinkBase + "hf3003",
-        customTags: _CustomTags
-    );
-
-    public static readonly DiagnosticDescriptor UndeclaredKey = new(
-        "HF3006",
-        _Resource("UndeclaredKeyTitle"),
-        _Resource("UndeclaredKeyMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("UndeclaredKeyDescription"),
-        helpLinkUri: _HelpLinkBase + "hf3006",
         customTags: _CustomTags
     );
 
@@ -102,18 +66,19 @@ internal static class DiagnosticDescriptors
         _Resource("LoneValidationRuleTitle"),
         _Resource("LoneValidationRuleMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("LoneValidationRuleDescription"),
         helpLinkUri: _HelpLinkBase + "hf3007",
         customTags: _CustomTags
     );
+
     public static readonly DiagnosticDescriptor RawResultEndpoint = new(
         "HE004",
         _Resource("RawResultEndpointTitle"),
         _Resource("RawResultEndpointMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("RawResultEndpointMessage"),
         helpLinkUri: _HelpLinkBase + "he004",
@@ -125,7 +90,7 @@ internal static class DiagnosticDescriptors
         _Resource("MiddlewareOrderTitle"),
         _Resource("MiddlewareOrderMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("MiddlewareOrderDescription"),
         helpLinkUri: _HelpLinkBase + "he008",
@@ -137,7 +102,7 @@ internal static class DiagnosticDescriptors
         _Resource("OutboxReceiverTitle"),
         _Resource("OutboxReceiverMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("OutboxReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2001",
@@ -149,7 +114,7 @@ internal static class DiagnosticDescriptors
         _Resource("JobsReceiverTitle"),
         _Resource("JobsReceiverMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("JobsReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2002",
@@ -161,7 +126,7 @@ internal static class DiagnosticDescriptors
         _Resource("TransactionLocksReceiverTitle"),
         _Resource("TransactionLocksReceiverMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("TransactionLocksReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2003",
@@ -173,7 +138,7 @@ internal static class DiagnosticDescriptors
         _Resource("LeasesReceiverTitle"),
         _Resource("LeasesReceiverMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("LeasesReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2004",
@@ -185,7 +150,7 @@ internal static class DiagnosticDescriptors
         _Resource("IdempotencyReceiverTitle"),
         _Resource("IdempotencyReceiverMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("IdempotencyReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2005",
@@ -209,7 +174,7 @@ internal static class DiagnosticDescriptors
         _Resource("SendInsideBlockTitle"),
         _Resource("SendInsideBlockMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("SendInsideBlockDescription"),
         helpLinkUri: _HelpLinkBase + "hf2007",
@@ -221,7 +186,7 @@ internal static class DiagnosticDescriptors
         _Resource("JobsWithoutTwinTitle"),
         _Resource("JobsWithoutTwinMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("JobsWithoutTwinDescription"),
         helpLinkUri: _HelpLinkBase + "hf2008",
@@ -233,7 +198,7 @@ internal static class DiagnosticDescriptors
         _Resource("EnqueueAfterBlockTitle"),
         _Resource("EnqueueAfterBlockMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("EnqueueAfterBlockDescription"),
         helpLinkUri: _HelpLinkBase + "hf2009",
@@ -245,7 +210,7 @@ internal static class DiagnosticDescriptors
         _Resource("ManagerWriteTitle"),
         _Resource("ManagerWriteMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("ManagerWriteDescription"),
         helpLinkUri: _HelpLinkBase + "hf2010",

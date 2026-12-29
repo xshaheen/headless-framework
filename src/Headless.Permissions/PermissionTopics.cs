@@ -9,13 +9,11 @@ public static class PermissionTopics
 {
     /// <summary>Announces that permission grants changed.</summary>
     public static readonly SignalTopic<PermissionGrantChangedMessage> GrantChanged = new(
-        PermissionGrantChangedMessage.MessageName,
-        consumedElsewhere: true
+        PermissionGrantChangedMessage.MessageName
     );
 
     /// <summary>Announces that the stored permission definitions changed.</summary>
     public static readonly SignalTopic<DynamicPermissionDefinitionsChanged> DefinitionsChanged = new(
-        DynamicPermissionDefinitionsChanged.MessageName,
-        consumedElsewhere: true
+        DynamicPermissionDefinitionsChanged.MessageName
     );
 }

@@ -54,7 +54,7 @@ internal static class DiagnosticDescriptors
         _Resource("MissingLocaleKeyTitle"),
         _Resource("MissingLocaleKeyMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("MissingLocaleKeyMessage"),
         helpLinkUri: _HelpLinkBase + "hresx003",

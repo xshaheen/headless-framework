@@ -16,7 +16,7 @@ internal sealed class DomainEventHandlerSection : ModuleSection
     public override string Name => _Name;
 
     public override ImmutableArray<RoleInterface> Roles =>
-        [new("Headless.Domain", "IDomainEventHandler`1", IsConstructed: true, DomainEventHandler.Parse)];
+        [new("Headless.Domain", "IDomainEventHandler`1", DomainEventHandler.Parse)];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context

@@ -70,7 +70,7 @@ public sealed partial class HostCheckExemptionTests : TestBase
     )]
     [InlineData(
         "\"HA005\", typeof(Shop.Orders.AppModule), \"Wrong ID.\"",
-        "HA024: The exemption of 'Shop.Orders.AppModule' from HA005 says nothing: no host check has that ID, only HA020, HA021, HA022, HA023, HA033, HA034, HA035; correct the ID or delete the line"
+        "HA024: The exemption of 'Shop.Orders.AppModule' from HA005 says nothing: no host check has that ID, only HA020, HA021, HA022, HA023, HA033, HA035; correct the ID or delete the line"
     )]
     public void should_report_an_exemption_that_excuses_nothing(string arguments, string expected)
     {

@@ -112,7 +112,7 @@
     <value>Unknown Jobs middleware target</value>
   </data>
   <data name="UnknownMiddlewareTargetMessage" xml:space="preserve">
-    <value>The Jobs middleware target '{0}' does not match a job identity published by a referenced assembly</value>
+    <value>The Jobs middleware target '{0}' does not match a job identity declared in this assembly or a referenced one</value>
   </data>
   <data name="DuplicateMiddlewareTitle" xml:space="preserve">
     <value>Duplicate Jobs middleware declaration</value>
@@ -131,12 +131,6 @@
   </data>
   <data name="ClassMiddlewareFunctionTargetMessage" xml:space="preserve">
     <value>Class-level Jobs middleware targets the [Job] class it decorates; remove the Function property</value>
-  </data>
-  <data name="LocalAssemblyMiddlewareTargetTitle" xml:space="preserve">
-    <value>Assembly Jobs middleware cannot target a local job</value>
-  </data>
-  <data name="LocalAssemblyMiddlewareTargetMessage" xml:space="preserve">
-    <value>The Jobs middleware target '{0}' is declared in this assembly; place the middleware attribute on that [Job] class</value>
   </data>
   <data name="InaccessibleMiddlewareTypeTitle" xml:space="preserve">
     <value>Jobs middleware type is inaccessible to generated code</value>

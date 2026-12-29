@@ -4,7 +4,7 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------
 HRESX001 | Headless.Resources.Generator | Error | Invalid JSON syntax or structure in resource catalog file
 HRESX002 | Headless.Resources.Generator | Error | Missing neutral locale file for resource catalog group
-HRESX003 | Headless.Resources.Generator | Error | Missing translation key in localized sibling JSON file
+HRESX003 | Headless.Resources.Generator | Warning | Missing translation key in localized sibling JSON file
 HRESX004 | Headless.Resources.Generator | Warning | Orphan translation key in localized sibling JSON file
 HRESX005 | Headless.Resources.Generator | Error | Placeholder mismatch between neutral and localized template
 HRESX006 | Headless.Resources.Generator | Error | Invalid placeholder syntax or format specifier in template

@@ -5,7 +5,6 @@ using Headless.Primitives;
 using Headless.Primitives.Generator;
 using Headless.Testing.Tests;
 
-#pragma warning disable HF3006 // The constructor and the key it forms are what these tests prove, so each test shows its own declaration.
 namespace Tests;
 
 public sealed class CacheEntryTests : TestBase

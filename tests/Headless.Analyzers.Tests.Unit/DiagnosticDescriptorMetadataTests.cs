@@ -17,55 +17,6 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     public static TheoryData<string> DiagnosticIds => [.. _Descriptors().Select(descriptor => descriptor.Id)];
 
     [Fact]
-    public void should_report_every_ignored_outcome_as_an_error()
-    {
-        var descriptors = new IgnoredResultAnalyzer().SupportedDiagnostics;
-
-        descriptors.Select(descriptor => descriptor.Id).Should().Equal("HF3001");
-        descriptors.Should().OnlyContain(descriptor => descriptor.DefaultSeverity == DiagnosticSeverity.Error);
-    }
-
-    [Fact]
-    public void should_report_every_key_rule_as_an_error()
-    {
-        DiagnosticDescriptor[] descriptors =
-        [
-            .. new TypedKeyAnalyzer().SupportedDiagnostics,
-            .. new KeyDeclarationAnalyzer().SupportedDiagnostics,
-        ];
-
-        descriptors.Select(descriptor => descriptor.Id).Should().Equal("HF3004", "HF3005", "HF3006");
-        descriptors.Should().OnlyContain(descriptor => descriptor.DefaultSeverity == DiagnosticSeverity.Error);
-    }
-
-    [Fact]
-    public void should_report_a_hidden_block_failure_as_an_error()
-    {
-        var descriptor = new HiddenBlockFailureAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
-
-        descriptor.Id.Should().Be("HF3003");
-        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [Fact]
-    public void should_report_a_raw_result_endpoint_as_an_error()
-    {
-        var descriptor = new RawResultEndpointAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
-
-        descriptor.Id.Should().Be("HE004");
-        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [Fact]
-    public void should_report_a_lone_validation_rule_as_an_error()
-    {
-        var descriptor = new LoneValidationRuleAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
-
-        descriptor.Id.Should().Be("HF3007");
-        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [Fact]
     public void should_declare_exactly_the_unit_of_work_rules()
     {
         // No rule covers sequences: a sequence name's configured mode, not the receiver, decides gap-free numbering.
@@ -122,13 +73,13 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
             .NotBeNullOrWhiteSpace()
             .And.NotEndWith("Description");
         descriptor.Category.Should().Be("Headless.Analyzers");
-        // The tracked-context rule reads which path may run, so it warns; every other rule names a call that is there.
+        // Only a declaration that always throws is certainly wrong. Every other rule reports code that still runs.
         descriptor
             .DefaultSeverity.Should()
             .Be(
-                string.Equals(id, "HF2006", StringComparison.Ordinal)
-                    ? DiagnosticSeverity.Warning
-                    : DiagnosticSeverity.Error
+                string.Equals(id, "HF3005", StringComparison.Ordinal)
+                    ? DiagnosticSeverity.Error
+                    : DiagnosticSeverity.Warning
             );
         descriptor.IsEnabledByDefault.Should().BeTrue();
     }

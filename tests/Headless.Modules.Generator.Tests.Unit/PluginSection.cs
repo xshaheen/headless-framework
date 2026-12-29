@@ -13,7 +13,7 @@ internal sealed class PluginSection(bool hasSource, params string[] usedBy) : Mo
 
     public override ImmutableArray<RoleInterface> Roles =>
         [
-            new("Shop", "IPlugin`1", IsConstructed: true, static (candidate, _) =>
+            new("Shop", "IPlugin`1", static (candidate, _) =>
                 new Plugin(
                     candidate.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     candidate.Interface.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)

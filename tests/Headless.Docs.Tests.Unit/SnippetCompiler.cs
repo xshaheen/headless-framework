@@ -266,11 +266,7 @@ internal static partial class SnippetCompiler
                     "Microsoft.Extensions.Hosting",
                 ],
                 () => new AppModuleGenerator().AsSourceGenerator(),
-                [
-                    () => new RawResultEndpointAnalyzer(),
-                    () => new DirectEndpointGroupMapAnalyzer(),
-                    () => new MiddlewareOrderAnalyzer(),
-                ]
+                [() => new RawResultEndpointAnalyzer(), () => new MiddlewareOrderAnalyzer()]
             ),
             ['H', 'M', ..] => new(
                 ["Headless.Messaging", "Headless.Reliability"],
@@ -326,7 +322,6 @@ internal static partial class SnippetCompiler
                 [
                     () => new IgnoredResultAnalyzer(),
                     () => new HiddenBlockFailureAnalyzer(),
-                    () => new TypedKeyAnalyzer(),
                     () => new KeyDeclarationAnalyzer(),
                     () => new LoneValidationRuleAnalyzer(),
                     () => new ErrorCodeLiteralAnalyzer(),

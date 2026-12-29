@@ -30,7 +30,7 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
 
     /// <summary>
     /// Reads the name from the constant and not from the member, so that a private key works and no static constructor
-    /// runs. A name that is no constant has a rule of its own, <c>HF3006</c>.
+    /// runs. A name that is no constant registers no key.
     /// </summary>
     /// <remarks>
     /// The type of the member says what the key is, and most names are literals, so most keys need no analysis of the

@@ -9,7 +9,7 @@ namespace Headless.Checks;
 /// <para>
 /// Enforced at build time by <c>Headless.Analyzers</c> (<c>HF3001</c>): calling a marked method, or any method whose
 /// return type (directly or wrapped in <see cref="Task{TResult}"/> or <see cref="ValueTask{TResult}"/>) is marked,
-/// fails the build when the call is used as a statement or its task is passed on as a plain <see cref="Task"/>.
+/// warns when the call is used as a statement or its task is passed on as a plain <see cref="Task"/>.
 /// </para>
 /// <para>
 /// When applied to a base class, interface, or virtual/interface method, the requirement applies to derived types,

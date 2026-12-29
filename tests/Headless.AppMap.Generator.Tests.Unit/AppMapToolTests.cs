@@ -188,7 +188,7 @@ public sealed class AppMapToolTests : TestBase
                     public string Identity { get; set; }
                     public Type Related { get; set; }
                     public string Member { get; set; }
-                    public bool ConsumedElsewhere { get; set; }
+                    public bool Cached { get; set; }
                     public int Order { get; set; }
                     public Type Owner { get; set; }
                 }
@@ -200,8 +200,8 @@ public sealed class AppMapToolTests : TestBase
             "Shop.Orders",
             """
             [assembly: ModuleManifest(1)]
-            [assembly: ModuleFact("committed-topic", typeof(Shop.Orders.Topics), Identity = "orders", Related = typeof(Shop.Orders.Placed), Member = "Placed", ConsumedElsewhere = true)]
-            [assembly: ModuleFact("signal-topic", typeof(Shop.Orders.Topics), Identity = "a \"b\"\n\\c", Owner = typeof(Shop.Orders.Placed), Order = 2, ConsumedElsewhere = false)]
+            [assembly: ModuleFact("committed-topic", typeof(Shop.Orders.Topics), Identity = "orders", Related = typeof(Shop.Orders.Placed), Member = "Placed", Cached = true)]
+            [assembly: ModuleFact("signal-topic", typeof(Shop.Orders.Topics), Identity = "a \"b\"\n\\c", Owner = typeof(Shop.Orders.Placed), Order = 2, Cached = false)]
             namespace Shop.Orders { class Topics; class Placed; }
             """,
             newer
@@ -216,8 +216,8 @@ public sealed class AppMapToolTests : TestBase
             .EndWith(
                 """
                 Shop.Orders
-                  committed topic "orders": Shop.Orders.Topics.Placed for Shop.Orders.Placed, consumed elsewhere
-                  signal topic "a \"b\"\u000a\\c": Shop.Orders.Topics, not consumed elsewhere, order 2, owner Shop.Orders.Placed
+                  committed topic "orders": Shop.Orders.Topics.Placed for Shop.Orders.Placed, cached
+                  signal topic "a \"b\"\u000a\\c": Shop.Orders.Topics, not cached, order 2, owner Shop.Orders.Placed
 
                 """
             );
