@@ -226,14 +226,35 @@ namespace Tests
         }
 
         [Theory]
-        [InlineData("ar", "/wrapped", "The value value has the wrong size.")]
-        [InlineData("en", "/wrapped", "The value value has the wrong size.")]
-        [InlineData("ar", "/address", "The value value is not an address of this application.")]
-        [InlineData("en", "/address", "The value value is not an address of this application.")]
+        [InlineData(
+            "ar",
+            "/wrapped",
+            "The value value has the wrong size.",
+            "The field Value must be a string or collection type with a minimum length of '2' and maximum length of '5'."
+        )]
+        [InlineData(
+            "en",
+            "/wrapped",
+            "The value value has the wrong size.",
+            "The field Value must be a string or collection type with a minimum length of '2' and maximum length of '5'."
+        )]
+        [InlineData(
+            "ar",
+            "/address",
+            "The value value is not an address of this application.",
+            "The Value field is not a valid fully-qualified http, https, or ftp URL."
+        )]
+        [InlineData(
+            "en",
+            "/address",
+            "The value value is not an address of this application.",
+            "The Value field is not a valid fully-qualified http, https, or ftp URL."
+        )]
         public async Task should_keep_a_shadowing_message_on_a_parameter_named_like_a_member(
             string language,
             string path,
-            string expected
+            string expected,
+            string builtInExpected
         )
         {
             // given - the parameter is "value" and its type has a member of that name with the built-in attribute
@@ -246,7 +267,7 @@ namespace Tests
             // then
             response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
             var (errors, _) = await _ReadProblemAsync(response);
-            errors["value"].Should().Contain(expected);
+            errors["value"].Should().BeEquivalentTo(expected, builtInExpected);
         }
 
         [Theory]
