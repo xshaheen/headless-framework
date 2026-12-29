@@ -294,6 +294,24 @@ namespace Tests
 
         [Theory]
         [InlineData("ar")]
+        [InlineData("ar-EG")]
+        public async Task should_keep_the_message_of_an_unsigned_attribute_in_a_dotnet_namespace(string language)
+        {
+            // given - an application can copy .NET's shared source, so the namespace alone says nothing
+            await using var app = await _StartAsync();
+            using var client = _CreateClient(app, language);
+
+            // when
+            using var response = await client.GetAsync("/copied?value=x", AbortToken);
+
+            // then
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var (errors, _) = await _ReadProblemAsync(response);
+            errors["value"].Should().Equal("The value value is below the application's minimum.");
+        }
+
+        [Theory]
+        [InlineData("ar")]
         [InlineData("en")]
         public async Task should_leave_mvc_model_validation_in_english(string language)
         {
@@ -343,7 +361,8 @@ namespace Tests
                 TypedResults.Ok(value.Value)
             );
             app.MapPost("/address", ([ShadowedAttributes.Url] LocalizedAddress value) => TypedResults.Ok(value.Value));
-            app.MapGet("/emitted", ShadowedAttributes.MicrosoftNamedShadow.Handler);
+            app.MapGet("/emitted", ShadowedAttributes.EmittedShadows.MicrosoftNamed);
+            app.MapGet("/copied", ShadowedAttributes.EmittedShadows.CopiedSharedSource);
             await app.StartAsync(AbortToken);
 
             return app;
@@ -477,24 +496,32 @@ namespace Tests
 namespace Tests.ShadowedAttributes
 {
     /// <summary>
-    /// A <c>MinLengthAttribute</c> that does not derive from the built-in one, emitted into an assembly named like a
-    /// .NET one. The guard covers the whole process, so no other test here may expect Arabic <c>[MinLength]</c> text.
+    /// Attributes that share a built-in name without deriving from the built-in one, each emitted into an unsigned
+    /// assembly of its own. The guard covers the whole process, so no other test here may expect Arabic
+    /// <c>[MinLength]</c> or <c>[RegularExpression]</c> text.
     /// </summary>
-    internal static class MicrosoftNamedShadow
+    internal static class EmittedShadows
     {
-        public static Delegate Handler { get; } = _Emit();
+        /// <summary>A public attribute in an assembly named like a .NET one.</summary>
+        public static Delegate MicrosoftNamed { get; } =
+            _Emit("Microsoft.Headless.Tests.Shadowing", "Shadowing.MinLengthAttribute", TypeAttributes.Public);
 
-        private static Func<string, string> _Emit()
+        /// <summary>An internal attribute in the namespace of a helper that .NET compiles into its packages.</summary>
+        public static Delegate CopiedSharedSource { get; } =
+            _Emit(
+                "Headless.Tests.CopiedSharedSource",
+                "Microsoft.Shared.Data.Validation.RegularExpressionAttribute",
+                TypeAttributes.NotPublic
+            );
+
+        private static Func<string, string> _Emit(string assembly, string attributeType, TypeAttributes visibility)
         {
             var module = AssemblyBuilder
-                .DefineDynamicAssembly(
-                    new AssemblyName("Microsoft.Headless.Tests.Shadowing"),
-                    AssemblyBuilderAccess.Run
-                )
-                .DefineDynamicModule("Shadowing");
-            var attribute = _EmitAttribute(module);
+                .DefineDynamicAssembly(new AssemblyName(assembly), AssemblyBuilderAccess.Run)
+                .DefineDynamicModule(assembly);
+            var attribute = _EmitAttribute(module, attributeType, visibility);
 
-            // public static string Get([MinLength] string value) => value;
+            // public static string Get([attribute] string value) => value;
             var handlers = module.DefineType("Shadowing.Handlers", TypeAttributes.Public);
             var get = handlers.DefineMethod(
                 "Get",
@@ -511,14 +538,10 @@ namespace Tests.ShadowedAttributes
             return handlers.CreateType().GetMethod("Get")!.CreateDelegate<Func<string, string>>();
         }
 
-        private static Type _EmitAttribute(ModuleBuilder module)
+        private static Type _EmitAttribute(ModuleBuilder module, string name, TypeAttributes visibility)
         {
             const BindingFlags protectedInstance = BindingFlags.Instance | BindingFlags.NonPublic;
-            var type = module.DefineType(
-                "Shadowing.MinLengthAttribute",
-                TypeAttributes.Public | TypeAttributes.Sealed,
-                typeof(ValidationAttribute)
-            );
+            var type = module.DefineType(name, visibility | TypeAttributes.Sealed, typeof(ValidationAttribute));
 
             var constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []);
             var body = constructor.GetILGenerator();

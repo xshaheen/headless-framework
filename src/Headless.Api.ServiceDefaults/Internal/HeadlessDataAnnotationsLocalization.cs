@@ -26,8 +26,10 @@ internal static class HeadlessDataAnnotationsLocalization
 {
     private const string _KeySuffix = "_Error";
 
-    // The namespace of a helper that .NET compiles, as internal, into several of its packages.
+    // The namespace of a helper that .NET compiles, as internal, into several of its packages, and the public key token
+    // those packages are signed with.
     private const string _DotNetSharedValidationNamespace = "Microsoft.Shared.Data.Validation";
+    private static readonly byte[] _DotNetPublicKeyToken = Convert.FromHexString("31bf3856ad364e35");
 
     private static readonly FrozenDictionary<string, (Type Attribute, Func<string> Text)> _Messages = new (
         Type Attribute,
@@ -107,6 +109,7 @@ internal static class HeadlessDataAnnotationsLocalization
             return [];
         }
 
+        var isDotNetPackage = assembly.GetName().GetPublicKeyToken().AsSpan().SequenceEqual(_DotNetPublicKeyToken);
         Type?[] types;
 
         try
@@ -125,10 +128,12 @@ internal static class HeadlessDataAnnotationsLocalization
                 && _Messages.TryGetValue(type.Name + _KeySuffix, out var message)
                 && !message.Attribute.IsAssignableFrom(type)
                 // Microsoft.Extensions.Http.Resilience, which these defaults reference, carries such a LengthAttribute.
-                // No application can put it on a request, so counting it would only drop the Arabic [Length] text.
-                // Another internal attribute still counts, because its own assembly can validate with it.
+                // Counting it would only drop the Arabic [Length] text, since nothing outside that package can use it.
+                // The namespace alone does not prove that: an application can copy the helper's source, and its own
+                // internal attribute must count.
                 && !(
-                    !type.IsVisible
+                    isDotNetPackage
+                    && !type.IsVisible
                     && string.Equals(type.Namespace, _DotNetSharedValidationNamespace, StringComparison.Ordinal)
                 )
             )
