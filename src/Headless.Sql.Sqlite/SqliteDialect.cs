@@ -163,9 +163,9 @@ public sealed class SqliteDialect : ISqlDialect
         Argument.IsNotNullOrWhiteSpace(expression);
         Argument.IsNotNullOrWhiteSpace(prefixParameter);
 
-        // SQLite LIKE ignores ASCII case; BINARY >= + substr keeps exact ordinal matching and lets a B-tree index seek
-        // from the prefix lower bound.
-        return $"({expression} >= @{prefixParameter} AND substr({expression}, 1, length(@{prefixParameter})) = @{prefixParameter})";
+        // SQLite LIKE ignores ASCII case; BINARY >= + substr keeps exact ordinal matching even on NOCASE columns and
+        // lets a default BINARY B-tree index seek from the prefix lower bound.
+        return $"({expression} COLLATE BINARY >= @{prefixParameter} AND substr({expression}, 1, length(@{prefixParameter})) = @{prefixParameter})";
     }
 
     public string JsonText(string jsonExpression, string keyParameter)

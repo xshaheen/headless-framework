@@ -1732,29 +1732,24 @@ public abstract class SqlDialectConformanceTests : TestBase
         return applied;
     }
 
-    private async Task<List<string>> _KeysAsync(string table, string limit, Action<DbCommand> bind)
+    private Task<List<string>> _KeysAsync(string table, string limit, Action<DbCommand> bind)
     {
-        await using var connection = await _OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {_Column("Key")} FROM {table} ORDER BY {_Column("Key")} {limit}";
-        bind(command);
-
-        var keys = new List<string>();
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-
-        while (await reader.ReadAsync(AbortToken))
-        {
-            keys.Add(reader.GetString(0));
-        }
-
-        return keys;
+        return _ReadKeysAsync($"SELECT {_Column("Key")} FROM {table} ORDER BY {_Column("Key")} {limit}", bind);
     }
 
-    private async Task<List<string>> _KeysWhereAsync(string table, string whereClause, Action<DbCommand> bind)
+    private Task<List<string>> _KeysWhereAsync(string table, string whereClause, Action<DbCommand> bind)
+    {
+        return _ReadKeysAsync(
+            $"SELECT {_Column("Key")} FROM {table} WHERE {whereClause} ORDER BY {_Column("Key")}",
+            bind
+        );
+    }
+
+    private async Task<List<string>> _ReadKeysAsync(string sql, Action<DbCommand> bind)
     {
         await using var connection = await _OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {_Column("Key")} FROM {table} WHERE {whereClause} ORDER BY {_Column("Key")}";
+        command.CommandText = sql;
         bind(command);
 
         var keys = new List<string>();
