@@ -230,7 +230,14 @@ internal static class JobsRegistrationBuilder
             }
 
             registrations.Add(
-                new(candidate.TypeName, identity, candidate.Function, candidate.Priority, candidate.IsSchedule)
+                new(
+                    candidate.TypeName,
+                    identity,
+                    candidate.Function,
+                    candidate.Priority,
+                    candidate.IsSchedule,
+                    candidate.IsOwnClass
+                )
             );
         }
 

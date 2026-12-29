@@ -24,18 +24,6 @@ internal static class RegistrationDiagnosticDescriptors
 
     private static readonly string[] _CustomTags = [WellKnownDiagnosticTags.Telemetry];
 
-    public static readonly DiagnosticDescriptor UnregisteredNeededClass = new(
-        "HA018",
-        _Resource("UnregisteredNeededClassTitle"),
-        _Resource("UnregisteredNeededClassMessage"),
-        _Category,
-        DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: _Resource("UnregisteredNeededClassMessage"),
-        helpLinkUri: _HelpLinkBase + "ha018",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor UnregisteredRoleClass = new(
         "HA019",
         _Resource("UnregisteredRoleClassTitle"),

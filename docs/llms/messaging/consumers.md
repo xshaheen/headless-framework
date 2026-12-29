@@ -537,7 +537,7 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 
 ## Consumer lifecycle
 
-- Consumers need no DI registration. Each attempt builds the consumer class from the attempt's own DI scope: `GetService<T>()` first, so your own registration of the class, or a decorator, is used with its lifetime, then `ActivatorUtilities.CreateInstance<T>` when the class is not registered. The [generated module registers the plain classes a consumer takes](../core.md#classes-that-your-features-need).
+- Consumers need no DI registration. Each attempt builds the consumer class from the attempt's own DI scope: `GetService<T>()` first, so your own registration of the class, or a decorator, is used with its lifetime, then `ActivatorUtilities.CreateInstance<T>` when the class is not registered. Register custom services that a consumer takes explicitly in DI.
 - The dispatcher disposes only an instance it constructed. A container-resolved instance belongs to its scope or container.
 - A registered singleton consumer is shared by concurrent deliveries, so make it thread-safe.
 - `IConsumerLifecycle` runs per attempt on that instance. Do not use it for application startup or shutdown.

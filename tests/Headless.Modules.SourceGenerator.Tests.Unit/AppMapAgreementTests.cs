@@ -24,7 +24,7 @@ public sealed class AppMapAgreementTests : TestBase
         "request-handler",
         "request-sent",
         "responder",
-        "service",
+        "validator",
     ];
 
     [Fact]
@@ -73,14 +73,14 @@ public sealed class AppMapAgreementTests : TestBase
                 [assembly: ModuleManifest(1, Module = typeof(Written.AppModule))]
                 [assembly: ModuleFact("module-added", typeof(Orders.AppModule))]
                 [assembly: ModuleFact("module-added", typeof(Written.AppModule))]
-                [assembly: ModuleFact("service", typeof(Written.Open<>.Row<,>), Identity = "a", Related = typeof(nint?[]))]
-                [assembly: ModuleFact("service", typeof(Written.Open<uint>.Row<long, object>[][,]))]
-                [assembly: ModuleFact("service", typeof(((int, int, int, int, int, int), (int, int, int, int, int, int), (int, int, int, int, int, int), string)))]
-                [assembly: ModuleFact("service", null!)]
+                [assembly: ModuleFact("validator", typeof(Written.Open<>.Row<,>), Identity = "a", Related = typeof(nint?[]))]
+                [assembly: ModuleFact("validator", typeof(Written.Open<uint>.Row<long, object>[][,]))]
+                [assembly: ModuleFact("validator", typeof(((int, int, int, int, int, int), (int, int, int, int, int, int), (int, int, int, int, int, int), string)))]
+                [assembly: ModuleFact("validator", null!)]
                 [assembly: ModuleFact("job", typeof(string), Identity = null, Related = null)]
-                [assembly: ModuleFacts("service", typeof(Written.Open<>.Row<,>), typeof(int?[]), null!, typeof(string))]
-                [assembly: ModuleFacts("service")]
-                [assembly: ModuleFacts("service", null!)]
+                [assembly: ModuleFacts("validator", typeof(Written.Open<>.Row<,>), typeof(int?[]), null!, typeof(string))]
+                [assembly: ModuleFacts("validator")]
+                [assembly: ModuleFacts("validator", null!)]
                 [assembly: ModuleFacts("nobody-asks", typeof(string))]
                 [assembly: ModuleFactPairs("request-handler", typeof(Orders.Place), typeof(string), typeof(Orders.Find), typeof(Written.Open<int>))]
                 [assembly: ModuleFactPairs("request-handler", null!, typeof(string), typeof(long), null!)]

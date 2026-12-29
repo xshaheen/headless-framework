@@ -25,11 +25,7 @@ internal sealed class ValidatorSection : ModuleSection
             .Join(context.AssemblyName)
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
-    /// <summary>
-    /// Whether the module registers <paramref name="validator"/>. It leaves out one that the project makes itself, with
-    /// arguments that the module does not know.
-    /// </summary>
-    public static bool IsRegistered(Validator validator, ILookup<string, HandRegistration> byHand) =>
+    private static bool _IsRegistered(Validator validator, ILookup<string, HandRegistration> byHand) =>
         validator.Problem is null && !byHand[validator.ClassName].Any(hand => hand.Makes(Validator.Contract));
 
     private static SectionOutput _Create(
@@ -56,7 +52,7 @@ internal sealed class ValidatorSection : ModuleSection
                 .ThenBy(validator => validator.TypeName, StringComparer.Ordinal)
         )
         {
-            if (IsRegistered(validator, byHand))
+            if (_IsRegistered(validator, byHand))
             {
                 registered.Add(validator);
             }

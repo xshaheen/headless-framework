@@ -120,7 +120,7 @@ internal static class HandRegistrationScan
         {
             foreach (var type in _NamedTypes(arguments, typeArguments))
             {
-                _Add(SyntaxNames.Bind(model, type), service: null, HandRegistrationSource.Unknown, isSingleton: false);
+                _Add(SyntaxNames.Bind(model, type), service: null, HandRegistrationSource.Unknown);
             }
         }
 
@@ -131,11 +131,6 @@ internal static class HandRegistrationScan
             SeparatedSyntaxList<TypeSyntax> typeArguments
         )
         {
-            var isSingleton =
-                (
-                    call is not null
-                    && SyntaxNames.MethodOf(call)!.Identifier.ValueText.EndsWith("Singleton", StringComparison.Ordinal)
-                ) || arguments.Any(argument => _IsLifetime(argument.Expression, "Singleton"));
             var isStatic =
                 call?.Expression is MemberAccessExpressionSyntax access
                 && _Extensions.Contains(SyntaxNames.LastPartOf(access.Expression), StringComparer.Ordinal);
@@ -156,14 +151,14 @@ internal static class HandRegistrationScan
             {
                 var type = SyntaxNames.Bind(model, syntax);
                 service ??= type;
-                _Add(type, service, source, isSingleton);
+                _Add(type, service, source);
             }
 
             var before = Found.Count;
 
             foreach (var expression in made)
             {
-                _ReadMade(expression, service, isSingleton);
+                _ReadMade(expression, service);
             }
 
             // Only the compiler knows the type of AddSingleton(settings) or AddScoped(Create).
@@ -175,7 +170,7 @@ internal static class HandRegistrationScan
                 )
                 {
                     service ??= type;
-                    _Add(type, service, source, isSingleton);
+                    _Add(type, service, source);
                 }
             }
         }
@@ -196,26 +191,21 @@ internal static class HandRegistrationScan
                     .Select(type => type.Type)
             );
 
-        private void _ReadMade(ExpressionSyntax expression, ITypeSymbol? service, bool isSingleton)
+        private void _ReadMade(ExpressionSyntax expression, ITypeSymbol? service)
         {
             foreach (var result in _ResultsOf(expression))
             {
                 switch (result)
                 {
                     case ObjectCreationExpressionSyntax creation:
-                        _Add(SyntaxNames.Bind(model, creation.Type), service, HandRegistrationSource.Code, isSingleton);
+                        _Add(SyntaxNames.Bind(model, creation.Type), service, HandRegistrationSource.Code);
                         break;
                     // Pricing pricing = new(clock); elsewhere the call names the type of new(...) itself.
                     case ImplicitObjectCreationExpressionSyntax
                     {
                         Parent: EqualsValueClauseSyntax { Parent.Parent: VariableDeclarationSyntax declaration }
                     }:
-                        _Add(
-                            SyntaxNames.Bind(model, declaration.Type),
-                            service,
-                            HandRegistrationSource.Code,
-                            isSingleton
-                        );
+                        _Add(SyntaxNames.Bind(model, declaration.Type), service, HandRegistrationSource.Code);
                         break;
                     // ActivatorUtilities.CreateInstance<Pricing>(provider)
                     case InvocationExpressionSyntax call
@@ -224,8 +214,7 @@ internal static class HandRegistrationScan
                         _Add(
                             SyntaxNames.Bind(model, create.TypeArgumentList.Arguments[0]),
                             service,
-                            HandRegistrationSource.Code,
-                            isSingleton
+                            HandRegistrationSource.Code
                         );
                         break;
                     // provider.GetRequiredService<Pricing>() uses a registration and makes none.
@@ -238,12 +227,7 @@ internal static class HandRegistrationScan
                     // AddSingleton<IValidator<Order>>(rules) and a factory that returns Create(). Few calls end here, and
                     // only the compiler knows the type.
                     case InvocationExpressionSyntax or IdentifierNameSyntax or MemberAccessExpressionSyntax:
-                        _Add(
-                            model.GetTypeInfo(result, cancellationToken).Type,
-                            service,
-                            HandRegistrationSource.Code,
-                            isSingleton
-                        );
+                        _Add(model.GetTypeInfo(result, cancellationToken).Type, service, HandRegistrationSource.Code);
                         break;
                 }
             }
@@ -288,7 +272,7 @@ internal static class HandRegistrationScan
                 )
                 ?.Initializer?.Value;
 
-        private void _Add(ITypeSymbol? type, ITypeSymbol? service, HandRegistrationSource source, bool isSingleton)
+        private void _Add(ITypeSymbol? type, ITypeSymbol? service, HandRegistrationSource source)
         {
             if (
                 type is INamedTypeSymbol { TypeKind: TypeKind.Class } named
@@ -300,7 +284,7 @@ internal static class HandRegistrationScan
                         ? ClassNames.MetadataNameOf(other)
                         : null;
 
-                Found.Add(new HandRegistration(ClassNames.MetadataNameOf(named), behind, source, isSingleton));
+                Found.Add(new HandRegistration(ClassNames.MetadataNameOf(named), behind, source));
             }
         }
     }

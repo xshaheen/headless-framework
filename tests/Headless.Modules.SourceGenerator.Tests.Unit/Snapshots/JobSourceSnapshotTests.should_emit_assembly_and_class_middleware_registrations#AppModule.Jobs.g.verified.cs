@@ -16,6 +16,12 @@ namespace Jobs.SourceGenerator.Tests
     {
         private static void RegisterJobs(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
         {
+            global::Headless.Hosting.ModuleServices.AddMissing(
+                services,
+                global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Scoped<global::Demo.Middleware.GlobalSchedule, global::Demo.Middleware.GlobalSchedule>(),
+                global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Scoped<global::Demo.Middleware.GlobalExecute, global::Demo.Middleware.GlobalExecute>(),
+                global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Scoped<global::Demo.Middleware.LocalExecute, global::Demo.Middleware.LocalExecute>()
+            );
             global::Headless.Jobs.JobsContributionExtensions.ConfigureJobs(services, static jobs => jobs.AddModule<AppModule>());
         }
 

@@ -24,7 +24,6 @@ namespace Orders.Api
         {
             RegisterValidators(services);
             RegisterDefinitionProviders(services);
-            RegisterNeededClasses(services);
         }
     }
 }

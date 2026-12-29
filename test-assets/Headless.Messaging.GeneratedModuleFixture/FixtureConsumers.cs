@@ -22,7 +22,6 @@ public static class FixtureTopics
 }
 
 /// <summary>Records what the generated dispatchers did, so a test can see each consumer ran with its dependencies.</summary>
-#pragma warning disable HA018 // The test that loads this module registers the probe, to read what it recorded.
 public sealed class FixtureProbe
 {
     private readonly Lock _lock = new();
@@ -48,7 +47,6 @@ public sealed class FixtureProbe
         }
     }
 }
-#pragma warning restore HA018
 
 [BusConsumer(Identity, EveryInstance = true)]
 public sealed class InvoiceProjection(FixtureProbe probe)

@@ -21,9 +21,9 @@ internal enum MiddlewarePlacement
 /// <c>[Job]</c> identity of the decorated class for class placement.
 /// </param>
 /// <param name="TypeIdentity">The middleware's metadata identity, prefixed with the assembly name when registered.</param>
-/// <param name="OwnClassName">
-/// The metadata name that finds the middleware in a later compilation, or <see langword="null"/> when it is an interface
-/// or belongs to another assembly.
+/// <param name="IsOwnClass">
+/// <see langword="true"/> when the middleware is a class of this project, which is the only kind the module adds to the
+/// container.
 /// </param>
 /// <param name="ImplementsInterface">
 /// <see langword="false"/> when the type does not implement the stage interface; the generic constraint already
@@ -37,7 +37,7 @@ internal sealed record MiddlewareDeclarationModel(
     string TypeName,
     string TypeDisplayName,
     string TypeIdentity,
-    string? OwnClassName,
+    bool IsOwnClass,
     bool IsAccessible,
     bool ImplementsInterface,
     LocationInfo? Location
@@ -53,10 +53,15 @@ internal sealed record MiddlewareResult(
 );
 
 /// <summary>A resolved, de-duplicated middleware registration.</summary>
+/// <remarks>
+/// <c>IsOwnClass</c> is <see langword="true"/> when the middleware is a class of this project, which is the only kind the
+/// module adds to the container. The classes of other assemblies and interfaces are the business of whoever owns them.
+/// </remarks>
 internal sealed record MiddlewareRegistrationModel(
     string TypeName,
     string Identity,
     string? Function,
     int Priority,
-    bool IsSchedule
+    bool IsSchedule,
+    bool IsOwnClass
 );

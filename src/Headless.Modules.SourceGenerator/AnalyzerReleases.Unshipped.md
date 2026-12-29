@@ -14,7 +14,6 @@ HA014   | Headless.Modules.SourceGenerator | Error | Generic domain event handle
 HA015   | Headless.Modules.SourceGenerator | Error | Domain event handler or its event is inaccessible to generated code
 HA016   | Headless.Modules.SourceGenerator | Error | Struct as a domain event or a domain event handler
 HA017   | Headless.Modules.SourceGenerator | Error | Domain event handler of an abstract class, an interface, or object, which never runs
-HA018   | Headless.Modules.SourceGenerator | Warning | Class that a role class needs is not registered, and is not safe to register as scoped
 HA019   | Headless.Modules.SourceGenerator | Warning | Request validator or definition provider that the module cannot register
 HA020   | Headless.Modules.SourceGenerator | Error | Two projects of the host own one job, consumer, queue message, or request
 HA021   | Headless.Modules.SourceGenerator | Error | Module of the host or of a reference that nobody adds

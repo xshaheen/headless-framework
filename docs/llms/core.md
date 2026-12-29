@@ -106,14 +106,13 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | --- | --- |
 | `IEndpointGroup` | [Endpoint groups](api/minimal-api.md#endpoint-groups) |
 | `IRequestHandler<TRequest>`, `IRequestHandler<TRequest, TResponse>` | [Mediator](mediator.md#headlessmediator) |
-| `IJob` or `IJob<TArgs>`, with `[Job]` | [Jobs](jobs/declaring.md#register-jobs) |
+| `IJob` or `IJob<TArgs>`, with `[Job]`, and any `[JobScheduleMiddleware<T>]` or `[JobExecuteMiddleware<T>]` class of the project | [Jobs](jobs/declaring.md#register-jobs) |
 | `IConsume<T>`, `IConsumeBatch<T>`, or `IRespond<TRequest, TResponse>`, with `[BusConsumer]` or `[QueueConsumer]` | [Message consumers](messaging/consumers.md#modules-and-registration) |
 | `IDomainEventHandler<TPayload>` | [Dispatching domain events](#dispatching-domain-events) |
 | FluentValidation's `IValidator<T>` | [Validators and definition providers](#validators-and-definition-providers) |
 | `IPermissionDefinitionProvider`, `ISettingDefinitionProvider`, `IFeatureDefinitionProvider` | [Validators and definition providers](#validators-and-definition-providers) |
-| None of these, but a class with a role takes it in its constructor | [Classes that your features need](#classes-that-your-features-need) |
 
-It also passes on each permission, setting, and feature key that the project declares. See [Keys that nothing defines](#keys-that-nothing-defines).
+It also passes on each permission, setting, and feature key that the project declares; see [Keys that nothing defines](#keys-that-nothing-defines). It registers framework roles only: register custom application services and plain helper classes explicitly in DI.
 
 Add the module of each such project once, before the application is built:
 
@@ -139,7 +138,7 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
 - The `ModuleManifest`, `ModuleFact`, `ModuleFacts`, and `ModuleFactPairs` attributes the build adds to the assembly are for build tools: the [host checks](#host-checks) and the [app map](#app-map). The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA019](diagnostics.md#ha019) names a validator or definition provider that the module cannot register. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class or key.
 
@@ -261,26 +260,6 @@ No definition provider defines a permission that the code declares:
 - **With definitions in the database** (`IsDynamicPermissionStoreEnabled`, `IsDynamicSettingStoreEnabled`, `IsDynamicFeatureStoreEnabled`), another application may define the key, and the start does not read the database to find out. The host starts. Once the [warm-up](utilities.md#warm-up) has loaded the stored definitions, it logs the same text as a warning: event `UndefinedPermissionKeys`, `UndefinedSettingKeys`, or `UndefinedFeatureKeys`. The `check` verb runs no warm-up, so it does not show the warning.
 
 **Verify:** delete one definition and run `dotnet app.dll check`. It exits 1 and names the field.
-
-### Classes that your features need
-
-A handler often takes a class that has no role, such as `OrderPricing`. The module registers that class as scoped, and every class it takes in turn, when one object for each request does the same as any other lifetime:
-
-- It is a class of the same project, not abstract, not generic, not a record, and generated code can name it.
-- It has one public constructor. No parameter is a value, a `string`, an `HttpClient`, a delegate, a `Lazy<T>`, an array, or a keyed class.
-- All it keeps is its constructor parameters, in fields that cannot change. The same holds for its base classes, and a base class of another project never qualifies.
-- Its constructor does nothing but keep the parameters and check them for `null`.
-- It does not lock itself with `lock (this)`.
-- It is not `IDisposable`, `IAsyncDisposable`, `IHostedService`, or `IInitializer`.
-
-A class that breaks a rule, such as one with a counter or a cached token, is reported as [HA018](diagnostics.md#ha018) and not registered, because only you know which lifetime it needs. A `DbContext` parameter breaks no rule, and the module neither registers nor reports a `DbContext`: `AddDbContext` does that, often in another project.
-
-- **Your own registration of the class as itself wins**, before or after the module, with any lifetime. Only a `TryAdd…` call after the module adds nothing, because the module's line is already there.
-- **A singleton takes no scoped class.** So the module does not register what a definition provider takes, nor what a class takes that you registered with `AddSingleton<OrderPricing>()`. HA018 names the `AddSingleton` line to add.
-- **A registration behind an interface is not enough.** After `AddScoped<IPricing, OrderPricing>()`, a constructor that takes `OrderPricing` still gets nothing. The module adds no second object beside yours, and HA018 reports the class.
-- **A handler with several public constructors decides nothing.** The container picks one when the application runs, so the module neither registers nor reports what they take. Register those classes by hand.
-- **The module starts from** request handlers, request behaviors, domain event handlers, jobs, job middleware (itself included, when [an attribute names it](jobs/declaring.md#middleware)), message consumers and responders, validators, definition providers, and parameters with `[FromServices]`. It does not look at message middleware, which the application registers by hand with a call such as `AddBusConsumeMiddleware<T>()`. Nor does it look at MVC controllers, or at an endpoint parameter without the attribute, because that may be the body. Register what only those need by hand.
-- **A class of another project belongs to the module of that project**, which registers it when a class with a role there needs it. When only your project needs it, register it by hand.
 
 ### Build rules
 

@@ -12,12 +12,6 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="UnregisteredNeededClassTitle" xml:space="preserve">
-    <value>Needed class that is not registered</value>
-  </data>
-  <data name="UnregisteredNeededClassMessage" xml:space="preserve">
-    <value>The class '{0}' is needed by '{1}' and nothing registers it: the module registers a class as scoped only when that cannot change what it does, and {2}; register it with the lifetime it needs, with {3}</value>
-  </data>
   <data name="UnregisteredRoleClassTitle" xml:space="preserve">
     <value>Validator or definition provider that is not registered</value>
   </data>
