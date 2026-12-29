@@ -541,9 +541,7 @@ internal sealed partial class IdempotencyMiddleware(
             {
                 try
                 {
-                    // CancellationToken.None: the handler already succeeded, so a client disconnect must not turn its
-                    // response into an unreplayable one.
-                    await context.Response.StartAsync(CancellationToken.None).ConfigureAwait(false);
+                    await _StartResponseAsync(context).ConfigureAwait(false);
                 }
 #pragma warning disable CA1031 // A failed start is settled below like a failed flush, before propagating.
                 catch (Exception ex)
@@ -651,6 +649,32 @@ internal sealed partial class IdempotencyMiddleware(
         {
             captureBodyFeature?.AbortWriter();
             captureStream.ReturnBuffer();
+        }
+    }
+
+    private static async Task _StartResponseAsync(HttpContext context)
+    {
+        // CancellationToken.None: the handler already succeeded, so a client disconnect must not turn its response
+        // into an unreplayable one.
+        if (context.Response.StatusCode is not (StatusCodes.Status204NoContent or StatusCodes.Status205ResetContent))
+        {
+            await context.Response.StartAsync(CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
+        // Response compression picks its encoder as the response starts, from the Content-Type alone, and later writes
+        // that encoder's trailer, which the server rejects on a status that cannot have a body. With nothing accepted,
+        // it picks none.
+        var acceptEncoding = context.Request.Headers.AcceptEncoding;
+        context.Request.Headers.AcceptEncoding = StringValues.Empty;
+
+        try
+        {
+            await context.Response.StartAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            context.Request.Headers.AcceptEncoding = acceptEncoding;
         }
     }
 

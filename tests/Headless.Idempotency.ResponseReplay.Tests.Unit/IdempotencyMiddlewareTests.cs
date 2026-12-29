@@ -2109,6 +2109,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
 
         public async Task StartAsync(CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             StartCount++;
             StartToken = cancellationToken;
 
