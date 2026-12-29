@@ -240,6 +240,38 @@ public sealed class SetIfHigherLowerTests(RedisCacheFixture fixture) : RedisCach
         result.Should().Be(50.5); // 100.75 - 50.25, returned via tostring(d)
     }
 
+    [Fact]
+    public async Task should_not_overflow_double_difference_above_int64_max()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var higherKey = Faker.Random.AlphaNumeric(10);
+        var lowerKey = Faker.Random.AlphaNumeric(11);
+        await cache.SetIfHigherAsync(higherKey, 0.0, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetIfLowerAsync(lowerKey, 0.0, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when - whole-number double differences >= 2^63 must not overflow Lua string.format('%d', d)
+        var higherDiff = await cache.SetIfHigherAsync(higherKey, 1e20, TimeSpan.FromMinutes(5), AbortToken);
+        var lowerDiff = await cache.SetIfLowerAsync(lowerKey, -1e20, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        higherDiff.Should().Be(1e20);
+        lowerDiff.Should().Be(1e20);
+
+        // and - finite double difference overflowing to +Infinity must return PositiveInfinity, not FormatException
+        var infHigherKey = Faker.Random.AlphaNumeric(12);
+        var infLowerKey = Faker.Random.AlphaNumeric(13);
+        await cache.SetIfHigherAsync(infHigherKey, -1e308, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetIfLowerAsync(infLowerKey, 1e308, TimeSpan.FromMinutes(5), AbortToken);
+
+        var infHigherDiff = await cache.SetIfHigherAsync(infHigherKey, 1e308, TimeSpan.FromMinutes(5), AbortToken);
+        var infLowerDiff = await cache.SetIfLowerAsync(infLowerKey, -1e308, TimeSpan.FromMinutes(5), AbortToken);
+
+        double.IsPositiveInfinity(infHigherDiff).Should().BeTrue();
+        double.IsPositiveInfinity(infLowerDiff).Should().BeTrue();
+    }
+
     #endregion
 
     #region Mixed numeric types (#590)

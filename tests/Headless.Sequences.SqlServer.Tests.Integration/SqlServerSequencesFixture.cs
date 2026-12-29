@@ -19,7 +19,6 @@ namespace Tests;
 /// beside them in the same database would wait on. Every collection gets its own instance of this fixture, and so its
 /// own pair of databases on the shared server, which lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerSequencesFixture
     : HeadlessSqlServerFixture,
@@ -56,6 +55,16 @@ public sealed class SqlServerSequencesFixture
     public DbConnection CreateOtherDatabaseConnection()
     {
         return new SqlConnection(OtherDatabaseConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

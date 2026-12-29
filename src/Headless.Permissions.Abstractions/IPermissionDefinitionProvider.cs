@@ -3,9 +3,9 @@
 namespace Headless.Permissions;
 
 /// <summary>
-/// Contributes permission groups and permissions to the framework's static definition set. Implement this
-/// in your application and register it with <c>AddPermissionDefinitionProvider&lt;T&gt;()</c>; the framework
-/// invokes <see cref="Define"/> once during static-store initialization.
+/// Contributes permission groups and permissions to the framework's static definition set. Implement this in your
+/// application; the module generated for the project registers it, and the framework invokes <see cref="Define"/> once
+/// during static-store initialization.
 /// </summary>
 public interface IPermissionDefinitionProvider
 {

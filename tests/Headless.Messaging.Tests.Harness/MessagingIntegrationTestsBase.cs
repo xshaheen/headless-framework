@@ -21,7 +21,6 @@ namespace Tests;
 /// Builds and bootstraps the messaging host the integration suite runs against. Classes that only need a
 /// bootstrapped transport-plus-storage stack derive from this directly so they do not inherit the suite's cases.
 /// </summary>
-[PublicAPI]
 public abstract class MessagingIntegrationHostTestsBase : TestBase
 {
     private ServiceProvider? _serviceProvider;
@@ -146,24 +145,24 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<TestMessage>("test-message", MessageLanes.Both);
-            messaging.Message<FailingTestMessage>("failing-message", MessageLanes.Both);
-            messaging.Message<CallbackRequestMessage>("callback-request", MessageLanes.Both);
-            messaging.Message<CallbackQueueRequestMessage>("callback-queue-request", MessageLanes.Both);
-            messaging.Message<CallbackFailureRequestMessage>("callback-failure-request", MessageLanes.Both);
-            messaging.Message<FanOutRequestMessage>("fanout-request", MessageLanes.Both);
-            messaging.Message<IsolationRequestMessage>("isolation-request", MessageLanes.Both);
-            messaging.Message<ChainRequestMessage>("chain-request", MessageLanes.Both);
-            messaging.Message<CallbackResponse>("callback-response", MessageLanes.Both);
-            messaging.Message<ConcreteCallbackResponse>("callback-contract-response", MessageLanes.Both);
-            messaging.Message<RewrittenCallbackResponse>("rewritten-callback-response", MessageLanes.Both);
-            messaging.Message<FanOutResponse>("fanout-response", MessageLanes.Both);
-            messaging.Message<IsolationKeepResponse>("isolation-callback", MessageLanes.Both);
-            messaging.Message<IsolationRewriteResponse>("isolation-rewritten-callback", MessageLanes.Both);
-            messaging.Message<ChainIntermediateResponse>("chain-intermediate-callback", MessageLanes.Both);
-            messaging.Message<ChainFinalResponse>("chain-final-callback", MessageLanes.Both);
-            messaging.Message<BacklogMessage>("backlog-message", MessageLanes.Both);
-            messaging.Message<TerminalFailureMessage>("terminal-failure", MessageLanes.Both);
+            messaging.Message(TestMessage.Topic, MessageLanes.Both);
+            messaging.Message(FailingTestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackQueueRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackFailureRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(FanOutRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(IsolationRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(ChainRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(ConcreteCallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(RewrittenCallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(FanOutResponse.Topic, MessageLanes.Both);
+            messaging.Message(IsolationKeepResponse.Topic, MessageLanes.Both);
+            messaging.Message(IsolationRewriteResponse.Topic, MessageLanes.Both);
+            messaging.Message(ChainIntermediateResponse.Topic, MessageLanes.Both);
+            messaging.Message(ChainFinalResponse.Topic, MessageLanes.Both);
+            messaging.Message(BacklogMessage.Topic, MessageLanes.Both);
+            messaging.Message(TerminalFailureMessage.Topic, MessageLanes.Both);
 
             if (Lane == MessageLane.Bus)
             {
@@ -321,23 +320,15 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
     {
         return Lane == MessageLane.Bus
             ? Publisher.PublishAsync(
+                SignalTopic.FromRuntimeName<T>(messageName),
                 message,
-                new PublishOptions
-                {
-                    MessageName = messageName,
-                    MessageId = messageId,
-                    DeliveryMode = deliveryMode,
-                },
+                new PublishOptions { MessageId = messageId, DeliveryMode = deliveryMode },
                 AbortToken
             )
             : QueuePublisher.EnqueueAsync(
+                SignalTopic.FromRuntimeName<T>(messageName),
                 message,
-                new QueueOptions
-                {
-                    MessageName = messageName,
-                    MessageId = messageId,
-                    DeliveryMode = deliveryMode,
-                },
+                new QueueOptions { MessageId = messageId, DeliveryMode = deliveryMode },
                 AbortToken
             );
     }
@@ -351,7 +342,6 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
 }
 
 /// <summary>Base class for full pub-sub cycle integration tests with DI setup (transport + storage).</summary>
-[PublicAPI]
 public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrationHostTestsBase
 {
     public virtual async Task should_publish_and_consume_message_end_to_end()
@@ -819,12 +809,13 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     protected abstract DbConnection CreateStorageConnection();
 
     /// <summary>
-    /// Begins a unit of work that owns a transaction on <paramref name="connection"/>, the way an application enlists
+    /// Runs a unit of work that owns a transaction on <paramref name="connection"/>, the way an application enlists
     /// its own writes on the messaging database.
     /// </summary>
-    protected abstract ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
+    protected abstract Task RunUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     );
 
@@ -844,16 +835,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var message = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "CommittedUnit" };
         await using var connection = CreateStorageConnection();
         await connection.OpenAsync(AbortToken);
-        await using var unit = await BeginUnitOfWorkAsync(
-            ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
-            connection,
-            AbortToken
-        );
+        var sentBeforeCommit = false;
 
         // when
-        await _PublishInUnitAsync(unit, message);
-        var sentBeforeCommit = await subscriber.WaitForMessageAsync(_NoDuplicateWindow, AbortToken);
-        await unit.CompleteAsync(AbortToken);
+        await RunUnitOfWorkAsync(
+            ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async unit =>
+            {
+                await _PublishInUnitAsync(unit, message);
+                sentBeforeCommit = await subscriber.WaitForMessageAsync(_NoDuplicateWindow, AbortToken);
+            },
+            AbortToken
+        );
 
         // then
         sentBeforeCommit.Should().BeFalse("the relay sends an enlisted row only after its unit commits");
@@ -875,20 +869,23 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var subscriber = _GetFreshSubscriber();
         var rolledBack = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "RolledBackUnit" };
         var sentinel = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "AfterRollback" };
-        PublishReceipt receipt;
+        var receipt = default(PublishReceipt)!;
 
         await using (var connection = CreateStorageConnection())
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await BeginUnitOfWorkAsync(
-                ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
-                connection,
-                AbortToken
-            );
 
             // when
-            receipt = await _PublishInUnitAsync(unit, rolledBack);
-            await unit.RollbackAsync();
+            await RunUnitOfWorkAsync(
+                ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async unit =>
+                {
+                    receipt = await _PublishInUnitAsync(unit, rolledBack);
+                    await unit.RollbackAsync();
+                },
+                AbortToken
+            );
         }
 
         // A message published after the rollback marks the point by which a leaked row would have been relayed too.
@@ -1197,11 +1194,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
 
     private Task<PublishReceipt> _PublishInUnitAsync(IUnitOfWork unit, TestMessage message)
     {
-        var options = new OutboxOptions { MessageName = "test-message" };
+        var options = new OutboxOptions();
 
         return Lane == MessageLane.Bus
-            ? unit.Outbox.PublishAsync(message, options, AbortToken)
-            : unit.Outbox.EnqueueAsync(message, options, AbortToken);
+            ? unit.Outbox.PublishAsync(TestMessage.Topic, message, options, AbortToken)
+            : unit.Outbox.EnqueueAsync(TestMessage.Topic, message, options, AbortToken);
     }
 
     private Task<MessageView?> _WaitForReceivedRowAsync(
@@ -1241,10 +1238,10 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     )
         where T : class =>
         Publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<T>(messageName),
             message,
             new PublishOptions
             {
-                MessageName = messageName,
                 CallbackName = callbackName,
                 MessageId = messageId,
                 Headers = headers,
@@ -1257,11 +1254,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     private Task _EnqueueDurableCallbackAsync<T>(T message, string messageId, string messageName, string callbackName)
         where T : class =>
         QueuePublisher.EnqueueAsync(
+            SignalTopic.FromRuntimeName<T>(messageName),
             message,
             new QueueOptions
             {
                 MessageId = messageId,
-                MessageName = messageName,
                 CallbackName = callbackName,
                 DeliveryMode = DeliveryMode.Durable,
             },
@@ -1434,7 +1431,6 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
 }
 
 /// <summary>Test subscriber that always throws to test exception handling and retries.</summary>
-[PublicAPI]
 public sealed class FailingTestSubscriber : IConsume<FailingTestMessage>
 {
     private readonly Lock _lock = new();

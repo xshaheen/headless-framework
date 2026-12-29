@@ -13,7 +13,6 @@ namespace Headless.Messaging.Storage.SqlServer;
 /// holds the messaging tables is not here: it belongs to the feature, on
 /// <see cref="Headless.Messaging.MessagingStorageOptions"/>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class SqlServerMessagingOptions
 {
@@ -37,7 +36,10 @@ public sealed class SqlServerMessagingOptions
     /// <remarks>
     /// When <see langword="false" />, the storage declares the <c>Durable</c> guarantee, durable consumers need
     /// <c>MessagingOptions.MinimumInboxGuarantee = InboxGuarantee.Durable</c> to start, and they run with no unit of
-    /// work. An attempt holds one pooled connection and an open transaction while its handler runs. An additional
+    /// work. When <see langword="true" />, a handler that calls <c>IUnitOfWorkFactory.RunAsync(db, …)</c> or saves a
+    /// <c>HeadlessDbContext</c> outside that transaction throws <see cref="InvalidOperationException" />, because the
+    /// write would commit apart from the inbox row; the EF Core storage commits both together.
+    /// An attempt holds one pooled connection and an open transaction while its handler runs. An additional
     /// outbox (<c>AddOutbox(name).UseSqlServer(...)</c>) ignores this setting.
     /// </remarks>
     public bool EnableTransactionalInbox { get; set; } = true;
@@ -79,6 +81,10 @@ internal sealed class SqlServerMessagingOptionsValidator : AbstractValidator<Sql
                     + "Configure via UseSqlServer(connectionString) or UseSqlServer(options => options.ConnectionString = ...)"
             );
 
-        RuleFor(x => x.LeaseHolderMaxLength).GreaterThanOrEqualTo(DataStorageConstants.MinimumLeaseHolderMaxLength);
+        RuleFor(x => x.LeaseHolderMaxLength)
+            .InclusiveBetween(
+                DataStorageConstants.MinimumLeaseHolderMaxLength,
+                DataStorageConstants.MaximumLeaseHolderMaxLength
+            );
     }
 }

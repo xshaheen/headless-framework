@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe presentation table section that groups content blocks with optional background color, border, rounded
 /// corners, and padding split onto the inner cell for Outlook compatibility.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailSection : HtmlComponentBase
 {
     [CascadingParameter]

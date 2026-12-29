@@ -11,14 +11,12 @@ using Xunit;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerTabularFixture : SqlServerTabularFixtureBase, ICollectionFixture<SqlServerTabularFixture>
 {
     public override bool ReadCommittedSnapshot => false;
 }
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerRcsiTabularFixture
     : SqlServerTabularFixtureBase,
@@ -30,6 +28,7 @@ public sealed class SqlServerRcsiTabularFixture
 public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, ITabularImportFixture
 {
     private const string _Table = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRuns]";
+    private const string _RowResultsTable = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRowResults]";
 
     public abstract bool ReadCommittedSnapshot { get; }
 
@@ -55,6 +54,14 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
     public void ConfigureTabular(HeadlessTabularImportsSetupBuilder setup)
     {
         setup.UseSqlServer(PooledConnectionString);
+    }
+
+    public async Task ResetAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand($"DELETE FROM {_RowResultsTable}; DELETE FROM {_Table};", connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task AdvanceStoreClockAsync(
@@ -83,13 +90,36 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        foreach (var (tenantId, importId) in runs)
+        {
+            await using var command = new SqlCommand(
+                $"UPDATE {_Table} SET [UpdatedAt] = {_Shifted("[UpdatedAt]")} WHERE [TenantId] = @tenant AND [ImportId] = @importId;",
+                connection
+            );
+            command.Parameters.Add(new SqlParameter("tenant", SqlDbType.NVarChar, 128) { Value = tenantId });
+            command.Parameters.Add(new SqlParameter("importId", SqlDbType.NVarChar, 128) { Value = importId });
+            _AddShift(command, by);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
 
-    public ValueTask<IUnitOfWork> BeginOwnedAsync(
+    public Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((SqlConnection)connection!, cancellationToken);
+    ) => factory.RunAsync((SqlConnection)connection!, (unit, _) => operation(unit), cancellationToken);
 
     private static string _Shifted(string column) =>
         $"DATEADD(nanosecond, -@ns, DATEADD(second, -@s, DATEADD(day, -@d, {column})))";

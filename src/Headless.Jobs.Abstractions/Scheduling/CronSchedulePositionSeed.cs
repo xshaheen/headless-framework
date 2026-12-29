@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// encounter's instant — so every tick between creation and the first poll is silently dropped rather than resolved by
 /// the definition's own missed-run policy (#817). Seeding closes that window by making creation itself the anchor.
 /// </remarks>
-[PublicAPI]
 public readonly record struct CronSchedulePositionSeed
 {
     /// <summary>The watermark: the UTC instant through which the schedule is reconciled at creation.</summary>
@@ -35,7 +34,6 @@ public readonly record struct CronSchedulePositionSeed
 /// </remarks>
 /// <param name="definition">The definition being inserted.</param>
 /// <param name="storeNow">The store's UTC instant, read inside the inserting transaction.</param>
-[PublicAPI]
 public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntity definition, DateTimeOffset storeNow);
 
 /// <summary>
@@ -46,7 +44,6 @@ public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntit
 /// projection. Keeping a node-computed copy alive as a second source of truth is what lets the row and the wake disagree
 /// under clock skew — the row would carry the store's projection while the restart arbitrated against this node's.
 /// </remarks>
-[PublicAPI]
 public sealed record CronSchedulePositionSeedResult
 {
     /// <summary>Nothing was inserted.</summary>

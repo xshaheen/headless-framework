@@ -104,6 +104,19 @@ internal static class ChallengeRequests
         };
     }
 
+    public static TimeSpan ValidateReplayMarkerWindow(TimeSpan window, string paramName = "window")
+    {
+        Argument.IsPositive(window, paramName: paramName);
+        var truncated = SqlPortable.Truncate(window);
+
+        if (truncated <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(paramName, "Replay marker window must be at least 1 microsecond.");
+        }
+
+        return truncated;
+    }
+
     public static void ValidateRevokeByTarget(string purpose, string target, string? tenantId)
     {
         PortableField.Required(purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(purpose));

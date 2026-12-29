@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Imaging;
 
 /// <summary>Registers the imaging pipeline and its providers.</summary>
-[PublicAPI]
 public static class SetupImaging
 {
     extension(IServiceCollection services)

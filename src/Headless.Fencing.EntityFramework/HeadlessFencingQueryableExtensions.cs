@@ -7,7 +7,6 @@ using Headless.Fencing;
 namespace System.Linq;
 
 /// <summary>Selects lease candidates by the database clock, for rows that keep their lease as columns.</summary>
-[PublicAPI]
 public static class HeadlessFencingQueryableExtensions
 {
     /// <summary>

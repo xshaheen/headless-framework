@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Implementations are called for every span type after the built-in framework tags are set.
 /// An enricher that throws is isolated: a warning is logged and the next enricher runs normally.
 /// </summary>
-[PublicAPI]
 public interface IActivityTagEnricher
 {
     /// <summary>

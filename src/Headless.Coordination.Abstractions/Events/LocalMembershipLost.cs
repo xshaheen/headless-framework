@@ -9,7 +9,6 @@ namespace Headless.Coordination;
 /// <remarks>
 /// Handled before other events. See <see cref="CoordinationOptions.MembershipLostBehavior"/> for the configured response.
 /// </remarks>
-[PublicAPI]
 public sealed record LocalMembershipLost : NodeMembershipEvent
 {
     public LocalMembershipLost(NodeIdentity identity)

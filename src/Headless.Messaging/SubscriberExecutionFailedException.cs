@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// pipeline can carry the failure while preserving the inner exception's stack trace and source. The
 /// retry classifier unwraps this to inspect the real handler exception.
 /// </summary>
-[PublicAPI]
 public sealed class SubscriberExecutionFailedException(string message, Exception ex) : MessagingException(message, ex)
 {
     private readonly Exception _originException = ex;

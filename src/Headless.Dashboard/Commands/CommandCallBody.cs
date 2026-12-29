@@ -44,7 +44,11 @@ internal sealed record CommandCallBody
         try
         {
             document = await JsonDocument
-                .ParseAsync(request.Body, cancellationToken: cancellationToken)
+                .ParseAsync(
+                    request.Body,
+                    new JsonDocumentOptions { AllowDuplicateProperties = false },
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         catch (JsonException)
@@ -55,7 +59,7 @@ internal sealed record CommandCallBody
                     new CommandFieldError(
                         DashboardValidation.BodyField,
                         DashboardValidation.JsonRule,
-                        "The request body must be a JSON object."
+                        "The request body must be a JSON object that names each field once."
                     ),
                 ]
             );
@@ -65,7 +69,7 @@ internal sealed record CommandCallBody
         {
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object || !HasValidUtf16Strings(root))
             {
                 return (
                     null,
@@ -73,7 +77,7 @@ internal sealed record CommandCallBody
                         new CommandFieldError(
                             DashboardValidation.BodyField,
                             DashboardValidation.JsonRule,
-                            "The request body must be a JSON object."
+                            "The request body must be a JSON object that names each field once."
                         ),
                     ]
                 );
@@ -91,6 +95,19 @@ internal sealed record CommandCallBody
                     $"'{name}' is not a field of this call. Its fields are {string.Join(", ", fields)}."
                 ))
                 .ToList();
+            var cursor = _String(root, "cursor", errors);
+
+            if (cursor is { Length: > CommandRules.MaxCursorLength })
+            {
+                errors.Add(
+                    new CommandFieldError(
+                        "cursor",
+                        DashboardValidation.MaxLengthRule,
+                        $"The cursor must be at most {CommandRules.MaxCursorLength} characters."
+                    )
+                );
+            }
+
             var body = new CommandCallBody
             {
                 Ids = _Ids(root, errors),
@@ -100,7 +117,7 @@ internal sealed record CommandCallBody
                 Confirmed = _Boolean(root, "confirmed", errors),
                 TypedCount = _Integer(root, "typedCount", errors),
                 Token = _String(root, "token", errors),
-                Cursor = _String(root, "cursor", errors),
+                Cursor = cursor,
             };
 
             // The first error of a field is its only one: telling a caller the right type of a field the call does not
@@ -108,6 +125,51 @@ internal sealed record CommandCallBody
             return errors.Count == 0
                 ? (body, [])
                 : (null, [.. errors.DistinctBy(static error => error.Field, StringComparer.Ordinal)]);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that every JSON string value and property name inside <paramref name="element"/> decodes to valid
+    /// UTF-16 text, catching unpaired UTF-16 surrogates that <c>JsonDocument.Parse</c> defers until
+    /// <see cref="JsonElement.GetString"/> is called.
+    /// </summary>
+    internal static bool HasValidUtf16Strings(JsonElement element)
+    {
+        try
+        {
+            _ValidateStrings(element);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static void _ValidateStrings(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                _ = element.GetString();
+                break;
+
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    _ValidateStrings(property.Value);
+                }
+
+                break;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    _ValidateStrings(item);
+                }
+
+                break;
         }
     }
 

@@ -40,11 +40,14 @@ await using (var connection = new SqlConnection(AppDbContext.ConnectionString))
     );
 }
 
+builder.Services.AddModule<Headless.Messaging.RabbitMq.SqlServer.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.RabbitMq.SqlServer.Demo.MessagingModule>();
     setup.UseSqlServerEntityFramework<AppDbContext>();
-    setup.UseRabbitMq("127.0.0.1");
+    // docker run -d --name rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=demo -e RABBITMQ_DEFAULT_PASS=demo-only rabbitmq:4
+    // Binds Headless:Messaging:RabbitMq. The options refuse the broker's guest account, so appsettings.json names the
+    // local demo user that the command above creates.
+    setup.UseRabbitMq();
 
     //setup.Options.EnablePublishParallelSend = true;
     // (commit-coordination registration follows AddHeadlessMessaging, below)
@@ -66,7 +69,7 @@ builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().AddMes
 // through the scoped IUnitOfWorkFactory that AddHeadlessMessaging registers, so the /coordinated/ef,
 // /coordinated/rollback, and /coordinated/delay endpoints need no extra wiring. These two calls declare the
 // providers this demo enlists through: the EF Core helpers (RunAsync(db, …)) and the SqlServer ADO helpers
-// (BeginAsync(connection), Enlist(connection, transaction), RunAsync(connection, …)) used by /coordinated/adonet.
+// (RunAsync(connection, …), Enlist(connection, transaction)) used by /coordinated/adonet.
 builder.Services.AddEntityFrameworkUnitOfWork();
 builder.Services.AddUnitOfWork();
 

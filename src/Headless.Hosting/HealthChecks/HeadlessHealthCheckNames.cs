@@ -3,7 +3,6 @@
 namespace Headless.Hosting;
 
 /// <summary>Names of the health checks <c>Headless.Hosting</c> itself registers.</summary>
-[PublicAPI]
 public static class HeadlessHealthCheckNames
 {
     /// <summary>

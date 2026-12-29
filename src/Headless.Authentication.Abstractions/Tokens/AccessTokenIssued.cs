@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Result of minting a signed JWT access token.</summary>
-[PublicAPI]
 public sealed record AccessTokenIssued
 {
     public required string Token { get; init; }

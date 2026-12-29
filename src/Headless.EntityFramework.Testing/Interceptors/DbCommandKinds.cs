@@ -3,7 +3,6 @@
 namespace Headless.EntityFramework.Testing;
 
 /// <summary>Which EF Core command execution entry points a test interceptor observes.</summary>
-[PublicAPI]
 [Flags]
 public enum DbCommandKinds
 {

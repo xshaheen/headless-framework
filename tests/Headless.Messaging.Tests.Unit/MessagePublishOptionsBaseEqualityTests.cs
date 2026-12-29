@@ -12,7 +12,6 @@ public sealed class MessagePublishOptionsBaseEqualityTests
         // given
         var withType = new PublishOptions
         {
-            MessageName = "orders.placed",
             CorrelationId = "corr-1",
             MessageType = MessageTypeHandle.For<SampleResponse>(),
         };
@@ -32,13 +31,11 @@ public sealed class MessagePublishOptionsBaseEqualityTests
         // given
         var first = new PublishOptions
         {
-            MessageName = "orders.placed",
             CorrelationId = "corr-1",
             MessageType = MessageTypeHandle.For<SampleResponse>(),
         };
         var second = new PublishOptions
         {
-            MessageName = "orders.placed",
             CorrelationId = "corr-1",
             MessageType = MessageTypeHandle.For<SampleResponse>(),
         };
@@ -52,8 +49,8 @@ public sealed class MessagePublishOptionsBaseEqualityTests
     public void should_compare_equal_when_message_type_is_null_on_both()
     {
         // given (external callers always leave MessageType null)
-        var first = new PublishOptions { MessageName = "orders.placed", CorrelationId = "corr-1" };
-        var second = new PublishOptions { MessageName = "orders.placed", CorrelationId = "corr-1" };
+        var first = new PublishOptions { CorrelationId = "corr-1" };
+        var second = new PublishOptions { CorrelationId = "corr-1" };
 
         // when & then
         first.Should().Be(second);

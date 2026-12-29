@@ -52,6 +52,45 @@ public sealed partial class PaymobCashInAuthenticatorTests
         result1.Value.Should().Be(result2.Value);
     }
 
+    [Fact]
+    public async Task should_expire_cached_token_on_monotonic_time_even_if_wall_clock_steps_backward()
+    {
+        // given
+        var timeProvider = new SkewingTimeProvider(_ClockStart);
+        _SetupRandomResponse();
+
+        // when - monotonic clock advances past the 55-minute buffer while wall clock steps backward (NTP adjustment)
+        using var authenticator = new PaymobCashInAuthenticator(
+            fixture.HttpClientFactory,
+            timeProvider,
+            fixture.OptionsAccessor
+        );
+        var result1 = await authenticator.GetAuthenticationTokenAsync(AbortToken);
+        timeProvider.AdvanceMonotonicAndStepWallClockBackward(56.Minutes(), 10.Minutes());
+        var result2 = await authenticator.GetAuthenticationTokenAsync(AbortToken);
+
+        // then
+        result2.Value.Should().NotBe(result1.Value);
+    }
+
+    private sealed class SkewingTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = start;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void AdvanceMonotonicAndStepWallClockBackward(TimeSpan monotonicDelta, TimeSpan wallStepBack)
+        {
+            _timestamp += monotonicDelta.Ticks;
+            _utcNow -= wallStepBack;
+        }
+    }
+
     private void _SetupRandomResponse()
     {
         var apiKey = CashInTestData.Text(Faker);

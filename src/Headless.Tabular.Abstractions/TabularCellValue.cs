@@ -9,7 +9,6 @@ namespace Headless.Tabular;
 /// Allocation-light typed cell value passed to <see cref="ITabularWriter" /> so numeric, date, boolean, and text cells
 /// preserve their native Excel types and number formats without boxing.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct TabularCellValue
 {
@@ -202,7 +201,6 @@ public readonly record struct TabularCellValue
 
 /// <summary>Value kind stored in a <see cref="TabularCellValue" />.</summary>
 #pragma warning disable CA1720 // Fix would make it worse: enum members intentionally name the exact .NET numeric cell kinds they represent.
-[PublicAPI]
 public enum TabularCellKind
 {
     /// <summary>An empty / null cell.</summary>

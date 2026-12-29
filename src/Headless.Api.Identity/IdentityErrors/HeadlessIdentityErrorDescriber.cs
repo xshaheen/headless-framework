@@ -11,7 +11,6 @@ namespace Headless.Api.Identity;
 /// and whose descriptions come from localized <see cref="IdentityErrors"/> catalog methods.
 /// Register this type via <c>builder.AddErrorDescriber&lt;HeadlessIdentityErrorDescriber&gt;()</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessIdentityErrorDescriber : IdentityErrorDescriber
 {
     /// <inheritdoc/>

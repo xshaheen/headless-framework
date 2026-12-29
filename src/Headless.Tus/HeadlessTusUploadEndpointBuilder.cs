@@ -12,7 +12,6 @@ namespace Headless.Tus;
 /// endpoint's <see cref="TusUploadEndpointOptions"/>, its members say who owns its uploads and which application
 /// checks they must pass, and <c>MapHeadlessTus</c> maps it to a route.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessTusUploadEndpointBuilder
 {
     private readonly HeadlessTusSetupBuilder _setup;

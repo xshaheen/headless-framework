@@ -34,7 +34,7 @@ builder.Services.AddPaymobServices();
 - Configure cash-in and cash-out with separate credentials. `PaymobCashInOptions` needs `ApiKey`, `Hmac`, and `SecretKey`. `PaymobCashOutOptions` needs `ApiBaseUrl`, `UserName`, `Password`, `ClientId`, and `ClientSecret`.
 - Bind the cash-out options from configuration. Its credential properties are `init`-only, so an `Action<PaymobCashOutOptions>` cannot set them.
 - Load every Paymob secret from a secret store or environment variables, never from committed `appsettings.json`.
-- Validate the HMAC of every cash-in callback with `IPaymobCashInBroker.Validate(...)` before you act on it. Pick the overload that matches what Paymob sends: `CashInCallbackTransaction` with the `hmac` query value, `CashInCallbackToken` with the `hmac` value, `CashInCallbackQueryParameters`, or a raw concatenated string with the `hmac` value.
+- Validate the HMAC of every cash-in callback with `IPaymobCashInBroker.Validate(...)` before you act on it. For POST webhooks, bind `CashInCallback` and unwrap `Obj` with `TryGetTransaction` or `TryGetToken`; for GET redirect callbacks, parse the query string with `CashInCallbackQueryParameters.TryParseQuery(...)` (or `TryFromQuery(...)`). Then pass the transaction, token, query parameters, or raw concatenated string to `Validate(...)`, which returns `false` for missing or empty inputs.
 - Trust only the signed callback fields. A valid HMAC covers the amount, currency, creation time, the transaction `Id`, the Paymob `Order.Id`, `IntegrationId`, `Owner`, the status flags (`Success`, `Pending`, `IsRefunded`, `IsVoided`, and the others), and the card source data. It does not cover `MerchantOrderId`, `Data.TxnResponseCode`, or `Data.Message`, and nothing stops a replay of an earlier valid callback. So:
   - Find your order by the signed `Order.Id`, which you store when you create the order, never by `MerchantOrderId`.
   - Check the signed `AmountCents` and `Currency` against the order.
@@ -48,7 +48,7 @@ builder.Services.AddPaymobServices();
 - Branch on the result's `Outcome`, never on `!IsSucceeded`. Every broker and service call returns a result with three outcomes, and a Paymob failure never throws. `IsSucceeded == false` covers both a rejection and an unknown outcome, and retrying an unknown payment, refund, void, or payout can move the money twice.
 - After an `Unknown` money movement, resolve it by callback or inquiry before you send the request again. [Resolve an unknown outcome](#resolve-an-unknown-outcome) shows how.
 - Expect exceptions only for your own mistakes and for cancellation: a `null` or empty argument throws `ArgumentException`, and a token cancelled before the request is sent throws `OperationCanceledException`. A token cancelled after the request was sent returns `Unknown`.
-- Inject the brokers into scoped or transient services. `IPaymobCashInBroker` and `IPaymobCashOutBroker` are scoped.
+- Inject the brokers into scoped or transient services. `IPaymobCashInBroker` and `IPaymobCashOutBroker` are registered as transient typed HTTP clients.
 
 ---
 
@@ -66,9 +66,9 @@ Cash-in collects money from a customer. Cash-out sends money to a recipient. Pay
 
 ### Authentication tokens
 
-- **Cash-in.** `IPaymobCashInAuthenticator` caches the auth token for `TokenRefreshBuffer` (default 55 minutes; Paymob tokens last 60 minutes) and fetches a new one after that.
-- **Cash-out.** `IPaymobCashOutAuthenticator` uses the OAuth 2.0 password grant: `UserName` and `Password` in the body, `ClientId` and `ClientSecret` as Basic auth. It caches the bearer token for `TokenRefreshBuffer` (default 10 minutes).
-- Both authenticators are singletons and drop the cached token when their options change.
+- **Cash-in.** `IPaymobCashInAuthenticator` caches the auth token for `TokenRefreshBuffer` (default 55 minutes; Paymob tokens last 60 minutes) measured on monotonic time and fetches a new one after that.
+- **Cash-out.** `IPaymobCashOutAuthenticator` uses the OAuth 2.0 password grant: `UserName` and `Password` in the body, `ClientId` and `ClientSecret` as Basic auth. It caches the bearer token for the shorter of `TokenRefreshBuffer` (default 10 minutes) and the server's `expires_in` lifetime, measured on monotonic time (non-positive `expires_in` is not cached).
+- Both authenticators are singletons, drop the cached token when their options change or a broker call receives HTTP `401`, and ignore blank token responses (`Unknown`).
 
 ### Outcomes
 
@@ -77,10 +77,10 @@ Every call returns a result with one of three outcomes. The brokers return `Paym
 | Outcome | What Paymob did | What it covers | What you do |
 | --- | --- | --- | --- |
 | `Succeeded` | Accepted the request. A pending payment or payout counts here; its final state arrives by callback. | A 2xx with a readable body that reports success or pending. | Use `Value` (broker) or `Data` (service). |
-| `Rejected` | Definitely did not apply it. | A 4xx; a 2xx whose body reports a declined charge, refund, or void, or a failed payout; a request never sent because authentication failed or the circuit breaker is open. | Fix the cause, then send it again if you want. |
-| `Unknown` | May have applied it. | A 5xx, a timeout, a dropped connection, cancellation after send, a 2xx with an unreadable body, or a status this client does not recognize. | Resolve it before any retry. |
+| `Rejected` | Definitely did not apply it. | A 4xx other than `408`; a 2xx whose body reports a declined charge, refund, or void, or a failed payout; a request never sent because authentication failed or the circuit breaker is open. | Fix the cause, then send it again if you want. |
+| `Unknown` | May have applied it. | HTTP `408`, a 5xx, a timeout, a dropped connection, cancellation after send, a 2xx with an unreadable body, or a status this client does not recognize. | Resolve it before any retry. |
 
-The broker error (`PaymobCashInResultError`, `PaymobCashOutResultError`) carries `Message`, `StatusCode`, the response `Body`, and the `Exception` of a transport fault. `Message` never contains the body, so it is safe to log; the body can carry customer data. A rejected or unknown broker result keeps the parsed response in `Value` when Paymob answered with one, such as a declined transaction. `Match(succeeded, rejected, unknown)` makes you handle all three outcomes; `Map` projects a succeeded value and keeps any other outcome.
+The broker error (`PaymobCashInResultError`, `PaymobCashOutResultError`) carries `Message`, `StatusCode`, the response `Body`, and the `Exception` of a transport fault. `Message` never contains the body and `ToString()` redacts `Body`, so logging the error does not leak customer or recipient data. A rejected or unknown broker result keeps the parsed response in `Value` when Paymob answered with one, such as a declined transaction. `Match(succeeded, rejected, unknown)` makes you handle all three outcomes; `Map` projects a succeeded value and keeps any other outcome.
 
 To fake a broker in a test, return `PaymobCashInResult.Succeeded(value)`, `Rejected<T>(error, value)`, or `Unknown<T>(error, value)`, and the matching `PaymobCashOutResult` factories.
 
@@ -124,7 +124,7 @@ public sealed class RefundHandler(IPaymobCashInService cashIn, IPaymobCashInBrok
 
 ### No automatic retry for writes
 
-Paymob takes no idempotency key on its write calls, so a retried POST can create a duplicate order, refund twice, or pay out twice. Both broker clients therefore never retry a POST automatically: orders, payment keys, intentions, refunds, voids, and payouts. GET inquiries keep the standard retry. The rule holds in a host that adds a resilience handler to every client, such as `AddHeadless()` service defaults, because the broker removes that handler from its own client.
+Paymob takes no idempotency key on its write calls, so a retried POST can create a duplicate order, refund twice, or pay out twice. Both broker clients therefore never retry a POST automatically: orders, payment keys, intentions, refunds, voids, and payouts. GET inquiries keep the standard retry, with automatic `Retry-After` waits capped at 5 seconds (and a 60-second total request timeout) so rate-limited `429`/`503` responses with minute-scale `Retry-After` headers return promptly instead of timing out as `Unknown`. The rule holds in a host that adds a resilience handler to every client, such as `AddHeadless()` service defaults, because the broker removes that handler from its own client.
 
 `merchant_order_id` and `special_reference` are fields you choose. Paymob does not use them to deduplicate a retry.
 
@@ -221,11 +221,11 @@ Validate a transaction callback:
 public sealed class PaymobCallbackController(IPaymobCashInBroker broker) : ControllerBase
 {
     [HttpPost("paymob/callback")]
-    public IActionResult HandleCallback([FromBody] CashInCallbackTransaction transaction, [FromQuery] string hmac)
+    public IActionResult HandleCallback([FromBody] CashInCallback callback, [FromQuery] string? hmac)
     {
-        if (!broker.Validate(transaction, hmac))
+        if (!callback.TryGetTransaction(out var transaction) || !broker.Validate(transaction, hmac ?? string.Empty))
         {
-            return BadRequest("Invalid HMAC");
+            return BadRequest("Invalid callback");
         }
 
         if (transaction.Success)
@@ -485,7 +485,7 @@ public sealed class PayoutService(ICashOutService cashOut)
 
         if (result.IsRejected)
         {
-            throw new InvalidOperationException(result.Error.Description);
+            throw new InvalidOperationException(result.Error.Message);
         }
     }
 }
@@ -508,17 +508,17 @@ No options of its own. `PaymobCashInFeesCalculator` takes the fee rates in its c
   - `Expiration` is a `TimeSpan`: how long the payment key stays valid, from the request's `ExpirationSeconds`.
   - `StartAsync(CashInCreateIntentionRequest)` passes through to the broker.
   - `RefundAsync(PaymobRefundRequest)` and `VoidAsync(PaymobVoidRequest)`.
-- **Cash-in result.** `CashInResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data`, `Error` (an `ErrorDescriptor`), and `OrderId`. A failure while creating the order or the payment key is `Rejected` with `cash_in:provider_connection_failed`: no money moved, so start again with a new merchant order id. Once the pay call is sent, a declined payment is `Rejected` with `cash_in:declined`, and an unknown one is `Unknown` with `cash_in:outcome_unknown` and the Paymob order in `OrderId`. A wallet or kiosk payment that Paymob accepted without a redirect URL or a bill reference is also `Unknown`, because the payment exists.
+- **Cash-in result.** `CashInResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data`, `Error` (an `Error`), and `OrderId`. A failure while creating the order or the payment key is `Rejected` with `cash_in:provider_connection_failed` (carrying `OrderId` once the order exists): no money moved, so start again with a new merchant order id. Once the pay call is sent, a declined payment is `Rejected` with `cash_in:declined`, and an unknown one is `Unknown` with `cash_in:outcome_unknown` and the Paymob order in `OrderId`. A wallet or kiosk payment that Paymob accepted without a redirect URL or a bill reference is also `Unknown`, because the payment exists.
 - **Amounts.** The service takes decimal EGP and converts to cents. It rounds a fraction of a cent up on a charge and down on a refund, so partial refunds of one charge never add up to more than it: three refunds of `100m / 3` ask for 9,999 cents of a 10,000-cent charge. As a result, a full refund of a charge with a fraction of a cent, such as `10.005m`, returns one cent less than was charged (1,000 of 1,001 cents). Charge whole cents to avoid it.
-- **Invalid amounts.** A zero or negative charge or refund, or a refund under one cent, throws `ArgumentOutOfRangeException` before any call to Paymob.
+- **Invalid amounts.** A zero, negative, or overflowing (above `long.MaxValue` cents) charge or refund, or a refund under one cent, throws `ArgumentOutOfRangeException` before any call to Paymob.
 - **Cash-out service.** `ICashOutService.DisburseAsync` takes `VodafoneCashOutRequest`, `EtisalatCashOutRequest`, `OrangeCashOutRequest`, `BankWalletCashOutRequest`, `BankAccountCashOutRequest`, or `KioskCashOutRequest`, and returns `CashOutResult<T>`. A kiosk payout's data includes the `BillingReference`.
-- **Cash-out result.** `CashOutResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data` (set on success), `Error` (an `ErrorDescriptor`, set otherwise), and `Response` (the raw JSON, when Paymob answered). A pending payout counts as `Succeeded`. An unknown payout has the code `cash_out:outcome_unknown`; a kiosk payout accepted without a billing reference is also `Unknown`.
+- **Cash-out result.** `CashOutResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data` (set on success), `Error` (an `Error`, set otherwise), and `Response` (the raw JSON, when Paymob answered). A pending payout counts as `Succeeded`. An unknown payout has the code `cash_out:outcome_unknown`; an accepted payout missing `transaction_id`, or a kiosk payout accepted without a billing reference, is also `Unknown`.
 - **Fees.** `IPaymobCashInFeesCalculator` does arithmetic only, with no network call:
   - `CalculateDeductFees(amount)`: the total fee Paymob deducts.
   - `CalculateDeductFeesAndTax(amount)`: the fee and the VAT on it.
   - `AddFeesForNet(net)`: the gross amount to charge so you receive at least `net`. It rounds up to a whole unit, so it can over-cover by up to 1.
   - `CalcFeesForNet(net)`: the fee part of that gross amount.
-  - A zero or negative amount throws `ArgumentOutOfRangeException`.
+  - Negative constructor rates or an effective percentage rate (`percentageFeesPerTransaction * (1 + vatPercentOnFees)`) of `1` or more throw `ArgumentOutOfRangeException`. A zero or negative amount throws `ArgumentOutOfRangeException`.
 - **Response codes.** `PaymobTransactionResponseCodes` holds card response codes (`0` is approved). `PaymobRiskDeclineCodes` holds Paymob fraud-check decline codes (111 to 301).
 - **Customer data in logs.** `PaymobCashInCustomerData.ToString()` redacts every field, so a logged request never carries customer PII.
 - **Lifetimes.** `IPaymobCashInService` and `ICashOutService` are scoped. `IPaymobCashInFeesCalculator` is a singleton.

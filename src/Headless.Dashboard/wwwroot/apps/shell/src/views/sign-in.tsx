@@ -21,6 +21,45 @@ type Phase =
   | { kind: 'busy' }
   | { kind: 'refused'; message: string }
   | { kind: 'forbidden'; message: string }
+  | { kind: 'error'; message: string }
+
+type HostInfoState =
+  { status: 'loading' } | { status: 'ready'; signInAvailable: boolean } | { status: 'error'; message: string }
+
+const sessionEndedRedirectWindowMs = 60_000
+
+function sessionEndedRedirectKey(basePath: string) {
+  return `headless-dashboard:session-ended-redirect:${basePath}`
+}
+
+/** Clears the session-ended auto-redirect guard once the signed-in shell loads. */
+export function clearSessionEndedRedirect(basePath: string) {
+  try {
+    window.sessionStorage.removeItem(sessionEndedRedirectKey(basePath))
+  } catch {
+    // Storage may be blocked; nothing was stored.
+  }
+}
+
+function takeSessionEndedRedirect(basePath: string) {
+  const key = sessionEndedRedirectKey(basePath)
+  const now = Date.now()
+
+  try {
+    const previous = Number(window.sessionStorage.getItem(key))
+
+    if (Number.isFinite(previous) && previous > 0 && now - previous < sessionEndedRedirectWindowMs) {
+      window.sessionStorage.removeItem(key)
+      return false
+    }
+
+    const stamp = String(now)
+    window.sessionStorage.setItem(key, stamp)
+    return window.sessionStorage.getItem(key) === stamp
+  } catch {
+    return false
+  }
+}
 
 function isSignInState(value: string | null): value is SignInState {
   return value === 'signed-out' || value === 'session-ended' || value === 'forbidden'
@@ -76,13 +115,20 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
   const returnUrl = safeReturnUrl(state.basePath, query.get('returnUrl'))
   const mode = state.authMode
   // After an explicit sign-out, nothing signs the operator in again or leaves for the host until they choose Sign in.
-  const trySilently = mode === 'host' && notice === undefined
+  const trySilently = mode === 'host' && (notice === undefined || notice === 'session-ended')
   const hostSignIn = `${state.basePath}/auth/sign-in?returnUrl=${encodeURIComponent(returnUrl)}`
   const [phase, setPhase] = useState<Phase>(trySilently ? { kind: 'checking' } : { kind: 'ready' })
-  const [signInAvailable, setSignInAvailable] = useState<boolean | undefined>(undefined)
+  const [hostInfo, setHostInfo] = useState<HostInfoState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
   const [userName, setUserName] = useState('')
   const [password, setPassword] = useState('')
   const [apiKey, setApiKey] = useState('')
+
+  function retryHost() {
+    setHostInfo({ status: 'loading' })
+    setPhase(trySilently ? { kind: 'checking' } : { kind: 'ready' })
+    setAttempt((count) => count + 1)
+  }
 
   async function exchange(authorization?: string) {
     const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }
@@ -100,18 +146,36 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
     }
 
     let current = true
-    const ready = () => setPhase({ kind: 'ready' })
-    const available = fetchAuthInfo(state.apiBase, fetcher).then(
-      (info) => info.signInAvailable,
-      () => false,
+    const infoPromise: Promise<HostInfoState> = fetchAuthInfo(state.apiBase, fetcher).then(
+      (info): HostInfoState => ({ status: 'ready', signInAvailable: info.signInAvailable }),
+      (caught: unknown): HostInfoState => ({
+        status: 'error',
+        message:
+          caught instanceof Error && caught.message.startsWith('The dashboard answered')
+            ? caught.message
+            : 'The dashboard could not be reached. Check your connection and try again.',
+      }),
     )
+
+    void infoPromise.then((resolved) => {
+      if (current) {
+        setHostInfo(resolved)
+      }
+    })
 
     if (trySilently) {
       void exchange()
         .then(
           async (response) => {
             if (response.ok) {
-              return () => assign(returnUrl)
+              return () => {
+                if (notice === 'session-ended' && !takeSessionEndedRedirect(state.basePath)) {
+                  setPhase({ kind: 'ready' })
+                  return
+                }
+
+                assign(returnUrl)
+              }
             }
 
             if (response.status === 403) {
@@ -119,11 +183,36 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
               return () => setPhase({ kind: 'forbidden', message })
             }
 
-            // A first visit with no host user goes on to the host's sign-in, which brings the operator back here
-            // signed in; the server answers a second failed return with 401, so this never loops.
-            return (await available) ? () => assign(hostSignIn) : ready
+            if (response.status === 401) {
+              const resolved = await infoPromise
+
+              if (resolved.status === 'error') {
+                return () => setPhase({ kind: 'error', message: resolved.message })
+              }
+
+              return () => {
+                if (
+                  resolved.status === 'ready' &&
+                  resolved.signInAvailable &&
+                  (notice !== 'session-ended' || takeSessionEndedRedirect(state.basePath))
+                ) {
+                  assign(hostSignIn)
+                  return
+                }
+
+                setPhase({ kind: 'ready' })
+              }
+            }
+
+            const message =
+              (await readProblem(response)) ?? `Sign-in failed: the dashboard answered ${response.status}. Try again.`
+            return () => setPhase({ kind: 'error', message })
           },
-          () => ready,
+          () => () =>
+            setPhase({
+              kind: 'error',
+              message: 'The dashboard could not be reached. Check your connection and try again.',
+            }),
         )
         .then((next) => {
           if (current) {
@@ -132,25 +221,11 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
         })
     }
 
-    void available.then((isAvailable) => {
-      if (!current) {
-        return
-      }
-
-      // A session that ended on its own, unlike a sign-out, goes straight back through the host's sign-in too.
-      if (notice === 'session-ended' && isAvailable) {
-        assign(hostSignIn)
-        return
-      }
-
-      setSignInAvailable(isAvailable)
-    })
-
     return () => {
       current = false
     }
-    // Runs once per page: the sign-in page is its own document load, and its inputs never change while it shows.
-  }, [])
+    // Re-runs only when the operator clicks Retry.
+  }, [attempt])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -237,11 +312,29 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
           </p>
         ) : null}
         {mode === 'host' ? (
-          phase.kind === 'checking' ? (
+          phase.kind === 'error' ? (
+            <div className="flex flex-col gap-3">
+              <p role="alert" className={alert}>
+                {phase.message}
+              </p>
+              <Button variant="primary" className={go} onPress={retryHost}>
+                Retry
+              </Button>
+            </div>
+          ) : phase.kind === 'checking' || hostInfo.status === 'loading' ? (
             <p role="status" className="hd-hint">
               Checking for your sign-in to the application…
             </p>
-          ) : signInAvailable === false ? (
+          ) : hostInfo.status === 'error' ? (
+            <div className="flex flex-col gap-3">
+              <p role="alert" className={alert}>
+                {hostInfo.message}
+              </p>
+              <Button variant="primary" className={go} onPress={retryHost}>
+                Retry
+              </Button>
+            </div>
+          ) : !hostInfo.signInAvailable ? (
             <p className={prose}>
               Your session comes from the application. Sign in there, then open the dashboard again.{' '}
               <a href="/">Go to the application</a>

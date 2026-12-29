@@ -8,7 +8,7 @@ namespace Headless.Authentication.Internal;
 internal static class UnitOfWorkEnlistment
 {
     private const string _ReplayPreventedReason =
-        "An authentication write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "An authentication write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     public static void RequireActive(IUnitOfWork unitOfWork, string operation)
     {

@@ -215,8 +215,6 @@ internal interface IInternalJobManager
         CancellationToken cancellationToken = default
     );
 
-    Task DeleteJob(Guid jobId, JobType type, CancellationToken cancellationToken = default);
-
     /// <summary>
     /// Recovers the time jobs and cron occurrences one dead owner held, applying each row's <c>OnNodeDeath</c> policy.
     /// </summary>
@@ -374,10 +372,7 @@ internal interface IInternalJobManager
     /// keeps the runs it covers, except that a <see langword="null"/> cron occurrence window applies the general one.
     /// </summary>
     Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
-        TimeSpan? succeededRetention,
-        TimeSpan? failedRetention,
-        TimeSpan? cronOccurrenceSucceededRetention,
-        TimeSpan? cronOccurrenceFailedRetention,
+        FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     );
 

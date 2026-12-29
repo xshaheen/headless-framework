@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe semantic heading (<c>&lt;h1&gt;</c> through <c>&lt;h6&gt;</c>) with inline typography, RTL/LTR
 /// direction, and cascaded <see cref="EmailLayoutTheme"/> colors and font stack.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailHeading : HtmlComponentBase
 {
     [CascadingParameter]

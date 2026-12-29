@@ -18,7 +18,6 @@ namespace Headless.Authentication;
 /// <c>IAuthorizationMiddlewareResultHandler</c> implementations can return typed problem details without parsing
 /// localized error strings.
 /// </summary>
-[PublicAPI]
 public sealed class StepUpAuthorizationFailureReason(
     IAuthorizationHandler handler,
     string errorCode,
@@ -68,7 +67,7 @@ internal sealed class StepUpAuthorizationHandler(
             return;
         }
 
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (!HeadlessAuthenticationPrincipalExtensions.HasAuthenticatedIdentity(context.User))
         {
             // Leave pending so ASP.NET Core challenges with 401 Unauthorized.
             return;
@@ -89,19 +88,33 @@ internal sealed class StepUpAuthorizationHandler(
         if (sessionStore is not null && context.User.TryGetSessionId(out var sessionId))
         {
             session = await sessionStore.GetActiveAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            var principalSub = context.User.FindFirst(JwtClaimTypes.Subject)?.Value
-                ?? context.User.FindFirst(UserClaimTypes.UserId)?.Value;
+            var principalSub = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                context.User,
+                JwtClaimTypes.Subject
+            )
+                ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                    context.User,
+                    UserClaimTypes.UserId
+                );
 
             var realmMatches = true;
 
             if (
                 session is not null
-                && context.User.FindFirst(JwtClaimTypes.Issuer)?.Value is { } tokenIssuer
-                && _serviceProvider.GetService<JwtSigningKeyRegistry>() is { } keyRegistry
+                && HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                    context.User,
+                    JwtClaimTypes.Issuer
+                )
+                    is { } tokenIssuer
+                && _serviceProvider.GetService<JwtSigningKeyRegistry>() is not null
+                && _serviceProvider.GetService<IOptionsMonitor<JwtTokenOptions>>() is { } jwtOptionsMonitor
             )
             {
-                var (realmOptions, _) = keyRegistry.GetRealm(session.Realm);
-                realmMatches = string.Equals(realmOptions.Issuer, tokenIssuer, StringComparison.Ordinal);
+                var realmKey = string.IsNullOrWhiteSpace(session.Realm) ? Options.DefaultName : session.Realm;
+                var realmIssuer = jwtOptionsMonitor.Get(realmKey).Issuer;
+                realmMatches =
+                    !string.IsNullOrEmpty(realmIssuer)
+                    && string.Equals(realmIssuer, tokenIssuer, StringComparison.Ordinal);
             }
 
             if (
@@ -114,27 +127,38 @@ internal sealed class StepUpAuthorizationHandler(
                 var error = context.User.IsImpersonating()
                     ? AuthenticationErrors.ImpersonationInactive()
                     : AuthenticationErrors.SessionInactive();
-                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description));
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message));
                 return;
             }
         }
 
         var evaluator = _serviceProvider.GetService<IAuthenticationFlowEvaluator>();
+        var defaultStepUpMaxAge = _serviceProvider
+            .GetService<IOptionsMonitor<SignInFlowPolicyOptions>>()
+            ?.CurrentValue.DefaultStepUpMaxAge;
         var (subjectFromClaims, statelessNonMetaCount) = session is null
             ? _BuildSubjectFromClaims(context.User, _timeProvider)
             : (null, 0);
-        var roles = context.User.FindAll(UserClaimTypes.Roles).Select(static c => c.Value).ToArray();
-        var accountType = session?.AccountType ?? context.User.FindFirst(UserClaimTypes.AccountType)?.Value;
+        var roles = HeadlessAuthenticationPrincipalExtensions
+            .FindAuthenticatedAllValues(context.User, UserClaimTypes.Roles)
+            .ToArray();
+        var accountType = session?.AccountType
+            ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                context.User,
+                UserClaimTypes.AccountType
+            );
 
         foreach (var requirement in requirements)
         {
+            var effectiveMaxAge = requirement.Requirement.MaxAge ?? defaultStepUpMaxAge;
+
             // In stateless claim mode, scalar OIDC `auth_time` records only the latest authentication event across all
             // factors, not per-factor proof times. Fail closed when MaxAge is combined with a factor-specific or
             // multi-factor requirement over multiple distinct `amr` methods so a fresh password cannot falsely refresh
             // a stale second factor.
             if (
                 session is null
-                && requirement.Requirement.MaxAge.HasValue
+                && effectiveMaxAge.HasValue
                 && statelessNonMetaCount > 1
                 && (
                     requirement.Requirement.RequiredMethods.Count > 0
@@ -146,11 +170,9 @@ internal sealed class StepUpAuthorizationHandler(
                 var denied = FlowEvaluationResult.RequireStepUp(
                     requirement.Requirement.MinimumAssurance,
                     requirement.Requirement.RequiredMethods,
-                    requirement.Requirement.MaxAge
+                    effectiveMaxAge
                 );
-                context.Fail(
-                    new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Description, denied)
-                );
+                context.Fail(new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Message, denied));
                 continue;
             }
 
@@ -164,12 +186,16 @@ internal sealed class StepUpAuthorizationHandler(
                             Roles = roles,
                             AccountType = accountType,
                             Requirement = requirement.Requirement,
-                            TenantId = session?.TenantId ?? context.User.FindFirst(UserClaimTypes.TenantId)?.Value,
+                            TenantId = session?.TenantId
+                                ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                                    context.User,
+                                    UserClaimTypes.TenantId
+                                ),
                         },
                         cancellationToken
                     )
                     .ConfigureAwait(false)
-                : _EvaluateInline(session, subjectFromClaims, requirement.Requirement, _timeProvider);
+                : _EvaluateInline(session, subjectFromClaims, requirement.Requirement, effectiveMaxAge, _timeProvider);
 
             if (decision.IsAllowed)
             {
@@ -178,7 +204,7 @@ internal sealed class StepUpAuthorizationHandler(
             else
             {
                 var error = AuthenticationErrors.StepUpRequired();
-                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description, decision));
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message, decision));
             }
         }
     }
@@ -188,20 +214,33 @@ internal sealed class StepUpAuthorizationHandler(
         TimeProvider timeProvider
     )
     {
-        var subjectId = principal.FindFirst(JwtClaimTypes.Subject)?.Value
-            ?? principal.FindFirst(UserClaimTypes.UserId)?.Value
+        var subjectId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.Subject
+        )
+            ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(principal, UserClaimTypes.UserId)
             ?? string.Empty;
 
-        var acr = principal.FindFirst(JwtClaimTypes.AuthenticationContextClassReference)?.Value;
+        var acr = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.AuthenticationContextClassReference
+        );
         var assurance = _ParseAcr(acr);
         var now = timeProvider.GetUtcNow();
 
         // Fail closed on missing, non-positive, unparseable, or future auth_time claims so MaxAge checks never
         // falsely pass.
-        var authTimeClaim = principal.FindFirst(JwtClaimTypes.AuthenticationTime)?.Value;
+        var authTimeClaim = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.AuthenticationTime
+        );
         var provedAt = DateTimeOffset.MinValue;
 
-        if (long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch) && epoch > 0)
+        if (
+            long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch)
+            && epoch > 0
+            && epoch <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+        )
         {
             var parsed = DateTimeOffset.FromUnixTimeSeconds(epoch);
 
@@ -211,9 +250,8 @@ internal sealed class StepUpAuthorizationHandler(
             }
         }
 
-        var amrClaims = principal
-            .FindAll(JwtClaimTypes.AuthenticationMethod)
-            .Select(static c => c.Value)
+        var amrClaims = HeadlessAuthenticationPrincipalExtensions
+            .FindAuthenticatedAllValues(principal, JwtClaimTypes.AuthenticationMethod)
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var proofs = new List<AuthenticationMethodProof>(amrClaims.Count);
@@ -252,10 +290,25 @@ internal sealed class StepUpAuthorizationHandler(
         var subject = new VerifiedSubject
         {
             SubjectId = subjectId,
-            TenantId = principal.FindFirst(UserClaimTypes.TenantId)?.Value,
-            AccountId = principal.FindFirst(UserClaimTypes.AccountId)?.Value,
-            AccountType = principal.FindFirst(UserClaimTypes.AccountType)?.Value,
-            Roles = [.. principal.FindAll(UserClaimTypes.Roles).Select(static c => c.Value)],
+            TenantId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.TenantId
+            ),
+            AccountId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.AccountId
+            ),
+            AccountType = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.AccountType
+            ),
+            Roles =
+            [
+                .. HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedAllValues(
+                    principal,
+                    UserClaimTypes.Roles
+                ),
+            ],
             Proofs = proofs,
         };
 
@@ -277,21 +330,26 @@ internal sealed class StepUpAuthorizationHandler(
         SessionRecord? session,
         VerifiedSubject? subject,
         StepUpRequirement requirement,
+        TimeSpan? effectiveMaxAge,
         TimeProvider timeProvider
     )
     {
+        Argument.IsPositive(effectiveMaxAge);
+
         var proofs = session?.FactorProofs ?? subject?.Proofs ?? [];
-        var cutoff = requirement.MaxAge.HasValue
-            ? timeProvider.GetUtcNow() - requirement.MaxAge.Value
+        var cutoff = effectiveMaxAge.HasValue
+            ? timeProvider.GetUtcNow().SafeAdd(-effectiveMaxAge.Value)
             : (DateTimeOffset?)null;
-        var eligible = cutoff.HasValue ? proofs.Where(p => p.ProvedAt >= cutoff.Value).ToArray() : proofs;
+        var eligible = cutoff.HasValue
+            ? proofs.Where(p => p.ProvedAt > DateTimeOffset.MinValue && p.ProvedAt >= cutoff.Value).ToArray()
+            : proofs;
 
         if (VerifiedSubject.ComputeAssuranceLevel(eligible) < requirement.MinimumAssurance)
         {
             return FlowEvaluationResult.RequireStepUp(
                 requirement.MinimumAssurance,
                 requirement.RequiredMethods,
-                requirement.MaxAge
+                effectiveMaxAge
             );
         }
 
@@ -307,7 +365,7 @@ internal sealed class StepUpAuthorizationHandler(
                 return FlowEvaluationResult.RequireStepUp(
                     requirement.MinimumAssurance,
                     requirement.RequiredMethods,
-                    requirement.MaxAge
+                    effectiveMaxAge
                 );
             }
         }

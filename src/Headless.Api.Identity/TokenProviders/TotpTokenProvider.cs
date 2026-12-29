@@ -11,7 +11,6 @@ namespace Headless.Api.Identity;
 /// Derive from this class and override <see cref="GetUserModifierAsync"/> to customize
 /// the modifier used for code generation and validation.
 /// </summary>
-[PublicAPI]
 public class TotpTokenProvider<TUser> : IUserTwoFactorTokenProvider<TUser>
     where TUser : class
 {
@@ -70,20 +69,29 @@ public class TotpTokenProvider<TUser> : IUserTwoFactorTokenProvider<TUser>
     /// <param name="user">The user whose TOTP is being validated.</param>
     /// <returns>
     /// <see langword="true"/> if the code is valid within the configured timestep variance;
-    /// <see langword="false"/> if the code is invalid, expired, or non-numeric.
+    /// <see langword="false"/> if the code is invalid, expired, or not a 6-digit numeric string.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="manager"/> is <see langword="null"/>.</exception>
     public async Task<bool> ValidateAsync(string purpose, string token, UserManager<TUser> manager, TUser user)
     {
         Argument.IsNotNull(manager);
 
-        if (!int.TryParse(token, CultureInfo.InvariantCulture, out var code))
+        if (
+            token is not { Length: 6 }
+            || !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code)
+        )
+        {
+            return false;
+        }
+
+        var modifier = await TryGetUserModifierAsync(purpose, manager, user).ConfigureAwait(false);
+
+        if (modifier is null)
         {
             return false;
         }
 
         var securityToken = await manager.CreateSecurityTokenAsync(user).ConfigureAwait(false);
-        var modifier = await GetUserModifierAsync(purpose, manager, user).ConfigureAwait(false);
 
         return _generator.ValidateCode(
             securityToken,
@@ -93,6 +101,29 @@ public class TotpTokenProvider<TUser> : IUserTwoFactorTokenProvider<TUser>
             modifier,
             _options.HashMode
         );
+    }
+
+    /// <summary>
+    /// Attempts to build the modifier string for code validation, returning <see langword="null"/> when the user lacks
+    /// the contact or state required to bind a code. The default implementation delegates to
+    /// <see cref="GetUserModifierAsync"/>.
+    /// </summary>
+    /// <param name="purpose">The intended purpose (e.g. <c>"EmailConfirmation"</c>).</param>
+    /// <param name="manager">The <see cref="UserManager{TUser}"/> used to retrieve user information.</param>
+    /// <param name="user">The user for whom the modifier is built.</param>
+    /// <returns>
+    /// A modifier string, or <see langword="null"/> when no code can be valid for this user.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="purpose"/>, <paramref name="manager"/>, or <paramref name="user"/> is <see langword="null"/>.
+    /// </exception>
+    protected virtual async Task<string?> TryGetUserModifierAsync(
+        string purpose,
+        UserManager<TUser> manager,
+        TUser user
+    )
+    {
+        return await GetUserModifierAsync(purpose, manager, user).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -16,7 +16,6 @@ namespace Tests.Capabilities;
 /// brokers apart from one provider failing. Nothing is written unless <see cref="DirectoryVariable"/> names a
 /// directory, so ordinary test runs leave no files behind.
 /// </summary>
-[PublicAPI]
 public static class ConformanceEvidenceExport
 {
     /// <summary>The environment variable naming the directory the export writes into.</summary>

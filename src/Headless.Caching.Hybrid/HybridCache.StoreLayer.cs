@@ -157,7 +157,7 @@ public sealed partial class HybridCache
         // Per-tier read control: SkipDistributedRead bypasses the L2 read, so the read is served from whatever L1
         // yielded (a fresh sliding value with no re-arm, a stale reserve, or a miss that falls through to the
         // factory). Both flags set therefore reads neither tier and returns a miss, matching SkipCacheRead.
-        if (readOptions.SkipDistributedRead || l2Cache is not IFactoryCacheStore l2Store)
+        if (readOptions.SkipDistributedRead)
         {
             return l1StaleCandidate ?? CacheStoreEntry<T>.NotFound;
         }
@@ -165,6 +165,105 @@ public sealed partial class HybridCache
         var timeoutKind = l1StaleCandidate is not null
             ? DistributedCacheTimeoutKind.Soft
             : DistributedCacheTimeoutKind.Hard;
+
+        if (l2Cache is not IFactoryCacheStore l2Store)
+        {
+            var plainL1Generation = _CaptureL1Generation(key);
+
+            var plainL2Read = await _ReadFromL2Async(
+                    key,
+                    ct => l2Cache.GetWithExpirationAsync<T>(key, ct),
+                    _SelectDistributedReadTimeout(
+                        hasLocalFallback: l1StaleCandidate is not null,
+                        softCanDegradeToMiss: false
+                    ),
+                    timeoutKind,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (!plainL2Read.IsSuccess)
+            {
+                if (plainL2Read.Exception is { } exception)
+                {
+                    _logger.LogFailedToReadFromL2Cache(exception, key);
+                }
+
+                if (recordTierRead)
+                {
+                    CachingMetrics.RecordRequest(
+                        _metricCacheName,
+                        CachingMetrics.OperationGet,
+                        CachingMetrics.OutcomeMiss,
+                        CachingMetrics.TierL2
+                    );
+                    _coordinator.EventsHub.DistributedHub?.OnMiss(key);
+                }
+
+                if (
+                    l1StaleCandidate is { } fallback
+                    && plainL2Read.Status
+                        is DistributedCacheReadStatus.TimedOut
+                            or DistributedCacheReadStatus.CircuitOpen
+                )
+                {
+                    return fallback with { ServeStaleImmediately = true };
+                }
+
+                return l1StaleCandidate ?? CacheStoreEntry<T>.NotFound;
+            }
+
+            var plainValue = plainL2Read.Value.Value;
+
+            if (recordTierRead)
+            {
+                CachingMetrics.RecordRequest(
+                    _metricCacheName,
+                    CachingMetrics.OperationGet,
+                    plainValue.HasValue ? CachingMetrics.OutcomeHit : CachingMetrics.OutcomeMiss,
+                    CachingMetrics.TierL2
+                );
+
+                if (plainValue.HasValue)
+                {
+                    _coordinator.EventsHub.DistributedHub?.OnHit(key);
+                }
+                else
+                {
+                    _coordinator.EventsHub.DistributedHub?.OnMiss(key);
+                }
+            }
+
+            if (!plainValue.HasValue)
+            {
+                return l1StaleCandidate ?? CacheStoreEntry<T>.NotFound;
+            }
+
+            if (!readOptions.SkipMemoryWrite)
+            {
+                var localExpiration = _GetLocalExpiration(plainL2Read.Value.Expiration);
+                await _PromoteValueToLocalAsync(
+                        key,
+                        plainValue.Value,
+                        localExpiration,
+                        plainL1Generation,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            var expiresAt = plainL2Read.Value.Expiration is { } remaining ? now.SafeAdd(remaining) : (DateTime?)null;
+
+            return new CacheStoreEntry<T>(
+                Found: true,
+                IsNull: plainValue.IsNull,
+                Value: plainValue.Value,
+                LogicalExpiresAt: expiresAt,
+                PhysicalExpiresAt: expiresAt,
+                SlidingExpiration: null
+            );
+        }
+
         using var tagPublication = _TrackTagPublication();
         var l1Generation = _CaptureL1Generation(key);
 
@@ -238,7 +337,11 @@ public sealed partial class HybridCache
         // every fail-safe read amplifies L1 writes under stampede and can overwrite a newer L1 stale reserve.
         // The coordinator still receives the returned l2Entry as its stale candidate, so fail-safe serving of
         // an L2 reserve is unaffected — it simply is not re-cached into L1.
-        if (l2Entry.IsFresh(now) && LocalCache is IFactoryCacheStore l1StoreForPromotion)
+        if (
+            !readOptions.SkipMemoryWrite
+            && l2Entry.IsFresh(now)
+            && LocalCache is IFactoryCacheStore l1StoreForPromotion
+        )
         {
             await _PromoteReadToLocalAsync(l1StoreForPromotion, key, l2Entry, l1Generation, cancellationToken)
                 .ConfigureAwait(false);
@@ -301,6 +404,8 @@ public sealed partial class HybridCache
         // The coordinator's expected stamp identifies a snapshot from exactly one tier; route it to that tier so
         // its compare-and-set actually runs (a late factory must not resurrect a concurrently removed key).
         var (expectedL1Stamp, expectedL2Stamp) = _SplitStamp(entry.ExpectedConcurrencyStamp);
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
+        var writeTimestamp = _timeProvider.GetUtcNow();
 
         // Background path: the GetOrAdd factory write-through is the highest-value detach target. An L2-origin
         // concurrency stamp must stay on the synchronous guarded-tier-first path below: committing L1 before the
@@ -312,7 +417,7 @@ public sealed partial class HybridCache
         // immutable state.
         if (cacheOptions.AllowBackgroundDistributedCacheOperations && expectedL2Stamp is null)
         {
-            var (localCommitted, localPhysicalStamp) = await _WriteSetEntryToLocalAsync(
+            var (localCommitted, localPhysicalStamp, localConcurrencyStamp) = await _WriteSetEntryToLocalAsync(
                     key,
                     entry,
                     expectedL1Stamp,
@@ -325,7 +430,19 @@ public sealed partial class HybridCache
                 return false;
             }
 
-            _RunDetached(() => _SetEntryL2TailAsync(key, entry, localPhysicalStamp, expectedL2Stamp), key);
+            _RunDetached(
+                () =>
+                    _SetEntryL2TailAsync(
+                        key,
+                        entry,
+                        localPhysicalStamp,
+                        localConcurrencyStamp,
+                        expectedL2Stamp,
+                        writeGeneration,
+                        writeTimestamp
+                    ),
+                key
+            );
 
             return true;
         }
@@ -335,6 +452,7 @@ public sealed partial class HybridCache
         // identifies a single snapshot), so this is an either/or ordering, not a two-phase commit.
         var guardedTierIsL1 = expectedL1Stamp is not null;
         DateTime? physicalStamp = null;
+        string? concurrencyStamp = null;
 
         // The caller's token reaches the first tier that is written: once that one holds the value, a caller that
         // cancels must not keep it from the other tier and the peers. A restamp is the exception. It changes no value
@@ -363,21 +481,83 @@ public sealed partial class HybridCache
             return false;
         }
 
-        if (!guardedTierIsL1 && !await _TryWriteLocalAsync(CancellationToken.None).ConfigureAwait(false))
+        if (!guardedTierIsL1)
         {
-            return false;
+            var serializeLocalAndRecovery =
+                RecoveryQueue is not null && !entry.SkipDistributedCacheWrite && !l2WriteSucceeded;
+
+            if (serializeLocalAndRecovery)
+            {
+                await _recoveryFlushGate!.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                try
+                {
+                    if (!await _TryWriteLocalAsync(CancellationToken.None).ConfigureAwait(false))
+                    {
+                        return false;
+                    }
+
+                    _QueueSetEntryRecovery(
+                        key,
+                        entry with
+                        {
+                            ExpectedConcurrencyStamp = null,
+                        },
+                        physicalStamp,
+                        concurrencyStamp,
+                        writeGeneration,
+                        writeTimestamp
+                    );
+                }
+                finally
+                {
+                    _recoveryFlushGate.Release();
+                }
+
+                if (!entry.IsRestamp)
+                {
+                    await _PublishInvalidationAsync(
+                            new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
+                            CancellationToken.None,
+                            queueOnFailure: true,
+                            writeGeneration: writeGeneration
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                return true;
+            }
+
+            if (!await _TryWriteLocalAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                return false;
+            }
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, skipL2, l2WriteSucceeded, physicalStamp)
+        await _ApplyL2WriteRecoveryAndPublishAsync(
+                key,
+                entry,
+                l2WriteSucceeded,
+                physicalStamp,
+                concurrencyStamp,
+                writeGeneration,
+                writeTimestamp
+            )
             .ConfigureAwait(false);
 
         return true;
 
         async ValueTask<bool> _TryWriteLocalAsync(CancellationToken ct)
         {
-            var (committed, stamp) = await _WriteSetEntryToLocalAsync(key, entry, expectedL1Stamp, ct)
+            var (committed, stamp, l1ConcurrencyStamp) = await _WriteSetEntryToLocalAsync(
+                    key,
+                    entry,
+                    expectedL1Stamp,
+                    ct
+                )
                 .ConfigureAwait(false);
             physicalStamp = stamp;
+            concurrencyStamp = l1ConcurrencyStamp;
 
             return committed;
         }
@@ -390,18 +570,26 @@ public sealed partial class HybridCache
     /// <paramref name="expectedConcurrencyStamp"/> is non-<see langword="null"/> only when the coordinator's
     /// snapshot came from L1; the write is then a compare-and-set and an uncommitted result means the CAS lost.
     /// </summary>
-    private async ValueTask<(bool Committed, DateTime? PhysicalStamp)> _WriteSetEntryToLocalAsync<T>(
+    private async ValueTask<(
+        bool Committed,
+        DateTime? PhysicalStamp,
+        string? ConcurrencyStamp
+    )> _WriteSetEntryToLocalAsync<T>(
         string key,
         CacheStoreEntryWrite<T> entry,
         string? expectedConcurrencyStamp,
         CancellationToken cancellationToken
     )
     {
+        // Bump the key's L1 generation before mutating (or even on L2-only writes) so any concurrent in-flight
+        // stale L2 read drops its fill instead of overwriting this newer write.
+        _ = _L1For(key);
+
         // Per-call tier control: skip the L1 (memory) write entirely. The L2 mirror and the peer invalidation
         // publish still run, so peers drop their stale L1 copy even though this node wrote nothing to L1.
         if (entry.SkipMemoryCacheWrite)
         {
-            return (true, null);
+            return (true, null, null);
         }
 
         if (LocalCache is IFactoryCacheStore l1Store)
@@ -438,36 +626,44 @@ public sealed partial class HybridCache
             // asked for reports failure, which is what the coordinator logs as a lost write.
             if (expectedConcurrencyStamp is not null && !localCommitted)
             {
-                return (false, null);
+                return (false, null, null);
             }
 
-            return (true, physicalStamp);
+            if (!localCommitted)
+            {
+                return (true, null, null);
+            }
+
+            string? concurrencyStamp = null;
+
+            if (RecoveryQueue is not null && !entry.SkipDistributedCacheWrite)
+            {
+                concurrencyStamp = await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key).ConfigureAwait(false);
+            }
+
+            return (true, physicalStamp, concurrencyStamp);
         }
 
         await LocalCache
             .UpsertAsync(
                 key,
                 entry.IsNull ? default : entry.Value,
-                _GetLocalExpiration(entry.PhysicalExpiresAt.Subtract(_GetUtcNow())),
+                _GetLocalExpiration(_ComputePlainUpsertExpiration(in entry)),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        return (true, null);
+        return (true, null, null);
     }
 
-    /// <summary>
-    /// The detached L2 tail of <see cref="_SetEntryCoreAsync{T}"/> when background distributed operations are
-    /// enabled: writes the framed entry to L2, runs the same recovery bookkeeping the synchronous path does
-    /// (route a failed write to replay when auto-recovery is on; otherwise the failure was already logged and is
-    /// swallowed), then publishes the peer invalidation. Runs under <see cref="CancellationToken.None"/> because
-    /// the caller's token is gone. <paramref name="l1PhysicalStamp"/> was captured from the synchronous L1 write.
-    /// </summary>
     private async Task _SetEntryL2TailAsync<T>(
         string key,
         CacheStoreEntryWrite<T> entry,
         DateTime? l1PhysicalStamp,
-        string? expectedL2Stamp
+        string? l1ConcurrencyStamp,
+        string? expectedL2Stamp,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
     )
     {
         // Per-call tier control: skip the L2 write (and its recovery bookkeeping) when requested; the publish
@@ -492,7 +688,8 @@ public sealed partial class HybridCache
                 await _PublishInvalidationAsync(
                         new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                         CancellationToken.None,
-                        queueOnFailure: true
+                        queueOnFailure: true,
+                        writeGeneration: writeGeneration
                     )
                     .ConfigureAwait(false);
             }
@@ -500,7 +697,15 @@ public sealed partial class HybridCache
             return;
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, skipL2, l2WriteSucceeded, l1PhysicalStamp)
+        await _ApplyL2WriteRecoveryAndPublishAsync(
+                key,
+                entry,
+                l2WriteSucceeded,
+                l1PhysicalStamp,
+                l1ConcurrencyStamp,
+                writeGeneration,
+                writeTimestamp
+            )
             .ConfigureAwait(false);
     }
 
@@ -517,22 +722,26 @@ public sealed partial class HybridCache
     /// Modified) invalidate peers' L1 exactly like the explicit-upsert path. Metadata-only restamps (NotModified
     /// extension, fail-safe throttle, eager-refresh gate) are skipped: peers' cached bytes are identical, so
     /// invalidating them would only force pointless L2 re-reads. The publish does not depend on
-    /// <paramref name="skipL2"/>: a fresh value means peers' copies are stale, so they must drop their L1 even when
-    /// this node wrote only one tier.
+    /// <see cref="CacheStoreEntryWrite{T}.SkipDistributedCacheWrite"/>: a fresh value means peers' copies are stale,
+    /// so they must drop their L1 even when this node wrote only one tier.
     /// </remarks>
     private async ValueTask _ApplyL2WriteRecoveryAndPublishAsync<T>(
         string key,
         CacheStoreEntryWrite<T> entry,
-        bool skipL2,
         bool l2WriteSucceeded,
-        DateTime? l1PhysicalStamp
+        DateTime? l1PhysicalStamp,
+        string? l1ConcurrencyStamp,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
     )
     {
-        if (RecoveryQueue is not null && !skipL2)
+        // Only SkipDistributedCacheWrite suppresses auto-recovery: a write skipped because the L2 circuit breaker
+        // is open must still queue for replay once L2 recovers.
+        if (RecoveryQueue is not null && !entry.SkipDistributedCacheWrite)
         {
             if (l2WriteSucceeded)
             {
-                RecoveryQueue.OnSuccessfulL2Operation(key);
+                RecoveryQueue.OnSuccessfulL2Operation(key, writeGeneration);
             }
             else
             {
@@ -541,7 +750,26 @@ public sealed partial class HybridCache
                 // against L2 minutes later would compare a stamp no leaf store can still match (and a Redis leaf
                 // rejects the hybrid's tagged form outright). The queued item's L1 stamp guard is what keeps a
                 // superseded replay from landing.
-                _QueueSetEntryRecovery(key, entry with { ExpectedConcurrencyStamp = null }, l1PhysicalStamp);
+                await _recoveryFlushGate!.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                try
+                {
+                    _QueueSetEntryRecovery(
+                        key,
+                        entry with
+                        {
+                            ExpectedConcurrencyStamp = null,
+                        },
+                        l1PhysicalStamp,
+                        l1ConcurrencyStamp,
+                        writeGeneration,
+                        writeTimestamp
+                    );
+                }
+                finally
+                {
+                    _recoveryFlushGate.Release();
+                }
             }
         }
 
@@ -550,7 +778,8 @@ public sealed partial class HybridCache
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                     CancellationToken.None,
-                    queueOnFailure: true
+                    queueOnFailure: true,
+                    writeGeneration: writeGeneration
                 )
                 .ConfigureAwait(false);
         }
@@ -702,16 +931,7 @@ public sealed partial class HybridCache
             }
         }
 
-        var expiresIn = (entry.SlidingExpiration is null ? entry.PhysicalExpiresAt : entry.LogicalExpiresAt).Subtract(
-            _GetUtcNow()
-        );
-
-        // The entry can already be expired here: a zero or negative duration stamps it at the write's own time, and a
-        // very short one can pass before this line. UpsertAsync rejects a negative expiration; zero removes the key.
-        if (expiresIn < TimeSpan.Zero)
-        {
-            expiresIn = TimeSpan.Zero;
-        }
+        var expiresIn = _ComputePlainUpsertExpiration(in entry);
 
         try
         {
@@ -761,7 +981,7 @@ public sealed partial class HybridCache
 
         var now = _GetUtcNow();
         var localCeiling = cacheOptions.DefaultLocalExpiration.HasValue
-            ? now.Add(cacheOptions.DefaultLocalExpiration.Value)
+            ? now.SafeAdd(cacheOptions.DefaultLocalExpiration.Value)
             : (DateTime?)null;
 
         // Legacy/unframed L2 entries carry no expiration metadata. Promote them into L1 bounded by the local
@@ -1058,5 +1278,21 @@ public sealed partial class HybridCache
         };
 
         await _SetEntryCoreAsync(key, entry, cancellationToken).ConfigureAwait(false);
+    }
+
+    private TimeSpan? _ComputePlainUpsertExpiration<T>(in CacheStoreEntryWrite<T> entry)
+    {
+        var targetExpiry = entry.SlidingExpiration is null ? entry.PhysicalExpiresAt : entry.LogicalExpiresAt;
+
+        if (targetExpiry == DateTime.MaxValue)
+        {
+            return null;
+        }
+
+        var remaining = targetExpiry.Subtract(_GetUtcNow());
+
+        // The entry can already be expired here: a zero or negative duration stamps it at the write's own time, and a
+        // very short one can pass before this line. UpsertAsync rejects a negative expiration; zero removes the key.
+        return remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining;
     }
 }

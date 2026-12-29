@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="IgnoredResultTitle" xml:space="preserve">
+    <value>Must-use value ignored</value>
+  </data>
+  <data name="IgnoredResultMessage" xml:space="preserve">
+    <value>'{0}' returns '{1}', and {2} drops it; {3}, or write '_ =' to ignore it on purpose</value>
+  </data>
+  <data name="IgnoredResultDescription" xml:space="preserve">
+    <value>A type or method marked with [MustUse] returns a value that the caller must handle. A call used as a statement drops it, and so does passing a Task&lt;T&gt; on as a plain Task. Handle the returned value as the attribute guidance describes, or assign it to _ only when ignoring it is intentional.</value>
+  </data>
+  <data name="LiteralKeyTitle" xml:space="preserve">
+    <value>Literal cache key or lock resource</value>
+  </data>
+  <data name="LiteralKeyMessage" xml:space="preserve">
+    <value>'{0}' takes the literal {1} "{2}", which no other caller can check; declare it once as 'static readonly {3} Name = new("{4}")', or with a key type when part of it varies, and pass the field, or the string it forms where a member takes only strings</value>
+  </data>
+  <data name="LiteralKeyDescription" xml:space="preserve">
+    <value>A key written as a string at the call site can differ by a letter between the reader and the writer, and nothing says so: the cache misses, or two callers hold one lock at the same time. Declare the key once in a static readonly CacheEntry or LockKey field, which also fixes the type of the cached value, and pass the field. A key that takes no value cannot contain ':'. A computed string is not reported.</value>
+  </data>
+  <data name="InvalidKeyDeclarationTitle" xml:space="preserve">
+    <value>Key declaration that always throws</value>
+  </data>
+  <data name="InvalidKeyDeclarationMessage" xml:space="preserve">
+    <value>'{0}' cannot be created: {1}</value>
+  </data>
+  <data name="InvalidKeyDeclarationDescription" xml:space="preserve">
+    <value>The constructor of a typed key refuses a declaration that could not name one thing, and in a static readonly field that failure appears only when the field is first used, as a TypeInitializationException. Every key needs a name with text, and a setting needs a defined scope. A topic's name holds at most 200 ASCII letters, digits, dots, hyphens, and underscores, with text on both sides of every dot. A CacheEntry or LockKey that takes no value cannot contain ':', because it would be the same string as another key with a value. Its key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it, which cannot be null.</value>
+  </data>
+  <data name="HiddenBlockFailureTitle" xml:space="preserve">
+    <value>Unit-of-work block hides its failure</value>
+  </data>
+  <data name="HiddenBlockFailureMessage" xml:space="preserve">
+    <value>The block given to '{0}' returns '{1}', which hides a failure from the unit of work, so a block that answers with an error would commit what it wrote; return a Result from the block, and turn it into the response after the call</value>
+  </data>
+  <data name="HiddenBlockFailureDescription" xml:space="preserve">
+    <value>A unit of work rolls back when its block returns a failed Result, or a Headless Minimal API result converted from one. Results&lt;...&gt; and MVC action results carry the error where the unit cannot read it, so the unit commits. Return the Result from the block, and call ToHttpResult or ToActionResult on it after the call.</value>
+  </data>
+  <data name="UndeclaredKeyTitle" xml:space="preserve">
+    <value>Typed key declared outside a static readonly field</value>
+  </data>
+  <data name="UndeclaredKeyMessage" xml:space="preserve">
+    <value>This '{0}' is created {1}; declare it once in a 'static readonly' field with a constant name, or {2}</value>
+  </data>
+  <data name="UndeclaredKeyDescription" xml:space="preserve">
+    <value>A permission, setting, feature, topic, cache entry, or lock is a name that everything that defines, reads, or writes it shares. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. For a permission, setting, feature, or topic whose name comes from data, such as one an administrator picks from a list, call FromRuntimeName. A cache entry or lock takes the part that varies as its key.</value>
+  </data>
+  <data name="LoneValidationRuleTitle" xml:space="preserve">
+    <value>Validation rule answered without its field</value>
+  </data>
+  <data name="LoneValidationRuleMessage" xml:space="preserve">
+    <value>'{0}' is one broken rule and does not say which field broke it, so the response writes it under an empty field name; use Error.Validation("field", {0}) with the name of the field in the request</value>
+  </data>
+  <data name="LoneValidationRuleDescription" xml:space="preserve">
+    <value>An error the catalog files under validation is a rule. A validator attaches it to the property it checks. Code that returns or throws the rule itself answers 422 with nothing that tells the client which field to correct. Name the field with Error.Validation, or attach the rule to a validator with WithError.</value>
+  </data>
+  <data name="RawResultEndpointTitle" xml:space="preserve">
+    <value>Endpoint returns a raw Result</value>
+  </data>
+  <data name="RawResultEndpointMessage" xml:space="preserve">
+    <value>The endpoint returns a raw '{0}', which ASP.NET Core cannot turn into a response; return result.ToHttpResult(), or ToCreatedHttpResult or ToAcceptedHttpResult for a 201 or 202</value>
+  </data>
+  <data name="DirectEndpointGroupMapTitle" xml:space="preserve">
+    <value>Endpoint group mapped by hand</value>
+  </data>
+  <data name="DirectEndpointGroupMapMessage" xml:space="preserve">
+    <value>A direct use of Map maps the endpoint group '{0}' by hand, and MapEndpoints() maps it again; add the project's AppModule with services.AddModule&lt;AppModule&gt;() and call app.MapEndpoints() instead</value>
+  </data>
+  <data name="DirectEndpointGroupMapDescription" xml:space="preserve">
+    <value>MapEndpoints() maps every endpoint group of the added modules once. A direct call to the Map method of a group maps its routes a second time, outside the route group and policies of MapEndpoints(). Add the project's AppModule and call MapEndpoints(). A group may still call the Map method of its own abstract or generic base type, which is no group of its own.</value>
+  </data>
+  <data name="MiddlewareOrderTitle" xml:space="preserve">
+    <value>Middleware in an order that is never right</value>
+  </data>
+  <data name="MiddlewareOrderMessage" xml:space="preserve">
+    <value>'{0}()' runs before '{1}()', so {2}; move '{0}()' below '{1}()'</value>
+  </data>
+  <data name="MiddlewareOrderDescription" xml:space="preserve">
+    <value>A middleware sees the request before every middleware that is added after it. Tenancy reads the tenant from the user that authentication signs in. A response cache that runs before CORS answers without the CORS headers. Idempotency stores what the middlewares after it wrote, so compression comes first.</value>
+  </data>
+</root>

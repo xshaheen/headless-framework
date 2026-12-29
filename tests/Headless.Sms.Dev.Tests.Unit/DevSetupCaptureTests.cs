@@ -20,8 +20,8 @@ public sealed class DevSetupCaptureTests : TestBase
             setup.AddNamed("otp", static instance => instance.UseDevelopment());
         });
 
-        await provider.GetRequiredService<ISmsSender>().SendAsync(SmsRequests.Single(text: "default"), AbortToken);
-        await provider
+        _ = await provider.GetRequiredService<ISmsSender>().SendAsync(SmsRequests.Single(text: "default"), AbortToken);
+        _ = await provider
             .GetRequiredKeyedService<IBulkSmsSender>("otp")
             .SendBulkAsync(SmsRequests.Bulk("named", (20, "1")), AbortToken);
 

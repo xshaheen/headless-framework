@@ -31,6 +31,7 @@ internal sealed class PublishMiddlewarePipeline(
     private readonly ConcurrentDictionary<Type, bool> _hasUntrackedDirectMiddleware = new();
 
     public async Task ExecuteAsync<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
@@ -38,26 +39,32 @@ internal sealed class PublishMiddlewarePipeline(
         Func<MessageOptions?, CancellationToken, Task> innerPublish,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        await _ExecuteAsync(_CreateContext(content, lane, options, decision, cancellationToken), innerPublish)
+        await _ExecuteAsync(
+                _CreateContext(messageName, content, lane, options, decision, cancellationToken),
+                innerPublish
+            )
             .ConfigureAwait(false);
     }
 
     public async ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
         DeliveryDecision decision
     )
+        where T : class
     {
         if (_serviceProbe is null)
         {
             return true;
         }
 
-        var context = _CreateContext(content, lane, options, decision, CancellationToken.None);
+        var context = _CreateContext(messageName, content, lane, options, decision, CancellationToken.None);
 
         if (
             descriptorRegistry?.TryGetPublishDescriptors(context.MessageType, context.Lane, out var descriptors) == true
@@ -76,20 +83,22 @@ internal sealed class PublishMiddlewarePipeline(
     }
 
     private static PublishContext _CreateContext<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
         DeliveryDecision decision,
         CancellationToken cancellationToken
     )
+        where T : class
     {
         // A callback response names its declared contract through the options; the handle was captured from
         // SetResponse's type argument, so the declared type's typed context is built without reflection.
         return options?.MessageType is { } declaredMessageType && declaredMessageType.Type != typeof(T)
             ? declaredMessageType.Accept(
-                new DeclaredContextFactory(content, lane, options, decision, cancellationToken)
+                new DeclaredContextFactory(messageName, content, lane, options, decision, cancellationToken)
             )
-            : new PublishContext<T>(content, lane, options, decision, cancellationToken);
+            : new PublishContext<T>(messageName, content, lane, options, decision, cancellationToken);
     }
 
     private async Task _ExecuteAsync(
@@ -320,6 +329,7 @@ internal sealed class PublishMiddlewarePipeline(
     // Builds the publish context of a declared contract that differs from the publish call's type argument. A null
     // payload of a value-type contract cannot reach here: the handle only captures reference types.
     private sealed class DeclaredContextFactory(
+        string messageName,
         object? content,
         MessageLane lane,
         MessageOptions? options,
@@ -331,6 +341,7 @@ internal sealed class PublishMiddlewarePipeline(
             where TMessage : class
         {
             return new PublishContext<TMessage>(
+                messageName,
                 (TMessage?)content,
                 content?.GetType() ?? typeof(TMessage),
                 lane,
@@ -346,13 +357,15 @@ internal sealed class PublishMiddlewarePipeline(
 internal interface IPublishMiddlewarePipeline
 {
     Task ExecuteAsync<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
         DeliveryDecision decision,
         Func<MessageOptions?, CancellationToken, Task> innerPublish,
         CancellationToken cancellationToken = default
-    );
+    )
+        where T : class;
 
     /// <summary>
     /// Whether <see cref="ExecuteAsync{T}" /> with these arguments would run publish middleware that may need the
@@ -361,9 +374,11 @@ internal interface IPublishMiddlewarePipeline
     /// answers <see langword="true" />.
     /// </summary>
     ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
         DeliveryDecision decision
-    );
+    )
+        where T : class;
 }

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
@@ -42,33 +44,36 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
 
         // 1. Committed unit persists both ledger row and Messaging outbox row and notifies observer after commit.
         var committedEventId = $"evt-atomic-{Guid.NewGuid():N}";
-        Guid committedSendId;
+        Guid committedSendId = default!;
 
         await using (var connection = new SqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = committedEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-sql" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = committedEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-sql" }],
+                        },
+                        AbortToken
+                    );
+
+                    var entry = dispatched
+                        .Entries.Should()
+                        .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
+                        .Subject;
+                    committedSendId = entry.SendId!.Value;
+                    observer.DispatchedEventIds.Should().NotContain(committedEventId);
                 },
                 AbortToken
             );
-
-            var entry = dispatched
-                .Entries.Should()
-                .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
-                .Subject;
-            committedSendId = entry.SendId!.Value;
-            observer.DispatchedEventIds.Should().NotContain(committedEventId);
-
-            await unit.CompleteAsync(AbortToken);
         }
 
         observer.DispatchedEventIds.Should().Contain(committedEventId);
@@ -88,32 +93,129 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
-        Guid rolledBackSendId;
+        Guid rolledBackSendId = default!;
 
         await using (var connection = new SqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = rolledBackEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-sql-rb" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = rolledBackEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-sql-rb" }],
+                        },
+                        AbortToken
+                    );
+
+                    rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
+                    await unit.RollbackAsync();
                 },
                 AbortToken
             );
-
-            rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
-            await unit.RollbackAsync();
         }
 
         observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);
         (await inspector.GetByIdAsync(rolledBackSendId, AbortToken)).Should().BeNull();
         (await _CountOutboxMessagesAsync(publishedTable, rolledBackSendId)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_seek_filtered_retention_index_and_avoid_deadlocks_under_rcsi_off_concurrent_callbacks()
+    {
+        await using var provider = await BuildServicesAsync(setup =>
+            setup.ConfigureOptions(o =>
+            {
+                o.Retention.Window = TimeSpan.FromDays(7);
+                o.Retention.BatchSize = 50;
+                o.Retention.MaxBatchesPerRun = 5;
+            })
+        );
+
+        var store = provider.GetRequiredService<INotificationLedgerInspector>();
+        _ = store;
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // Verify RCSI is OFF (SQL Server default) for this database.
+        await using (
+            var rcsiCmd = new SqlCommand(
+                "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME();",
+                connection
+            )
+        )
+        {
+            Convert
+                .ToBoolean(await rcsiCmd.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture)
+                .Should()
+                .BeFalse();
+        }
+
+        // Verify FORCESEEK hits IX_NotificationSends_Retention.
+        var table = $"[{HeadlessStorageDefaults.Schema}].[NotificationSends]";
+        var sent = (short)NotificationSendStatus.Sent;
+        var failed = (short)NotificationSendStatus.Failed;
+        var unknown = (short)NotificationSendStatus.Unknown;
+        var denied = (short)NotificationSendStatus.Denied;
+        var active = (short)RowLeaseState.Active;
+
+        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        {
+            await xmlOn.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        string? planXml = null;
+        try
+        {
+            await using var query = new SqlCommand(
+                $"""
+                DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+                WITH doomed AS (
+                    SELECT TOP (50) *
+                    FROM {table} WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
+                    WHERE [SendStatus] IN ({sent}, {failed}, {unknown}, {denied})
+                      AND [LeaseState] <> {active}
+                      AND [UpdatedAt] <= DATEADD(day, -7, @now)
+                )
+                DELETE FROM doomed;
+                """,
+                connection
+            );
+
+            await using var reader = await query.ExecuteReaderAsync(AbortToken);
+            do
+            {
+                while (await reader.ReadAsync(AbortToken))
+                {
+                    if (
+                        reader.FieldCount == 1
+                        && reader.GetValue(0) is string xml
+                        && xml.Contains("ShowPlanXML", StringComparison.Ordinal)
+                    )
+                    {
+                        planXml = xml;
+                    }
+                }
+            } while (await reader.NextResultAsync(AbortToken));
+        }
+        finally
+        {
+            await using var xmlOff = new SqlCommand("SET STATISTICS XML OFF;", connection);
+            await xmlOff.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        planXml.Should().NotBeNull();
+        planXml.Should().Contain("IX_NotificationSends_Retention").And.Contain("Index Seek");
+
+        // Concurrent callback updates on live rows + retention purge of aged rows under RCSI = OFF must not deadlock.
+        await RunConcurrentCallbacksAndPurgeAsync(provider);
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

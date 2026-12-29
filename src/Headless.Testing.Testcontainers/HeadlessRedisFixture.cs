@@ -24,7 +24,6 @@ namespace Headless.Testing.Testcontainers;
 /// lease and leave it running on dispose.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRedisFixture : IAsyncLifetime
 {
     private RedisContainer? _container;
@@ -97,9 +96,13 @@ public class HeadlessRedisFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("redis", image, string.Empty) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) => PortCheck.VerifyAsync(container, allowRestart: !_shared, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()
@@ -126,16 +129,17 @@ public class HeadlessRedisFixture : IAsyncLifetime
 
     /// <summary>Deletes every key in every database of a private container.</summary>
     /// <remarks>
-    /// Refused when the fixture is running on a shared container, because <c>FLUSHALL</c> would wipe keys written by
-    /// concurrent test runs. Isolate keys with <see cref="KeyPrefix"/> or leave <see cref="ShareContainer"/> as
-    /// <see langword="false"/>.
+    /// Refused when <see cref="ShareContainer"/> is <see langword="true"/> (regardless of whether sharing is currently
+    /// enabled in the environment), because <c>FLUSHALL</c> would wipe keys written by concurrent test runs. Isolate
+    /// keys with <see cref="KeyPrefix"/> or leave <see cref="ShareContainer"/> as <see langword="false"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The fixture is running on a shared container, has not been initialized, or <c>redis-cli</c> failed.
+    /// <see cref="ShareContainer"/> is <see langword="true"/>, the fixture has not been initialized, or <c>redis-cli</c>
+    /// failed.
     /// </exception>
     public Task FlushAllAsync(CancellationToken cancellationToken = default)
     {
-        if (_shared)
+        if (ShareContainer)
         {
             throw new InvalidOperationException(
                 "FlushAllAsync cannot be called on a shared Redis container because it would delete keys belonging to "

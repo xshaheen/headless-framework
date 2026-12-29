@@ -10,7 +10,6 @@ namespace Headless.Domain;
 /// Disposing a scope ends it in every task it started, and makes the nearest enclosing scope that is still open current
 /// again. Scopes may be disposed in any order: disposing an outer scope first leaves an inner one current.
 /// </remarks>
-[PublicAPI]
 public sealed class EventEmissionScope : IDisposable
 {
     private static readonly AmbientValue<EventEmissionContext> _Current = new();

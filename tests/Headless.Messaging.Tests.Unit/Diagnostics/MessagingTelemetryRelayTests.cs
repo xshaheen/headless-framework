@@ -280,7 +280,7 @@ public sealed class MessagingTelemetryRelayTests : TestBase
         message.Headers["traceparent"].Should().Contain(publish.SpanId.ToHexString());
         message.Headers["traceparent"].Should().NotContain(spanId.ToHexString());
 
-        telemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, DateTimeOffset.FromUnixTimeMilliseconds(120), elapsedMs: 20);
     }
 
     // --- Helpers --------------------------------------------------------------------------------------------

@@ -42,10 +42,8 @@ internal static class TusS3PartSize
         var budget = UsablePartCount(options.PartClaimWindow);
         // Written without "length + budget - 1" so a length near long.MaxValue cannot overflow.
         var needed = (length / budget) + (length % budget == 0 ? 0 : 1);
-        var rounded = (needed / _MiB * _MiB) + (needed % _MiB == 0 ? 0 : _MiB);
-        var partSize = Math.Max(options.PartSize, rounded);
 
-        if (partSize > options.MaxPartSize)
+        if (needed > options.MaxPartSize)
         {
             throw new TusStoreException(
                 string.Create(
@@ -54,6 +52,10 @@ internal static class TusS3PartSize
                 )
             );
         }
+
+        var rounded = (needed / _MiB * _MiB) + (needed % _MiB == 0 ? 0 : _MiB);
+        // Clamp to MaxPartSize so a non-MiB-aligned MaxPartSize still accepts lengths up to MaxKnownLength(options).
+        var partSize = Math.Min(Math.Max(options.PartSize, rounded), options.MaxPartSize);
 
         return (int)partSize;
     }

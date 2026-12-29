@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Reason a credential verification failed.</summary>
-[PublicAPI]
 public enum CredentialVerificationFailureReason
 {
     /// <summary>No failure.</summary>

@@ -426,6 +426,41 @@ public sealed class CompositeDistributedLeaseTests : TestBase
     }
 
     [Fact]
+    public async Task should_wait_for_loss_callback_even_when_callback_started_dispose_first()
+    {
+        // given — callback calls DisposeAsync first, then continues running post-dispose work
+        using var lost = new CancellationTokenSource();
+        await using var first = new TestLease("a", "lease-a", lost.Token);
+        await using var second = new TestLease("b", "lease-b", lost.Token);
+        var sut = _Create([first, second]);
+        var callbackDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowCallbackExit = new ManualResetEventSlim();
+        var callbackFinished = false;
+
+        sut.LostToken.Register(() =>
+        {
+            sut.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            callbackDisposed.TrySetResult();
+            allowCallbackExit.Wait(AbortToken);
+            Volatile.Write(ref callbackFinished, true);
+        });
+
+        await lost.CancelAsync();
+        await callbackDisposed.Task.Bounded();
+
+        // when — external caller now disposes while the callback is still running
+        var outsideDispose = sut.DisposeAsync().AsTask();
+        await DistributedLockTestSupport.DrainUntilAsync(() => outsideDispose.IsCompleted, AbortToken);
+
+        // then — outside dispose must not complete until the callback has returned
+        outsideDispose.IsCompleted.Should().BeFalse();
+
+        allowCallbackExit.Set();
+        await outsideDispose.Bounded();
+        Volatile.Read(ref callbackFinished).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_log_a_faulted_lost_callback_and_still_dispose()
     {
         // given

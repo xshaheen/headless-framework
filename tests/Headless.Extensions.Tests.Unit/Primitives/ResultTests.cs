@@ -8,7 +8,7 @@ namespace Tests.Primitives;
 
 public sealed class ResultTests
 {
-    private static readonly NotFoundError _Missing = Error.NotFound("Order", 7);
+    private static readonly NotFoundError _Missing = Error.NotFound("order:not_found", "The order was not found.");
 
     [Fact]
     public void should_convert_a_returned_value_and_a_returned_error()
@@ -24,7 +24,7 @@ public sealed class ResultTests
     [Fact]
     public void should_convert_both_arms_of_a_conditional()
     {
-        static Result<Order> find(bool exists) => exists ? new Order(1) : Error.NotFound("Order", 1);
+        static Result<Order> find(bool exists) => exists ? new Order(1) : _Missing;
 
         find(exists: true).IsSuccess.Should().BeTrue();
         find(exists: false).IsSuccess.Should().BeFalse();
@@ -38,12 +38,12 @@ public sealed class ResultTests
             result switch
             {
                 Order order => $"order {order.Id}",
-                NotFoundError notFound => $"missing {notFound.Key}",
+                NotFoundError notFound => $"missing {notFound.Code}",
                 Error error => error.Code,
             };
 
         describe(new Order(1)).Should().Be("order 1");
-        describe(_Missing).Should().Be("missing 7");
+        describe(_Missing).Should().Be("missing order:not_found");
         describe(Error.Conflict("order:closed", "Closed.")).Should().Be("order:closed");
     }
 
@@ -64,10 +64,10 @@ public sealed class ResultTests
     public void should_fail_from_generic_code_that_does_not_know_the_value_type()
     {
         static TResponse deny<TResponse>()
-            where TResponse : IResultFactory<TResponse> => TResponse.Failure(Error.Unauthorized());
+            where TResponse : IResultFactory<TResponse> => TResponse.Failure(Error.Unauthenticated());
 
         deny<Result<Order>>().TryGetError(out var error).Should().BeTrue();
-        error.Should().BeSameAs(UnauthorizedError.Instance);
+        error.Should().BeSameAs(Error.Unauthenticated());
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public sealed class ResultTests
     public void should_describe_the_outcome()
     {
         ((Result<int>)5).ToString().Should().Be("5");
-        _Find(id: 7).ToString().Should().Be("notfound:order: Order with key '7' was not found.");
+        _Find(id: 7).ToString().Should().Be("order:not_found: The order was not found.");
         default(Result<int>).ToString().Should().Be("(unassigned result)");
     }
 

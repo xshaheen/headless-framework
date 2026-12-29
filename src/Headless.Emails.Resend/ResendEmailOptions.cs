@@ -8,7 +8,6 @@ namespace Headless.Emails.Resend;
 /// <summary>
 /// Configuration options for the Resend REST API email sender.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ResendEmailOptions
 {
@@ -36,7 +35,6 @@ public sealed class ResendEmailOptions
     }
 }
 
-[UsedImplicitly]
 internal sealed class ResendEmailOptionsValidator : AbstractValidator<ResendEmailOptions>
 {
     public ResendEmailOptionsValidator()

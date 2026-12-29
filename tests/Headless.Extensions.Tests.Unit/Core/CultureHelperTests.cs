@@ -299,4 +299,101 @@ public sealed class CultureHelperTests
             1.2m.ToString(CultureInfo.CurrentCulture).Should().Be("1!2");
         }
     }
+
+    [Fact]
+    public void should_restore_original_culture_when_nested_scopes_are_disposed_out_of_order()
+    {
+        // given
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+
+        // when
+        var s1 = CultureHelper.Use("fr-FR");
+        var s2 = CultureHelper.Use("de-DE");
+
+        s1.Dispose();
+
+        // then - inner scope stays active after outer scope disposes early
+        CultureInfo.CurrentCulture.Name.Should().Be("de-DE");
+        CultureInfo.CurrentUICulture.Name.Should().Be("de-DE");
+
+        // when
+        s2.Dispose();
+
+        // then - baseline culture is restored, not s1's culture
+        CultureInfo.CurrentCulture.Should().BeSameAs(originalCulture);
+        CultureInfo.CurrentUICulture.Should().BeSameAs(originalUiCulture);
+    }
+
+    [Fact]
+    public void should_restore_outer_scope_when_middle_scope_disposes_before_inner_scope()
+    {
+        // given
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+
+        // when
+        var s1 = CultureHelper.Use("fr-FR", "ar-EG");
+        var s2 = CultureHelper.Use("de-DE", "ja-JP");
+        var s3 = CultureHelper.Use("es-ES", "it-IT");
+
+        s2.Dispose();
+        CultureInfo.CurrentCulture.Name.Should().Be("es-ES");
+        CultureInfo.CurrentUICulture.Name.Should().Be("it-IT");
+
+        s3.Dispose();
+        CultureInfo.CurrentCulture.Name.Should().Be("fr-FR");
+        CultureInfo.CurrentUICulture.Name.Should().Be("ar-EG");
+
+        s1.Dispose();
+        CultureInfo.CurrentCulture.Should().BeSameAs(originalCulture);
+        CultureInfo.CurrentUICulture.Should().BeSameAs(originalUiCulture);
+    }
+
+    [Fact]
+    public void should_restore_original_culture_without_retaining_closed_scopes_in_sliding_window()
+    {
+        // given - sliding window keeping 2 culture scopes open at rest while disposing the oldest
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+
+        var oldest = CultureHelper.Use("fr-FR");
+        var newest = CultureHelper.Use("de-DE");
+
+        for (var i = 0; i < 40; i++)
+        {
+            var next = CultureHelper.Use(i % 2 == 0 ? "es-ES" : "it-IT");
+            oldest.Dispose();
+            oldest = newest;
+            newest = next;
+        }
+
+        try
+        {
+            var scopeField = typeof(CultureHelper).GetField(
+                "_CurrentScope",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic
+            )!;
+            var asyncLocal = scopeField.GetValue(null)!;
+            var top = asyncLocal.GetType().GetProperty("Value")!.GetValue(asyncLocal);
+            var depth = 0;
+
+            while (top is not null)
+            {
+                depth++;
+                var state = top.GetType().GetProperty("State")!.GetValue(top)!;
+                top = state.GetType().GetProperty("Parent")!.GetValue(state);
+            }
+
+            depth.Should().BeLessThanOrEqualTo(3);
+        }
+        finally
+        {
+            newest.Dispose();
+            oldest.Dispose();
+        }
+
+        CultureInfo.CurrentCulture.Should().BeSameAs(originalCulture);
+        CultureInfo.CurrentUICulture.Should().BeSameAs(originalUiCulture);
+    }
 }

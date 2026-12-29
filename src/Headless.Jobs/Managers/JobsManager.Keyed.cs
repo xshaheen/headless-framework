@@ -24,7 +24,11 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
         JobIntentFingerprint.Validate(entity);
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, entity.Function, requireSavepoints: true);
+        var coordinated = _TryCaptureCoordinatedContext(
+            unitOfWork,
+            entity.Function,
+            CoordinatedContextValidation.Keyed
+        );
 
         // A supersede writes a new generation row from this entity, so the superseding call's context replaces the
         // old one: the new schedule is the cause of the run that follows.
@@ -38,6 +42,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         // the first attempt's resolution as explicit tenants.
         var tenantSnapshot = _SnapshotTreeTenants([entity]);
         JobScheduleResult result;
+        Guid? replacedRunId = null;
 
         try
         {
@@ -54,7 +59,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             if (coordinated is { } context)
             {
                 _PrepareCoordinatedWrite(context);
-                result = await context
+                var writeResult = await context
                     .Writer.WriteKeyedTimeJobAsync(
                         key,
                         entity,
@@ -63,6 +68,8 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+                result = writeResult.Result;
+                replacedRunId = writeResult.ReplacedRunId;
             }
             else
             {
@@ -77,7 +84,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             throw;
         }
 
-        return _CompleteKeyedOperation(result, coordinated);
+        return _CompleteKeyedOperation(result, coordinated, replacedRunId);
     }
 
     // Called only by JobsManagerFacade, which passes the unit it was bound with (null for the autonomous receiver).
@@ -100,7 +107,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         Argument.IsNotNull(scope);
         Argument.IsNotNull(key);
         Argument.IsPositive(expectedGeneration);
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, scope.Function, requireSavepoints: true);
+        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, scope.Function, CoordinatedContextValidation.Keyed);
         if (scope.TenantId is null)
         {
             JobTenantValidation.ValidateSystemJob(
@@ -131,7 +138,11 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         return _CompleteKeyedOperation(result, coordinated);
     }
 
-    private JobScheduleResult _CompleteKeyedOperation(JobScheduleResult result, CoordinatedJobContext? coordinated)
+    private JobScheduleResult _CompleteKeyedOperation(
+        JobScheduleResult result,
+        CoordinatedJobContext? coordinated,
+        Guid? replacedRunId = null
+    )
     {
         if (
             result.Disposition
@@ -143,11 +154,18 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         {
             if (coordinated is { } context)
             {
+                Guid[] restampIds = (result.Disposition, replacedRunId, result.RunId) switch
+                {
+                    (JobScheduleDisposition.Replaced, { } supersededId, { } newId) => [supersededId, newId],
+                    (_, _, { } runId) => [runId],
+                    _ => [],
+                };
+
                 _SignalOnCommit(
                     context,
                     new ScheduleChangedSignal(this, result.RunId.ToString()!),
                     JobChangeKind.TimeJob,
-                    result.RunId is { } runId ? [runId] : []
+                    restampIds
                 );
             }
             else

@@ -301,12 +301,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - TenantRequirementHandler sets this rejection when it fails authorization; it replaces
         // the generic Forbidden body with the structured g:tenant_required body. This is the path that
         // decouples tenant 403s from the IAuthorizationMiddlewareResultHandler registration order.
-        var expectedDetail = TenancyErrors.TenantRequired().Description;
+        var expectedDetail = TenancyErrors.TenantRequired().Message;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
-                detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                detail: null,
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -344,8 +344,8 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Received(1)
             .Forbidden(
-                detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                detail: null,
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
         problemCreator.DidNotReceive().Forbidden();
     }
@@ -435,7 +435,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // then
         context.Response.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
         problemCreator.Received(1).Unauthorized();
-        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>());
+        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<Error?>());
         problemCreator.DidNotReceive().Forbidden();
     }
 
@@ -445,12 +445,11 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - the tenant rejection runs ahead of the Content-Type/Content-Length short-circuit so that
         // a partial response written by a consumer's IAuthorizationMiddlewareResultHandler is
         // replaced with the structured g:tenant_required body.
-        var expectedDetail = TenancyErrors.TenantRequired().Description;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
-                detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                detail: null,
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -477,8 +476,8 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Received(1)
             .Forbidden(
-                detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                detail: null,
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
     }
 
@@ -509,6 +508,138 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         context.Response.Body.Position = 0;
         using var document = await JsonDocument.ParseAsync(context.Response.Body, cancellationToken: AbortToken);
         document.RootElement.GetProperty("status").GetInt32().Should().Be(statusCode);
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status408RequestTimeout, HeadlessProblemDetailsConstants.Titles.RequestTimeout)]
+    [InlineData(StatusCodes.Status412PreconditionFailed, HeadlessProblemDetailsConstants.Titles.PreconditionFailed)]
+    [InlineData(StatusCodes.Status428PreconditionRequired, HeadlessProblemDetailsConstants.Titles.PreconditionRequired)]
+    [InlineData(StatusCodes.Status501NotImplemented, HeadlessProblemDetailsConstants.Titles.NotImplemented)]
+    public async Task should_stamp_headless_kebab_case_title_on_bare_normalized_statuses_through_problem_details_service(
+        int statusCode,
+        string expectedTitle
+    )
+    {
+        // given: full ProblemDetails pipeline where DefaultProblemDetailsWriter runs ProblemDetailsDefaults.Apply
+        // before CustomizeProblemDetails
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpContextAccessor();
+        services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddHeadlessProblemDetails();
+        await using var provider = services.BuildServiceProvider();
+
+        var creator = provider.GetRequiredService<IProblemDetailsCreator>();
+        var middleware = new StatusCodesRewriterMiddleware(creator);
+        var context = new DefaultHttpContext { RequestServices = provider, Response = { Body = new MemoryStream() } };
+        context.Request.Headers.Accept = "application/problem+json";
+
+        // when
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = statusCode;
+            return Task.CompletedTask;
+        });
+
+        // then
+        context.Response.StatusCode.Should().Be(statusCode);
+        context.Response.Body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(context.Response.Body, cancellationToken: AbortToken);
+        document.RootElement.GetProperty("title").GetString().Should().Be(expectedTitle);
+    }
+
+    [Fact]
+    public async Task should_preserve_vary_header_on_post_auth_rejection_features()
+    {
+        // given: Vary: X-Tenant stamped earlier by HeaderTenantIdentifierSource
+        var features = new (IStatusCodeRejectionFeature Feature, int InitialStatus, int ExpectedStatus)[]
+        {
+            (
+                TenantIdentifierMismatchFeature.For(detailed: false),
+                StatusCodes.Status403Forbidden,
+                StatusCodes.Status404NotFound
+            ),
+            (TenantContextRequiredFeature.Instance, StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden),
+            (
+                new AuthorizationFailureReasonRejection("Insufficient scope."),
+                StatusCodes.Status403Forbidden,
+                StatusCodes.Status403Forbidden
+            ),
+        };
+
+        foreach (var (feature, initialStatus, expectedStatus) in features)
+        {
+            var creator = _CreateProblemDetailsCreator();
+            var middleware = _CreateMiddleware(creator);
+            var context = _CreateContext(creator);
+            context.Response.Headers.Vary = "X-Tenant";
+            context.Response.Headers.AccessControlAllowOrigin = "https://app.example.com";
+            context.Response.Headers["X-Stale-Header"] = "stale";
+            context.TrySetStatusCodeRejection(feature);
+
+            // when
+            await middleware.InvokeAsync(context, ctx =>
+            {
+                ctx.Response.StatusCode = initialStatus;
+                return Task.CompletedTask;
+            });
+
+            // then
+            context.Response.StatusCode.Should().Be(expectedStatus);
+            context.Response.Headers.Vary.ToString().Should().Contain("X-Tenant");
+            context.Response.Headers.AccessControlAllowOrigin.ToString().Should().Be("https://app.example.com");
+            context.Response.Headers.Should().NotContainKey("X-Stale-Header");
+        }
+    }
+
+    [Fact]
+    public async Task should_localize_problem_detail_for_tenant_required_and_invalid_identifier_rejections()
+    {
+        // given
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        localizer
+            .Localize(Arg.Is<Error>(e => e.Code == TenancyErrors.Codes.TenantRequired))
+            .Returns("Localized tenant required.");
+        localizer
+            .Localize(Arg.Is<Error>(e => e.Code == TenancyErrors.Codes.TenantIdentifierInvalid))
+            .Returns("Localized invalid tenant identifier.");
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpContextAccessor();
+        services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(localizer);
+        services.AddHeadlessProblemDetails();
+        await using var provider = services.BuildServiceProvider();
+
+        var creator = provider.GetRequiredService<IProblemDetailsCreator>();
+        var middleware = new StatusCodesRewriterMiddleware(creator);
+
+        // when 1: TenantContextRequiredFeature
+        var context = new DefaultHttpContext { RequestServices = provider, Response = { Body = new MemoryStream() } };
+        context.TrySetStatusCodeRejection(TenantContextRequiredFeature.Instance);
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        });
+
+        // then 1
+        context.Response.Body.Position = 0;
+        using var doc = await JsonDocument.ParseAsync(context.Response.Body, cancellationToken: AbortToken);
+        doc.RootElement.GetProperty("detail").GetString().Should().Be("Localized tenant required.");
+
+        // when 2: TenantCatalogRejectionWriter.BuildOutcome(Invalid)
+        var (_, invalidProblem) = TenantCatalogRejectionWriter.BuildOutcome(
+            Headless.MultiTenancy.TenantResolutionKind.Invalid,
+            creator,
+            detailed: false
+        );
+
+        // then 2
+        invalidProblem.Detail.Should().Be("Localized invalid tenant identifier.");
     }
 
     [Fact]

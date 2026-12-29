@@ -77,6 +77,16 @@ internal sealed class RedisTopologyProvisioner(IRedisConnectionPool pool, IOptio
         return 1
         """;
 
+    private static readonly IComparer<(string Stream, string Group)> _GroupKeyComparer = Comparer<(
+        string Stream,
+        string Group
+    )>.Create(
+        static (left, right) =>
+            StringComparer.Ordinal.Compare(left.Stream, right.Stream) is var cmp and not 0
+                ? cmp
+                : StringComparer.Ordinal.Compare(left.Group, right.Group)
+    );
+
     private readonly string _hostPrefix = options.Value.HostPrefix;
 
     public string Kind => SetupMessagingRedis.TopologyResourceKind;
@@ -198,7 +208,7 @@ internal sealed class RedisTopologyProvisioner(IRedisConnectionPool pool, IOptio
     /// </summary>
     internal static List<RedisTopologyGroup> Groups(MessagingTopology topology, string hostPrefix = "")
     {
-        var groups = new SortedDictionary<(string Stream, string Group), RedisTopologyGroup>();
+        var groups = new SortedDictionary<(string Stream, string Group), RedisTopologyGroup>(_GroupKeyComparer);
 
         foreach (var subscription in topology.Subscriptions)
         {
@@ -263,16 +273,43 @@ internal sealed class RedisTopologyProvisioner(IRedisConnectionPool pool, IOptio
         batch.Execute();
 
         var result = new Dictionary<string, StreamGroupInfo[]>(StringComparer.Ordinal);
+        var nextIndex = 0;
 
-        foreach (var (stream, read) in reads)
+        try
         {
-            try
+            for (; nextIndex < reads.Count; nextIndex++)
             {
-                result[stream] = await read.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var (stream, read) = reads[nextIndex];
+                try
+                {
+                    result[stream] = await read.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (RedisServerException ex) when (ex.GetRedisErrorType() == RedisErrorTypes.NoGroupInfoExists)
+                {
+                    result[stream] = [];
+                }
             }
-            catch (RedisServerException ex) when (ex.GetRedisErrorType() == RedisErrorTypes.NoGroupInfoExists)
+        }
+        finally
+        {
+            // Observe any remaining batch tasks that were dispatched by batch.Execute() if we exit early (e.g., on
+            // cancellation or an unexpected error) so missing-stream faults do not surface as UnobservedTaskException.
+            for (var i = nextIndex; i < reads.Count; i++)
             {
-                result[stream] = [];
+                var remaining = reads[i].Read;
+                if (remaining.IsFaulted)
+                {
+                    _ = remaining.Exception;
+                }
+                else if (!remaining.IsCompleted)
+                {
+                    _ = remaining.ContinueWith(
+                        static completed => _ = completed.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                }
             }
         }
 

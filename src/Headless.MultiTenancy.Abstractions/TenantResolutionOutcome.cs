@@ -13,7 +13,6 @@ namespace Headless.MultiTenancy;
 /// A value type so the common resolution path completes without a heap allocation, mirroring the
 /// caching family's <c>CacheValue&lt;T&gt;</c> read-result envelope shape.
 /// </remarks>
-[PublicAPI]
 public readonly struct TenantResolutionOutcome : IEquatable<TenantResolutionOutcome>
 {
     private TenantResolutionOutcome(TenantResolutionKind kind, TenantInfo? tenant)
@@ -77,7 +76,6 @@ public readonly struct TenantResolutionOutcome : IEquatable<TenantResolutionOutc
 }
 
 /// <summary>The category of a <see cref="TenantResolutionOutcome"/>.</summary>
-[PublicAPI]
 public enum TenantResolutionKind
 {
     /// <summary>

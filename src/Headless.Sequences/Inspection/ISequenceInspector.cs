@@ -23,7 +23,6 @@ namespace Headless.Sequences;
 /// gap-free counter that leaves a real gap.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ISequenceInspector
 {
     /// <summary>Lists one page of counters in key order (tenant, name, partition).</summary>

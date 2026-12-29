@@ -17,4 +17,11 @@ public sealed record BankAccountCashOutRequest(
     string BankCode,
     BankTransactionType Type,
     string FullName
-);
+)
+{
+    // Redact recipient PII (account/card number and full name) so formatting the request cannot leak it.
+    public override string ToString()
+    {
+        return $"{nameof(BankAccountCashOutRequest)} {{ Amount = {Amount}, AccountNumber = [redacted], BankCode = {BankCode}, Type = {Type}, FullName = [redacted] }}";
+    }
+}

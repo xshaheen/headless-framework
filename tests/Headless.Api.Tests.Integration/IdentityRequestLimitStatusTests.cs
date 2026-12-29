@@ -18,7 +18,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Tests;
 
 /// <summary>
-/// The identity request-limit descriptors travel in a <see cref="TooManyRequestsException"/>, so the response that
+/// The identity request-limit descriptors travel in a <see cref="RateLimitedException"/>, so the response that
 /// carries each code is a 429 with a <c>Retry-After</c> header.
 /// </summary>
 public sealed class IdentityRequestLimitStatusTests : TestBase
@@ -54,14 +54,16 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
         var field = _ErrorCodeField(constant);
 
         // when
-        await using var app = await _CreateAppAsync(() => throw Error.TooManyRequests(TimeSpan.FromSeconds(30), error));
+        await using var app = await _CreateAppAsync(() => throw error);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var response = await client.GetAsync("/throw", AbortToken);
         var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(AbortToken))!;
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-        response.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(30));
+        response
+            .Headers.RetryAfter!.Delta.Should()
+            .Be(TimeSpan.FromSeconds(kind.EndsWith("cooldown", StringComparison.Ordinal) ? 30 : 3600));
         ((string?)body["error"]!["code"]).Should().Be((string)field.GetRawConstantValue()!);
     }
 

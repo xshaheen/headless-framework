@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// identifier, supporting stale-owner detection. An identity is unique only within its cluster: stamp rows with the
 /// cluster-qualified <see cref="NodeOwnerTag"/>, not with this value alone.
 /// </remarks>
-[PublicAPI]
 public readonly record struct NodeIdentity(NodeId NodeId, NodeIncarnation Incarnation)
 {
     private const char _Separator = '@';

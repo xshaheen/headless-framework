@@ -30,7 +30,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .BeOfType<ProblemDetails>()
             .Which.Extensions["error"]
             .Should()
-            .BeOfType<ErrorDescriptor>()
+            .BeAssignableTo<Error>()
             .Which.Code.Should()
             .Be(GeneralErrors.Codes.IfMatchRequired);
     }
@@ -80,7 +80,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -116,7 +116,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -221,7 +221,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfNoneMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfNoneMatchInvalid)
             );
     }
 
@@ -235,6 +235,67 @@ public sealed class RequireIfMatchAttributeTests : TestBase
 
         context.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
         ifMatch.IsCreateOnly.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("invalid-tag", null, false, GeneralErrors.Codes.IfMatchInvalid, "Localized invalid If-Match.")]
+    [InlineData(null, "\"v1\"", true, GeneralErrors.Codes.IfNoneMatchInvalid, "Localized invalid If-None-Match.")]
+    public async Task should_localize_problem_detail_for_invalid_precondition_headers(
+        string? ifMatchHeader,
+        string? ifNoneMatchHeader,
+        bool allowCreateOnly,
+        string expectedCode,
+        string localizedMessage
+    )
+    {
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        localizer.Localize(Arg.Is<Error>(e => e.Code == expectedCode)).Returns(localizedMessage);
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddHeadlessProblemDetails();
+        services.AddSingleton(localizer);
+        services.AddHeadlessMvcEntityTagConcurrency();
+        await using var provider = services.BuildServiceProvider();
+
+        var http = new DefaultHttpContext { RequestServices = provider };
+        if (ifMatchHeader is not null)
+        {
+            http.Request.Headers.IfMatch = ifMatchHeader;
+        }
+
+        if (ifNoneMatchHeader is not null)
+        {
+            http.Request.Headers.IfNoneMatch = ifNoneMatchHeader;
+        }
+
+        var descriptor = new ActionDescriptor
+        {
+            EndpointMetadata = [new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly }],
+        };
+        var context = new ActionExecutingContext(
+            new ActionContext(http, new RouteData(), descriptor),
+            [],
+            new Dictionary<string, object?>(StringComparer.Ordinal),
+            new object()
+        );
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
+
+        var problem = context
+            .Result.Should()
+            .BeOfType<ObjectResult>()
+            .Which.Value.Should()
+            .BeOfType<ProblemDetails>()
+            .Which;
+        problem.Detail.Should().Be(localizedMessage);
+        problem
+            .Extensions["error"]
+            .Should()
+            .BeOfType<ProblemDetailsError>()
+            .Which.Message.Should()
+            .Be(localizedMessage);
     }
 
     [Fact]
@@ -263,18 +324,18 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status400BadRequest,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         creator
-            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status428PreconditionRequired,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         var services = new ServiceCollection().AddSingleton(creator);
         _ = configure is null

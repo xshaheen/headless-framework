@@ -3,7 +3,6 @@
 namespace Headless.Hashing;
 
 /// <summary>The PHC identifiers of the secret-hashing algorithms the framework ships.</summary>
-[PublicAPI]
 public static class SecretHashAlgorithms
 {
     /// <summary>

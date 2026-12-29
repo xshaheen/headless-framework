@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Represents a persisted job row status transition reported after the storage write committed.
 /// </summary>
-[PublicAPI]
 public sealed record JobStateTransition
 {
     /// <summary>The identifier of the time job or cron occurrence row whose status changed.</summary>

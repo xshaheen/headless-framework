@@ -1,11 +1,11 @@
 ---
 domain: Jobs (Background Jobs)
-packages: Jobs.SourceGenerator
+packages:
 ---
 
 # Declare and register jobs
 
-> Part of [Jobs](../jobs.md). Declare job classes, register their generated modules on each host, tune jobs per host, version their arguments, and attach middleware.
+> Part of [Jobs](../jobs.md). Declare job classes, register them on each host, tune jobs per host, version their arguments, and attach middleware.
 
 ## Declaring a job
 
@@ -13,11 +13,24 @@ A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(ident
 
 ```csharp
 using Headless.Jobs;
+using Headless.Reliability;
 
 public sealed record ProcessOrderArgs(string OrderId);
 
+// What a failure does. A host does not start while a job has no policy.
+public sealed class OrdersFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy.Delayed(retries: 3, initialDelay: TimeSpan.FromMinutes(1), maxDelay: TimeSpan.FromMinutes(10));
+}
+
 // Recurring job without arguments: six cron fields, seconds first.
-[Job("reports.daily", Cron = "0 0 0 * * *", Priority = JobPriority.High)]
+[Job(
+    "reports.daily",
+    Cron = "0 0 0 * * *",
+    Priority = JobPriority.High,
+    FailurePolicy = typeof(NoRetryFailurePolicy)
+)]
 public sealed class DailyReportJob(IReportService reports) : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
@@ -25,7 +38,7 @@ public sealed class DailyReportJob(IReportService reports) : IJob
 }
 
 // Job with a typed argument, scheduled on demand.
-[Job("orders.process")]
+[Job("orders.process", FailurePolicy = typeof(OrdersFailurePolicy))]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArgs>
 {
     public async ValueTask ExecuteAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken) =>
@@ -33,7 +46,7 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 }
 ```
 
-- **Class shape.** The class is top-level, non-abstract, non-generic, `public` or `internal`, and implements exactly one of `IJob` or `IJob<TArgs>`. The generator rejects any other shape at compile time ([diagnostics](../jobs.md#generator-diagnostics)).
+- **Class shape.** The class is top-level, non-abstract, non-generic, `public` or `internal`, and implements exactly one of `IJob` or `IJob<TArgs>`. The build rejects any other shape ([diagnostics](../jobs.md#generator-diagnostics)).
 - **Identity.** The identity is `owner.name`, at most 200 characters, and is the durable function name stored with every run. Its first segment names the owning module. It compares ordinally and case-sensitively, so `Invoice.Send` and `invoice.send` are two jobs.
 - **Attribute properties.** `Cron`, `TimeZone`, `Culture`, `UICulture`, `Priority`, `MaxConcurrency`, `ClusterMaxConcurrency`, `TimeoutSeconds`, `ContractVersion`, `FailurePolicy`, `OnMissedRun`, `MissedRunGraceSeconds`, and `OnOverlap` are named properties of `JobAttribute`. Priority (`JobPriority.Normal`, `High`, `Low`, `LongRunning`), `MaxConcurrency` (per node), `ClusterMaxConcurrency` (across nodes), and `TimeoutSeconds` (per attempt) are the job's defaults. A host overrides them with [`Tune`](#tune-jobs-and-filter-what-a-host-runs).
 - **Addressing.** A job with arguments is addressed by its argument type, because each argument type belongs to exactly one job. A job without arguments is addressed by its class.
@@ -45,71 +58,47 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 
 ---
 
-## Headless.Jobs.SourceGenerator
+## Register jobs
 
-A Roslyn incremental source generator that turns `[Job]` classes and Jobs middleware attributes into a module the host registers. It removes reflection and manual registration.
-
-### Setup
-
-```bash
-dotnet add package Headless.Jobs.SourceGenerator
-```
-
-Add the package to every project that declares `[Job]` classes or Jobs middleware. Then add that project's generated module on the host:
+The build writes each `[Job]` class and each Jobs middleware attribute of a project into that project's [generated module](../core.md#generated-module), `<AssemblyName>.AppModule`. Nothing else registers a job: not a call per class, not a separate Jobs generator package. Add the module of every project that declares jobs, the host's own included, and call `AddHeadlessJobs` once:
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 
-builder.Services.AddHeadlessJobs(options => options.AddModule<MyApp.JobsModule>());
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddHeadlessJobs(options =>
+{
+    options.Tune("orders.process", job => job.Concurrency(4).Priority(JobPriority.High));
+    options.RunOnly("billing.*", "orders.process");
+});
 ```
 
-The generator takes no configuration: the attributes are its only input.
+A project that only declares jobs needs `Headless.Jobs.Abstractions`. Only the host needs `Headless.Jobs`.
 
-**Verify:** the project compiles with no `HF` diagnostic, and `describe` lists the module's jobs in the `jobs` section.
-
-### Generated module
-
-- **Name.** The generator emits `JobsModule.g.cs`, which declares a public `JobsModule` (an `IJobsModule`) in the namespace named after the assembly: `MyApp.JobsModule` for assembly `MyApp`. An assembly name that is not a valid C# namespace is mapped one `.`-separated segment at a time. A character that cannot appear in an identifier becomes `_`, a segment that starts with a digit gets a `_` prefix, an empty segment becomes `_`, and a C# keyword is escaped with `@`. So `Orders-Api` gives `Orders_Api.JobsModule`, `2024.Billing` gives `_2024.Billing.JobsModule`, and `Orders.class` gives `Orders.@class.JobsModule`.
-- **Explicit registration.** Nothing registers until a host calls `AddModule<…JobsModule>()`. There is no module initializer and no runtime assembly scanning. An assembly whose module is not added contributes no jobs or middleware, even when it is loaded. An assembly that declares no `[Job]` class or middleware gets no module.
-- **Contents.** The module registers each job's descriptor (`JobFunctionDescriptor`: identity, argument type, cron metadata, priority, concurrency, contract version), its argument type, and its middleware. One typed invoker per job builds the class and calls `ExecuteAsync` without reflection.
-- **No public catalog.** The generator emits no list of job names. Scheduling code addresses a job by its argument type or its class.
-- **Errors.** Every generator rule is a compile error. The [diagnostics table](../jobs.md#generator-diagnostics) lists each rule with its fix.
-
----
-
-## Register modules
-
-Add every generated module with `options.AddModule<TAssembly.JobsModule>()`, including the host's own assembly.
-
-A library or module that owns jobs contributes its generated module from its own `Add{Module}` entry point with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns:
+A library that owns jobs adds its own module in its setup method, so the application never names it. Set `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` in the library, so the application [cannot bind to that module by mistake](../core.md#generated-module). The library may tune its jobs there with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 
 public static class BillingSetup
 {
     public static IServiceCollection AddBilling(this IServiceCollection services) =>
-        services.ConfigureJobs(jobs =>
-            jobs.AddModule<Billing.JobsModule>().Tune("billing.close-day", job => job.Concurrency(1))
-        );
+        services
+            .AddModule<Billing.AppModule>()
+            .ConfigureJobs(jobs => jobs.Tune("billing.close-day", job => job.Concurrency(1)));
 }
-
-// Worker host: order does not matter, because contributions apply when the host's registry is built.
-builder.Services.AddHeadlessJobs(options =>
-{
-    options.AddModule<MyApp.JobsModule>();
-    options.Tune("orders.process", job => job.Concurrency(4).Priority(JobPriority.High));
-    options.RunOnly("billing.*", "orders.process");
-});
-builder.Services.AddBilling();
 ```
 
-- `JobsContributionBuilder` is not generic, so the module does not need the host's entity types. It offers `AddModule<TModule>()` and `Tune(identity, ...)`.
-- Contributions apply in the order they were added, before or after `AddHeadlessJobs`. Contributing one module twice is harmless. A host that never calls `AddHeadlessJobs` ignores contributions.
-- Each host builds its own registry from the modules it adds and freezes it when the registry is first resolved. Hosts in one process may add different modules and bind different configuration.
-- Two modules that declare one identity, one argument type, or one job class fail startup with an error that names both modules. Within one compilation the generator reports the same conflicts as `HF005` and `HF011`.
+- **Order does not matter.** Modules and `ConfigureJobs` calls apply in the order they were added, before or after `AddHeadlessJobs`. Adding one module twice registers its jobs once.
+- **A host with jobs and no `AddHeadlessJobs` does not start.** The error lists the modules and names the call to add. It covers every host that adds such a module or calls `ConfigureJobs`: a worker, a web host, a test host, and a deploy command. A host that must not run jobs still calls `AddHeadlessJobs`, with `options.DisableBackgroundServices()` inside it.
+- **Each host builds its own registry** from the modules it adds and freezes it when the registry is first resolved. Hosts in one process may add different modules and bind different configuration.
+- **Two modules that declare one identity, one argument type, or one job class** fail the build of the host as [HA020](../diagnostics.md#ha020), and otherwise startup, with an error that names both modules. Within one project the build reports the same conflicts as `HF005` and `HF011`.
+- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** leaves the project without a module, so none of its jobs run and no `HF` rule checks them.
+- **No list of job names is generated.** Scheduling code addresses a job by its argument type or its class.
 
-**Verify:** a missing module surfaces as `JobFunctionNotFoundException` on the first `EnqueueAsync` for its argument type, before anything is persisted. A duplicate fails host startup.
+**Verify:** the project compiles with no [`HF` diagnostic](../jobs.md#generator-diagnostics), and `describe` lists its jobs in the `jobs` section. A module that no project adds fails the build of the host as [HA021](../diagnostics.md#ha021). In a host that the [host checks](../core.md#host-checks) leave out, such as a test project, it surfaces as `JobFunctionNotFoundException` on the first `EnqueueAsync` for its argument type, before anything is persisted.
 
 ## Tune jobs and filter what a host runs
 
@@ -121,7 +110,7 @@ Tune a declared job's deployment settings by identity with `Tune(identity, job =
 - `Timeout(TimeSpan)` and `NoTimeout()`: the per-attempt execution timeout, or explicit opt-out from a declared or host default timeout (see [Execution timeouts](execution.md#execution-timeouts)).
 - `FailurePolicy<TPolicy>()` or `FailurePolicy(p => ...)` (see [Failure policy](failures.md#failure-policy)).
 - `Options(...)`: the node-death override for that job.
-- `UseExecuteMiddleware<T>()` and `UseScheduleMiddleware<T>()`: per-job middleware resolved from DI.
+- `UseExecuteMiddleware<T>()` and `UseScheduleMiddleware<T>()`: per-job middleware resolved from DI. [Register it yourself](#middleware).
 
 Tuning never declares a job or changes its identity, argument type, or cron schedule.
 
@@ -186,27 +175,30 @@ public sealed class CreateInvoiceJob : IJob<InvoiceRequest>
 }
 ```
 
-To target a job a referenced assembly declares, set `Function` on an assembly-level attribute. The generator reports `HF014` unless a referenced assembly publishes that identity:
+To target a job a referenced assembly declares, set `Function` on an assembly-level attribute. The generator reports `HF014` unless the `AppModule` of a referenced project registers that identity:
 
 ```csharp no-compile
 [assembly: JobExecuteMiddleware<ExternalInvoiceMiddleware>(Function = "external.invoice.create")]
 ```
 
-Register each middleware type in DI with the lifetime it needs. It resolves from the scheduling or execution scope:
+The `AppModule` of the project registers the middleware that its attributes name, and the plain classes that a middleware takes, as scoped, [by the same rule as any other needed class](../core.md#classes-that-your-features-need). A middleware resolves from the scheduling or execution scope. Register it yourself in these cases:
+
+- **It breaks that rule**, such as one with a counter. [HA018](../diagnostics.md#ha018) reports it and names the line to add.
+- **It needs another lifetime.** Your registration wins, before or after the module. When another project registers it as a singleton, register the plain classes it takes as singletons there too, because the build does not see that line.
+- **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws.
+- **Only a `Tune` call names it.** The build does not read `UseExecuteMiddleware<T>()` or `UseScheduleMiddleware<T>()`.
 
 ```csharp
-builder.Services.AddScoped<AuditScheduleMiddleware>();
-builder.Services.AddScoped<ExternalInvoiceMiddleware>();
-builder.Services.AddScoped<InvoiceExecutionMiddleware>();
+builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 ```
 
 - Schedule middleware implements `IJobScheduleMiddleware` and execute middleware `IJobExecuteMiddleware`. Each must call `next` to accept the operation.
 - Declarations run in ascending priority, then by middleware type identity.
-- The module of the assembly that declares the middleware registers it, so add that module with `AddModule` even for a middleware-only assembly.
+- The `AppModule` of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
 - Middleware cannot be added after the host's registry freezes. Runtime plugin discovery is unsupported.
 - `AddHeadlessJobs` always adds the tenancy schedule and execute middleware at `JobMiddlewarePriority.Tenancy`. They do nothing until tenancy is enabled ([tenancy.md](tenancy.md)).
 
-**Verify:** a test that schedules a job through `IJobScheduler` observes the schedule middleware's effect. A missing DI registration throws when the middleware first resolves.
+**Verify:** a test that schedules a job through `IJobScheduler` observes the schedule middleware's effect. A middleware that nobody registers throws when it first resolves.
 
 ## Trimming and native AOT
 

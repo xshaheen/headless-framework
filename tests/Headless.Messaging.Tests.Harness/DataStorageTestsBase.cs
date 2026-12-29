@@ -18,7 +18,6 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests;
 
 /// <summary>Base class for data storage implementation tests.</summary>
-[PublicAPI]
 public abstract partial class DataStorageTestsBase : TestBase
 {
     private static readonly bool[] _BothDirections = [true, false];

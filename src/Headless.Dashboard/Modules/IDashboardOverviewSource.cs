@@ -18,7 +18,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardOverviewSource
 {
     /// <summary>Returns the module's Overview figures.</summary>
@@ -64,19 +63,25 @@ public interface IDashboardOverviewSource
     )
     {
         var figures = GetOverviewAsync(request, cancellationToken);
-        var tracks = GetScheduleAsync(request, cancellationToken);
+        var tracks = runAsync(() => GetScheduleAsync(request, cancellationToken));
+
+        await Task.WhenAll(figures, tracks).ConfigureAwait(false);
 
         return new DashboardOverviewAnswer
         {
             Figures = await figures.ConfigureAwait(false),
             Tracks = await tracks.ConfigureAwait(false),
         };
+
+        static async Task<T> runAsync<T>(Func<Task<T>> call)
+        {
+            return await call().ConfigureAwait(false);
+        }
     }
 }
 
 /// <summary>A module's Overview figures and schedule tracks, and the sources that did not answer.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOverviewAnswer
 {
     /// <summary>Gets at most three figures, in display order.</summary>
@@ -94,7 +99,6 @@ public sealed record DashboardOverviewAnswer
 
 /// <summary>A request for a module's Overview figures.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOverviewRequest
 {
     /// <summary>Gets the signed-in user the figures are for.</summary>
@@ -103,7 +107,6 @@ public sealed record DashboardOverviewRequest
 
 /// <summary>One Overview figure, such as "Failed runs, last hour: 12", with what it compares against.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardFigure
 {
     /// <summary>Gets the figure's id, unique within the module.</summary>
@@ -131,7 +134,6 @@ public sealed record DashboardFigure
 /// whose <see cref="DashboardFigure.Unit"/> is <c>%</c> (<c>-1.1 pt</c>). This record grows by
 /// <see langword="init"/> members.
 /// </remarks>
-[PublicAPI]
 public sealed record DashboardFigureComparison
 {
     /// <summary>
@@ -156,7 +158,6 @@ public sealed record DashboardFigureComparison
 
 /// <summary>One track on the Overview's schedule strip, such as a function's runs and next fires.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardScheduleTrack
 {
     /// <summary>Gets the track's id, unique within the module.</summary>
@@ -174,7 +175,6 @@ public sealed record DashboardScheduleTrack
 /// is a fire, drawn hollow.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardScheduleTick
 {
     /// <summary>Gets the tick's id, unique within the module.</summary>

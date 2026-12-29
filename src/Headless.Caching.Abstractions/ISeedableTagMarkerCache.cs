@@ -29,7 +29,6 @@ namespace Headless.Caching;
 /// neither proof that the shared store has the marker nor an earlier invalidation: write the durable marker anyway.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ISeedableTagMarkerCache
 {
     /// <summary>Seeds the local copy of an invalidation marker for a tag with a timestamp learned out-of-band.</summary>

@@ -79,6 +79,7 @@ internal static class Parser
         }
 
         var location = typeSyntax.Identifier.GetLocation();
+        var typeKey = symbol.ToDisplayString(_SourceNameFormat);
         var diagnostics = new List<DiagnosticInfo>(2);
 
         // The generator emits each primitive as a top-level partial type named by its simple name, so a nested or
@@ -89,7 +90,7 @@ internal static class Parser
                 DiagnosticInfo.Create(DiagnosticDescriptors.PrimitiveMustNotBeNested, location, symbol.Name)
             );
 
-            return new PrimitiveParseResult(Info: null, diagnostics.ToEquatableArray());
+            return new PrimitiveParseResult(typeKey, Info: null, diagnostics.ToEquatableArray());
         }
 
         if (symbol.IsGenericType)
@@ -98,7 +99,7 @@ internal static class Parser
                 DiagnosticInfo.Create(DiagnosticDescriptors.PrimitiveMustNotBeGeneric, location, symbol.Name)
             );
 
-            return new PrimitiveParseResult(Info: null, diagnostics.ToEquatableArray());
+            return new PrimitiveParseResult(typeKey, Info: null, diagnostics.ToEquatableArray());
         }
 
         // Extract all data needed for emission
@@ -124,7 +125,7 @@ internal static class Parser
             ? new IdPrefixDeclaration(info.Value.FullyQualifiedName, prefix, LocationInfo.From(idPrefixLocation))
             : null;
 
-        return new PrimitiveParseResult(info, diagnostics.ToEquatableArray(), idPrefix);
+        return new PrimitiveParseResult(typeKey, info, diagnostics.ToEquatableArray(), idPrefix);
     }
 
     /// <summary>
@@ -400,7 +401,8 @@ internal static class Parser
                 && x.Parameters[0].Type.Equals(wrappedType, SymbolEqualityComparer.Default)
             );
 
-        // Check interface implementations in single pass
+        // Check interface implementations in single pass; inspect the resolved underlying type (not the directly
+        // wrapped primitive, whose generated interfaces are not yet present in the same compilation).
         var (
             implementsIParsable,
             implementsIAdditionOperators,
@@ -412,7 +414,7 @@ internal static class Parser
             implementsISpanFormattable,
             implementsIUtf8SpanFormattable,
             underlyingImplementsIUtf8SpanFormattable
-        ) = _ExtractInterfaceFlags(typeSymbol, primitiveType);
+        ) = _ExtractInterfaceFlags(typeSymbol, underlyingTypeSymbol);
 
         // Get XML documentation for Swagger
         string? xmlDocumentation = null;
@@ -442,6 +444,8 @@ internal static class Parser
             ClassName: typeSymbol.Name,
             IsValueType: typeSymbol.IsValueType,
             IsRecord: typeSymbol.IsRecord,
+            IsSealed: typeSymbol.IsSealed,
+            IsPublic: typeSymbol.IsPublic(),
             Modifiers: modifiers,
             UnderlyingType: underlyingType,
             UnderlyingTypeFriendlyName: underlyingTypeSymbol.GetFriendlyName(),
@@ -510,12 +514,13 @@ internal static class Parser
     {
         var cache = new Dictionary<INamedTypeSymbol, SupportedOperationsAttributeData>(SymbolEqualityComparer.Default);
 
-        return createCombinedAttribute(typeSymbol, underlyingType, parentSymbols.Count, preExtractedAttr, cache);
+        return createCombinedAttribute(typeSymbol, underlyingType, parentSymbols, 0, preExtractedAttr, cache);
 
         static SupportedOperationsAttributeData createCombinedAttribute(
             INamedTypeSymbol @class,
             PrimitiveUnderlyingType underlyingType,
-            int parentCount,
+            List<INamedTypeSymbol> parentSymbols,
+            int parentIndex,
             AttributeData? attrData,
             Dictionary<INamedTypeSymbol, SupportedOperationsAttributeData> cache
         )
@@ -527,7 +532,7 @@ internal static class Parser
 
             var attribute = attrData is null ? null : _GetAttributeFromData(attrData);
 
-            if (parentCount == 0)
+            if (parentIndex >= parentSymbols.Count)
             {
                 attribute ??= _GetDefaultAttributeData(underlyingType);
                 cache[@class] = attribute;
@@ -535,8 +540,7 @@ internal static class Parser
                 return attribute;
             }
 
-            var parentType = @class.Interfaces.First(x => x.IsImplementIPrimitive());
-            var parentSymbol = (parentType.TypeArguments[0] as INamedTypeSymbol)!;
+            var parentSymbol = parentSymbols[parentIndex];
 
             // Extract SupportedOperationsAttribute from parent using cheap Name property
             AttributeData? parentAttrData = null;
@@ -552,7 +556,14 @@ internal static class Parser
 
             var combined = combineAttribute(
                 attribute,
-                createCombinedAttribute(parentSymbol, underlyingType, parentCount - 1, parentAttrData, cache)
+                createCombinedAttribute(
+                    parentSymbol,
+                    underlyingType,
+                    parentSymbols,
+                    parentIndex + 1,
+                    parentAttrData,
+                    cache
+                )
             );
 
             cache[@class] = combined;
@@ -682,7 +693,7 @@ internal static class Parser
         bool ISpanFormattable,
         bool IUtf8SpanFormattable,
         bool UnderlyingIUtf8SpanFormattable
-    ) _ExtractInterfaceFlags(INamedTypeSymbol type, INamedTypeSymbol primitiveType)
+    ) _ExtractInterfaceFlags(INamedTypeSymbol type, INamedTypeSymbol underlyingType)
     {
         var flags = (false, false, false, false, false, false, false, false, false, false);
 
@@ -693,7 +704,11 @@ internal static class Parser
 
             if (_IsSystemNamespace(ns))
             {
-                if (string.Equals(name, "IParsable", StringComparison.Ordinal))
+                if (
+                    string.Equals(name, "IParsable", StringComparison.Ordinal)
+                    && iface.TypeArguments.Length == 1
+                    && iface.TypeArguments[0].Equals(type, SymbolEqualityComparer.Default)
+                )
                 {
                     flags.Item1 = true;
                 }
@@ -706,8 +721,31 @@ internal static class Parser
                     flags.Item9 = true;
                 }
             }
-            else if (_IsSystemNumericsNamespace(ns))
+            else if (_IsSystemNumericsNamespace(ns) && iface.TypeArguments.Length == 3)
             {
+                var sameSelfOperands =
+                    iface.TypeArguments[0].Equals(type, SymbolEqualityComparer.Default)
+                    && iface.TypeArguments[1].Equals(type, SymbolEqualityComparer.Default);
+
+                if (!sameSelfOperands)
+                {
+                    continue;
+                }
+
+                if (
+                    string.Equals(name, "IComparisonOperators", StringComparison.Ordinal)
+                    && iface.TypeArguments[2].SpecialType == SpecialType.System_Boolean
+                )
+                {
+                    flags.Item7 = true;
+                    continue;
+                }
+
+                if (!iface.TypeArguments[2].Equals(type, SymbolEqualityComparer.Default))
+                {
+                    continue;
+                }
+
                 switch (name)
                 {
                     case "IAdditionOperators":
@@ -725,15 +763,12 @@ internal static class Parser
                     case "IModulusOperators":
                         flags.Item6 = true;
                         break;
-                    case "IComparisonOperators":
-                        flags.Item7 = true;
-                        break;
                 }
             }
         }
 
-        // Check primitiveType for IUtf8SpanFormattable
-        foreach (var iface in primitiveType.AllInterfaces)
+        // Check underlyingType for IUtf8SpanFormattable
+        foreach (var iface in underlyingType.AllInterfaces)
         {
             if (
                 string.Equals(iface.Name, "IUtf8SpanFormattable", StringComparison.Ordinal)

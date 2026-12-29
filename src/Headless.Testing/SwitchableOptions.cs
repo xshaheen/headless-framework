@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Microsoft.Extensions.Options;
 
@@ -19,15 +20,17 @@ namespace Headless.Testing;
 /// <typeparam name="TOptions">The options type.</typeparam>
 /// <param name="initialValue">The initial and default options instance restored by <see cref="Reset"/>.</param>
 /// <exception cref="ArgumentNullException"><paramref name="initialValue"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class SwitchableOptions<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions
 >(TOptions initialValue) : IOptions<TOptions>, IOptionsSnapshot<TOptions>, IOptionsMonitor<TOptions>
     where TOptions : class
 {
+    private readonly Lock _stateLock = new();
+    private readonly List<Scope> _scopes = [];
     private readonly Lock _listenersLock = new();
     private readonly List<ListenerRegistration> _listeners = [];
-    private TOptions _currentValue = Argument.IsNotNull(initialValue);
+    private TOptions _baseValue = Argument.IsNotNull(initialValue);
+    private TOptions _currentValue = initialValue;
 
     /// <summary>Gets the initial options instance restored by <see cref="Reset"/>.</summary>
     public TOptions DefaultValue { get; } = initialValue;
@@ -46,13 +49,23 @@ public sealed class SwitchableOptions<
     /// <summary>Returns <see cref="CurrentValue"/> regardless of <paramref name="name"/>.</summary>
     public TOptions Get(string? name) => CurrentValue;
 
-    /// <summary>Replaces <see cref="CurrentValue"/> with <paramref name="value"/> and notifies <see cref="OnChange"/> listeners.</summary>
+    /// <summary>
+    /// Replaces <see cref="CurrentValue"/> and the base value with <paramref name="value"/>, clears any active
+    /// <see cref="Use"/> scopes so their later disposal becomes a no-op, and notifies <see cref="OnChange"/> listeners.
+    /// </summary>
     /// <param name="value">The new active options instance.</param>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
     public void Set(TOptions value)
     {
         Argument.IsNotNull(value);
-        Volatile.Write(ref _currentValue, value);
+
+        lock (_stateLock)
+        {
+            _baseValue = value;
+            _scopes.Clear();
+            Volatile.Write(ref _currentValue, value);
+        }
+
         _Notify(value);
     }
 
@@ -61,31 +74,73 @@ public sealed class SwitchableOptions<
 
     /// <summary>
     /// Replaces <see cref="CurrentValue"/> with <paramref name="value"/> and returns a scope whose disposal restores
-    /// the value that was active before this call.
+    /// the remaining active scope (or base value).
     /// </summary>
     /// <remarks>
-    /// Supports nesting: disposing an inner scope restores the outer scope's value. Disposal is idempotent, so
-    /// disposing the returned handle more than once never overwrites later changes.
+    /// Supports nested and out-of-order disposal: disposing a non-top scope removes only its entry while leaving the
+    /// active top scope intact; disposing the top scope restores the next active scope or base value. Disposal is
+    /// idempotent, so disposing the returned handle more than once never overwrites later changes.
     /// </remarks>
     /// <param name="value">The options instance to activate for the duration of the scope.</param>
-    /// <returns>An <see cref="IDisposable"/> that restores the previous value on its first disposal.</returns>
+    /// <returns>An <see cref="IDisposable"/> that removes this scope on its first disposal.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
     public IDisposable Use(TOptions value)
     {
         Argument.IsNotNull(value);
-        var previous = Interlocked.Exchange(ref _currentValue, value);
 
-        try
+        var scope = new Scope(this, value);
+
+        lock (_stateLock)
         {
-            _Notify(value);
-        }
-        catch
-        {
-            Volatile.Write(ref _currentValue, previous);
-            throw;
+            _scopes.Add(scope);
+            Volatile.Write(ref _currentValue, value);
         }
 
-        return new Scope(this, previous);
+        var (notified, errors) = _NotifyCore(value);
+
+        if (errors is null)
+        {
+            return scope;
+        }
+
+        TOptions? restored = null;
+
+        lock (_stateLock)
+        {
+            var index = _scopes.IndexOf(scope);
+
+            if (index >= 0)
+            {
+                var wasTop = index == _scopes.Count - 1;
+                _scopes.RemoveAt(index);
+
+                if (wasTop)
+                {
+                    restored = _scopes.Count > 0 ? _scopes[^1].Value : _baseValue;
+                    Volatile.Write(ref _currentValue, restored);
+                }
+            }
+        }
+
+        if (restored is not null && notified is not null)
+        {
+            foreach (var listener in notified)
+            {
+                try
+                {
+                    listener(restored, Options.DefaultName);
+                }
+#pragma warning disable CA1031 // Collect rollback listener failures alongside the primary failure so all notified listeners see the restored value.
+                catch (Exception e)
+#pragma warning restore CA1031
+                {
+                    errors.Add(e);
+                }
+            }
+        }
+
+        _ThrowErrors(errors);
+        return scope;
     }
 
     /// <summary>
@@ -109,7 +164,46 @@ public sealed class SwitchableOptions<
         return registration;
     }
 
+    private void _DisposeScope(Scope scope)
+    {
+        TOptions? restored = null;
+
+        lock (_stateLock)
+        {
+            var index = _scopes.IndexOf(scope);
+
+            if (index < 0)
+            {
+                return;
+            }
+
+            var wasTop = index == _scopes.Count - 1;
+            _scopes.RemoveAt(index);
+
+            if (wasTop)
+            {
+                restored = _scopes.Count > 0 ? _scopes[^1].Value : _baseValue;
+                Volatile.Write(ref _currentValue, restored);
+            }
+        }
+
+        if (restored is not null)
+        {
+            _Notify(restored);
+        }
+    }
+
     private void _Notify(TOptions value)
+    {
+        var (_, errors) = _NotifyCore(value);
+
+        if (errors is not null)
+        {
+            _ThrowErrors(errors);
+        }
+    }
+
+    private (List<Action<TOptions, string?>>? Succeeded, List<Exception>? Errors) _NotifyCore(TOptions value)
     {
         Action<TOptions, string?>[]? snapshot = null;
 
@@ -128,13 +222,40 @@ public sealed class SwitchableOptions<
 
         if (snapshot is null)
         {
-            return;
+            return (null, null);
         }
+
+        List<Action<TOptions, string?>>? succeeded = null;
+        List<Exception>? errors = null;
 
         foreach (var listener in snapshot)
         {
-            listener(value, Options.DefaultName);
+            try
+            {
+                listener(value, Options.DefaultName);
+                succeeded ??= [];
+                succeeded.Add(listener);
+            }
+#pragma warning disable CA1031 // Notify every registered listener and aggregate failures rather than leaving later listeners out of sync.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                errors ??= [];
+                errors.Add(e);
+            }
         }
+
+        return (succeeded, errors);
+    }
+
+    private static void _ThrowErrors(List<Exception> errors)
+    {
+        if (errors.Count == 1)
+        {
+            ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        }
+
+        throw new AggregateException(errors);
     }
 
     private void _RemoveListener(ListenerRegistration registration)
@@ -145,15 +266,17 @@ public sealed class SwitchableOptions<
         }
     }
 
-    private sealed class Scope(SwitchableOptions<TOptions> owner, TOptions previous) : IDisposable
+    private sealed class Scope(SwitchableOptions<TOptions> owner, TOptions value) : IDisposable
     {
         private int _disposed;
+
+        public TOptions Value { get; } = value;
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                owner.Set(previous);
+                owner._DisposeScope(this);
             }
         }
     }

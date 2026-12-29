@@ -115,7 +115,7 @@ public sealed class RedisDistributedLockScriptLoadingTests : TestBase
 
         // then - the scripts of the lock, reader-writer lock, and semaphore
         warmup.GatesReadiness.Should().BeFalse();
-        (await _CachedScriptCountAsync()).Should().Be(14);
+        (await _CachedScriptCountAsync()).Should().Be(15);
     }
 
     private async Task<long> _CachedScriptCountAsync()

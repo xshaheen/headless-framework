@@ -5,7 +5,6 @@ using System.Xml;
 namespace Headless.Sitemaps;
 
 /// <summary>Provides shared constants for sitemap generation.</summary>
-[PublicAPI]
 public static class SitemapConstants
 {
     /// <summary>Gets the date format string used in sitemaps.</summary>

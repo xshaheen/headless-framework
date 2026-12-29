@@ -170,6 +170,41 @@ public sealed class NodeChangeSourceTests : TestBase
     }
 
     [Fact]
+    public async Task should_emit_strictly_increasing_versions_when_the_clock_does_not_advance_or_steps_backward()
+    {
+        // given
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 11, 27, 10, 0, 0, TimeSpan.Zero));
+        _membership.SetSnapshot(FakeMembership.Node("a@1"));
+        var source = _Source(timeProvider: clock);
+        var cursor = await source.GetStartCursorAsync(AbortToken);
+        var versions = new List<long>();
+
+        // when: first change at T, second at the same tick T, third after the clock steps backward by 5s
+        _membership.SetSnapshot(FakeMembership.Node("a@1", NodeLivenessState.Suspected));
+        var first = await source.ReadChangesAsync(cursor, AbortToken);
+        versions.Add(long.Parse(first.Changes.Should().ContainSingle().Subject.Version, CultureInfo.InvariantCulture));
+        cursor = first.Cursor;
+
+        _membership.SetSnapshot(FakeMembership.Node("a@1", NodeLivenessState.Alive));
+        var sameTick = await source.ReadChangesAsync(cursor, AbortToken);
+        versions.Add(
+            long.Parse(sameTick.Changes.Should().ContainSingle().Subject.Version, CultureInfo.InvariantCulture)
+        );
+        cursor = sameTick.Cursor;
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(-5);
+        _membership.SetSnapshot(FakeMembership.Node("a@1", NodeLivenessState.Dead));
+        var steppedBack = await source.ReadChangesAsync(cursor, AbortToken);
+        versions.Add(
+            long.Parse(steppedBack.Changes.Should().ContainSingle().Subject.Version, CultureInfo.InvariantCulture)
+        );
+
+        // then
+        versions[1].Should().BeGreaterThan(versions[0]);
+        versions[2].Should().BeGreaterThan(versions[1]);
+    }
+
+    [Fact]
     public async Task should_give_two_nodes_reading_one_store_the_same_cursor_and_changes()
     {
         // given
@@ -327,7 +362,7 @@ public sealed class NodeChangeSourceTests : TestBase
         await read.Should().ThrowAsync<InvalidOperationException>();
     }
 
-    private NodeChangeSource _Source(int pageSize = 200)
+    private NodeChangeSource _Source(int pageSize = 200, TimeProvider? timeProvider = null)
     {
         var services = new ServiceCollection()
             .AddSingleton(FakeMembership.Summary())
@@ -335,6 +370,13 @@ public sealed class NodeChangeSourceTests : TestBase
             .AddSingleton<IMembershipEventLog>(_membership)
             .BuildServiceProvider();
 
-        return new NodeChangeSource("cluster", new ClusterServices(services), _time, pageSize);
+        return new NodeChangeSource("cluster", new ClusterServices(services), timeProvider ?? _time, pageSize);
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 }

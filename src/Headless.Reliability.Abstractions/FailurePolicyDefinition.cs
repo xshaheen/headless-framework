@@ -18,7 +18,6 @@ namespace Headless.Reliability;
 /// <see cref="FailurePolicy.Build"/> or <see cref="FailurePolicyBuilder.Build"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class FailurePolicyDefinition
 {
     /// <summary>The largest retry count either tier accepts.</summary>
@@ -48,7 +47,7 @@ public sealed class FailurePolicyDefinition
     /// <returns>The definition <paramref name="configure"/> describes.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public static FailurePolicyDefinition Create([InstantHandle] Action<FailurePolicyBuilder> configure)
+    public static FailurePolicyDefinition Create(Action<FailurePolicyBuilder> configure)
     {
         Argument.IsNotNull(configure);
 

@@ -1,51 +1,57 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.MultiTenancy;
+using Headless.Threading;
 
 namespace Headless.Testing;
 
 /// <summary>
 /// Mutable <see cref="ICurrentTenant"/> implementation for tests. Allows direct assignment of
-/// <see cref="Id"/> and <see cref="Name"/>, or scoped changes via <see cref="Change"/>.
+/// <see cref="Id"/> and <see cref="Name"/> as defaults, and async-local scoped changes via <see cref="Change"/>
+/// matching production <c>CurrentTenant</c> semantics.
 /// </summary>
-[PublicAPI]
 public sealed class TestCurrentTenant : ICurrentTenant
 {
+    private readonly AmbientValue<TenantScope> _ambient = new();
+
     /// <summary><see langword="true"/> when <see cref="Id"/> is non-null.</summary>
-    public bool IsAvailable => Id != null;
-
-    /// <summary>The current tenant identifier, or <see langword="null"/> when no tenant is active.</summary>
-    public string? Id { get; set; }
-
-    /// <summary>The current tenant display name, or <see langword="null"/> when no tenant is active.</summary>
-    public string? Name { get; set; }
+    public bool IsAvailable => Id is not null;
 
     /// <summary>
-    /// Temporarily changes the active tenant to <paramref name="id"/> / <paramref name="name"/>
-    /// and returns a disposable that restores the previous values when disposed. Supports nesting:
-    /// inner scopes restore to their own outer context rather than to <see langword="null"/>.
+    /// The current tenant identifier, or <see langword="null"/> when no tenant is active.
+    /// Reads the active <see cref="Change"/> scope in the current async execution context when one is open; otherwise
+    /// returns the directly assigned default value.
+    /// </summary>
+    public string? Id
+    {
+        get => _ambient.Current is { } scope ? scope.Id : field;
+        set;
+    }
+
+    /// <summary>
+    /// The current tenant display name, or <see langword="null"/> when no tenant is active.
+    /// Reads the active <see cref="Change"/> scope in the current async execution context when one is open; otherwise
+    /// returns the directly assigned default value.
+    /// </summary>
+    public string? Name
+    {
+        get => _ambient.Current is { } scope ? scope.Name : field;
+        set;
+    }
+
+    /// <summary>
+    /// Temporarily changes the active tenant in the current async execution flow to <paramref name="id"/> /
+    /// <paramref name="name"/> and returns an idempotent, order-safe handle that closes the scope when disposed.
     /// </summary>
     /// <param name="id">The tenant identifier to activate for the duration of the scope.</param>
     /// <param name="name">The tenant display name. Defaults to <see langword="null"/>.</param>
     /// <returns>
-    /// An <see cref="IDisposable"/> that, when disposed, restores <see cref="Id"/> and
-    /// <see cref="Name"/> to their values at the time of this call.
+    /// An <see cref="IDisposable"/> that closes this scope in this flow and any flow that inherited it.
     /// </returns>
     public IDisposable Change(string? id, string? name = null)
     {
-        // Capture the previous (Id, Name) BEFORE overwriting so the returned disposable restores the
-        // outer scope's tenant rather than nulling it out. Matters for nested Change(...) usage in
-        // tests: a child scope must not leak as a tenant clear when it disposes.
-        var previousId = Id;
-        var previousName = Name;
-
-        Id = id;
-        Name = name;
-
-        return DisposableFactory.Create(() =>
-        {
-            Id = previousId;
-            Name = previousName;
-        });
+        return _ambient.Push(new TenantScope(id, name));
     }
+
+    private sealed record TenantScope(string? Id, string? Name);
 }

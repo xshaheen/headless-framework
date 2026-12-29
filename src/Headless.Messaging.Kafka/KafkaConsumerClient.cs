@@ -141,7 +141,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         OnLogCallback = onLog;
     }
 
-    public BrokerAddress BrokerAddress => new("kafka", BrokerAddressDisplay.FormatMany(_kafkaOptions.Servers));
+    public BrokerAddress BrokerAddress =>
+        new("kafka", BrokerAddressDisplay.FormatMany(KafkaTopics.ResolveBootstrapServers(_kafkaOptions)));
 
     public async ValueTask<ICollection<string>> FetchMessageNamesAsync(
         IEnumerable<string> messageNames,
@@ -155,17 +156,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
         foreach (var topicName in messageNames)
         {
-            if (topicName.Contains('*', StringComparison.Ordinal) || topicName.Contains('#', StringComparison.Ordinal))
-            {
-                normalizedTopics.Add(
-                    KafkaPhysicalAddress.TopicPattern(
-                        _kafkaOptions.HostPrefix,
-                        TransportNaming.WildcardToRegex(topicName)
-                    )
-                );
-                continue;
-            }
-
             // The core subscribes with the names returned here, so a concrete name stays the message name and
             // SubscribeAsync maps it to its topic.
             normalizedTopics.Add(topicName);
@@ -178,9 +168,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         {
             try
             {
-                using var adminClient = _adminClientFactory(
-                    new AdminClientConfig(_kafkaOptions.MainConfig) { BootstrapServers = _kafkaOptions.Servers }
-                );
+                using var adminClient = _adminClientFactory(KafkaTopics.BuildAdminConfig(_kafkaOptions));
 
                 await KafkaTopics
                     .CreateAsync(adminClient, concreteTopicsToCreate, _kafkaOptions.TopicOptions, cancellationToken)
@@ -205,18 +193,10 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         Argument.IsNotNull(topics);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // librdkafka reads a subscription that starts with '^' as a pattern, already built for this host's prefix; only
-        // the others name one message, and they map to its topic.
         var arrivalNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var topicList = new List<string>();
         foreach (var name in topics)
         {
-            if (name.StartsWith('^', StringComparison.Ordinal))
-            {
-                topicList.Add(name);
-                continue;
-            }
-
             var topic = KafkaPhysicalAddress.Topic(_kafkaOptions.HostPrefix, name);
             topicList.Add(topic);
             arrivalNames.TryAdd(topic, name);
@@ -502,7 +482,15 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         {
             if (_partitionPauses.OpenCircuit() && _consumerClient is { } consumerClient)
             {
-                consumerClient.Pause(consumerClient.Assignment);
+                try
+                {
+                    consumerClient.Pause(consumerClient.Assignment);
+                }
+                catch
+                {
+                    _partitionPauses.CloseCircuit();
+                    throw;
+                }
             }
         }
 
@@ -522,7 +510,15 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             // partition stays paused while all handler slots are busy.
             if (_partitionPauses.CloseCircuit() && _consumerClient is { } consumerClient)
             {
-                consumerClient.Resume(_partitionPauses.Resumable(consumerClient.Assignment));
+                try
+                {
+                    consumerClient.Resume(_partitionPauses.Resumable(consumerClient.Assignment));
+                }
+                catch
+                {
+                    _partitionPauses.OpenCircuit();
+                    throw;
+                }
             }
         }
 
@@ -660,11 +656,16 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         KafkaConsumerConfig? consumerConfig
     )
     {
-        var config = new ConsumerConfig(new Dictionary<string, string>(options.MainConfig, StringComparer.Ordinal));
+        var config = new ConsumerConfig(
+            KafkaTopics.CopyMainConfig(options, includeProducerDotNet: false, includeConsumerDotNet: true)
+        );
         config.BootstrapServers ??= options.Servers;
         config.GroupId ??= groupId;
         config.AutoOffsetReset ??= AutoOffsetReset.Earliest;
-        config.IsolationLevel ??= consumerConfig?.IsolationLevel;
+        if (consumerConfig?.IsolationLevel is { } isolationLevel)
+        {
+            config.IsolationLevel = isolationLevel;
+        }
         // A subscribe must not create shared topics: resources provision does. An explicit MainConfig value stays.
         config.AllowAutoCreateTopics ??= false;
         config.LogConnectionClose ??= false;
@@ -956,11 +957,15 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         Dictionary<string, string?> headers;
         try
         {
-            headers = new Dictionary<string, string?>(consumerResult.Message.Headers.Count, StringComparer.Ordinal);
-            foreach (var header in consumerResult.Message.Headers)
+            var kafkaHeaders = consumerResult.Message.Headers;
+            headers = new Dictionary<string, string?>(kafkaHeaders?.Count ?? 0, StringComparer.Ordinal);
+            if (kafkaHeaders is not null)
             {
-                var val = header.GetValueBytes();
-                headers[header.Key] = val != null ? Encoding.UTF8.GetString(val) : null;
+                foreach (var header in kafkaHeaders)
+                {
+                    var val = header.GetValueBytes();
+                    headers[header.Key] = val != null ? Encoding.UTF8.GetString(val) : null;
+                }
             }
         }
         catch (Exception ex)
@@ -1251,10 +1256,13 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             );
         }
 
+        var isUnreachable = KafkaTransport.IsBrokerUnreachable(e.Code);
         var logArgs = new LogMessageEventArgs
         {
-            LogType = MqLogType.ServerConnError,
-            Reason = $"An error occurred during connect kafka --> {e.Reason}",
+            LogType = isUnreachable ? MqLogType.ServerConnError : MqLogType.ConsumeError,
+            Reason = isUnreachable
+                ? $"An error occurred during connect kafka --> {e.Reason}"
+                : $"Kafka consumer error ({e.Code}): {e.Reason}",
         };
         _Log(logArgs);
     }

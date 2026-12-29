@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Outcome of rotating a session chain with a refresh token.</summary>
-[PublicAPI]
 public sealed record SessionRefreshResult
 {
     public required bool Succeeded { get; init; }

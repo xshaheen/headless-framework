@@ -143,6 +143,45 @@ public sealed class BasicAuthenticationHandlerTests : TestBase
     }
 
     [Fact]
+    public async Task should_log_malformed_base64_credentials_at_trace_level_not_error()
+    {
+        // given
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var handler = _CreateHandler();
+        var context = _CreateContext();
+        context.Request.Headers.Authorization = "Basic not-valid-base64!!!";
+
+        await handler.InitializeAsync(
+            new AuthenticationScheme("Basic", null, typeof(BasicAuthenticationHandler<TestUser, string>)),
+            context
+        );
+
+        // when
+        var result = await handler.AuthenticateAsync();
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        _logger
+            .Received(1)
+            .Log(
+                LogLevel.Trace,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<FormatException>(),
+                Arg.Any<Func<object, Exception?, string>>()
+            );
+        _logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Error,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<Exception?>(),
+                Arg.Any<Func<object, Exception?, string>>()
+            );
+    }
+
+    [Fact]
     public async Task should_return_fail_when_no_colon_separator()
     {
         // given

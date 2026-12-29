@@ -90,7 +90,7 @@ builder.Services.ConfigureMessaging(m => m.Tune("orders.projection", c => c.UseM
 
 ### Publish context
 
-The delivery mode, `Delay`, and `ScheduledAt` are frozen before publish middleware runs. Middleware may change other options before `await next()`. Every change throws after the inner publisher completes. `PublishContext.IsTransactional` is `true` only when the publish writes into the caller's unit of work.
+The delivery mode, `Delay`, and `ScheduledAt` are frozen before publish middleware runs. Middleware may change other options before `await next()`. Every change throws after the inner publisher completes. The [topic](publishing.md#topics) fixes the message name, so middleware cannot change it. `PublishContext.IsTransactional` is `true` only when the publish writes into the caller's unit of work.
 
 To unit-test publish middleware, construct `new PublishContext<T>(content, lane, options, defaultDeliveryMode, now, isTransactional, isStorageSupported, requireCoordination, cancellationToken)`. `requireCoordination: true` models `unit.Outbox` (always `Durable`); `false` models `IBus` or `IQueue`. The constructor rejects invalid lanes, modes, and delays, both schedules at once, `Direct` with a schedule or with `requireCoordination`, and `requireCoordination` with `isTransactional: false`. `PublishAt` is the schedule floored to microseconds. A constructed context stays mutable until `MarkCompleted()`.
 

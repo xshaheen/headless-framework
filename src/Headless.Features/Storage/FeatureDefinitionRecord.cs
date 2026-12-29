@@ -37,7 +37,7 @@ public sealed class FeatureDefinitionRecord : AggregateRoot<Guid>, IHasExtraProp
         string groupName,
         string name,
         string? parentName,
-        string? displayName = null,
+        string displayName,
         string? description = null,
         string? defaultValue = null,
         bool isVisibleToClients = true,

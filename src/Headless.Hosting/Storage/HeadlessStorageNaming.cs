@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// the casing of the database it runs on, so the raw-SQL provider and the EF Core mapping of one feature produce the
 /// same database objects.
 /// </summary>
-[PublicAPI]
 public static class HeadlessStorageNaming
 {
     /// <summary>The EF Core provider name of Npgsql (<c>DatabaseFacade.ProviderName</c>).</summary>
@@ -152,7 +151,6 @@ public static class HeadlessStorageNaming
 }
 
 /// <summary>The identifier casing a database's conventions call for.</summary>
-[PublicAPI]
 public enum StorageNamingStyle
 {
     /// <summary>PascalCase tables, columns, and constraint names (<c>FeatureValues</c>, <c>PK_FeatureValues</c>): SQL Server's convention.</summary>

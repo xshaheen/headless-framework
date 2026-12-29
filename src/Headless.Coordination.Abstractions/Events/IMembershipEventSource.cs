@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// from <see cref="INodeMembership.GetLiveNodesAsync"/> or <see cref="INodeMembership.GetLivenessSnapshotAsync"/>
 /// and ensure recovery is idempotent.
 /// </remarks>
-[PublicAPI]
 public interface IMembershipEventSource
 {
     /// <summary>

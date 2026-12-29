@@ -12,7 +12,6 @@ namespace Tests;
 /// Broker delivery evidence for routing affinity keys: a native adapter where the route has one, and the key carried
 /// as an envelope header where it has none.
 /// </summary>
-[PublicAPI]
 public static class TransportRoutingAffinityConformance
 {
     /// <summary>Exercises the production publisher, real process-local outbox, and production outbox sender against a native observer.</summary>
@@ -35,8 +34,8 @@ public static class TransportRoutingAffinityConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<RoutingAffinityProbe>(
-                destination,
+            var contract = messaging.Message(
+                SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                 lane == MessageLane.Queue ? MessageLanes.Queue : MessageLanes.Bus
             );
             if (lane == MessageLane.Queue)
@@ -57,6 +56,7 @@ public static class TransportRoutingAffinityConformance
                 await provider
                     .GetRequiredService<IQueue>()
                     .EnqueueAsync(
+                        SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                         new RoutingAffinityProbe("payload"),
                         new QueueOptions
                         {
@@ -72,6 +72,7 @@ public static class TransportRoutingAffinityConformance
                 await provider
                     .GetRequiredService<IBus>()
                     .PublishAsync(
+                        SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                         new RoutingAffinityProbe("payload"),
                         new PublishOptions
                         {

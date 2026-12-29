@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs;
 
-[PublicAPI]
 public static class SetupJobsTenancy
 {
     /// <summary>Configures Jobs tenant posture through the root Headless tenancy builder.</summary>
@@ -31,7 +30,6 @@ public static class SetupJobsTenancy
 }
 
 /// <summary>Records tenant posture for Headless jobs.</summary>
-[PublicAPI]
 public sealed class HeadlessJobsTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>
@@ -138,13 +136,12 @@ internal sealed class RejectCrossTenantEnqueueSentinel;
 
 /// <summary>
 /// Emits a startup warning when <c>RequireTenantOnEnqueue()</c> is configured in isolation: strict enforcement
-/// is on, the Jobs seam does not also propagate the ambient tenant, no other Headless tenancy seam (HTTP claim
-/// resolution, EntityFramework, Mediator) contributes it, and no consumer-supplied <see cref="ICurrentTenant"/>
-/// override is registered. Under those conditions every non-system enqueue that omits an explicit tenant fails.
-/// The diagnostic is a warning rather than an error so hosts that always pass an explicit <c>TenantId</c> are not
-/// blocked; the cross-seam validator only fires when no other tenancy seam recorded posture. Propagation on the
-/// same seam captures the ambient at enqueue time, so strict-with-propagation is a supported posture and is
-/// excluded here.
+/// is on, the Jobs seam does not also propagate the ambient tenant, no Headless tenancy source seam (HTTP claim
+/// or catalog resolution) contributes it, and no consumer-supplied <see cref="ICurrentTenant"/> override is
+/// registered. Under those conditions every non-system enqueue that omits an explicit tenant fails. The diagnostic
+/// is a warning rather than an error so hosts that always pass an explicit <c>TenantId</c> are not blocked.
+/// Propagation on the same seam captures the ambient tenant at enqueue time, so strict-with-propagation is a
+/// supported posture and is excluded here.
 /// </summary>
 internal sealed class JobsTenantRequiredCrossSeamValidator : IHeadlessTenancyValidator
 {
@@ -172,11 +169,10 @@ internal sealed class JobsTenantRequiredCrossSeamValidator : IHeadlessTenancyVal
             yield break;
         }
 
-        var otherSeamsContributeTenant = context.Manifest.Seams.Any(seam =>
-            !string.Equals(seam.Seam, HeadlessJobsTenancyBuilder.Seam, StringComparison.Ordinal)
-        );
-
-        if (otherSeamsContributeTenant || TenantSourceMissing.HasConsumerOverride(context.Services))
+        if (
+            TenantSourceMissing.HasManifestTenantSource(context.Manifest)
+            || TenantSourceMissing.HasConsumerOverride(context.Services)
+        )
         {
             yield break;
         }
@@ -184,17 +180,48 @@ internal sealed class JobsTenantRequiredCrossSeamValidator : IHeadlessTenancyVal
         yield return HeadlessTenancyDiagnostic.Warning(
             HeadlessJobsTenancyBuilder.Seam,
             "HEADLESS_TENANCY_JOBS_REQUIRE_TENANT_ISOLATED",
-            "RequireTenantOnEnqueue() is configured but Jobs tenant propagation is off and no other Headless "
-                + "tenancy seam (HTTP claim resolution, EntityFramework, Mediator) or consumer-supplied "
-                + "ICurrentTenant registration contributes the ambient tenant a non-system enqueue requires. "
-                + "Enable PropagateTenant(), add a tenant source, or always pass an explicit TenantId."
+            "RequireTenantOnEnqueue() is configured but Jobs tenant propagation is off and no Headless tenancy "
+                + "source seam (HTTP claim or catalog resolution) or consumer-supplied ICurrentTenant registration "
+                + "contributes the ambient tenant a non-system enqueue requires. Enable PropagateTenant(), add a "
+                + "tenant source via AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims())) "
+                + "or ResolveFromCatalog(), register a real ICurrentTenant before AddHeadlessJobs, or always pass "
+                + "an explicit TenantId."
         );
     }
 }
 
-/// <summary>Shared "no tenant source" predicate used by the Jobs tenancy validators.</summary>
+/// <summary>Shared "no tenant source" predicates used by the Jobs tenancy validators.</summary>
 internal static class TenantSourceMissing
 {
+    // Mirrors Headless.Api's SetupApiTenancy and Headless.MultiTenancy's TenantCatalogPosture literals
+    // (Jobs has no Api or MultiTenancy implementation reference). Only HTTP claim resolution and tenant
+    // catalog resolution populate ambient ICurrentTenant today; consumer seams (Messaging, EntityFramework
+    // guards, Blobs, Tus, Authorization, or catalog-accessor alone) record posture without populating
+    // ICurrentTenant, so counting them as tenant sources would fail open and hide a silent-no-op setup.
+    private const string _HttpSeam = "Http";
+    private const string _ResolveFromClaimsCapability = "resolve-from-claims";
+    private const string _CatalogSeam = "Catalog";
+    private const string _CatalogResolutionCapability = "catalog-resolution";
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the posture manifest records a seam that actually populates ambient
+    /// tenant context (<c>Http</c> with <c>resolve-from-claims</c>, or <c>Catalog</c> with
+    /// <c>catalog-resolution</c>).
+    /// </summary>
+    public static bool HasManifestTenantSource(TenantPostureManifest manifest)
+    {
+        return manifest.Seams.Any(static seam =>
+            (
+                string.Equals(seam.Seam, _HttpSeam, StringComparison.Ordinal)
+                && seam.Capabilities.Contains(_ResolveFromClaimsCapability, StringComparer.Ordinal)
+            )
+            || (
+                string.Equals(seam.Seam, _CatalogSeam, StringComparison.Ordinal)
+                && seam.Capabilities.Contains(_CatalogResolutionCapability, StringComparer.Ordinal)
+            )
+        );
+    }
+
     /// <summary>
     /// Returns <see langword="true"/> when the host registered a custom <see cref="ICurrentTenant"/> implementation
     /// beyond the framework defaults (<c>CurrentTenant</c> or <c>NullCurrentTenant</c>). Used by tenancy validators
@@ -208,8 +235,8 @@ internal static class TenantSourceMissing
 }
 
 /// <summary>
-/// Emits a startup error when Jobs tenant propagation was configured but no other Headless tenancy seam
-/// (HTTP claim resolution, EntityFramework, Mediator) is recorded AND no consumer-supplied
+/// Emits a startup error when Jobs tenant propagation was configured but no Headless tenancy source seam (HTTP
+/// claim or catalog resolution) is recorded in the posture manifest AND no consumer-supplied
 /// <see cref="ICurrentTenant"/> override is registered. AddHeadlessJobs always registers the accessor-backed
 /// <c>CurrentTenant</c> fallback whose <c>Id</c> stays null until a seam populates the AsyncLocal, so under those
 /// conditions the resolved tenant is effectively null and propagation would be a silent no-op — which is hard to
@@ -217,13 +244,6 @@ internal static class TenantSourceMissing
 /// </summary>
 internal sealed class JobsTenantPropagationStartupValidator : IHeadlessTenancyValidator
 {
-    // Mirrors Headless.Api's SetupApiTenancy seam/capability literals (Jobs has no Api reference).
-    // Only the HTTP claim-resolution seam produces ambient tenant context today; consumer seams (Messaging,
-    // EntityFramework guards, Authorization) record posture without populating ICurrentTenant, so counting
-    // them as tenant sources would fail open and hide a silent-no-op propagation setup.
-    private const string _HttpSeam = "Http";
-    private const string _ResolveFromClaimsCapability = "resolve-from-claims";
-
     public IEnumerable<HeadlessTenancyDiagnostic> Validate(HeadlessTenancyValidationContext context)
     {
         Argument.IsNotNull(context);
@@ -240,12 +260,10 @@ internal sealed class JobsTenantPropagationStartupValidator : IHeadlessTenancyVa
             yield break;
         }
 
-        var otherSeamsContributeTenant = context.Manifest.Seams.Any(seam =>
-            string.Equals(seam.Seam, _HttpSeam, StringComparison.Ordinal)
-            && seam.Capabilities.Contains(_ResolveFromClaimsCapability, StringComparer.Ordinal)
-        );
-
-        if (otherSeamsContributeTenant || TenantSourceMissing.HasConsumerOverride(context.Services))
+        if (
+            TenantSourceMissing.HasManifestTenantSource(context.Manifest)
+            || TenantSourceMissing.HasConsumerOverride(context.Services)
+        )
         {
             yield break;
         }
@@ -253,13 +271,12 @@ internal sealed class JobsTenantPropagationStartupValidator : IHeadlessTenancyVa
         yield return HeadlessTenancyDiagnostic.Error(
             HeadlessJobsTenancyBuilder.Seam,
             "HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT",
-            "Headless jobs tenant propagation was configured but no other Headless tenancy seam (HTTP claim "
-                + "resolution, EntityFramework, Mediator) is recorded and no consumer-supplied ICurrentTenant "
-                + "override was registered — the resolved ICurrentTenant is only the accessor fallback whose Id "
-                + "stays null, so propagation would be a silent no-op. Register a real tenant source via "
-                + "AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims())), "
-                + "AddHeadlessDbContextServices(), or a custom ICurrentTenant implementation BEFORE calling "
-                + "AddHeadlessJobs."
+            "Headless jobs tenant propagation was configured but no Headless tenancy source seam (HTTP claim or "
+                + "catalog resolution) is recorded and no consumer-supplied ICurrentTenant override was registered — "
+                + "the resolved ICurrentTenant is only the accessor fallback whose Id stays null, so propagation "
+                + "would be a silent no-op. Register a real tenant source via AddHeadlessTenancy(tenancy => "
+                + "tenancy.Http(http => http.ResolveFromClaims())), ResolveFromCatalog(), or a custom ICurrentTenant "
+                + "implementation BEFORE calling AddHeadlessJobs."
         );
     }
 }

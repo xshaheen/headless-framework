@@ -13,7 +13,6 @@ namespace Headless.Idempotency;
 /// (for example after subject erasure), encoded through the package's own response-replay binary frame so later
 /// retries replay it verbatim without re-executing the endpoint handler.
 /// </summary>
-[PublicAPI]
 public sealed class HttpIdempotencyReplacementResponse
 {
     private static readonly JsonSerializerOptions _DefaultProblemDetailsJsonOptions =

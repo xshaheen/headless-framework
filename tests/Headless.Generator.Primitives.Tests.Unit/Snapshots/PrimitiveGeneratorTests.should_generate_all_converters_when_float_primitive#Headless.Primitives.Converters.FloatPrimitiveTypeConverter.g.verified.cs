@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "FloatPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.FloatPrimitive"/></summary>
 public sealed class FloatPrimitiveTypeConverter : SingleConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class FloatPrimitiveTypeConverter : SingleConverter
             return null;
         }
 
+        if (result is global::Headless.Primitives.FloatPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new FloatPrimitive((float)result);
+            return new global::Headless.Primitives.FloatPrimitive((float)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse FloatPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse FloatPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.FloatPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (float)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

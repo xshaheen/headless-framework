@@ -8,7 +8,7 @@ namespace Tests.Primitives;
 
 public sealed class PlainResultTests
 {
-    private static readonly NotFoundError _Missing = Error.NotFound("Order", 7);
+    private static readonly NotFoundError _Missing = Error.NotFound("order:not_found", "The order was not found.");
 
     [Fact]
     public void should_convert_a_returned_success_and_a_returned_error()
@@ -36,14 +36,13 @@ public sealed class PlainResultTests
     public void should_convert_both_arms_of_a_conditional_and_a_switch()
     {
         static Result cancel(bool allowed) => allowed ? Result.Success : Error.Forbidden("Not yours.");
-        static Result refuse(bool missing) =>
-            missing ? Error.NotFound("Order", 1) : Error.Conflict("order:closed", "Closed.");
+        static Result refuse(bool missing) => missing ? _Missing : Error.Conflict("order:closed", "Closed.");
         static Result pick(int kind) =>
             kind switch
             {
                 0 => Result.Success,
                 1 => Error.Forbidden("Not yours."),
-                _ => Error.NotFound("Order", 1),
+                _ => _Missing,
             };
 
         cancel(allowed: true).IsSuccess.Should().BeTrue();
@@ -76,19 +75,37 @@ public sealed class PlainResultTests
     [Fact]
     public void should_expose_the_outcome_of_either_result_type_to_code_that_does_not_know_which()
     {
-        static Error? failureOf<T>(T value) =>
-            value is IResultOutcome outcome && outcome.TryGetError(out var error) ? error : null;
+        static Error? failureOf<T>(T value) => ResultOutcome.TryGetError(value, out var error) ? error : null;
 
         failureOf(Result.Failure(_Missing)).Should().BeSameAs(_Missing);
         failureOf(Result<int>.Failure(_Missing)).Should().BeSameAs(_Missing);
         failureOf(Result.Success).Should().BeNull();
         failureOf((Result<int>)5).Should().BeNull();
         failureOf(5).Should().BeNull();
+        failureOf<object?>(null).Should().BeNull();
+        failureOf<object>(Result.Failure(_Missing)).Should().BeSameAs(_Missing);
 
         var plain = () => failureOf(default(Result));
         var valued = () => failureOf(default(Result<int>));
         plain.Should().Throw<InvalidOperationException>().WithMessage("*never assigned*");
         valued.Should().Throw<InvalidOperationException>().WithMessage("*never assigned*");
+    }
+
+    [Fact]
+    public void should_read_the_outcome_of_a_success_without_allocating()
+    {
+        Result<int> five = 5;
+        _ = ResultOutcome.TryGetError(Result.Success, out _);
+        _ = ResultOutcome.TryGetError(five, out _);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var plain = ResultOutcome.TryGetError(Result.Success, out _);
+        var valued = ResultOutcome.TryGetError(five, out _);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        plain.Should().BeFalse();
+        valued.Should().BeFalse();
+        allocated.Should().Be(0);
     }
 
     [Fact]
@@ -112,7 +129,7 @@ public sealed class PlainResultTests
     public void should_compare_by_outcome_and_error()
     {
         Result.Success.Should().Be(Result.Success);
-        Result.Failure(Error.NotFound("Order", 7)).Should().Be(Result.Failure(_Missing));
+        Result.Failure(Error.NotFound(_Missing.Code, _Missing.Message)).Should().Be(Result.Failure(_Missing));
         Result.Failure(_Missing).Should().NotBe(Result.Success);
         Result.Success.Should().NotBe(default(Result));
     }
@@ -163,7 +180,7 @@ public sealed class PlainResultTests
         Action[] uses =
         [
             () => JsonSerializer.Serialize(Result.Success),
-            () => JsonSerializer.Deserialize<Result>("{}"),
+            () => _ = JsonSerializer.Deserialize<Result>("{}"),
             () => JsonSerializer.Serialize(Result.Success, typeof(Result), context),
             () => JsonSerializer.Serialize(new PlainResultEnvelope(_Missing), typeof(PlainResultEnvelope), context),
         ];

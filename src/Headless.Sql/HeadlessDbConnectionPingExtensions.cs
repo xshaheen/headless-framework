@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Sql;
 
 namespace System.Data.Common;
 
@@ -9,7 +10,6 @@ namespace System.Data.Common;
 /// own connection options. Declared in the augmented type's namespace so the probe is discoverable wherever a
 /// <see cref="DbConnection" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDbConnectionPingExtensions
 {
     extension(DbConnection connection)
@@ -56,7 +56,9 @@ public static class HeadlessDbConnectionPingExtensions
 #pragma warning disable CA2100 // False positive: the probe runs the application's own configured query, never request input.
             command.CommandText = commandText;
 #pragma warning restore CA2100
-            await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(command.ExecuteScalarAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 }

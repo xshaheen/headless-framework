@@ -132,9 +132,11 @@ internal sealed class DashboardPermissions(
     /// <exception cref="InvalidOperationException">A module or the shell names a policy the host does not register.</exception>
     public async Task<bool> CanReadPayloadAsync(HttpContext context, string moduleId)
     {
-        if (DashboardPeerAdmission.IsAdmitted(context, moduleId) && DashboardForwarding.IsForwarded(context.User))
+        if (DashboardPeerAdmission.IsAdmitted(context, moduleId))
         {
-            return DashboardForwarding.MayReadPayload(context.User);
+            // Forwarded calls carry the serving node's signed payload decision; custom peer schemes are authorized by
+            // their PeerPolicy alone and never inherit a concurrent session cookie's permissions.
+            return !DashboardForwarding.IsForwarded(context.User) || DashboardForwarding.MayReadPayload(context.User);
         }
 
         var session = await GetSessionSnapshotAsync(context).ConfigureAwait(false);
@@ -221,11 +223,12 @@ internal sealed class DashboardPermissions(
     internal Task<DashboardViewCheck> CheckSignInAsync(
         HttpContext context,
         ClaimsPrincipal user,
-        IReadOnlyCollection<string> hostSchemes
+        IReadOnlyCollection<string> hostSchemes,
+        IReadOnlyList<string>? identitySchemes = null
     )
     {
         var passes = _Evaluator(policy =>
-            DashboardHostAuthorization.PassesHostPolicyAsync(context, user, hostSchemes, policy)
+            DashboardHostAuthorization.PassesHostPolicyAsync(context, user, hostSchemes, policy, identitySchemes)
         );
 
         return _FindViewAsync(auth.Get(_Name).Host, passes);

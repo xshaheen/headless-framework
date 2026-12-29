@@ -13,7 +13,6 @@ namespace Headless.Authentication;
 /// One binding per unit, created on the first read of <c>unit.Sessions</c>; it owns nothing to dispose. The unit's
 /// liveness is checked on each call, so a binding kept past the unit's completion throws on its next call.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkSessions
 {
     private readonly IUnitOfWorkSessions _sessions;
@@ -59,9 +58,11 @@ public sealed class UnitOfWorkSessions
     /// refusal leaves the refresh token usable, unless it asks to revoke the session; that revocation is part of the unit.
     /// </para>
     /// <para>
-    /// A replayed token revokes the session in the unit. When the unit rolls back, a callback applies the revocation again
-    /// on its own connection. A process that stops between the rollback and the callback loses it until the token is replayed
-    /// again.
+    /// A replayed token revokes the session in the unit, as such a refusal does. When the unit rolls back, a callback
+    /// applies the revocation again on its own connection, so a block may return a failed result for either. A process that
+    /// stops between the rollback and the callback loses it until the token is presented again. A block that replays after
+    /// a refusal finds the session revoked, and returns <see cref="SessionRefreshFailureReason.Revoked" /> instead of the
+    /// refusal.
     /// </para>
     /// <para>
     /// No access token is minted, because a signed token stays valid even if the unit rolls back: mint one with

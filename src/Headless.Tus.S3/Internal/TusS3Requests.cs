@@ -92,19 +92,28 @@ internal static class TusS3Requests
     {
         foreach (var batch in keys.Chunk(MaxKeysPerDelete))
         {
-            var response = await s3.DeleteObjectsAsync(
-                    new DeleteObjectsRequest
-                    {
-                        BucketName = bucket,
-                        Objects = [.. batch.Select(key => new KeyVersion { Key = key })],
-                        Quiet = true,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            DeleteObjectsResponse response;
 
-            // DeleteObjects reports per-key failures in a 200 response instead of throwing, so a removal that left
-            // objects behind would otherwise look successful.
+            try
+            {
+                response = await s3.DeleteObjectsAsync(
+                        new DeleteObjectsRequest
+                        {
+                            BucketName = bucket,
+                            Objects = [.. batch.Select(key => new KeyVersion { Key = key })],
+                            Quiet = true,
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (DeleteObjectsException e)
+            {
+                // AWSSDK.S3 throws DeleteObjectsException carrying the parsed response whenever a 200 batch delete
+                // contains per-key errors; process it through the same failure mapping as a mock response.
+                response = e.Response;
+            }
+
             if (response.DeleteErrors is { Count: > 0 } errors)
             {
                 var first = errors[0];
@@ -131,13 +140,13 @@ internal static class TusS3Requests
         {
             response = await s3.ListMultipartUploadsAsync(request, cancellationToken).ConfigureAwait(false);
 
-            foreach (var upload in response.MultipartUploads ?? [])
+            foreach (var upload in response?.MultipartUploads ?? [])
             {
                 yield return upload;
             }
 
-            request.KeyMarker = response.NextKeyMarker;
-            request.UploadIdMarker = response.NextUploadIdMarker;
-        } while (response.IsTruncated is true);
+            request.KeyMarker = response?.NextKeyMarker;
+            request.UploadIdMarker = response?.NextUploadIdMarker;
+        } while (response?.IsTruncated is true);
     }
 }

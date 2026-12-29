@@ -117,6 +117,14 @@ internal static class TusCreateValidation
             {
                 return (HttpStatusCode.BadRequest, TusText.Refusal.MetadataKeyInvalid());
             }
+
+            if (TusUploadStamp.IsReserved(key))
+            {
+                return (
+                    HttpStatusCode.BadRequest,
+                    TusText.Refusal.MetadataKeyReserved(key, TusUploadStamp.ReservedPrefix)
+                );
+            }
         }
 
         foreach (var field in options.RequiredMetadata)

@@ -10,7 +10,6 @@ namespace Headless.Logging;
 /// Register a group with <c>AddHeadlessRedaction(setup =&gt; setup.MaskText([scanner, …], replacement, scope))</c>. Use
 /// <see cref="RegexLogTextScanner"/> for a pattern. An implementation is called from several threads at once.
 /// </remarks>
-[PublicAPI]
 public interface ILogTextScanner
 {
     /// <summary>Returns the ranges of <paramref name="text"/> to mask, in any order, or an empty list when nothing matched.</summary>

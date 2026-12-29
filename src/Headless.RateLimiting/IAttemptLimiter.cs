@@ -24,7 +24,6 @@ namespace Headless.RateLimiting;
 /// operation fails closed. To opt in to a timeout or fail-open for one call, pass <see cref="AttemptAcquireOptions"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IAttemptLimiter
 {
     /// <summary>Charges one attempt against <paramref name="subject"/>'s budget for <paramref name="purpose"/>.</summary>

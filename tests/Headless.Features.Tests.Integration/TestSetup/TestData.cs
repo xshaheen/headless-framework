@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Features;
+using Headless.Serializer;
 
 namespace Tests.TestSetup;
 
@@ -41,10 +42,10 @@ public static class TestData
     private static void _ReplayFeature(ICanAddChildFeature parent, FeatureDefinition source)
     {
         var feature = parent.AddChild(
+            Feature.FromRuntimeName<string?>(source.Name),
+            source.DefaultValue,
             new()
             {
-                Name = source.Name,
-                DefaultValue = source.DefaultValue,
                 DisplayName = source.DisplayName,
                 Description = source.Description,
                 IsVisibleToClients = source.IsVisibleToClients,
@@ -61,10 +62,10 @@ public static class TestData
     public static FeatureDefinition AddGeneratedFeatureDefinition(this FeatureGroupDefinition group)
     {
         return group.AddChild(
+            Feature.FromRuntimeName<string?>(_UniqueName(FeatureDefinitionRecordConstants.NameMaxLength)),
+            Faker.Random.String2(1, FeatureDefinitionRecordConstants.DefaultValueMaxLength),
             new()
             {
-                Name = _UniqueName(FeatureDefinitionRecordConstants.NameMaxLength),
-                DefaultValue = Faker.Random.String2(1, FeatureDefinitionRecordConstants.DefaultValueMaxLength),
                 DisplayName = Faker.Random.String2(1, FeatureDefinitionRecordConstants.DisplayNameMaxLength),
                 Description = Faker.Random.String2(1, FeatureDefinitionRecordConstants.DescriptionMaxLength),
                 IsVisibleToClients = Faker.Random.Bool(),
@@ -75,7 +76,7 @@ public static class TestData
 
     public static FeatureGroupDefinition CreateGroupDefinition(int children = 3)
     {
-        var context = new FeatureDefinitionContext();
+        var context = new FeatureDefinitionContext(JsonConstants.DefaultStorageJsonOptions);
 
         var group = context.AddGeneratedFeatureGroup();
 

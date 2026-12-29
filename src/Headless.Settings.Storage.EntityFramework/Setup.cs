@@ -14,7 +14,6 @@ namespace Headless.Settings;
 /// Provides the <c>UseEntityFramework</c> extension member on <see cref="HeadlessSettingsSetupBuilder"/>
 /// that wires EF Core as the settings storage backend.
 /// </summary>
-[PublicAPI]
 public static class SetupSettingsEntityFramework
 {
     extension(HeadlessSettingsSetupBuilder setup)

@@ -12,7 +12,6 @@ namespace Headless.DistributedLocks.SqlServer;
 /// through the <see cref="SetupDistributedLocksSqlServer"/> extension members. The prefix of the lock names and of the
 /// fence sequence is not set here but once for every provider, in <see cref="DistributedLockOptions"/>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerDistributedLockOptions
 {

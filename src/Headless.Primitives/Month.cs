@@ -6,7 +6,6 @@ using Headless.Generator.Primitives;
 namespace Headless.Primitives;
 
 /// <summary>A calendar month represented as an <see cref="int"/> primitive value in the inclusive range 1–12.</summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly partial struct Month : IPrimitive<int>
 {

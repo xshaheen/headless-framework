@@ -380,7 +380,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        await _PruneAsync().ConfigureAwait(false);
+        await _PruneAsync(cancellationToken).ConfigureAwait(false);
 
         var snapshots = await _RunReadAsync(
                 "coordination.read_liveness",
@@ -480,7 +480,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
     // each snapshot read to prune. Production keeps the one-minute throttle.
     internal TimeSpan MinPruneInterval { get; set; } = TimeSpan.FromMinutes(1);
 
-    private async ValueTask _PruneAsync()
+    private async ValueTask _PruneAsync(CancellationToken cancellationToken)
     {
         var last = Volatile.Read(ref _lastPruneTimestamp);
 
@@ -491,8 +491,9 @@ internal sealed class RelationalMembershipStore : IMembershipStore
 
         var startedAt = _timeProvider.GetTimestamp();
 
-        // Best-effort cleanup the next read retries: not cancelled with the caller's read, and a failure that outlives
-        // the deadlock retries is logged instead of failing the read it precedes.
+        // Best-effort cleanup the next read retries: honors caller cancellation so a hung database cannot hold a read
+        // past its deadline, while a non-cancellation database failure that outlives retries is logged instead of
+        // failing the read it precedes.
         try
         {
             await _RunAsync(
@@ -508,7 +509,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
 
                         return true;
                     },
-                    CancellationToken.None
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
@@ -516,6 +517,11 @@ internal sealed class RelationalMembershipStore : IMembershipStore
         }
         catch (DbException ex)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+            }
+
             _logger.LogMembershipPruneFailed(ex);
         }
     }

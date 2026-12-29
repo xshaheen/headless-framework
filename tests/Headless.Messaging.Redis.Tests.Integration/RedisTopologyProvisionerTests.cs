@@ -358,11 +358,15 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         {
             if (lane is MessageLane.Queue)
             {
-                messaging.Message<Order>(name, MessageLanes.Queue).OnQueue(queue => queue.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<Order>(name), MessageLanes.Queue)
+                    .OnQueue(queue => queue.RawPayload());
             }
             else
             {
-                messaging.Message<Order>(name, MessageLanes.Bus).OnBus(bus => bus.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<Order>(name), MessageLanes.Bus)
+                    .OnBus(bus => bus.RawPayload());
             }
 
             switch (consumer)

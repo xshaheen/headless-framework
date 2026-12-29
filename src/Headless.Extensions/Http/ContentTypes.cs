@@ -6,7 +6,6 @@ namespace Headless.Http;
 /// Well-known MIME (media) type strings, grouped by top-level type, for use in HTTP
 /// <c>Content-Type</c> / <c>Accept</c> headers and content negotiation.
 /// </summary>
-[PublicAPI]
 public static class ContentTypes
 {
     /// <summary>Image media types (<c>image/*</c>).</summary>

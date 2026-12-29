@@ -9,7 +9,7 @@ namespace Headless.OpenApi;
 /// </summary>
 /// <remarks>
 /// It does not derive from <see cref="HeadlessProblemDetails"/>: the native validation problem carries no
-/// <c>detail</c>, and its errors are plain messages rather than error descriptors. The Headless normalization still
+/// <c>detail</c>, and its errors are plain messages rather than coded errors. The Headless normalization still
 /// adds the diagnostics members.
 /// </remarks>
 public sealed class BadRequestValidationProblemDetails

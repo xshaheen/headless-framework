@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted transaction-lock accessor to <see cref="IUnitOfWork" />, so a lock that must die with the
 /// unit's transaction is reached from the unit it joins and needs no provider transaction type to discover.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkTransactionLocksExtensions
 {
     private const string _NotRegisteredMessage =

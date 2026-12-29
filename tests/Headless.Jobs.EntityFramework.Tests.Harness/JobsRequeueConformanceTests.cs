@@ -203,6 +203,8 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         var persistence = host.Persistence;
         var cancelled = _FailedJob();
         cancelled.Status = JobStatus.Cancelled;
+        cancelled.CancelRequested = true;
+        cancelled.CancelRequestedAt = FixedInstants.LongPast;
         var skipped = _FailedJob();
         skipped.Status = JobStatus.Skipped;
         await persistence.AddTimeJobsAsync([cancelled, skipped], ct);
@@ -243,7 +245,9 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             (await persistence.GetJobRunAsync(id, ct))!.Status.Should().Be(JobStatus.Idle);
         }
 
-        (await persistence.GetTimeJobByIdAsync(cancelled.Id, ct))!.CancelRequested.Should().BeFalse();
+        var requeuedCancelled = (await persistence.GetTimeJobByIdAsync(cancelled.Id, ct))!;
+        requeuedCancelled.CancelRequested.Should().BeFalse();
+        requeuedCancelled.CancelRequestedAt.Should().BeNull();
     }
 
     /// <summary>An occurrence that is not Failed is refused; an unknown id is not found.</summary>

@@ -30,7 +30,6 @@ public interface IStoreChaosFixture : IJobsCoordinationFixture
     string Store { get; }
 }
 
-[UsedImplicitly]
 public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, IStoreChaosFixture
 {
     // A chaos run loads its server for minutes and reads its log, so it keeps a server no other run shares.
@@ -88,7 +87,6 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
     ) => throw new NotSupportedException("The chaos scenarios enlist no unit of work.");
 }
 
-[UsedImplicitly]
 public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStoreChaosFixture
 {
     // A chaos run loads its server for minutes, so it keeps a server no other run shares.

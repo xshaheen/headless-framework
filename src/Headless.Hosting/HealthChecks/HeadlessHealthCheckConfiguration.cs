@@ -61,9 +61,10 @@ internal sealed class HeadlessHealthCheckConfiguration(
 
         if (section["FailureStatus"] is { } failureStatus)
         {
-            options.FailureStatus = Enum.TryParse<HealthStatus>(failureStatus, ignoreCase: true, out var value)
-                ? value
-                : throw _Invalid(section, "FailureStatus", failureStatus);
+            options.FailureStatus =
+                Enum.TryParse<HealthStatus>(failureStatus, ignoreCase: true, out var value) && Enum.IsDefined(value)
+                    ? value
+                    : throw _Invalid(section, "FailureStatus", failureStatus);
         }
 
         if (section["Timeout"] is { } timeout)

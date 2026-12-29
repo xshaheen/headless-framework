@@ -21,7 +21,6 @@ namespace Headless.OpenApi;
 /// API-key and Basic schemes of <c>Headless.Api.Identity</c>. A scheme configured here wins over a discovered scheme
 /// with the same name.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessOpenApiOptions
 {
     /// <summary>The component name of the built-in HTTP bearer (JWT) security scheme.</summary>

@@ -24,7 +24,6 @@ namespace Headless.Settings;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The type the settings are bound to.</typeparam>
-[PublicAPI]
 public interface ISettingsSnapshot<T>
 {
     /// <summary>

@@ -18,14 +18,24 @@ public sealed class BareStatusProblemDetailsTests : TestBase
 {
     [Theory]
     [InlineData(405, "Method Not Allowed", null)]
-    [InlineData(408, "Request Timeout", "The request timed out.")]
+    [InlineData(408, "request-timeout", "The request timed out.")]
     [InlineData(415, "Unsupported Media Type", null)]
     [InlineData(418, "I'm a teapot", null)]
     [InlineData(422, "Unprocessable Entity", null)]
-    [InlineData(429, "Too Many Requests", null)]
+    [InlineData(429, "Too Many Requests", "Too many requests. Try again later.", "g:rate_limited")]
     [InlineData(500, "unhandled-exception", "An error occurred while processing your request.")]
-    [InlineData(503, "Service Unavailable", null)]
-    public async Task should_answer_a_problem_with_the_title_of_its_status(int status, string title, string? detail)
+    [InlineData(
+        503,
+        "Service Unavailable",
+        "The service is temporarily unavailable. Try again later.",
+        "g:unavailable"
+    )]
+    public async Task should_answer_a_problem_with_the_title_of_its_status(
+        int status,
+        string title,
+        string? detail,
+        string? code = null
+    )
     {
         // given
         await using var app = await _CreateAppAsync();
@@ -47,6 +57,9 @@ public sealed class BareStatusProblemDetailsTests : TestBase
             problem.TryGetProperty("traceId", out _).Should().BeTrue(path);
             problem.TryGetProperty("timestamp", out _).Should().BeTrue(path);
             (problem.TryGetProperty("detail", out var value) ? value.GetString() : null).Should().Be(detail, path);
+            (problem.TryGetProperty("error", out var error) ? error.GetProperty("code").GetString() : null)
+                .Should()
+                .Be(code, path);
         }
     }
 

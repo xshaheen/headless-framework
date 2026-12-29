@@ -7,7 +7,6 @@ namespace FluentValidation;
 /// <summary>
 /// Maps FluentValidation built-in error codes to the framework's <c>g:snake_case</c> error code shape.
 /// </summary>
-[PublicAPI]
 public static class HeadlessFluentValidationErrorCodeMapper
 {
     /// <summary>
@@ -45,7 +44,7 @@ public static class HeadlessFluentValidationErrorCodeMapper
             "NotNullValidator" => FluentValidatorErrorCodes.MustBeNotNull,
             "EqualValidator" => FluentValidatorErrorCodes.MustEqual,
             "NotEqualValidator" => FluentValidatorErrorCodes.MustNotEqual,
-            "EnumValidator" => FluentValidatorErrorCodes.EnumOutOfRange,
+            "EnumValidator" or "StringEnumValidator" => FluentValidatorErrorCodes.EnumOutOfRange,
             "RegularExpressionValidator" => FluentValidatorErrorCodes.InvalidPattern,
             "PredicateValidator" or "AsyncPredicateValidator" => FluentValidatorErrorCodes.InvalidCondition,
             _ => errorCode,

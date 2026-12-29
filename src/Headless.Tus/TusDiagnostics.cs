@@ -13,7 +13,6 @@ namespace Headless.Tus;
 /// No measurement carries a file id, an owner key, a tenant id, or a metadata value. The endpoint tag is the name an
 /// endpoint was declared with, so its values are as few as the endpoints the application declares.
 /// </remarks>
-[PublicAPI]
 public static class TusDiagnostics
 {
     /// <summary>The full meter name used by the upload endpoints' metrics (<c>Headless.Tus</c>).</summary>

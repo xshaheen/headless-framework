@@ -138,7 +138,7 @@ internal static class HostingTelemetry
             return;
         }
 
-        histogram.Record(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        histogram.Record(Math.Max(0, Stopwatch.GetElapsedTime(started).TotalMilliseconds));
     }
 
     private static Histogram<double> _CreateHistogram(string name, string description)
@@ -152,14 +152,35 @@ internal static class HostingTelemetry
         );
     }
 
+    internal static long ComputeProcessStartTimestamp(
+        DateTimeOffset now,
+        DateTimeOffset processStartedAt,
+        long currentTimestamp,
+        long frequency
+    )
+    {
+        var sinceStart = now - processStartedAt;
+
+        if (sinceStart < TimeSpan.Zero)
+        {
+            sinceStart = TimeSpan.Zero;
+        }
+
+        return currentTimestamp - (long)(sinceStart.TotalSeconds * frequency);
+    }
+
     private static long? _ReadProcessStartTimestamp()
     {
         try
         {
             using var process = Process.GetCurrentProcess();
-            var sinceStart = DateTimeOffset.UtcNow - new DateTimeOffset(process.StartTime.ToUniversalTime());
 
-            return Stopwatch.GetTimestamp() - (long)(sinceStart.TotalSeconds * Stopwatch.Frequency);
+            return ComputeProcessStartTimestamp(
+                DateTimeOffset.UtcNow,
+                new DateTimeOffset(process.StartTime.ToUniversalTime()),
+                Stopwatch.GetTimestamp(),
+                Stopwatch.Frequency
+            );
         }
 #pragma warning disable ERP022 // A platform that cannot report the process start only loses the two start metrics; the host must not fail.
         catch (Exception exception)

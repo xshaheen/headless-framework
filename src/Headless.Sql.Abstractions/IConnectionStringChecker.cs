@@ -12,7 +12,6 @@ namespace Headless.Sql;
 /// <see cref="ConnectionCheckResult"/> rather than thrown, so callers do not need to catch
 /// provider-specific exceptions.
 /// </remarks>
-[PublicAPI]
 public interface IConnectionStringChecker
 {
     /// <summary>
@@ -41,5 +40,4 @@ public interface IConnectionStringChecker
 /// <param name="DatabaseExists">
 /// <see langword="true"/> when the target database was found on the server; otherwise <see langword="false"/>.
 /// </param>
-[PublicAPI]
 public readonly record struct ConnectionCheckResult(bool Connected, bool DatabaseExists);

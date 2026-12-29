@@ -19,7 +19,7 @@ export interface DashboardListOptions<T extends ListItem> {
   topic: string
   /** The list's filter, sort, and page; part of its cache key. */
   params?: unknown
-  fetch: () => Promise<DashboardListPage<T>>
+  fetch: (signal: AbortSignal) => Promise<DashboardListPage<T>>
 }
 
 /**
@@ -33,14 +33,14 @@ export function useDashboardList<T extends ListItem>(options: DashboardListOptio
 
   return useQuery({
     queryKey: listKey(options.topic, options.params),
-    queryFn: async () => mergeFetchedPage(client, options.topic, await options.fetch()),
+    queryFn: async ({ signal }) => mergeFetchedPage(client, options.topic, await options.fetch(signal)),
   })
 }
 
 export interface DashboardObjectOptions<T> {
   topic: string
   id: string
-  fetch: () => Promise<T>
+  fetch: (signal: AbortSignal) => Promise<T>
 }
 
 /** A live object: fetched once, then patched from the stream while mounted. */
@@ -50,7 +50,7 @@ export function useDashboardObject<T>(options: DashboardObjectOptions<T>) {
 
   return useQuery({
     queryKey: objectKey(options.topic, options.id),
-    queryFn: async () => mergeFetchedObject(client, options.topic, options.id, await options.fetch()),
+    queryFn: async ({ signal }) => mergeFetchedObject(client, options.topic, options.id, await options.fetch(signal)),
   })
 }
 

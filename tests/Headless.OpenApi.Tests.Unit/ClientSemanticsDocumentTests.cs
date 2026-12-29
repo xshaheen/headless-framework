@@ -252,7 +252,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Contain([
                 HttpIdempotencyErrors.Codes.IdempotencyKeyReused,
                 CommonErrorCodes.ValidationFailed,
-                CommonErrorCodes.Unauthorized,
+                CommonErrorCodes.Unauthenticated,
                 CommonErrorCodes.Forbidden,
                 CommonErrorCodes.Conflict,
             ])
@@ -377,6 +377,63 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         declared.Should().HaveCount(2);
         declared.Select(d => (d.StatusCode, d.Code)).Should().Equal((409, "notes:archived"), (423, "notes:archived"));
+    }
+
+    [Fact]
+    public async Task should_include_error_codes_from_http_contract_metadata_in_the_document_error_code_table()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapPost("/contract-codes", () => TypedResults.NoContent())
+                    .WithMetadata(
+                        new HttpContractMetadata
+                        {
+                            Responses =
+                            [
+                                new HttpResponseDescription(StatusCodes.Status423Locked, "Locked.")
+                                {
+                                    ErrorCodes = ["custom:contract_locked"],
+                                },
+                            ],
+                        }
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        _Codes(document.Operation("/contract-codes", "post")).Should().Contain((423, "custom:contract_locked"));
+        _ErrorCodeValues(document).Should().Contain("custom:contract_locked");
+    }
+
+    [Fact]
+    public async Task should_apply_http_contract_response_headers_to_responses_added_by_later_transformers()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapPost("/contract-headers", () => TypedResults.NoContent())
+                    .ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Locked)
+                    .WithMetadata(
+                        new HttpContractMetadata
+                        {
+                            ResponseHeaders =
+                            [
+                                new HttpResponseHeaderDescription("X-Correlation-Id", 200, 599, "Correlation id."),
+                            ],
+                        }
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        var responses = document.Operation("/contract-headers", "post")["responses"]!;
+        responses["204"]!["headers"]!["X-Correlation-Id"].Should().NotBeNull();
+        responses["404"]!["headers"]!["X-Correlation-Id"].Should().NotBeNull();
+        responses["409"]!["headers"]!["X-Correlation-Id"].Should().NotBeNull();
+        responses["422"]!["headers"]!["X-Correlation-Id"].Should().NotBeNull();
     }
 
     private static readonly SharedDocuments _Documents = new(cancellationToken =>

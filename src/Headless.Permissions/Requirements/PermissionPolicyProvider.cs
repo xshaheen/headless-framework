@@ -27,7 +27,6 @@ namespace Headless.Permissions;
 /// a permission at runtime. A failure while reading definitions propagates rather than reporting the name as unknown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
 {
     private readonly DefaultAuthorizationPolicyProvider _inner;
@@ -99,7 +98,9 @@ public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
             return null;
         }
 
-        policy = new AuthorizationPolicyBuilder().AddRequirements(new PermissionRequirement(definition.Name)).Build();
+        policy = new AuthorizationPolicyBuilder()
+            .AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(definition.Name)))
+            .Build();
 
         return _policies.GetOrAdd(policyName, policy);
     }
@@ -118,7 +119,7 @@ public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
             policy is not null
             && _policies.TryGetValue(policyName, out var permissionPolicy)
             && ReferenceEquals(policy, permissionPolicy)
-            ? ((PermissionRequirement)policy.Requirements[0]).PermissionName
+            ? ((PermissionRequirement)policy.Requirements[0]).Permission.Name
             : null;
     }
 

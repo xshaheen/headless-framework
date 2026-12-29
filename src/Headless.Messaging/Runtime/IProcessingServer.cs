@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// consumer register, the retry dispatcher, or a node-discovery registrar. Providers and dashboards
 /// implement this to plug their own long-running work into the messaging bootstrap sequence.
 /// </summary>
-[PublicAPI]
 public interface IProcessingServer : IAsyncDisposable
 {
     /// <summary>Starts the processing loop and returns once startup has completed.</summary>

@@ -4,6 +4,8 @@ using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -26,6 +28,62 @@ public sealed class SetupTests : TestBase
             .GetRequiredService<IDistributedLockReleaseSignal>()
             .Should()
             .BeOfType<MessagingDistributedLockReleaseSignal>();
+    }
+
+    [Fact]
+    public async Task should_fail_the_start_when_messaging_is_absent()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IBus>());
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory().UseMessagingReleaseSignal());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
+    }
+
+    [Fact]
+    public async Task should_need_no_messaging_when_a_later_release_signal_replaces_the_messaging_one()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        var replacement = Substitute.For<IDistributedLockReleaseSignal>();
+
+        // when
+        services.AddHeadlessDistributedLocks(setup =>
+        {
+            setup.UseInMemory().UseMessagingReleaseSignal();
+            setup.RegisterReleaseSignal(x => x.Replace(ServiceDescriptor.Singleton(replacement)));
+        });
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // then - the replaced signal left no consumer that would ask the host for messaging
+        provider.GetRequiredService<IDistributedLockReleaseSignal>().Should().BeSameAs(replacement);
+        await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+    }
+
+    [Fact]
+    public void should_register_one_lock_released_consumer_when_the_signal_is_added_twice()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup =>
+            setup.UseInMemory().UseMessagingReleaseSignal().UseMessagingReleaseSignal()
+        );
+        services.AddHeadlessMessaging(_ => { });
+
+        // when
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // then
+        _SingleLockReleasedConsumer(provider);
     }
 
     [Fact]
@@ -109,6 +167,7 @@ public sealed class SetupTests : TestBase
         // then - the container's bus carries the signal, still autonomous and Direct.
         await bus.Received(1)
             .PublishAsync(
+                DistributedLockTopics.Released,
                 Arg.Is<DistributedLockReleased>(message =>
                     message.Resource == resource && message.LeaseId == handle.LeaseId
                 ),

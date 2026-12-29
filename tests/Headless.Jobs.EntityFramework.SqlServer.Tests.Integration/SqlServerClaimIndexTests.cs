@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 using Headless.Jobs;
@@ -591,6 +592,51 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
 
         await _AssertPlanForcesGroupSeeksAsync(host, stepsPlan, expectedCount: 1, "step count", ct);
         await _AssertPlanForcesGroupSeeksAsync(host, undoPlan, expectedCount: 1, "undo step count", ct);
+    }
+
+    [Fact]
+    public async Task idempotency_sweep_seeks_the_expiry_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-index-sweeps", start: false, cancellationToken: ct);
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var past = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var future = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        const int kept = 3_000;
+        const int expired = 5;
+        db.AddRange(
+            Enumerable
+                .Range(0, kept + expired)
+                .Select(i => new JobIdempotencyReservationEntity
+                {
+                    ScopeKey = "sweep-plan",
+                    Function = "sweep-plan",
+                    ContractVersion = "1",
+                    IdempotencyKey = i.ToString(CultureInfo.InvariantCulture),
+                    JobId = Guid.NewGuid(),
+                    ExpiresAt = i < expired ? past : future,
+                    CreatedAt = past,
+                    UpdatedAt = past,
+                })
+        );
+        await db.SaveChangesAsync(ct);
+
+        await using var connection = Fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await AnalyzeAsync(connection, JobsEntityTable.For<JobIdempotencyReservationEntity>(db).Name, ct);
+
+        (await host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct)).Should().Be(expired);
+        var reservationPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%DELETE reservation%IdempotencyReservations%",
+            ct
+        );
+        reservationPlan.Should().NotBeNullOrWhiteSpace("the sweep must leave a cached SQL Server plan");
+
+        // The table has two indexes, and the delete looks up nothing in the clustered one but the rows it found.
+        reservationPlan.Should().Contain("PhysicalOp=\"Index Seek\"", "the expiry index finds the expired rows");
+        ScansTable(reservationPlan!).Should().BeFalse("the sweep must not walk the live rows; {0}", reservationPlan);
     }
 
     private static async Task _AssertPlanForcesGroupSeeksAsync(

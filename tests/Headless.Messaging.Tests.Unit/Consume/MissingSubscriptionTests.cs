@@ -584,11 +584,11 @@ public sealed class MissingSubscriptionTests : TestBase
     {
         return await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
+                SignalTopic.FromRuntimeName<PipelineOrder>(messageName),
                 (context, _, cancellationToken) =>
                     probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = messageName,
                     Identity = identity,
                     HandlerId = handlerId ?? identity,
                     DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,

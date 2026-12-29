@@ -8,6 +8,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute.Core;
@@ -37,12 +38,14 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
 
         Activity? published = null;
         using var stopped = new PublishActivityCollector();
+        using var callerCts = new CancellationTokenSource();
 
         Task<OperateResult> SendTransport(TransportMessage sent, CancellationToken ct)
         {
             // message.publish has just been started by _TracingBeforeSend, so it is Activity.Current here.
             published = Activity.Current;
-            throw new OperationCanceledException();
+            callerCts.Cancel();
+            throw new OperationCanceledException(callerCts.Token);
         }
 
         // when
@@ -53,13 +56,12 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
                 serializer,
                 _Broker,
                 SendTransport,
-                nowMs: () => 100,
                 MessagingTelemetry.Default,
                 TimeSpan.FromSeconds(10),
                 TimeProvider.System,
                 backoffClock: TimeProvider.System,
                 prepareTransport: null,
-                AbortToken
+                callerCts.Token
             );
 
         // then
@@ -73,11 +75,8 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
         published.Events.Should().ContainSingle(e => e.Name == "message.publish.ambiguous");
     }
 
-    // (b) IMessageSender: MessageSender._SendWithoutRetryAsync's transport-send guard. transport.SendAsync
-    // throwing (rather than returning a failed OperateResult) is not classified through the normal
-    // MessagingRetryAttempt path, so Polly's ShouldHandle sees a bare exception outcome and rethrows —
-    // the exception propagates all the way out of the public SendAsync call, matching the "propagates
-    // unchanged" contract in the fix's own comment.
+    // (b) IMessageSender: when host shutdown is active while transport.SendAsync cancels, MessageSender diagnoses
+    // the ambiguity and rethrows the cancellation so no failure state is written and the row resumes on restart.
     [Fact]
     public async Task should_diagnose_ambiguous_delivery_when_message_sender_transport_cancels()
     {
@@ -98,6 +97,7 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
             .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(transportMessage));
 
+        using var stoppingCts = new CancellationTokenSource();
         Activity? published = null;
         var busTransport = Substitute.For<IBusTransport>();
         busTransport.BrokerAddress.Returns(_Broker);
@@ -108,13 +108,14 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
                     _ =>
                     {
                         published = Activity.Current;
-                        throw new OperationCanceledException();
+                        stoppingCts.Cancel();
+                        throw new OperationCanceledException(stoppingCts.Token);
                     }
                 )
             );
 
         using var stopped = new PublishActivityCollector();
-        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions());
+        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions(), stoppingCts.Token);
 
         // when
         var act = () => sender.SendAsync(_CreateMediumMessage());
@@ -169,7 +170,8 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
             storage,
             serializer,
             busTransport,
-            new MessagingOptions { TransportPublishTimeout = TimeSpan.FromMilliseconds(50) }
+            new MessagingOptions { TransportPublishTimeout = TimeSpan.FromMilliseconds(50) },
+            AbortToken
         );
 
         // when
@@ -227,7 +229,7 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
             });
 
         using var stopped = new PublishActivityCollector();
-        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions());
+        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions(), AbortToken);
 
         // when
         var act = () => sender.SendAsync(_CreateMediumMessage());
@@ -283,7 +285,7 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
         using var stopped = new PublishActivityCollector();
         var metrics = new ConcurrentBag<(string Name, string? ErrorType)>();
         using var meters = _StartMeterListener(metrics);
-        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions());
+        var sender = _CreateSender(storage, serializer, busTransport, new MessagingOptions(), AbortToken);
 
         // when
         var act = () => sender.SendAsync(_CreateMediumMessage());
@@ -351,7 +353,8 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
             new MessagingOptions
             {
                 RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(1), MaxPersistedRetries = 0 },
-            }
+            },
+            AbortToken
         );
 
         // when — the failed result is classified through the retry pipeline, not thrown to the caller.
@@ -374,7 +377,8 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
         IDataStorage storage,
         IMessageSerializer serializer,
         IBusTransport busTransport,
-        MessagingOptions options
+        MessagingOptions options,
+        CancellationToken stoppingToken = default
     )
     {
         var services = new ServiceCollection();
@@ -385,9 +389,22 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(Options.Create(options));
         services.AddSingleton(new TransportConnectivity());
+        if (stoppingToken.CanBeCanceled)
+        {
+            services.AddSingleton<IHostApplicationLifetime>(new FakeHostApplicationLifetime(stoppingToken));
+        }
 
         var provider = services.BuildServiceProvider();
         return new MessageSender(provider.GetRequiredService<ILogger<MessageSender>>(), provider);
+    }
+
+    private sealed class FakeHostApplicationLifetime(CancellationToken stoppingToken) : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => stoppingToken;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+
+        public void StopApplication() { }
     }
 
     private static MediumMessage _CreateMediumMessage()

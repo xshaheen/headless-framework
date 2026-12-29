@@ -16,6 +16,5 @@ namespace Headless.Fencing;
 /// <param name="Table">The name of the table the row lives in, as the table descriptor reports it.</param>
 /// <param name="Key">The row's key.</param>
 /// <param name="Generation">The generation the grant issued.</param>
-[PublicAPI]
 public sealed record FencedRow<TKey>(string Table, TKey Key, long Generation)
     where TKey : notnull;

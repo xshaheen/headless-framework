@@ -15,6 +15,7 @@ internal static class SqlServerNotificationsSchemaContribution
 {
     public const string StepVersion = "1";
     public const string SendContextStepVersion = "2";
+    public const string RetentionIndexStepVersion = "3";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -30,7 +31,10 @@ internal static class SqlServerNotificationsSchemaContribution
         var active = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Active);
         var revoked = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var pending = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Pending);
+        var sent = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Sent);
         var retrying = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Retrying);
+        var failed = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Failed);
+        var unknown = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Unknown);
         var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
         var tableName = $"{schema}.{t.TableName}";
         var sequenceName = $"{schema}.{t.SequenceName}";
@@ -44,6 +48,7 @@ internal static class SqlServerNotificationsSchemaContribution
         var ixActiveLease = $"IX_{t.TableName}_ActiveLease";
         var ixPendingAbandoned = $"IX_{t.TableName}_PendingAbandoned";
         var ixInspect = $"IX_{t.TableName}_Inspect";
+        var ixRetention = $"IX_{t.TableName}_Retention";
 
         var sql = $"""
             IF OBJECT_ID(N'{sequenceName}', N'SO') IS NULL
@@ -135,6 +140,13 @@ internal static class SqlServerNotificationsSchemaContribution
                 ALTER TABLE {t.Table} ADD {t.IsCritical} bit NOT NULL DEFAULT 0;
             """;
 
+        var retentionIndexSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixRetention}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixRetention)}
+                    ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                    WHERE {t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active};
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: SqlServerSchemaDialect.Instance,
@@ -151,6 +163,11 @@ internal static class SqlServerNotificationsSchemaContribution
                     SendContextStepVersion,
                     "Add the sender name and critical flag a send reads from its row.",
                     sendContextSql
+                ),
+                new SchemaStep(
+                    RetentionIndexStepVersion,
+                    "Create the filtered retention index on terminal notification sends.",
+                    retentionIndexSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

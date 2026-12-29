@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Operator and lifecycle actions currently valid for a persisted workflow instance.
 /// </summary>
-[PublicAPI]
 [Flags]
 public enum JobWorkflowActions
 {

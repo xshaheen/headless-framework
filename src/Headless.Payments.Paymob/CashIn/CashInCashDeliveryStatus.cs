@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Payments.Paymob.CashIn.Internal;
+
 namespace Headless.Payments.Paymob.CashIn;
 
 /// <summary>
@@ -35,5 +37,6 @@ public sealed class CashInCashDeliveryStatusObj
     public string? MerchantName { get; init; }
 
     [JsonPropertyName("updated_at")]
+    [JsonConverter(typeof(AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter))]
     public DateTimeOffset UpdatedAt { get; init; }
 }

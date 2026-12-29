@@ -98,6 +98,7 @@ public sealed class ExpiredRequestTests : TestBase
     {
         return host.GetRequiredService<IRequestClient>()
             .RequestAsync<ExpiringQuoteRequest, ExpiringQuote>(
+                ExpiringQuoteRequest.Topic,
                 new ExpiringQuoteRequest(sku),
                 new RequestOptions { Timeout = _RequestTimeout },
                 AbortToken
@@ -140,8 +141,8 @@ public sealed class ExpiredRequestTests : TestBase
         services.AddSingleton(desk);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ExpiringQuoteRequest>(ExpiringQuoteRequest.Name, MessageLanes.Queue);
-            messaging.Message<ExpiringQuote>(ExpiringQuote.Name, MessageLanes.Queue, ExpiringQuote.Version);
+            messaging.Message(ExpiringQuoteRequest.Topic, MessageLanes.Queue);
+            messaging.Message(ExpiringQuote.Topic, MessageLanes.Queue, ExpiringQuote.Version);
         });
     }
 }
@@ -149,11 +150,15 @@ public sealed class ExpiredRequestTests : TestBase
 public sealed record ExpiringQuoteRequest(string Sku)
 {
     public const string Name = "tests.pipeline.quote-request";
+
+    public static readonly SignalTopic<ExpiringQuoteRequest> Topic = new(Name);
 }
 
 public sealed record ExpiringQuote(string Sku)
 {
     public const string Name = "tests.pipeline.quote";
+
+    public static readonly SignalTopic<ExpiringQuote> Topic = new(Name);
     public const string Version = "v1";
 }
 
@@ -215,6 +220,8 @@ internal sealed class ExpiringQuoteModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(ExpiringQuoteRequest.Topic);
+
         catalog.AddQueueResponder<ExpiringQuoteDesk, ExpiringQuoteRequest, ExpiringQuote>(
             ExpiringQuoteDesk.Identity,
             static async (services, context, cancellationToken) =>

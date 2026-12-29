@@ -21,7 +21,6 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal;
 namespace Headless.Messaging;
 
 /// <summary>Configures PostgreSQL messaging storage from an EF Core DbContext.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

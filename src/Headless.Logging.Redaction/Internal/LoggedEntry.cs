@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Logging.Internal;
 
@@ -58,6 +59,44 @@ internal static class LoggedEntry
         return false;
     }
 
+    private static bool _HasLoggerMessageKey(LoggerMessageState generated, string key)
+    {
+        var tags = generated.TagArray;
+
+        for (var i = 0; i < generated.TagsCount; i++)
+        {
+            if (string.Equals(tags[i].Key, key, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        var classified = generated.ClassifiedTagArray;
+
+        for (var i = 0; i < generated.ClassifiedTagsCount; i++)
+        {
+            if (string.Equals(classified[i].Name, key, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _HasEnumerableKey(IEnumerable<KeyValuePair<string, object?>> pairs, string key)
+    {
+        foreach (var pair in pairs)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal abstract class Probe
     {
         public abstract bool HasProperty(string key);
@@ -101,37 +140,56 @@ internal static class LoggedEntry
                 return _StructReader?.Invoke(ref _state!, key) == true;
             }
 
+            if (_state is LoggerMessageState generated)
+            {
+                return _HasLoggerMessageKey(generated, key);
+            }
+
             // A reference state is already an object; the type test allocates nothing.
-            return _state is IReadOnlyList<KeyValuePair<string, object?>> properties && _HasKey(ref properties, key);
+            if (_state is IReadOnlyList<KeyValuePair<string, object?>> properties)
+            {
+                return _HasKey(ref properties, key);
+            }
+
+            return _state is IEnumerable<KeyValuePair<string, object?>> pairs && _HasEnumerableKey(pairs, key);
         }
 
         private static KeyReader? _CreateStructReader()
         {
-            if (
-                !typeof(TState).IsValueType
-                || !typeof(IReadOnlyList<KeyValuePair<string, object?>>).IsAssignableFrom(typeof(TState))
-            )
+            if (!typeof(TState).IsValueType)
             {
                 return null;
             }
 
-            try
+            if (typeof(IReadOnlyList<KeyValuePair<string, object?>>).IsAssignableFrom(typeof(TState)))
             {
-                return typeof(LoggedEntry)
-                    .GetMethod(
-                        nameof(_HasKey),
-                        BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly
-                    )!
-                    .MakeGenericMethod(typeof(TState))
-                    .CreateDelegate<KeyReader>();
+                try
+                {
+                    return typeof(LoggedEntry)
+                        .GetMethod(
+                            nameof(_HasKey),
+                            BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly
+                        )!
+                        .MakeGenericMethod(typeof(TState))
+                        .CreateDelegate<KeyReader>();
+                }
+                catch (NotSupportedException)
+                {
+                    // Native AOT can refuse a generic instantiation it did not compile ahead of time; boxing still
+                    // reads the keys correctly, and logging must never fail over it.
+                    return static (ref state, key) =>
+                        state is IReadOnlyList<KeyValuePair<string, object?>> properties
+                        && _HasKey(ref properties, key);
+                }
             }
-            catch (NotSupportedException)
+
+            if (typeof(IEnumerable<KeyValuePair<string, object?>>).IsAssignableFrom(typeof(TState)))
             {
-                // Native AOT can refuse a generic instantiation it did not compile ahead of time; boxing still reads
-                // the keys correctly, and logging must never fail over it.
                 return static (ref state, key) =>
-                    state is IReadOnlyList<KeyValuePair<string, object?>> properties && _HasKey(ref properties, key);
+                    state is IEnumerable<KeyValuePair<string, object?>> pairs && _HasEnumerableKey(pairs, key);
             }
+
+            return null;
         }
 
         // The state can be a generator's thread-local instance or hold the entry's raw values; let go of it.

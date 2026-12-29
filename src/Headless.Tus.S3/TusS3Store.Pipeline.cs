@@ -33,6 +33,7 @@ public sealed partial class TusS3Store
         var keys = _Keys();
 
         ReadResult result = default;
+        var hasActiveRead = false;
 
         try
         {
@@ -47,37 +48,42 @@ public sealed partial class TusS3Store
 
             await using var writer = await _BeginAppendAsync(keys, fileId, upload).ConfigureAwait(false);
 
-            do
+            if (!writer.Halted)
             {
-                try
+                do
                 {
-                    result = await pipeReader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    writer.OnClientDisconnected();
+                    try
+                    {
+                        result = await pipeReader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                        hasActiveRead = true;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        writer.OnClientDisconnected();
 
-                    break;
-                }
+                        break;
+                    }
 
-                var keepReading = await _CopyAsync(result.Buffer, writer).ConfigureAwait(false);
+                    var keepReading = await _CopyAsync(result.Buffer, writer).ConfigureAwait(false);
 
-                // Every byte was copied into the writer's own buffers, so all of it is consumed: once the client is
-                // gone, bytes left in the pipe could not be read again.
-                pipeReader.AdvanceTo(result.Buffer.End);
+                    // Every byte was copied into the writer's own buffers, so all of it is consumed: once the client is
+                    // gone, bytes left in the pipe could not be read again.
+                    hasActiveRead = false;
+                    pipeReader.AdvanceTo(result.Buffer.End);
 
-                if (!keepReading)
-                {
-                    break;
-                }
+                    if (!keepReading)
+                    {
+                        break;
+                    }
 
-                if (result.IsCanceled || cancellationToken.IsCancellationRequested)
-                {
-                    writer.OnClientDisconnected();
+                    if (result.IsCanceled || cancellationToken.IsCancellationRequested)
+                    {
+                        writer.OnClientDisconnected();
 
-                    break;
-                }
-            } while (!result.IsCompleted);
+                        break;
+                    }
+                } while (!result.IsCompleted);
+            }
 
             await pipeReader.CompleteAsync().ConfigureAwait(false);
 
@@ -88,15 +94,29 @@ public sealed partial class TusS3Store
             _logger.LogS3AppendFailed(e, fileId);
 
             // Completing the reader keeps Kestrel from reporting the abandoned body as a connection abort.
+            // Guard AdvanceTo and CompleteAsync separately so an AdvanceTo failure never skips CompleteAsync.
+            if (hasActiveRead)
+            {
+                try
+                {
+                    pipeReader.AdvanceTo(result.Buffer.End);
+                }
+#pragma warning disable ERP022 // A cleanup fault must not replace the exception that is already propagating.
+                catch
+                {
+                    // The reader may already be advanced; still complete it below.
+                }
+#pragma warning restore ERP022
+            }
+
             try
             {
-                pipeReader.AdvanceTo(result.Buffer.End);
                 await pipeReader.CompleteAsync().ConfigureAwait(false);
             }
 #pragma warning disable ERP022 // A cleanup fault must not replace the exception that is already propagating.
             catch
             {
-                // The reader may already be completed or advanced; the original failure is what the caller needs.
+                // The reader may already be completed; the original failure is what the caller needs.
             }
 #pragma warning restore ERP022
 

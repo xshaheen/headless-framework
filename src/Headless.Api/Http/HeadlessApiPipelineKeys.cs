@@ -6,7 +6,6 @@ namespace Headless.Api;
 /// The <c>IApplicationBuilder.Properties</c> keys Headless pipeline steps set, so a later step can check the order the
 /// application added them in.
 /// </summary>
-[PublicAPI]
 public static class HeadlessApiPipelineKeys
 {
     /// <summary>Set to <see langword="true"/> once <c>UseHeadless()</c> has added the framework's edge middleware.</summary>

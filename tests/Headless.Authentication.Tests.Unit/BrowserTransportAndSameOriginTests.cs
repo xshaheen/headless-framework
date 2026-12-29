@@ -134,7 +134,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             configureSameOrigin: options =>
             {
                 options.RequiredHeaderName = "X-Requested-With";
-                options.RejectionError = static () => new ErrorDescriptor("custom:csrf", "Custom CSRF failure.");
+                options.RejectionError = static () => new ForbiddenError("custom:csrf", "Custom CSRF failure.");
             },
             registerProblemDetailsCreator: false
         );
@@ -158,13 +158,61 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         (await client.SendAsync(withHeader, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task should_localize_same_origin_rejection_detail_through_error_description_localizer()
+    {
+        const string localizedDetail = "Localized cross-site rejection.";
+        await using var app = await _BuildSameOriginAppAsync(
+            configureSameOrigin: _ => { },
+            registerProblemDetailsCreator: true,
+            errorLocalizer: new FixedErrorDescriptionLocalizer(
+                AuthenticationErrors.Codes.CrossSiteRequest,
+                localizedDetail
+            )
+        );
+        using var client = app.GetTestClient();
+
+        foreach (var route in new[] { "/mvc-csrf/refresh", "/minimal-csrf/refresh" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, route);
+            var response = await client.SendAsync(request, AbortToken);
+            response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+            var body = await response.Content.ReadAsStringAsync(AbortToken);
+            using var doc = JsonDocument.Parse(body);
+            doc.RootElement.GetProperty("detail").GetString().Should().Be(localizedDetail);
+            doc.RootElement.GetProperty("error").GetProperty("message").GetString().Should().Be(localizedDetail);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("", "")]
+    [InlineData(" ", "\t")]
+    public void should_reject_repeated_empty_or_whitespace_required_header_values(params string[] headerValues)
+    {
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Scheme = "https";
+        httpContext.Request.Host = new HostString("api.example.com");
+        httpContext.Request.Headers.Origin = "https://api.example.com";
+        httpContext.Request.Headers[SameOriginRequestValidator.SecFetchSiteHeaderName] = "same-origin";
+        httpContext.Request.Headers.XRequestedWith = headerValues;
+
+        var options = new SameOriginOptions { RequiredHeaderName = "X-Requested-With" };
+
+        SameOriginRequestValidator.IsSameOrigin(httpContext.Request, options).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task should_write_read_and_delete_refresh_token_cookie_with_hardened_attributes(bool persistent)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -260,7 +308,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         using var tenantRsa = RSA.Create(2048);
         using var adminRsa = RSA.Create(2048);
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -392,7 +442,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -480,7 +532,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -557,6 +611,34 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         // Query string on /hubs still authenticates.
         var queryResp = await client.GetAsync($"/hubs/stream?access_token={issued.AccessToken.Token}", AbortToken);
         queryResp.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Theory]
+    [InlineData("__host-session")]
+    [InlineData("__HOST-session")]
+    [InlineData("__HoSt-session")]
+    public async Task should_reject_case_varied_host_prefix_cookies_with_custom_path_or_domain_at_startup(string name)
+    {
+        await using var pathApp = _BuildCookieApp(auth =>
+            auth.AddRefreshTokenCookie(options =>
+            {
+                options.Name = name;
+                options.Path = "/auth/refresh";
+            })
+        );
+        await using var domainApp = _BuildCookieApp(auth =>
+            auth.AddRefreshTokenCookie(options =>
+            {
+                options.Name = name;
+                options.Domain = "example.com";
+            })
+        );
+
+        var pathAct = () => pathApp.StartAsync(AbortToken);
+        var domainAct = () => domainApp.StartAsync(AbortToken);
+
+        await pathAct.Should().ThrowAsync<OptionsValidationException>();
+        await domainAct.Should().ThrowAsync<OptionsValidationException>();
     }
 
     [Fact]
@@ -653,7 +735,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
 
     private static WebApplication _BuildCookieApp(Action<HeadlessAuthenticationSetupBuilder> configure)
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(new CookieNameSource("services"));
         builder.Services.AddHeadlessAuthentication(configure);
@@ -745,14 +829,22 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
 
     private static async Task<WebApplication> _BuildSameOriginAppAsync(
         Action<SameOriginOptions> configureSameOrigin,
-        bool registerProblemDetailsCreator
+        bool registerProblemDetailsCreator,
+        IErrorDescriptionLocalizer? errorLocalizer = null
     )
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
 
         if (registerProblemDetailsCreator)
         {
+            if (errorLocalizer is not null)
+            {
+                builder.Services.AddSingleton(errorLocalizer);
+            }
+
             builder.Services.AddSingleton<
                 Headless.Context.IBuildInformationAccessor,
                 Headless.Context.BuildInformationAccessor
@@ -774,5 +866,12 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         app.MapPost("/minimal-csrf/refresh", () => Results.Ok(new { ok = true })).RequireSameOrigin();
         await app.StartAsync();
         return app;
+    }
+
+    private sealed class FixedErrorDescriptionLocalizer(string code, string localizedDescription)
+        : IErrorDescriptionLocalizer
+    {
+        public string? Localize(Error error) =>
+            string.Equals(error.Code, code, StringComparison.Ordinal) ? localizedDescription : null;
     }
 }

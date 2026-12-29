@@ -5,6 +5,8 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Headless.Dashboard;
 using Headless.Fencing;
+using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Notifications;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -58,7 +60,9 @@ internal sealed class NotificationsHost : IAsyncDisposable
         var fakeInspector =
             addNotifications && !useRealInMemory && inspector is null ? new FakeNotificationLedgerInspector() : null;
 
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Now));
@@ -73,7 +77,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
 
         if (useRealInMemory)
         {
-            builder.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
+            AddNotificationsWithMessaging(builder.Services);
         }
         else if (inspector is not null)
         {
@@ -114,6 +118,19 @@ internal sealed class NotificationsHost : IAsyncDisposable
         }
 
         return new NotificationsHost(app, fakeInspector);
+    }
+
+    /// <summary>Adds in-memory notifications with what a host needs to start them: messaging for delivery, jobs for the sweep.</summary>
+    public static void AddNotificationsWithMessaging(IServiceCollection services)
+    {
+        services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
     }
 
     public async Task<string> SignInAsync(string role, CancellationToken cancellationToken)

@@ -120,6 +120,8 @@ public sealed class BlobStorageHelpersTests : TestBase
     [InlineData("exact.txt", "exact.txt.bak", false)]
     [InlineData("file[1].txt", "file[1].txt", true)]
     [InlineData("file[1].txt", "fileX.txt", false)]
+    [InlineData("*.txt", "report.txt\n", false)]
+    [InlineData("exact.txt", "exact.txt\n", false)]
     public void should_match_glob_pattern_against_whole_key(string pattern, string key, bool expected)
     {
         var matcher = BlobStorageHelpers.CreateGlobMatcher(pattern);

@@ -103,7 +103,7 @@ internal sealed partial class RelationalDataStorage
                     return await _DeleteLockedAsync(connection, transaction, _t.Audit, _t.AuditId, doomed, ct)
                         .ConfigureAwait(false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -226,7 +226,7 @@ internal sealed partial class RelationalDataStorage
                             )
                             .ConfigureAwait(false);
                     },
-                    _timeProvider,
+                    TimeProvider.System,
                     cancellationToken
                 )
                 .ConfigureAwait(false);

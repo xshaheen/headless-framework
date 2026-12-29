@@ -2,6 +2,7 @@
 
 using System.Security.Claims;
 using System.Text.Json;
+using Headless.Api;
 using Headless.Authentication.AspNetCore;
 using Headless.Authentication.Internal;
 using Headless.Checks;
@@ -16,7 +17,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: separate static holders per extended type to satisfy CA1708.
 
 /// <summary>Authorization policy builder extensions for step-up authentication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationPolicyBuilderExtensions
 {
     extension(AuthorizationPolicyBuilder builder)
@@ -30,6 +30,7 @@ public static class HeadlessAuthenticationPolicyBuilderExtensions
         )
         {
             Argument.IsNotNull(builder);
+            Argument.IsPositive(maxAge);
 
             builder.RequireAuthenticatedUser();
             builder.AddRequirements(
@@ -60,13 +61,18 @@ public static class HeadlessAuthenticationPolicyBuilderExtensions
 }
 
 /// <summary>Minimal API endpoint convention extensions for step-up authentication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationEndpointConventionExtensions
 {
     extension<TBuilder>(TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
-        /// <summary>Requires the caller's session to satisfy the specified step-up assurance, methods, and freshness.</summary>
+        /// <summary>
+        /// Requires the caller's session to satisfy the specified step-up assurance, methods, and freshness.
+        /// </summary>
+        /// <remarks>
+        /// It adds to the policy the endpoint names, or to the app's default policy when it names none. The fallback policy
+        /// does not apply.
+        /// </remarks>
         public TBuilder RequireStepUp(
             AssuranceLevel minimumAssurance = AssuranceLevel.Aal2,
             TimeSpan? maxAge = null,
@@ -76,17 +82,27 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
         {
             Argument.IsNotNull(builder);
 
-            return builder.RequireAuthorization(policy =>
-                policy.RequireStepUp(minimumAssurance, maxAge, requireAllMethods, requiredMethods)
-            );
+            var policy = new AuthorizationPolicyBuilder()
+                .RequireStepUp(minimumAssurance, maxAge, requireAllMethods, requiredMethods)
+                .Build();
+
+            return builder.RequireBesidePolicy(policy.Requirements);
         }
 
-        /// <summary>Rejects callers acting through an impersonation session (carrying an RFC 8693 <c>act</c> claim).</summary>
+        /// <summary>
+        /// Rejects callers acting through an impersonation session (carrying an RFC 8693 <c>act</c> claim).
+        /// </summary>
+        /// <remarks>
+        /// It adds to the policy the endpoint names, or to the app's default policy when it names none. The fallback policy
+        /// does not apply.
+        /// </remarks>
         public TBuilder RequireNonImpersonatedSession()
         {
             Argument.IsNotNull(builder);
 
-            return builder.RequireAuthorization(static policy => policy.RequireNonImpersonatedSession());
+            var policy = new AuthorizationPolicyBuilder().RequireNonImpersonatedSession().Build();
+
+            return builder.RequireBesidePolicy(policy.Requirements);
         }
 
         /// <summary>
@@ -106,7 +122,6 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
 }
 
 /// <summary>Endpoint route builder extensions for JWKS publication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
 {
     extension(IEndpointRouteBuilder endpoints)
@@ -144,7 +159,6 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
 }
 
 /// <summary><see cref="ClaimsPrincipal"/> extensions for reading Headless session and RFC 8693 actor claims.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationPrincipalExtensions
 {
     extension(ClaimsPrincipal principal)
@@ -154,7 +168,7 @@ public static class HeadlessAuthenticationPrincipalExtensions
         {
             Argument.IsNotNull(principal);
 
-            var raw = principal.FindFirst(JwtClaimTypes.SessionId)?.Value;
+            var raw = FindAuthenticatedFirstValue(principal, JwtClaimTypes.SessionId);
             return Guid.TryParse(raw, out sessionId) && sessionId != Guid.Empty;
         }
 
@@ -162,7 +176,8 @@ public static class HeadlessAuthenticationPrincipalExtensions
         public bool IsImpersonating()
         {
             Argument.IsNotNull(principal);
-            return !string.IsNullOrWhiteSpace(principal.FindFirst(JwtClaimTypes.Actor)?.Value);
+            return FindAuthenticatedAllValues(principal, JwtClaimTypes.Actor)
+                .Any(static value => !string.IsNullOrWhiteSpace(value));
         }
 
         /// <summary>Parses the RFC 8693 <c>act</c> claim on <paramref name="principal"/>, or returns <see langword="null"/>.</summary>
@@ -170,7 +185,8 @@ public static class HeadlessAuthenticationPrincipalExtensions
         {
             Argument.IsNotNull(principal);
 
-            var raw = principal.FindFirst(JwtClaimTypes.Actor)?.Value;
+            var raw = FindAuthenticatedAllValues(principal, JwtClaimTypes.Actor)
+                .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value));
 
             if (string.IsNullOrWhiteSpace(raw))
             {
@@ -188,6 +204,77 @@ public static class HeadlessAuthenticationPrincipalExtensions
             catch (FormatException)
             {
                 return null;
+            }
+        }
+    }
+
+    internal static bool HasAuthenticatedIdentity(ClaimsPrincipal principal)
+    {
+        foreach (var identity in principal.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static string? FindAuthenticatedFirstValue(ClaimsPrincipal principal, string claimType)
+    {
+        var primary = principal.Identity as ClaimsIdentity;
+
+        if (primary is { IsAuthenticated: true })
+        {
+            var value = primary.FindFirst(claimType)?.Value;
+
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated || ReferenceEquals(identity, primary))
+            {
+                continue;
+            }
+
+            var value = identity.FindFirst(claimType)?.Value;
+
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    internal static IEnumerable<string> FindAuthenticatedAllValues(ClaimsPrincipal principal, string claimType)
+    {
+        var primary = principal.Identity as ClaimsIdentity;
+
+        if (primary is { IsAuthenticated: true })
+        {
+            foreach (var claim in primary.FindAll(claimType))
+            {
+                yield return claim.Value;
+            }
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated || ReferenceEquals(identity, primary))
+            {
+                continue;
+            }
+
+            foreach (var claim in identity.FindAll(claimType))
+            {
+                yield return claim.Value;
             }
         }
     }

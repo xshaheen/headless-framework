@@ -8,7 +8,6 @@ namespace Headless.Api;
 /// and when calling <c>services.AddCors()</c> policy configuration, so policy names stay in sync
 /// across the pipeline.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessCorsConstants
 {
     /// <summary>

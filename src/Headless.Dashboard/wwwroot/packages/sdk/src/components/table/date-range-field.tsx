@@ -188,12 +188,13 @@ export function DateRangeField({ label, value, onChange, presets, min, max, comp
   )
 
   if (compact) {
+    const committed = daysOf(value)
     const days = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone })
     const reading =
       value?.kind === 'preset'
         ? presetLabels.get(value.preset)
-        : draft && value
-          ? `${days.format(draft.start.toDate(timeZone))} – ${days.format(draft.end.toDate(timeZone))}`
+        : committed
+          ? `${days.format(committed.start.toDate(timeZone))} – ${days.format(committed.end.toDate(timeZone))}`
           : undefined
 
     // The picker closes its popover on every range change by default; it stays open until Esc or a press outside,
@@ -207,6 +208,11 @@ export function DateRangeField({ label, value, onChange, presets, min, max, comp
         granularity="day"
         value={draft}
         onChange={changeDays}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDraft(daysOf(value))
+          }
+        }}
         shouldCloseOnSelect={false}
         {...bounds}
       >

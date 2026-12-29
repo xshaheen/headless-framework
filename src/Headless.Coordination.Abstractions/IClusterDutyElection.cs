@@ -23,7 +23,6 @@ namespace Headless.Coordination;
 /// than <c>DeadThreshold</c>, every host runs every duty, as <see cref="LocalClusterDutyElection"/> does.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IClusterDutyElection
 {
     /// <summary>Declares that this host can run <paramref name="name"/> every <paramref name="interval"/>.</summary>

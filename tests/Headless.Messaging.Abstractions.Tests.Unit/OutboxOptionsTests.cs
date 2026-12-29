@@ -86,8 +86,8 @@ public sealed class OutboxOptionsTests : TestBase
     public void should_not_compare_equal_to_an_autonomous_record_with_the_same_members()
     {
         // given
-        var outbox = new OutboxOptions { MessageName = "orders.placed" };
-        var autonomous = new PublishOptions { MessageName = "orders.placed" };
+        var outbox = new OutboxOptions();
+        var autonomous = new PublishOptions();
 
         // then
         outbox.Should().NotBe(autonomous);
@@ -98,7 +98,6 @@ public sealed class OutboxOptionsTests : TestBase
         {
             Delay = scheduled ? null : TimeSpan.FromMinutes(3),
             ScheduledAt = scheduled ? new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.Zero) : null,
-            MessageName = "orders.placed",
             ContractVersion = "7",
             RoutingAffinityKey = "customer-42",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["source"] = "checkout" },

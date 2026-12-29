@@ -15,7 +15,6 @@ namespace Headless.Blobs.S3;
 /// v4 defaults for these, so they are not configurable here; use <c>UseS3</c> with an explicit
 /// <c>AWSOptions</c> when an endpoint needs a different combination.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class S3CompatibleBlobStorageOptions
 {

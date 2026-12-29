@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.Testing.Tests;
@@ -13,6 +14,9 @@ public abstract class DistributedLockTestsBase : TestBase
     protected static readonly IGuidGenerator GuidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
     protected static readonly TimeProvider TimeProvider = TimeProvider.System;
     protected static readonly DistributedLockOptions Options = new() { KeyPrefix = "test:" };
+
+    private static readonly LockKey<Guid> _Orders = new("typed:orders");
+    private static readonly LockKey _Seed = new("typed-seed");
 
     protected abstract IDistributedLock GetLockProvider();
 
@@ -83,6 +87,65 @@ public abstract class DistributedLockTestsBase : TestBase
             },
             AbortToken
         );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_hold_a_lock_when_a_callers_transaction_scope_ends(bool completes)
+    {
+        var lockProvider = GetLockProvider();
+        var first = Faker.Random.String2(3, 20);
+        var second = Faker.Random.String2(3, 20);
+        IDistributedLease firstLease;
+        IDistributedLease secondLease;
+
+        // Two leases, because a provider that holds each on its own connection would ask the scope for a distributed
+        // transaction once both joined it.
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            firstLease = await lockProvider.AcquireAsync(first, cancellationToken: AbortToken);
+            secondLease = await lockProvider.AcquireAsync(second, cancellationToken: AbortToken);
+
+            if (completes)
+            {
+                scope.Complete();
+            }
+        }
+
+        await using (firstLease)
+        await using (secondLease)
+        {
+            (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeTrue();
+            (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeTrue();
+        }
+
+        (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
+        (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public virtual async Task should_hold_the_same_lock_by_its_typed_key_and_its_string()
+    {
+        var lockProvider = GetLockProvider();
+        var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero };
+        var id = Guid.NewGuid();
+        var resource = $"typed:orders:{id}";
+
+        await using (var handle = await lockProvider.AcquireAsync(_Orders, id, cancellationToken: AbortToken))
+        {
+            handle.Resource.Should().Be(resource);
+            (await lockProvider.IsLockedAsync(_Orders, id, AbortToken)).Should().BeTrue();
+            (await lockProvider.TryAcquireAsync(resource, options, AbortToken)).Should().BeNull();
+            (await lockProvider.TryAcquireAsync(_Orders, id, options, AbortToken)).Should().BeNull();
+            (await lockProvider.IsLockedAsync(_Orders, Guid.NewGuid(), AbortToken)).Should().BeFalse();
+        }
+
+        (await lockProvider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+
+        await using var held = await lockProvider.TryAcquireAsync(_Seed, options, AbortToken);
+        held.Should().NotBeNull();
+        (await lockProvider.TryAcquireAsync(_Seed.Name, options, AbortToken)).Should().BeNull();
     }
 
     [Fact]

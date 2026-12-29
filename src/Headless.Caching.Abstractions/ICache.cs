@@ -12,7 +12,6 @@ namespace Headless.Caching;
 /// <see cref="CacheEntryOptions"/> validate them before any I/O; an invalid option set throws
 /// <see cref="ArgumentOutOfRangeException"/> or <see cref="ArgumentException"/> before anything is written.
 /// </remarks>
-[PublicAPI]
 public interface ICache
 {
     /// <summary>
@@ -129,9 +128,7 @@ public interface ICache
     /// Returns the number of keys successfully written.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="expiration"/> is negative (zero is allowed and means expire-immediately).
-    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<int> UpsertAllAsync<T>(
         IDictionary<string, T> value,
         TimeSpan? expiration,
@@ -170,7 +167,7 @@ public interface ICache
     /// <returns><see langword="true"/> when the key existed and was updated; <see langword="false"/> when the key was absent.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,
@@ -185,7 +182,7 @@ public interface ICache
     /// <returns><see langword="true"/> when the stored value matched <paramref name="expected"/> and was replaced; <see langword="false"/> otherwise.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryReplaceIfEqualAsync<T>(
         string key,
         T? expected,
@@ -200,7 +197,7 @@ public interface ICache
     /// </summary>
     /// <returns>The new value after the increment.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="amount"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// An expiration of <see cref="TimeSpan.Zero"/> evicts the key and returns <c>0</c> without incrementing. A
@@ -240,7 +237,7 @@ public interface ICache
     /// </summary>
     /// <returns>The difference <c>(new - old)</c> when updated, the stored value when the key was absent, or <c>0</c> when not updated.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="value"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// A <see cref="TimeSpan.Zero"/> expiration is treated as expire-immediately: the key is evicted and the method
@@ -290,7 +287,7 @@ public interface ICache
     /// </summary>
     /// <returns>The difference <c>(old - new)</c> when updated, the stored value when the key was absent, or <c>0</c> when not updated.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="value"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// A <see cref="TimeSpan.Zero"/> expiration is treated as expire-immediately: the key is evicted and the method
@@ -357,6 +354,10 @@ public interface ICache
     #region Get
 
     /// <summary>Reads many keys in one call and returns a result for each, including misses.</summary>
+    /// <remarks>
+    /// Bulk reads stay read-only and do not re-arm <see cref="CacheEntryOptions.SlidingExpiration"/>. Use single-key
+    /// <see cref="GetAsync{T}"/>, <c>GetOrAddAsync</c>, or <see cref="RefreshAsync"/> to extend a sliding idle window.
+    /// </remarks>
     /// <returns>A dictionary keyed by the original cache keys; each value is a <see cref="CacheValue{T}"/> indicating hit or miss.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="cacheKeys"/> is <see langword="null"/>.</exception>
     ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
@@ -365,9 +366,10 @@ public interface ICache
     );
 
     /// <summary>
-    /// Reads all entries whose key starts with <paramref name="prefix"/>. The semantics are the same as
-    /// <c>GetAsync</c> applied to each matching key: logically expired and tag-invalidated entries are
-    /// excluded; physically present fail-safe reserves are not returned (direct reads return misses on stale).
+    /// Reads all entries whose key starts with <paramref name="prefix"/>. Logically expired and tag-invalidated
+    /// entries are excluded, and physically present fail-safe reserves are not returned (direct reads return misses
+    /// on stale). Unlike single-key <see cref="GetAsync{T}"/>, bulk prefix reads stay read-only and do not re-arm
+    /// <see cref="CacheEntryOptions.SlidingExpiration"/>.
     /// </summary>
     /// <returns>A dictionary keyed by cache key containing only hits.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="prefix"/> is <see langword="null"/>.</exception>
@@ -388,7 +390,8 @@ public interface ICache
     /// <summary>
     /// Gets the value for <paramref name="key"/>. Returns <see cref="CacheValue{T}.NoValue"/> on a miss,
     /// logical expiry, or tag invalidation; the fail-safe physical reserve, if any, is left intact for
-    /// <c>GetOrAddAsync</c> to serve on a subsequent factory failure.
+    /// <c>GetOrAddAsync</c> to serve on a subsequent factory failure. A fresh hit re-arms
+    /// <see cref="CacheEntryOptions.SlidingExpiration"/> (throttled); bulk reads do not.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
@@ -453,7 +456,7 @@ public interface ICache
     /// </summary>
     /// <remarks>
     /// This is a no-op when the key is absent, when the entry is not sliding, or when the entry is already past
-    /// its absolute physical cap. Implementations apply the same throttling used by value-returning reads.
+    /// its absolute physical cap. Implementations apply the same throttling used by single-key value reads.
     /// </remarks>
     /// <param name="key">The cache key.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
@@ -480,7 +483,7 @@ public interface ICache
     /// </summary>
     /// <param name="key">The cache key to logically expire.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns><see langword="true"/> when an entry was found and expired; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when a live entry was found and expired; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
     ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default);
@@ -576,7 +579,6 @@ public interface ICache
 /// <see cref="ICache"/>, so the marker is what disambiguates them in DI. Do not remove it for being empty: a
 /// hybrid host depends on this type to resolve the local tier.
 /// </summary>
-[PublicAPI]
 public interface IInMemoryCache : ICache;
 
 /// <summary>
@@ -585,7 +587,6 @@ public interface IInMemoryCache : ICache;
 /// marker that multi-tier composition (the hybrid cache resolving its L2 tier) selects distinctly from
 /// <see cref="IInMemoryCache"/>.
 /// </summary>
-[PublicAPI]
 public interface IRemoteCache : ICache
 {
     /// <summary>
@@ -624,6 +625,8 @@ public interface IRemoteCache : ICache
     /// the moment the entry was read. For entries written without explicit logical-expiry metadata (legacy
     /// payloads) the <see cref="CacheValueWithExpiration{T}.Expiration"/> is <see langword="null"/>.
     /// Entries whose logical TTL has already elapsed are excluded from the result (treated as misses).
+    /// Like other bulk reads, this method stays read-only and does not re-arm
+    /// <see cref="CacheEntryOptions.SlidingExpiration"/>.
     /// </remarks>
     /// <typeparam name="T">The type of the cached values.</typeparam>
     /// <param name="cacheKeys">The keys to look up.</param>

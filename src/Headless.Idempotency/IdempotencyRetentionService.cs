@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Coordination;
+using Headless.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -7,8 +9,10 @@ using Microsoft.Extensions.Options;
 namespace Headless.Idempotency;
 
 /// <summary>
-/// Deletes idempotency records past their retention, and whose lease is no longer live, on a fixed interval. Idle, on a fixed re-check cadence, while <see cref="IdempotentOperationsOptions.PurgeInterval" /> is
-/// <see langword="null" />, so a reload back to a value resumes purging without restarting the host.
+/// Deletes idempotency records past their retention, and whose lease is no longer live, on a fixed interval using
+/// bounded <see cref="RetentionDrainRunner"/> passes and single-host <see cref="IClusterDutyElection"/> for shared
+/// stores. Idle on a fixed re-check cadence while <see cref="IdempotentOperationsOptions.PurgeInterval"/> is
+/// <see langword="null"/>, so a reload back to a value resumes purging without restarting the host.
 /// </summary>
 /// <remarks>
 /// A record carries its own lease, so deleting the record row is the whole purge. A failed run is logged and retried
@@ -18,71 +22,130 @@ internal sealed partial class IdempotencyRetentionService(
     IIdempotencyRecordStore store,
     IOptionsMonitor<IdempotentOperationsOptions> options,
     TimeProvider timeProvider,
-    ILogger<IdempotencyRetentionService> logger
+    ILogger<IdempotencyRetentionService> logger,
+    IClusterDutyElection? dutyElection = null,
+    IRetentionRunner? retentionRunner = null
 ) : BackgroundService
 {
+    internal const string RetentionDuty = "idempotency.retention";
+
     // How often a disabled purge re-checks IdempotentOperationsOptions.PurgeInterval for a reload back to a value.
     // Fixed rather than configurable: it only bounds how long a reload takes to resume purging, not a purge itself.
     private static readonly TimeSpan _DisabledRecheckInterval = TimeSpan.FromMinutes(1);
 
+    // Only shared stores (non-null Location) coordinate across replicas; process-local stores (InMemory) always purge
+    // locally on every host even when cluster coordination is registered for another subsystem.
+    private readonly IClusterDutyElection _dutyElection =
+        store.Info?.Location is not null && dutyElection is not null ? dutyElection : new LocalClusterDutyElection();
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        if (store.Info is { PurgeDeletesRecords: false })
         {
-            // Read on every round, so an interval changed through options reload applies to the next one.
-            var interval = options.CurrentValue.PurgeInterval;
+            return;
+        }
 
-            try
+        IClusterDuty? duty = null;
+        TimeSpan? dutyInterval = null;
+
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
             {
-                if (interval is null)
+                // Read on every round, so an interval or runner delegation change through options reload applies next.
+                var current = options.CurrentValue;
+                var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
+
+                try
                 {
-                    // Disabled for now, not forever: re-checking on a fixed cadence lets a reload back to a value
-                    // resume purging without restarting the host, rather than ending this hosted service for good.
-                    await Task.Delay(_DisabledRecheckInterval, timeProvider, stoppingToken).ConfigureAwait(false);
-                    continue;
-                }
+                    if (interval is null)
+                    {
+                        duty?.Dispose();
+                        duty = null;
+                        dutyInterval = null;
 
-                // Waits first: at startup the provider's storage initializer may not have created the table yet.
-                await Task.Delay(interval.Value, timeProvider, stoppingToken).ConfigureAwait(false);
-                await _PurgeAsync(stoppingToken).ConfigureAwait(false);
+                        // Disabled for now, not forever: re-checking on a fixed cadence lets a reload back to a value
+                        // resume purging without restarting the host, rather than ending this hosted service for good.
+                        await Task.Delay(_DisabledRecheckInterval, timeProvider, stoppingToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (duty is null || dutyInterval != interval.Value)
+                    {
+                        duty?.Dispose();
+                        duty = _dutyElection.Declare(RetentionDuty, interval.Value);
+                        dutyInterval = interval.Value;
+                    }
+
+                    // Waits first: at startup the provider's storage initializer may not have created the table yet.
+                    await Task.Delay(interval.Value, timeProvider, stoppingToken).ConfigureAwait(false);
+
+                    if (!duty.ShouldRun())
+                    {
+                        continue;
+                    }
+
+                    if (await _PurgeAsync(stoppingToken).ConfigureAwait(false))
+                    {
+                        duty.RecordProgress();
+                    }
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+#pragma warning disable CA1031 // Background retention service logs transient store failures and retries next interval.
+                catch (Exception e)
+#pragma warning restore CA1031
+                {
+                    LogPurgeFailed(logger, e);
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception e)
-            {
-                LogPurgeFailed(logger, e);
-            }
+        }
+        finally
+        {
+            duty?.Dispose();
         }
     }
 
-    private async Task _PurgeAsync(CancellationToken cancellationToken)
+    private async Task<bool> _PurgeAsync(CancellationToken cancellationToken)
     {
-        var current = options.CurrentValue;
-        var records = 0;
-        int deleted;
-
-        // Bounded batches keep each delete statement's locks short; a short batch means nothing past retention is left.
-        do
+        if (retentionRunner is not null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            deleted = await store
-                .PurgeAsync(TimeSpan.Zero, current.PurgeBatchSize, cancellationToken)
+            var outcome = await retentionRunner
+                .RunAsync(IdempotencyRetentionTarget.TargetName, cancellationToken)
                 .ConfigureAwait(false);
-            records += deleted;
-        } while (deleted >= current.PurgeBatchSize);
 
-        LogPurged(logger, records);
+            if (outcome.Status != RetentionTargetStatus.Succeeded)
+            {
+                return false;
+            }
+
+            LogPurged(logger, outcome.DeletedCount, outcome.BatchesExecuted, outcome.HasMore);
+            return true;
+        }
+
+        var current = options.CurrentValue;
+        var result = await RetentionDrainRunner
+            .RunAsync(
+                current.Retention.ToBatchOptions(),
+                (batchSize, ct) => store.PurgeAsync(TimeSpan.Zero, batchSize, ct),
+                timeProvider,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        LogPurged(logger, result.DeletedCount, result.BatchesExecuted, result.HasMore);
+        return true;
     }
 
     [LoggerMessage(
         EventId = 1,
         EventName = "IdempotencyPurged",
         Level = LogLevel.Debug,
-        Message = "Idempotency retention purge deleted {RecordCount} records"
+        Message = "Idempotency retention purge deleted {RecordCount} records across {BatchesExecuted} batch(es) (hasMore={HasMore})"
     )]
-    private static partial void LogPurged(ILogger logger, int recordCount);
+    private static partial void LogPurged(ILogger logger, int recordCount, int batchesExecuted, bool hasMore);
 
     [LoggerMessage(
         EventId = 2,

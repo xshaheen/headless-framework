@@ -39,7 +39,7 @@ signs its users in with a bearer token and has no sign-in redirect. Open
 (generated on the first `make up`) to sign in as
 `sandbox-operator`, or `viewer-<password>` to sign in as `sandbox-viewer`. The page posts the token as
 `Authorization: Bearer ...` with `X-Requested-With: XMLHttpRequest` to `/headless/api/auth/session`, which sets the
-`__Host-headless-dashboard-headless-dashboards-sandbox` session cookie, then opens `/headless/`. The viewer passes the
+`__Host-headless-dashboard-headless-dashboards-sandbox-*` session cookie, then opens `/headless/`. The viewer passes the
 `SandboxViewers` view policy only, so every module shows its actions disabled and the server refuses them with `403`;
 the operator also passes the `SandboxOperators` operate policy. The Jobs and Messaging modules' payload policy is the
 operate policy, so the viewer sees a run's Arguments and a message's Headers and Body as `Needs payload permission`, and

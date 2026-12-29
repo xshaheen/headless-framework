@@ -488,6 +488,97 @@ public sealed class AsyncEnumerableExtensionsTests : TestBase
         items.Should().HaveCountLessThan(6);
     }
 
+    [Fact]
+    public async Task should_not_call_move_next_again_after_source_ends_when_skip_async_exceeds_length()
+    {
+        // given
+        var source = new ThrowAfterEndAsyncEnumerable<int>([1, 2]);
+
+        // when
+        var result = await source.SkipAsync(5, AbortToken).ToListAsync(AbortToken);
+
+        // then
+        result.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_eagerly_when_arguments_are_null()
+    {
+        // given
+        IAsyncEnumerable<int> ints = _CreateAsyncEnumerable([1, 2], AbortToken);
+        IAsyncEnumerable<string?> strings = _CreateAsyncEnumerable<string?>(["a"], AbortToken);
+        IAsyncEnumerable<int>? nullInts = null;
+        IAsyncEnumerable<string?>? nullStrings = null;
+
+        // when & then
+        FluentActions.Invoking(() => nullInts!.ConcatAsync(ints)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.ConcatAsync(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.DistinctAsync()).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.DistinctAsync(comparer: null)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.DistinctByAsync(x => x)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.DistinctByAsync<int, int>(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => nullInts!.DistinctByAsync(x => x, comparer: null))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => ints.DistinctByAsync<int, int>(null!, comparer: null))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.OfTypeAsync<int, int>()).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.SelectAsync(x => x)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.SelectAsync<int, int>(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.TakeAsync(1)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.TakeWhileAsync(_ => true)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.TakeWhileAsync(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.SkipAsync(1)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.SkipWhileAsync(_ => true)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.SkipWhileAsync(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullInts!.WhereAsync(_ => true)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => ints.WhereAsync(null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullStrings!.WhereNotNull()).Should().Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => nullStrings!.WhereNotNullOrEmpty())
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("source");
+        FluentActions
+            .Invoking(() => nullStrings!.WhereNotNullOrWhiteSpace())
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("source");
+    }
+
+    [Fact]
+    public async Task should_flow_method_and_with_cancellation_tokens_to_source()
+    {
+        // given
+        using var methodCts = new CancellationTokenSource();
+        using var withCancellationCts = new CancellationTokenSource();
+        CancellationToken observedFromMethod = default;
+        CancellationToken observedFromWithCancellation = default;
+
+        var source1 = new TokenCapturingAsyncEnumerable<int>([1], token => observedFromMethod = token);
+        var source2 = new TokenCapturingAsyncEnumerable<int>([1], token => observedFromWithCancellation = token);
+
+        // when
+        await foreach (var _ in source1.SelectAsync(x => x, methodCts.Token))
+        {
+            // consume
+        }
+
+        await foreach (
+            var _ in source2.SelectAsync(x => x, CancellationToken.None).WithCancellation(withCancellationCts.Token)
+        )
+        {
+            // consume
+        }
+
+        // then
+        observedFromMethod.Should().Be(methodCts.Token);
+        observedFromWithCancellation.Should().Be(withCancellationCts.Token);
+    }
+
     // Helper methods
 
     private static async IAsyncEnumerable<T> _CreateAsyncEnumerable<T>(
@@ -504,4 +595,50 @@ public sealed class AsyncEnumerableExtensionsTests : TestBase
     }
 
     private sealed record TestRecord(string Key, int Value);
+
+    private sealed class ThrowAfterEndAsyncEnumerable<T>(T[] items) : IAsyncEnumerable<T>
+    {
+        public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+            new Enumerator(items);
+
+        private sealed class Enumerator(T[] items) : IAsyncEnumerator<T>
+        {
+            private int _index = -1;
+            private bool _ended;
+
+            public T Current => items[_index];
+
+            public ValueTask<bool> MoveNextAsync()
+            {
+                if (_ended)
+                {
+                    throw new InvalidOperationException("MoveNextAsync called after enumerator ended.");
+                }
+
+                _index++;
+
+                if (_index < items.Length)
+                {
+                    return ValueTask.FromResult(true);
+                }
+
+                _ended = true;
+
+                return ValueTask.FromResult(false);
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class TokenCapturingAsyncEnumerable<T>(T[] items, Action<CancellationToken> onToken)
+        : IAsyncEnumerable<T>
+    {
+        public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+        {
+            onToken(cancellationToken);
+
+            return _CreateAsyncEnumerable(items, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        }
+    }
 }

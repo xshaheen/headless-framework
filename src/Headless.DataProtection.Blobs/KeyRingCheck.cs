@@ -3,7 +3,6 @@
 namespace Headless.DataProtection;
 
 /// <summary>How a failed data-protection key-ring validation affects the host.</summary>
-[PublicAPI]
 public enum KeyRingCheck
 {
     /// <summary>

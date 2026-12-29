@@ -12,7 +12,6 @@ namespace Headless.Sql;
 /// (<c>AddSource</c>/<c>AddMeter</c>) or the typed <c>AddSqlInstrumentation()</c> extensions on the OpenTelemetry
 /// provider builders; nothing is recorded until something subscribes.
 /// </summary>
-[PublicAPI]
 public static class SqlDiagnostics
 {
     /// <summary>The full activity-source and meter name used by the SQL store kit (<c>Headless.Sql</c>).</summary>

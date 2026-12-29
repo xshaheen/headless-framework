@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// Registers the development (capturing) or no-op SMS providers as the default (unkeyed) SMS sender on
 /// <see cref="HeadlessSmsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevSms
 {
     extension(HeadlessSmsSetupBuilder setup)
@@ -141,7 +140,6 @@ public static class SetupDevSms
 /// Registers the development (capturing) or no-op SMS providers as a named SMS sender on
 /// <see cref="HeadlessSmsInstanceBuilder"/>. The instance resolves as a keyed <see cref="ISmsSender"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevSmsNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
@@ -287,9 +285,9 @@ internal sealed record DevSmsRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
-        services.AddProductionGuardRule(
-            ProductionGuardRules.SmsDev,
-            "UseDevelopment() keeps SMS messages in a local capture store and never sends them. Register a real SMS provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.SmsDev,
+            "UseDevelopment() keeps SMS messages in a local capture store and never sends them. Register a real SMS provider instead."
         );
         configureOptions(services, name);
         services.AddSingleton(new DevSmsRegistration(name));

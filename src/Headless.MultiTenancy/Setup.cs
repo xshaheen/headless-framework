@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 namespace Headless.MultiTenancy;
 
 /// <summary>Provides the root setup surface for Headless tenant posture configuration.</summary>
-[PublicAPI]
 public static class SetupHeadlessTenancy
 {
     /// <summary>

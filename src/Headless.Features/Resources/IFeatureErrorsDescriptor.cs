@@ -4,33 +4,33 @@ using Headless.Primitives;
 
 namespace Headless.Features.Resources;
 
-/// <summary>Builds localized <see cref="ErrorDescriptor"/> instances for feature-management domain errors.</summary>
+/// <summary>Builds localized <see cref="ConflictError"/> instances for feature-management domain errors.</summary>
 public interface IFeatureErrorsDescriptor
 {
-    /// <summary>Returns an error descriptor indicating that the feature named <paramref name="featureName"/> is not defined.</summary>
+    /// <summary>Returns the error indicating that the feature named <paramref name="featureName"/> is not defined.</summary>
     /// <param name="featureName">The name of the undefined feature.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor FeatureIsNotDefined(string featureName);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError FeatureIsNotDefined(string featureName);
 
-    /// <summary>Returns an error descriptor indicating that no value provider named <paramref name="providerName"/> is registered.</summary>
+    /// <summary>Returns the error indicating that no value provider named <paramref name="providerName"/> is registered.</summary>
     /// <param name="providerName">The name of the missing provider.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor ProviderNotFound(string providerName);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError ProviderNotFound(string providerName);
 
-    /// <summary>Returns an error descriptor indicating that the provider identified by <paramref name="providerKey"/> is read-only and cannot be modified.</summary>
+    /// <summary>Returns the error indicating that the provider identified by <paramref name="providerKey"/> is read-only and cannot be modified.</summary>
     /// <param name="providerKey">The key identifying the read-only provider.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor ProviderIsReadonly(string providerKey);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError ProviderIsReadonly(string providerKey);
 
     /// <summary>
-    /// Returns an error descriptor indicating that a write named a provider that the feature's
+    /// Returns the error indicating that a write named a provider that the feature's
     /// <c>Providers</c> list does not include.
     /// </summary>
     /// <param name="featureName">The name of the feature.</param>
     /// <param name="providerName">The name of the provider the feature does not allow.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
+    /// <returns>The error, which answers HTTP 409.</returns>
     /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
-    ErrorDescriptor ProviderNotAllowed(string featureName, string providerName) =>
+    ConflictError ProviderNotAllowed(string featureName, string providerName) =>
         DefaultFeatureErrorsDescriptor.CreateProviderNotAllowed(featureName, providerName);
 
     /// <summary>
@@ -39,7 +39,7 @@ public interface IFeatureErrorsDescriptor
     /// <param name="providerName">The provider name of the scope the write targeted.</param>
     /// <returns>An error with the code <c>g:feature_version_mismatch</c>.</returns>
     /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
-    ErrorDescriptor VersionMismatch(string providerName) =>
+    ConflictError VersionMismatch(string providerName) =>
         DefaultFeatureErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
@@ -47,27 +47,27 @@ public interface IFeatureErrorsDescriptor
 internal sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
 {
     /// <inheritdoc/>
-    public ErrorDescriptor FeatureIsNotDefined(string featureName) =>
+    public ConflictError FeatureIsNotDefined(string featureName) =>
         FeatureErrors.FeatureNotDefined(featureName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderNotFound(string providerName) =>
+    public ConflictError ProviderNotFound(string providerName) =>
         FeatureErrors.FeatureProviderNotFound(providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderIsReadonly(string providerKey) =>
+    public ConflictError ProviderIsReadonly(string providerKey) =>
         FeatureErrors.FeatureProviderReadonly(providerKey, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderNotAllowed(string featureName, string providerName) =>
+    public ConflictError ProviderNotAllowed(string featureName, string providerName) =>
         CreateProviderNotAllowed(featureName, providerName);
 
     /// <inheritdoc/>
-    public ErrorDescriptor VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
+    public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
-    internal static ErrorDescriptor CreateVersionMismatch(string providerName) =>
+    internal static ConflictError CreateVersionMismatch(string providerName) =>
         FeatureErrors.FeatureVersionMismatch().WithParam("providerName", providerName);
 
-    internal static ErrorDescriptor CreateProviderNotAllowed(string featureName, string providerName) =>
+    internal static ConflictError CreateProviderNotAllowed(string featureName, string providerName) =>
         FeatureErrors.FeatureProviderNotAllowed(featureName, providerName, formatCulture: CultureInfo.InvariantCulture);
 }

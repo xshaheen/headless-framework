@@ -14,7 +14,7 @@ namespace MyApp.Billing;
 public static partial class BillingErrors
 {
     /// <summary>Machine-readable wire codes for <see cref="BillingErrors"/>.</summary>
-    public static class Codes
+    public static partial class Codes
     {
         /// <summary>Wire code <c>billing:card_expired</c>: Card is expired.</summary>
         public const string CardExpired = "billing:card_expired";
@@ -23,11 +23,11 @@ public static partial class BillingErrors
         public const string LimitExceeded = "billing:limit_exceeded";
     }
 
-    private static readonly global::Headless.Primitives.ErrorDescriptor _CardExpired_Ar = new(Codes.CardExpired, "البطاقة منتهية الصلاحية.");
-    private static readonly global::Headless.Primitives.ErrorDescriptor _CardExpired_Neutral = new(Codes.CardExpired, "Card is expired.");
+    private static readonly global::Headless.Primitives.ConflictError _CardExpired_Ar = new(Codes.CardExpired, "البطاقة منتهية الصلاحية.");
+    private static readonly global::Headless.Primitives.ConflictError _CardExpired_Neutral = new(Codes.CardExpired, "Card is expired.");
 
-    /// <summary>Looks up localized descriptor for <c>billing:card_expired</c> (similar to "Card is expired.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor CardExpired(global::System.Globalization.CultureInfo? uiCulture = null)
+    /// <summary>Gets <c>billing:card_expired</c> with a localized message similar to "Card is expired.".</summary>
+    public static global::Headless.Primitives.ConflictError CardExpired(global::System.Globalization.CultureInfo? uiCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
         return __ui.TwoLetterISOLanguageName switch
@@ -37,17 +37,17 @@ public static partial class BillingErrors
         };
     }
 
-    /// <summary>Looks up localized descriptor for <c>billing:limit_exceeded</c> (similar to "Limit {@limit} exceeded.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
+    /// <summary>Gets <c>billing:limit_exceeded</c> with a localized message similar to "Limit {@limit} exceeded.".</summary>
+    public static global::Headless.Primitives.ConflictError LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
         var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-        var description = __ui.TwoLetterISOLanguageName switch
+        var __message = __ui.TwoLetterISOLanguageName switch
         {
             "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
             _ => string.Create(__fmt, $"Limit {limit} exceeded."),
         };
 
-        return new global::Headless.Primitives.ErrorDescriptor(Codes.LimitExceeded, description, ("limit", (object?)limit));
+        return new global::Headless.Primitives.ConflictError(Codes.LimitExceeded, __message, ("limit", (object?)limit));
     }
 }

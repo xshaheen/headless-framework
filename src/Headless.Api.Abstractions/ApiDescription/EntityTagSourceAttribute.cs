@@ -17,7 +17,6 @@ namespace Headless.Api;
 /// reference an MVC GET action by controller type and <c>nameof(...)</c> so renames stay compile-time checked.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class EntityTagSourceAttribute : Attribute, IEntityTagSourceMetadata
 {
@@ -74,7 +73,6 @@ public sealed class EntityTagSourceAttribute : Attribute, IEntityTagSourceMetada
 /// </param>
 /// <exception cref="ArgumentNullException"><paramref name="actionName"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException"><paramref name="actionName"/> is empty or white space.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class EntityTagSourceAttribute<TController>(string actionName) : Attribute, IEntityTagSourceMetadata
     where TController : class

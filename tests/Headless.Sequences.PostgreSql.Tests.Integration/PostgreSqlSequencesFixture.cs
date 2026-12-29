@@ -16,7 +16,6 @@ namespace Tests;
 /// second, empty database used to prove that a unit on another database is refused. Tests run serially because the
 /// blocking scenarios measure how long a call waits.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlSequencesFixture
     : HeadlessPostgreSqlFixture,
@@ -51,6 +50,16 @@ public sealed class PostgreSqlSequencesFixture
     public DbConnection CreateOtherDatabaseConnection()
     {
         return new NpgsqlConnection(OtherDatabaseConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

@@ -1,9 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Net.Http.Json;
+using Headless.Messaging;
+using Headless.Messaging.Dashboard;
+using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 
 namespace Tests.Module;
 
@@ -72,5 +78,88 @@ public sealed class MessagingListValidationTests : TestBase
             .GetString()
             .Should()
             .Be("retrying selects failed rows with a retry pending; it takes no status or terminal.");
+    }
+
+    [Fact]
+    public async Task should_return_not_found_when_received_list_or_search_names_an_unknown_store()
+    {
+        // given
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken);
+        using var client = app.GetTestClient();
+
+        // when
+        using var listResponse = await client.GetAsync(
+            new Uri($"{MessagingModuleTestHost.Api}/received?store=nonexistent", UriKind.Relative),
+            AbortToken
+        );
+        using var searchRequest = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{MessagingModuleTestHost.Api}/received/search", UriKind.Relative)
+        )
+        {
+            Content = JsonContent.Create(new { store = "nonexistent", correlationId = "c1" }),
+        };
+        searchRequest.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        using var searchResponse = await client.SendAsync(searchRequest, AbortToken);
+        using var invalidQueryResponse = await client.GetAsync(
+            new Uri($"{MessagingModuleTestHost.Api}/received?status=bogus&store=nonexistent", UriKind.Relative),
+            AbortToken
+        );
+
+        // then
+        listResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        searchResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        invalidQueryResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task should_answer_a_validation_problem_when_received_list_or_search_names_an_additional_outbox()
+    {
+        // given
+        var outbox = Substitute.For<IDataStorage>();
+        outbox.GetMonitoringApi().Returns(Substitute.For<IMonitoringApi>());
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => new MessagingStores(
+                "node-a",
+                [
+                    new("primary", provider.GetRequiredService<IDataStorage>(), HoldsReceived: true),
+                    new("billing", outbox, HoldsReceived: false),
+                ],
+                TimeSpan.FromSeconds(5)
+            ))
+        );
+        using var client = app.GetTestClient();
+
+        // when
+        using var listResponse = await client.GetAsync(
+            new Uri($"{MessagingModuleTestHost.Api}/received?store=billing", UriKind.Relative),
+            AbortToken
+        );
+        using var searchRequest = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{MessagingModuleTestHost.Api}/received/search", UriKind.Relative)
+        )
+        {
+            Content = JsonContent.Create(new { store = "billing", correlationId = "c1" }),
+        };
+        searchRequest.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        using var searchResponse = await client.SendAsync(searchRequest, AbortToken);
+        using var primaryResponse = await client.GetAsync(
+            new Uri($"{MessagingModuleTestHost.Api}/received?store=primary", UriKind.Relative),
+            AbortToken
+        );
+
+        // then
+        primaryResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        foreach (var response in new[] { listResponse, searchResponse })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+            var problem = document.RootElement;
+            problem.GetProperty("errors").GetProperty("store").GetArrayLength().Should().BePositive();
+            problem.GetProperty("rules").GetProperty("store").GetString().Should().Be("invalid");
+            problem.GetProperty("detail").GetString().Should().NotBeNullOrWhiteSpace();
+        }
     }
 }

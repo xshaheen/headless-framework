@@ -177,13 +177,13 @@ internal static partial class FcmMessageValidation
         Argument.IsTrue(uri.IsAbsoluteUri, "An FCM image must be an absolute URL.", paramName);
     }
 
-    [GeneratedRegex("^[a-zA-Z0-9-_.~%]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"^[a-zA-Z0-9-_.~%]+\z", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _TopicRegex { get; }
 
-    [GeneratedRegex("^[a-zA-Z0-9-_.~%]{1,50}$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"^[a-zA-Z0-9-_.~%]{1,50}\z", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _AnalyticsLabelRegex { get; }
 
-    [GeneratedRegex("^#[0-9a-fA-F]{6}$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"^#[0-9a-fA-F]{6}\z", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _ColorRegex { get; }
 
     // A condition names each topic as a quoted literal followed by "in topics", in single or double quotes.

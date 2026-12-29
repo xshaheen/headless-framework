@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "DecimalPrimitive"/></summary>
-public sealed class DecimalPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DecimalPrimitive, decimal>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.DecimalPrimitive"/></summary>
+public sealed class DecimalPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.DecimalPrimitive, decimal>
 {
-    public DecimalPrimitiveValueConverter() : base(v => (decimal)v, v => (DecimalPrimitive)v) { }
+    public DecimalPrimitiveValueConverter() : base(v => (decimal)v, v => (global::Headless.Primitives.DecimalPrimitive)v) { }
 
-    public DecimalPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (DecimalPrimitive)v, mappingHints) { }
+    public DecimalPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (global::Headless.Primitives.DecimalPrimitive)v, mappingHints) { }
 }

@@ -9,7 +9,6 @@ namespace Headless.Blobs.S3;
 /// The SDK client shared by one S3, S3-compatible, or Cloudflare R2 blob store. Resolve it unkeyed for the
 /// default store or keyed by the named store. The service provider owns its lifetime.
 /// </summary>
-[PublicAPI]
 public sealed class S3BlobClient : IDisposable
 {
     internal S3BlobClient(IAmazonS3 client, IBlobNamingNormalizer normalizer)

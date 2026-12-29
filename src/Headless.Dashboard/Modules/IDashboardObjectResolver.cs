@@ -17,7 +17,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardObjectResolver
 {
     /// <summary>Returns the module's objects whose id is <see cref="DashboardResolveRequest.Query"/>.</summary>
@@ -32,7 +31,6 @@ public interface IDashboardObjectResolver
 
 /// <summary>A request to resolve a pasted id.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardResolveRequest
 {
     /// <summary>Gets the id the operator pasted, trimmed.</summary>

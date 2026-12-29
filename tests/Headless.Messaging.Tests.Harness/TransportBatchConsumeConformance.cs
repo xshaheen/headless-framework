@@ -15,7 +15,6 @@ namespace Tests;
 /// A batch consumer against a provider's real transport: one host publishes and consumes through the real pipeline,
 /// with in-memory storage, so only the transport varies between providers.
 /// </summary>
-[PublicAPI]
 public static class TransportBatchConsumeConformance
 {
     private const int _MaxSize = 5;
@@ -114,8 +113,8 @@ public static class TransportBatchConsumeConformance
 
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<SizedBatchOrder>(destinations.Size, MessageLanes.Queue);
-            messaging.Message<TimedBatchOrder>(destinations.Time, MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<SizedBatchOrder>(destinations.Size), MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<TimedBatchOrder>(destinations.Time), MessageLanes.Queue);
             messaging.AddModule<BatchConsumeConformanceModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -138,6 +137,7 @@ public static class TransportBatchConsumeConformance
         foreach (var id in sized)
         {
             await queue.EnqueueAsync(
+                SignalTopic.FromRuntimeName<SizedBatchOrder>(destinations.Size),
                 new SizedBatchOrder(id),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken
@@ -161,6 +161,7 @@ public static class TransportBatchConsumeConformance
         foreach (var id in timed)
         {
             await queue.EnqueueAsync(
+                SignalTopic.FromRuntimeName<TimedBatchOrder>(destinations.Time),
                 new TimedBatchOrder(id),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken

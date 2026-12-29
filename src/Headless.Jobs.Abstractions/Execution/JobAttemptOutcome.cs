@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// New members may be added in future versions; consumers that <see langword="switch"/> on this enum should include a
 /// default arm.
 /// </remarks>
-[PublicAPI]
 public enum JobAttemptOutcome
 {
     /// <summary>The handler returned without error, including a run that finished as <c>DueDone</c>.</summary>

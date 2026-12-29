@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 /// Classifies an <see cref="AuthenticationMethodProof"/> so assurance calculation distinguishes independent
 /// authentication factors from delivery-channel or key-storage metadata.
 /// </summary>
-[PublicAPI]
 public enum AuthenticationFactorCategory
 {
     /// <summary>Category not explicitly supplied; inferred for built-in <see cref="AuthenticationMethodNames"/>.</summary>
@@ -34,7 +33,6 @@ public enum AuthenticationFactorCategory
 }
 
 /// <summary>Records when a single authentication factor was proved and the assurance level it provides.</summary>
-[PublicAPI]
 public sealed record AuthenticationMethodProof
 {
     /// <summary>Authentication method reference (<c>amr</c>) identifier, see <see cref="AuthenticationMethodNames"/>.</summary>

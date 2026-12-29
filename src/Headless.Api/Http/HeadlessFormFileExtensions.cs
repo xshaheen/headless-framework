@@ -6,7 +6,6 @@ using Headless.Primitives;
 
 namespace Microsoft.AspNetCore.Http;
 
-[PublicAPI]
 public static class HeadlessFormFileExtensions
 {
     /// <summary>Saves the uploaded file to <paramref name="directoryPath"/> on the local filesystem.</summary>

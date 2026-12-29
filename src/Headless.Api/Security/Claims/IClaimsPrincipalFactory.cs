@@ -11,7 +11,6 @@ namespace Headless.Api.Security;
 /// Creates authenticated <see cref="ClaimsPrincipal"/> and <see cref="ClaimsIdentity"/> instances
 /// with the authentication type and claim types configured by <see cref="IdentityOptions"/>.
 /// </summary>
-[PublicAPI]
 public interface IClaimsPrincipalFactory
 {
     /// <summary>Creates an authenticated <see cref="ClaimsPrincipal"/> wrapping the given claims.</summary>
@@ -32,7 +31,6 @@ public interface IClaimsPrincipalFactory
 /// Default <see cref="IClaimsPrincipalFactory"/> that reads name and role claim types from
 /// <see cref="IdentityOptions.ClaimsIdentity"/>.
 /// </summary>
-[PublicAPI]
 public sealed class ClaimsPrincipalFactory(IOptions<IdentityOptions> optionsAccessor) : IClaimsPrincipalFactory
 {
     private readonly IdentityOptions _options = optionsAccessor.Value;

@@ -241,6 +241,96 @@ public sealed class AuditedBaseStampingTests : TestBase
     }
 
     [Fact]
+    public async Task should_consume_entry_override_on_added_save_even_when_entity_implements_only_update_audit()
+    {
+        // given — entity implements only IUpdateAudit<UserId>, not ICreateAudit
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new UpdateOnlyNote { Id = Guid.CreateVersion7(), Name = "initial" };
+        db.Add(entity).StampAs(StampActor.None);
+        await db.SaveChangesAsync(AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        // when — subsequent update has no StampAs override
+        entity.Name = "updated";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then — insert consumed the override, so the update stamps the signed-in user
+        var saved = await harness.ReloadAsync(entity);
+        saved.UpdatedById.Should().Be(_currentUser.UserId);
+    }
+
+    [Fact]
+    public async Task should_consume_entry_override_on_hard_delete_and_keep_it_across_failed_saves()
+    {
+        // given — failed insert of UpdateOnlyNote must keep the override until the retry succeeds
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var updateOnly = new UpdateOnlyNote { Id = Guid.CreateVersion7(), Name = null! };
+        db.Add(updateOnly).StampAs(StampActor.None);
+
+        var failedInsert = async () => await db.SaveChangesAsync(AbortToken);
+        await failedInsert.Should().ThrowAsync<DbUpdateException>();
+
+        // Retry the insert: now it succeeds and consumes the override
+        updateOnly.Name = "inserted";
+        await db.SaveChangesAsync(AbortToken);
+
+        // Later update without StampAs uses the signed-in user, proving the retry consumed the override
+        updateOnly.Name = "changed";
+        await db.SaveChangesAsync(AbortToken);
+        (await harness.ReloadAsync(updateOnly)).UpdatedById.Should().Be(_currentUser.UserId);
+
+        // Hard-delete whose save fails must keep the override rather than consume it prematurely
+        var note = new AuditedNote { Id = Guid.CreateVersion7(), Name = "deletable" };
+        db.Add(note);
+        await db.SaveChangesAsync(AbortToken);
+
+        db.Remove(note).StampAs(StampActor.None);
+        var failingSibling = new UpdateOnlyNote { Id = Guid.CreateVersion7(), Name = null! };
+        db.Add(failingSibling);
+        var failedDelete = async () => await db.SaveChangesAsync(AbortToken);
+        await failedDelete.Should().ThrowAsync<DbUpdateException>();
+        db.Entry(failingSibling).State = EntityState.Detached;
+
+        // Switching the failed hard-delete to a modify proves the failed save kept the override
+        db.Entry(note).State = EntityState.Unchanged;
+        note.Rename("kept-override");
+        await db.SaveChangesAsync(AbortToken);
+        (await harness.ReloadAsync(note)).UpdatedById.Should().BeNull();
+
+        // Hard-delete with StampAs must consume the override once the delete succeeds
+        db.Remove(note).StampAs(StampActor.None);
+        await db.SaveChangesAsync(AbortToken);
+
+        // Re-inserting the same instance without StampAs must stamp the signed-in user, not the stale None override
+        var readded = db.Add(note);
+        readded.Property(x => x.CreatedById).CurrentValue = null;
+        await db.SaveChangesAsync(AbortToken);
+
+        (await harness.ReloadAsync(note)).CreatedById.Should().Be(_currentUser.UserId);
+
+        // Modified save on an ICreateAudit-only entity also consumes the override
+        var createOnly = new CreateOnlyNote { Id = Guid.CreateVersion7(), Name = "v1" };
+        db.Add(createOnly);
+        await db.SaveChangesAsync(AbortToken);
+
+        createOnly.Name = "v2";
+        db.Entry(createOnly).StampAs(StampActor.None);
+        await db.SaveChangesAsync(AbortToken);
+
+        // Hard-delete and re-add without StampAs proves the Modified save consumed the override
+        db.Remove(createOnly);
+        await db.SaveChangesAsync(AbortToken);
+
+        var readdedCreateOnly = db.Add(createOnly);
+        readdedCreateOnly.Property(x => x.CreatedById).CurrentValue = null;
+        await db.SaveChangesAsync(AbortToken);
+
+        (await harness.ReloadAsync(createOnly)).CreatedById.Should().Be(_currentUser.UserId);
+    }
+
+    [Fact]
     public void should_throw_when_entry_stamped_for_an_entity_without_actor_ids()
     {
         // given
@@ -841,6 +931,10 @@ public sealed class AuditedBaseStampingTests : TestBase
 
         public DbSet<AuditedDocument> Documents => Set<AuditedDocument>();
 
+        public DbSet<UpdateOnlyNote> UpdateOnlyNotes => Set<UpdateOnlyNote>();
+
+        public DbSet<CreateOnlyNote> CreateOnlyNotes => Set<CreateOnlyNote>();
+
         public DbSet<TestAccount> Accounts => Set<TestAccount>();
 
         public override string DefaultSchema => "";
@@ -898,6 +992,24 @@ public sealed class AuditedBaseStampingTests : TestBase
     public sealed class AuditedDocument : SoftDeletableAggregateRoot<Guid, UserId, TestAccount>
     {
         public required string Name { get; set; }
+    }
+
+    public sealed class UpdateOnlyNote : Entity<Guid>, IUpdateAudit<UserId>
+    {
+        public required string Name { get; set; }
+
+        public DateTimeOffset? UpdatedAt { get; private set; }
+
+        public UserId? UpdatedById { get; private set; }
+    }
+
+    public sealed class CreateOnlyNote : Entity<Guid>, ICreateAudit<UserId>
+    {
+        public required string Name { get; set; }
+
+        public DateTimeOffset CreatedAt { get; private set; }
+
+        public UserId? CreatedById { get; private set; }
     }
 
     public sealed class TestAccount

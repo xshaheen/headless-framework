@@ -384,4 +384,100 @@ public sealed class ScopedCacheTests : TestBase
         _currentScope = "scope-a";
         (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
     }
+
+    [Fact]
+    public async Task should_reject_empty_or_null_keys_on_bulk_operations()
+    {
+        // given
+        var inner = Substitute.For<ICache>();
+        var sut = new ScopedCache<string>(inner, () => _currentScope);
+
+        // when / then
+        await FluentActions
+            .Awaiting(async () =>
+                await sut.UpsertAllAsync(
+                    new Dictionary<string, string>(StringComparer.Ordinal) { [""] = "v" },
+                    _DefaultExpiration,
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () =>
+                await sut.TryInsertAllAsync(
+                    new Dictionary<string, string>(StringComparer.Ordinal) { [""] = "v" },
+                    _DefaultExpiration,
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await sut.GetAllAsync([""], AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await sut.GetAllAsync([null!], AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+        await FluentActions
+            .Awaiting(async () => await sut.RemoveAllAsync([""], AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await sut.RemoveAllAsync([null!], AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+
+        await inner
+            .DidNotReceiveWithAnyArgs()
+            .UpsertAllAsync(default(IDictionary<string, string>)!, default, AbortToken);
+        await inner
+            .DidNotReceiveWithAnyArgs()
+            .TryInsertAllAsync(default(IDictionary<string, string>)!, default, AbortToken);
+        await inner.DidNotReceiveWithAnyArgs().GetAllAsync<string>(default!, AbortToken);
+        await inner.DidNotReceiveWithAnyArgs().RemoveAllAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_null_prefix_on_prefix_operations_while_allowing_empty_prefix()
+    {
+        // given
+        var inner = Substitute.For<ICache>();
+        var sut = new ScopedCache<string>(inner, () => _currentScope);
+
+        // when / then — null prefix is refused before touching the underlying store
+        await FluentActions
+            .Awaiting(async () => await sut.GetByPrefixAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+        await FluentActions
+            .Awaiting(async () => await sut.RemoveByPrefixAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+        await FluentActions
+            .Awaiting(async () => await sut.GetAllKeysByPrefixAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+
+        await inner.DidNotReceiveWithAnyArgs().GetByPrefixAsync<string>(default!, AbortToken);
+        await inner.DidNotReceiveWithAnyArgs().RemoveByPrefixAsync(default!, AbortToken);
+        await inner.DidNotReceiveWithAnyArgs().GetAllKeysByPrefixAsync(default!, AbortToken);
+
+        // and empty prefix remains allowed to target the whole scope
+        var realSut = _CreateSut();
+        _currentScope = "scope-a";
+        await realSut.UpsertAsync("k1", "v1", _DefaultExpiration, AbortToken);
+        _currentScope = "scope-b";
+        await realSut.UpsertAsync("k1", "v2", _DefaultExpiration, AbortToken);
+
+        _currentScope = "scope-a";
+        var removed = await realSut.RemoveByPrefixAsync("", AbortToken);
+        removed.Should().Be(1);
+        (await realSut.GetAsync("k1", AbortToken)).HasValue.Should().BeFalse();
+
+        _currentScope = "scope-b";
+        (await realSut.GetAsync("k1", AbortToken)).Value.Should().Be("v2");
+    }
 }

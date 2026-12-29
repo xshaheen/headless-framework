@@ -14,7 +14,6 @@ namespace Headless.EntityFramework;
 /// <see cref="EnumNaming"/> a <c>HeadlessDbContext</c> gives that converter the host's spelling; a converter created
 /// with options keeps them.
 /// </param>
-[PublicAPI]
 public sealed class JsonValueConverter<TPropertyType>(JsonSerializerOptions options)
     : ValueConverter<TPropertyType, string>(
         value => JsonSerializer.Serialize(value, options),
@@ -46,7 +45,6 @@ internal interface IStorageJsonValueConverter
 /// Value converter that serializes/deserializes a property to/from JSON using source-generated metadata.
 /// AOT/trimming compatible.
 /// </summary>
-[PublicAPI]
 public sealed class JsonValueConverter<TPropertyType, TContext>(JsonTypeInfo<TPropertyType> typeInfo)
     : ValueConverter<TPropertyType, string>(
         d => JsonSerializer.Serialize(d, typeInfo),

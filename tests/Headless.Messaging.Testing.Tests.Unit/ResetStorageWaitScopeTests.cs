@@ -52,7 +52,7 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         (await _CountAsync(harness, _ScheduledPublishes)).Should().Be(0);
 
         // and: the harness keeps working after it
-        await harness.Publisher.PublishAsync(new AlphaEvent("A1"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("A1"), cancellationToken: AbortToken);
         await harness.WaitForConsumedAsync<AlphaEvent>(cancellationToken: AbortToken);
     }
 
@@ -102,7 +102,7 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         var consumer = harness.GetRequiredService<GatedConsumer>();
         await _StoreAbandonedRowsAsync(harness);
 
-        await harness.Publisher.PublishAsync(new GammaEvent("G1"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GammaEvent.Topic, new GammaEvent("G1"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // when
@@ -126,7 +126,7 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         var consumer = harness.GetRequiredService<DeltaGatedConsumer>();
         await _StoreAbandonedRowsAsync(harness);
 
-        await harness.Publisher.PublishAsync(new DeltaEvent("D1"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(DeltaEvent.Topic, new DeltaEvent("D1"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         try
@@ -175,14 +175,23 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         await using var harness = await _CreateHarnessAsync();
         var tracker = harness.GetRequiredService<HostStorageWork>();
         var factory = harness.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(AbortToken);
+        Guid id = default;
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                var receipt = await unit.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<AlphaEvent>(AlphaEvent.Topic.Name),
+                    new AlphaEvent("rollback"),
+                    cancellationToken: AbortToken
+                );
+                receipt.StorageId.HasValue.Should().BeTrue();
+                id = receipt.StorageId.GetValueOrDefault();
+                tracker.Holds(MessageType.Publish, id).Should().BeTrue();
 
-        var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("rollback"), cancellationToken: AbortToken);
-        receipt.StorageId.HasValue.Should().BeTrue();
-        var id = receipt.StorageId.GetValueOrDefault();
-        tracker.Holds(MessageType.Publish, id).Should().BeTrue();
-
-        await unit.RollbackAsync();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         tracker.Holds(MessageType.Publish, id).Should().BeFalse();
     }
@@ -195,9 +204,24 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         var storage = harness.GetRequiredService<IDataStorage>();
         var monitoring = storage.GetMonitoringApi();
         var options = new PublishOptions { Delay = TimeSpan.FromHours(1) };
-        var settledReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("settled"), options, AbortToken);
-        var deletedReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("deleted"), options, AbortToken);
-        var pendingReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("pending"), options, AbortToken);
+        var settledReceipt = await harness.Publisher.PublishAsync(
+            AlphaEvent.Topic,
+            new AlphaEvent("settled"),
+            options,
+            AbortToken
+        );
+        var deletedReceipt = await harness.Publisher.PublishAsync(
+            AlphaEvent.Topic,
+            new AlphaEvent("deleted"),
+            options,
+            AbortToken
+        );
+        var pendingReceipt = await harness.Publisher.PublishAsync(
+            AlphaEvent.Topic,
+            new AlphaEvent("pending"),
+            options,
+            AbortToken
+        );
         var settledId = settledReceipt.StorageId.GetValueOrDefault();
         var deletedId = deletedReceipt.StorageId.GetValueOrDefault();
         var pendingId = pendingReceipt.StorageId.GetValueOrDefault();
@@ -282,7 +306,7 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         var tracker = harness.GetRequiredService<HostStorageWork>();
         var consumer = harness.GetRequiredService<GatedConsumer>();
 
-        await harness.Publisher.PublishAsync(new GammaEvent("G-poll"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(GammaEvent.Topic, new GammaEvent("G-poll"), cancellationToken: AbortToken);
         await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         tracker.IsEmpty.Should().BeFalse();
@@ -328,15 +352,22 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         await using var plainHarness = await _CreateHarnessAsync();
         var plainTracker = plainHarness.GetRequiredService<HostStorageWork>();
         var factory = plainHarness.GetRequiredService<IUnitOfWorkFactory>();
-        await using (var unit = await factory.BeginAsync(AbortToken))
-        {
-            var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("uncommitted"), cancellationToken: AbortToken);
-            plainTracker.IsEmpty.Should().BeFalse();
-            plainTracker.HasWork(MessageType.Publish).Should().BeTrue();
-            plainTracker.Holds(MessageType.Publish, receipt.StorageId.GetValueOrDefault()).Should().BeTrue();
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                var receipt = await unit.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<AlphaEvent>(AlphaEvent.Topic.Name),
+                    new AlphaEvent("uncommitted"),
+                    cancellationToken: AbortToken
+                );
+                plainTracker.IsEmpty.Should().BeFalse();
+                plainTracker.HasWork(MessageType.Publish).Should().BeTrue();
+                plainTracker.Holds(MessageType.Publish, receipt.StorageId.GetValueOrDefault()).Should().BeTrue();
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         plainTracker.IsEmpty.Should().BeTrue();
         plainTracker.HasWork(MessageType.Publish).Should().BeFalse();
@@ -356,10 +387,10 @@ public sealed class ResetStorageWaitScopeTests : TestBase
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<AlphaEvent>("alpha-messageName", MessageLanes.Bus);
-                messaging.Message<BetaEvent>("beta-messageName", MessageLanes.Bus);
-                messaging.Message<GammaEvent>("gamma-messageName", MessageLanes.Bus);
-                messaging.Message<DeltaEvent>("delta-messageName", MessageLanes.Bus);
+                messaging.Message(AlphaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(BetaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(GammaEvent.Topic, MessageLanes.Bus);
+                messaging.Message(DeltaEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<SharedHostModule>();
             });
 

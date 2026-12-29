@@ -18,7 +18,6 @@ namespace Headless.Logging;
 /// </remarks>
 /// <param name="visibleLength">How many leading characters stay readable.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="visibleLength"/> is negative.</exception>
-[PublicAPI]
 public sealed class PrefixMaskRedactor(int visibleLength) : Redactor
 {
     /// <summary>The text that stands for the hidden characters.</summary>

@@ -33,6 +33,7 @@ public abstract partial class MessagingIntegrationTestsBase
         await using var host = await _StartReplyOrderingHostAsync(gate, requestName, transactional);
         var reply = host.GetRequiredService<IRequestClient>()
             .RequestAsync<ReplyOrderingRequest, ReplyOrderingAnswer>(
+                SignalTopic.FromRuntimeName<ReplyOrderingRequest>(requestName),
                 new ReplyOrderingRequest("sku-1"),
                 new RequestOptions { Timeout = _DeliveryTimeout },
                 AbortToken
@@ -93,8 +94,11 @@ public abstract partial class MessagingIntegrationTestsBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ReplyOrderingRequest>(requestName, MessageLanes.Queue);
-            messaging.Message<ReplyOrderingAnswer>($"{requestName}.answer", MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<ReplyOrderingRequest>(requestName), MessageLanes.Queue);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ReplyOrderingAnswer>($"{requestName}.answer"),
+                MessageLanes.Queue
+            );
             messaging.AddModule<ReplyOrderingModule>();
         });
         ConfigureServices(services);
@@ -134,14 +138,11 @@ public abstract partial class MessagingIntegrationTestsBase
     }
 }
 
-[PublicAPI]
 public sealed record ReplyOrderingRequest(string Sku);
 
-[PublicAPI]
 public sealed record ReplyOrderingAnswer(string Sku);
 
 /// <summary>Holds the reply-ordering responder until the scenario has locked the request's received row.</summary>
-[PublicAPI]
 public sealed class ReplyOrderingGate
 {
     public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -149,7 +150,6 @@ public sealed class ReplyOrderingGate
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
-[PublicAPI]
 public sealed class ReplyOrderingResponder(ReplyOrderingGate gate) : IRespond<ReplyOrderingRequest, ReplyOrderingAnswer>
 {
     public async ValueTask<ReplyOrderingAnswer> RespondAsync(

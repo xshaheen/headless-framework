@@ -14,7 +14,6 @@ namespace Headless.Authentication;
 /// wrote stays locked until the unit ends, so no other caller can use the same code or recovery code meanwhile.
 /// The caller runs <see cref="ValidateEnlistment" /> first.
 /// </remarks>
-[PublicAPI]
 public interface IEnlistableTotpStore : ITotpStore
 {
     /// <summary>Throws unless this store can write inside <paramref name="unitOfWork" />. Runs no command.</summary>

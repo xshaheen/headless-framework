@@ -4,7 +4,6 @@ namespace Headless.Messaging;
 
 /// <summary>Why a stored message became terminal instead of being delivered again.</summary>
 /// <remarks>Consumers that switch on this enum should handle unrecognized values, because more reasons may be added.</remarks>
-[PublicAPI]
 public enum MessageTerminalReason
 {
     /// <summary>The configured retry budget permits no further attempt.</summary>

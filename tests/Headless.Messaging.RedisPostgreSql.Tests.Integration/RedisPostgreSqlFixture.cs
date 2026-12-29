@@ -5,7 +5,6 @@ using Tests.Fixtures;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class RedisPostgreSqlFixture : MessagingStackFixtureBase
 {
     private readonly BrokerComponent _redis = new();

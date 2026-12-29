@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.DistributedLocks;
 
 /// <summary>Exception raised by consumers when work should stop because the observed lock handle was lost.</summary>
-[PublicAPI]
 public sealed class LockHandleLostException : DistributedLockException
 {
     /// <summary>Initializes an exception with the default lost-handle message.</summary>

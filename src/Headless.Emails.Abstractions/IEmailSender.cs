@@ -13,7 +13,6 @@ namespace Headless.Emails;
 /// by <see cref="SendSingleEmailRequest.EnsureHasBody"/>); they never surface a provider or SMTP/SES/ACS error
 /// as an exception.
 /// </remarks>
-[PublicAPI]
 public interface IEmailSender
 {
     /// <summary>

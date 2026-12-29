@@ -18,7 +18,8 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
     TimeProvider timeProvider,
     IOptionsMonitor<IdentityVerifierOptions> optionsMonitor,
     SignInManager<TUser>? signInManager = null,
-    string? optionsName = null
+    string? optionsName = null,
+    ITotpStore? totpStore = null
 ) : ICredentialVerifier<PasswordCredential>
     where TUser : class
 {
@@ -36,6 +37,7 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
     private readonly IOptionsMonitor<IdentityVerifierOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly SignInManager<TUser>? _signInManager = signInManager;
     private readonly string _optionsName = string.IsNullOrWhiteSpace(optionsName) ? Options.DefaultName : optionsName;
+    private readonly ITotpStore? _totpStore = totpStore;
 
     public async Task<CredentialVerificationResult> VerifyAsync(
         PasswordCredential credential,
@@ -97,13 +99,9 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
 
         if (_userManager.SupportsUserLockout && await _userManager.IsLockedOutAsync(user).ConfigureAwait(false))
         {
-            var lockoutEnd = await _userManager.GetLockoutEndDateAsync(user).ConfigureAwait(false);
-            var retryAfter = lockoutEnd.HasValue ? lockoutEnd.Value - _timeProvider.GetUtcNow() : (TimeSpan?)null;
-
-            if (retryAfter is { } r && r < TimeSpan.Zero)
-            {
-                retryAfter = TimeSpan.Zero;
-            }
+            var retryAfter = await IdentitySecondFactorHelper
+                .GetRetryAfterAsync(_userManager, user, _timeProvider)
+                .ConfigureAwait(false);
 
             return CredentialVerificationResult.Failure(
                 CredentialVerificationFailureReason.LockedOut,
@@ -116,9 +114,12 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.NotAllowed);
         }
 
+        // Preserve failed-attempt counts for accounts with a second factor so knowing the password cannot reset the
+        // lockout counter between second-factor guesses; the second factor's success clears it.
         if (
             _userManager.SupportsUserLockout
             && await _userManager.GetAccessFailedCountAsync(user).ConfigureAwait(false) > 0
+            && !await _HasSecondFactorAsync(user, cancellationToken).ConfigureAwait(false)
         )
         {
             await _userManager.ResetAccessFailedCountAsync(user).ConfigureAwait(false);
@@ -138,6 +139,33 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
 
         var subject = await _subjectMapper.MapAsync(user, proofs, context, cancellationToken).ConfigureAwait(false);
         return CredentialVerificationResult.Success(subject);
+    }
+
+    private async Task<bool> _HasSecondFactorAsync(TUser user, CancellationToken cancellationToken)
+    {
+        if (
+            _userManager.SupportsUserTwoFactor
+            && await _userManager.GetTwoFactorEnabledAsync(user).ConfigureAwait(false)
+        )
+        {
+            return true;
+        }
+
+        if (_totpStore is not null)
+        {
+            var userId = await _userManager.GetUserIdAsync(user).ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(userId) || userId.Length > TotpFieldLimits.SubjectIdMaxLength)
+            {
+                return false;
+            }
+
+            var record = await _totpStore.GetAsync(userId, cancellationToken).ConfigureAwait(false);
+            return record is { IsConfirmed: true };
+        }
+
+        return _userManager.SupportsUserAuthenticatorKey
+            && !string.IsNullOrEmpty(await _userManager.GetAuthenticatorKeyAsync(user).ConfigureAwait(false));
     }
 
     private static void _VerifyDecoyPassword(IPasswordHasher<TUser> hasher, string password)

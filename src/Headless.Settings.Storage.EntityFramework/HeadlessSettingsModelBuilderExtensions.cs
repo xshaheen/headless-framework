@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension methods on <see cref="ModelBuilder"/> for registering Headless settings entities.</summary>
-[PublicAPI]
 public static class HeadlessSettingsModelBuilderExtensions
 {
     extension(ModelBuilder modelBuilder)
@@ -18,9 +17,10 @@ public static class HeadlessSettingsModelBuilderExtensions
         /// <summary>
         /// Applies the Headless settings entity configurations, resolving <see cref="SettingsStorageOptions"/>
         /// from the <paramref name="context"/>'s service provider and the naming style from its database provider
-        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps provider keys with a binary
-        /// collation so keys that differ in case or accent identify separate scopes. Call from <c>OnModelCreating</c> with
-        /// <c>modelBuilder.ConfigureHeadlessSettings(this)</c> to avoid injecting the options into the context.
+        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps setting and provider names and
+        /// provider keys with a binary collation so values that differ in case or accent stay distinct. Call from
+        /// <c>OnModelCreating</c> with <c>modelBuilder.ConfigureHeadlessSettings(this)</c> to avoid injecting the
+        /// options into the context.
         /// </summary>
         /// <param name="context">
         /// The <see cref="DbContext"/> whose service provider is used to resolve
@@ -41,11 +41,27 @@ public static class HeadlessSettingsModelBuilderExtensions
 
             modelBuilder.ConfigureHeadlessSettings(options, style);
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<SettingValueRecord>().Property(x => x.Name),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<SettingValueRecord>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<SettingValueRecord>().Property(x => x.ProviderKey),
                 provider
             );
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<SettingValueScope>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<SettingValueScope>().Property(x => x.ProviderKey),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<SettingDefinitionRecord>().Property(x => x.Name),
                 provider
             );
 
@@ -64,9 +80,11 @@ public static class HeadlessSettingsModelBuilderExtensions
         /// <c>HeadlessStorageNaming.ForProvider(Database.ProviderName)</c> to derive it.
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance to allow chaining.</returns>
-        /// <remarks>On SQL Server, explicitly map <see cref="SettingValueRecord.ProviderKey"/> and
-        /// <see cref="SettingValueScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using this
-        /// overload.</remarks>
+        /// <remarks>On SQL Server, explicitly map <see cref="SettingValueRecord.Name"/>,
+        /// <see cref="SettingValueRecord.ProviderName"/>, <see cref="SettingValueRecord.ProviderKey"/>,
+        /// <see cref="SettingValueScope.ProviderName"/>, <see cref="SettingValueScope.ProviderKey"/>, and
+        /// <see cref="SettingDefinitionRecord.Name"/> with the <c>Latin1_General_100_BIN2</c> collation when using
+        /// this overload.</remarks>
         /// <exception cref="ArgumentNullException">
         /// <paramref name="options"/> is <see langword="null"/>.
         /// </exception>

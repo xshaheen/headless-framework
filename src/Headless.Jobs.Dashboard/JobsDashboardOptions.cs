@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Settings of the Jobs dashboard module: the view and operate policies every dashboard module carries, the payload
 /// policy that guards the request stored with a run, and how the module reads changes and traces from the Jobs store.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class JobsDashboardOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
 {

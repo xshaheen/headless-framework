@@ -8,7 +8,6 @@ namespace Headless.NetTopologySuite;
 /// Well-known geospatial constants for WGS84 / SRID 4326: coordinate bounds, shared
 /// <see cref="PrecisionModel"/> presets, and approximate degree-to-distance conversions.
 /// </summary>
-[PublicAPI]
 public static class GeoConstants
 {
     /// <summary>

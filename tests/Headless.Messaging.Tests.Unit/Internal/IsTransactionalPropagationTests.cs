@@ -23,7 +23,10 @@ namespace Tests.Internal;
 /// </summary>
 public sealed class IsTransactionalPropagationTests : TestBase
 {
-    private sealed record TestMessage(string Value);
+    private sealed record TestMessage(string Value)
+    {
+        public static readonly SignalTopic<TestMessage> Topic = new("test.messageName");
+    }
 
     [Fact]
     public async Task should_set_is_transactional_false_for_direct_publisher()
@@ -53,6 +56,7 @@ public sealed class IsTransactionalPropagationTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("hi"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -87,7 +91,11 @@ public sealed class IsTransactionalPropagationTests : TestBase
         );
 
         // when
-        var receipt = await publisher.PublishAsync(new TestMessage("hi"), cancellationToken: AbortToken);
+        var receipt = await publisher.PublishAsync(
+            TestMessage.Topic,
+            new TestMessage("hi"),
+            cancellationToken: AbortToken
+        );
 
         // then
         receipt.StorageId.Should().BeNull();
@@ -120,6 +128,7 @@ public sealed class IsTransactionalPropagationTests : TestBase
         // when
         await publisher.PublishAsync(
             MessageLane.Bus,
+            TestMessage.Topic,
             new TestMessage("hi"),
             options: null,
             unitOfWork,
@@ -149,6 +158,7 @@ public sealed class IsTransactionalPropagationTests : TestBase
         // when
         await publisher.PublishAsync(
             MessageLane.Bus,
+            TestMessage.Topic,
             new TestMessage("hi"),
             options: null,
             unitOfWork: null,
@@ -245,8 +255,6 @@ public sealed class IsTransactionalPropagationTests : TestBase
     private static ConsumerRegistry _CreateRegistry()
     {
         var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "test.messageName");
-
         return registry;
     }
 

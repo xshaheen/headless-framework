@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Provider;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -918,6 +919,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
                     [_ReportFunction] = new()
                     {
                         CronExpression = "",
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,
@@ -926,6 +928,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
                     [_NightlyFunction] = new()
                     {
                         CronExpression = _NightlyAttributeCron,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,

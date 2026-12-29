@@ -12,7 +12,6 @@ namespace Headless.Notifications;
 /// <remarks>
 /// Optional: without a resolver, <see cref="INotificationRenderer"/> supplies the address in the payload it returns.
 /// </remarks>
-[PublicAPI]
 public interface INotificationRecipientResolver
 {
     /// <summary>Resolves where to deliver the send described by <paramref name="context"/>.</summary>
@@ -29,7 +28,6 @@ public interface INotificationRecipientResolver
 }
 
 /// <summary>Context handed to <see cref="INotificationRecipientResolver"/> at send time.</summary>
-[PublicAPI]
 public sealed record NotificationRecipientContext
 {
     /// <summary>Gets the send-ledger row identifier.</summary>
@@ -55,7 +53,6 @@ public sealed record NotificationRecipientContext
 }
 
 /// <summary>Where to deliver one notification. Held in memory during the send and never stored.</summary>
-[PublicAPI]
 public sealed record NotificationDestination
 {
     /// <summary>Gets the email address for the <see cref="NotificationChannels.Email"/> channel.</summary>

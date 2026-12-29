@@ -6,7 +6,6 @@ using Tests.Fixtures;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class RabbitMqSqlServerFixture : MessagingStackFixtureBase
 {
     private readonly RabbitMqComponent _rabbitMq = new();

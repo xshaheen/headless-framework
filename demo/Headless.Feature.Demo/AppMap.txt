@@ -1,0 +1,32 @@
+# What this host and the projects it references declare, one line for each declaration.
+# The build writes it and fails when it is out of date. Update it with: dotnet build -p:UpdateAppMap=true
+
+Headless.Permissions
+  adds module: Headless.Permissions.AppModule
+  signal topic "headless.permissions.definitions-changed": Headless.Permissions.PermissionTopics.DefinitionsChanged for Headless.Permissions.DynamicPermissionDefinitionsChanged, consumed elsewhere
+  signal topic "headless.permissions.grant-changed": Headless.Permissions.PermissionTopics.GrantChanged for Headless.Permissions.PermissionGrantChangedMessage, consumed elsewhere
+  validator: Headless.Permissions.PermissionManagementOptionsValidator for Headless.Permissions.PermissionManagementOptions
+
+Headless.Settings
+  adds module: Headless.Settings.AppModule
+  bus consumer "headless.settings.snapshot": Headless.Settings.SettingsSnapshotChangeConsumer for Headless.Settings.SettingChangedMessage
+  signal topic "headless.settings.changed": Headless.Settings.SettingTopics.Changed for Headless.Settings.SettingChangedMessage, consumed elsewhere
+  validator: Headless.Settings.SettingManagementOptionsValidator for Headless.Settings.SettingManagementOptions
+
+Shop.Api
+  adds module: Shop.Orders.AppModule
+
+Shop.Orders
+  bus consumer "orders.count-sales": Shop.Orders.CountSales for Shop.Orders.OrderPlaced
+  committed topic "orders.placed": Shop.Orders.OrderTopics.Placed for Shop.Orders.OrderPlaced
+  domain event handler: Shop.Orders.RecordOrderHistory for Shop.Orders.OrderCreated
+  endpoint group: Shop.Orders.OrderEndpoints
+  job "orders.confirm": Shop.Orders.ConfirmOrder for Shop.Orders.ConfirmOrderArgs
+  permission "Orders.Place": Shop.Orders.OrderPermissions
+  permission "Orders.View": Shop.Orders.OrderPermissions
+  permission definition provider: Shop.Orders.OrderPermissionDefinitions
+  request handler: Shop.Orders.GetOrderHandler for Shop.Orders.GetOrder, returns Headless.Primitives.Result<Shop.Orders.OrderView>
+  request handler: Shop.Orders.PlaceOrderHandler for Shop.Orders.PlaceOrder, returns Headless.Primitives.Result<Shop.Orders.OrderView>
+  setting "Orders.MaxQuantity": Shop.Orders.OrderSettings
+  setting definition provider: Shop.Orders.OrderSettingDefinitions
+  validator: Shop.Orders.PlaceOrderValidator for Shop.Orders.PlaceOrder

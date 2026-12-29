@@ -94,6 +94,95 @@ public sealed class HostStartupFaultRecorderTests : TestBase
         recorder.Fault.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_record_background_service_fault_that_stops_the_host()
+    {
+        // given
+        var recorder = new HostStartupFaultRecorder();
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        recorder.AddTo(builder.Services);
+        builder.Services.AddHostedService<FailingBackgroundService>();
+        using var host = builder.Build();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        using var _ = lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
+
+        // when
+        await host.StartAsync(AbortToken);
+        await stopped.Task.Bounded();
+
+        // then
+        recorder.Fault.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Be("Background failed");
+    }
+
+    [Fact]
+    public async Task should_not_record_background_service_fault_when_host_ignores_it()
+    {
+        // given
+        var recorder = new HostStartupFaultRecorder();
+        var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.Configure<HostOptions>(options =>
+            options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore
+        );
+        recorder.AddTo(builder.Services);
+        builder.Services.AddHostedService(_ => new SignaledFailingBackgroundService(faulted));
+        using var host = builder.Build();
+
+        // when
+        await host.StartAsync(AbortToken);
+        await faulted.Task.Bounded();
+        await host.StopAsync(AbortToken);
+
+        // then
+        recorder.Fault.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_throw_the_recorded_start_failure_for_a_wrapped_disposed_service_provider()
+    {
+        // given
+        var recorder = new HostStartupFaultRecorder();
+        var fault = new InvalidOperationException("Schema failing");
+        using var services = _BuildLoggingServices(recorder);
+        services
+            .GetRequiredService<ILoggerFactory>()
+            .CreateLogger(HostStartupFaultRecorder.HostCategory)
+            .LogError(
+                new EventId(11, HostStartupFaultRecorder.StartupFaultedEventName),
+                fault,
+                "Hosting failed to start"
+            );
+
+        // when
+        var act = () =>
+            recorder.CreateHost(static () =>
+                throw new InvalidOperationException("Wrapper", new ObjectDisposedException("IServiceProvider"))
+            );
+
+        // then
+        act.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(fault);
+    }
+
+    private sealed class FailingBackgroundService : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("Background failed");
+        }
+    }
+
+    private sealed class SignaledFailingBackgroundService(TaskCompletionSource faulted) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await Task.Yield();
+            faulted.TrySetResult();
+            throw new InvalidOperationException("Ignored background failure");
+        }
+    }
+
     private static ServiceProvider _BuildLoggingServices(HostStartupFaultRecorder recorder)
     {
         var services = new ServiceCollection();

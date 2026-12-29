@@ -13,11 +13,11 @@ namespace Headless.HtmlRendering;
 /// </summary>
 /// <remarks>
 /// Strips <c>&lt;style&gt;</c>, <c>&lt;script&gt;</c>, <c>&lt;head&gt;</c>, <c>&lt;title&gt;</c>, <c>&lt;svg&gt;</c>,
-/// HTML and Outlook MSO comments, elements marked <c>data-skip-in-text="true"</c>, and hidden preheader blocks
-/// (<c>display:none</c> or <c>mso-hide:all</c>). Preserves headings, paragraphs, blockquotes, ordered and unordered
-/// lists, preformatted blocks, RTL/LTR Unicode text, and readable <c>Label (url)</c> links.
+/// HTML and Outlook MSO comments, elements marked <c>data-skip-in-text="true"</c> or <c>hidden</c> (except
+/// <c>hidden="until-found"</c>), and hidden preheader blocks (<c>display:none</c> or <c>mso-hide:all</c>). Preserves
+/// headings, paragraphs, blockquotes, ordered and unordered lists, preformatted blocks, RTL/LTR Unicode text, and
+/// readable <c>Label (url)</c> links.
 /// </remarks>
-[PublicAPI]
 public static class HtmlPlainText
 {
     private readonly record struct BlockPrefix(string First, string Rest);
@@ -48,28 +48,287 @@ public static class HtmlPlainText
 
             return null;
         }
+
+        public bool TryGetAttribute(string name, out string value)
+        {
+            foreach (var attribute in Attributes)
+            {
+                if (string.Equals(attribute.Name, name, StringComparison.Ordinal))
+                {
+                    value = attribute.DecodedValue;
+                    return true;
+                }
+            }
+
+            value = string.Empty;
+            return false;
+        }
+
+        public bool HasAttribute(string name) => TryGetAttribute(name, out _);
     }
 
     private sealed class OpenBlock(BlockSpec spec)
     {
         public BlockSpec Spec { get; } = spec;
 
-        public List<string> Segments { get; } = [];
+        public bool HasContent { get; set; }
 
-        public int Leading { get; set; } = spec.Open;
-
-        public int Stash { get; set; }
-
-        public bool PendingSpace { get; set; }
+        public bool PrefixFirstUsed { get; set; }
     }
 
-    private sealed class OrderedListState(int next, int prefixLength, bool nested)
+    private sealed class AnchorState(string rawHref, string displayHref)
     {
-        public int Next { get; set; } = next;
+        public string RawHref { get; } = rawHref;
+
+        public string DisplayHref { get; } = displayHref;
+
+        public StringBuilder Text { get; } = new();
+
+        public bool HasTrailingSpace { get; set; }
+    }
+
+    private sealed class PlainTextWriter
+    {
+        private readonly StringBuilder _output = new();
+        private readonly List<OpenBlock> _blocks = [new(new BlockSpec(0, 0))];
+        private readonly List<OpenBlock> _activePrefixes = [];
+        private readonly List<AnchorState> _activeAnchors = [];
+        private int _pendingBreaks;
+        private int _pendingExplicitNewlines;
+        private bool _pendingSpace;
+
+        public void OpenBlock(BlockSpec spec)
+        {
+            var block = new OpenBlock(spec);
+            _blocks.Add(block);
+            if (spec.Prefix is not null)
+            {
+                _activePrefixes.Add(block);
+            }
+        }
+
+        public void CloseBlock()
+        {
+            var block = _blocks[^1];
+            _blocks.RemoveAt(_blocks.Count - 1);
+            if (block.Spec.Prefix is not null)
+            {
+                _activePrefixes.RemoveAt(_activePrefixes.Count - 1);
+            }
+
+            if (block.HasContent)
+            {
+                _pendingBreaks = Math.Max(_pendingBreaks, block.Spec.Close);
+                _pendingExplicitNewlines = 0;
+                _pendingSpace = false;
+            }
+        }
+
+        public void EnterAnchor(string rawHref, string displayHref)
+        {
+            _activeAnchors.Add(new AnchorState(rawHref, displayHref));
+        }
+
+        public void ExitAnchor()
+        {
+            var anchor = _activeAnchors[^1];
+            _activeAnchors.RemoveAt(_activeAnchors.Count - 1);
+
+            var anchorText = anchor.Text.ToString().Trim();
+            var trailingSpace = anchor.HasTrailingSpace;
+
+            if (anchorText.Length == 0)
+            {
+                WriteWord(anchor.DisplayHref, recordInAnchor: false);
+                if (trailingSpace)
+                {
+                    WriteSpace();
+                }
+            }
+            else if (
+                !string.Equals(anchorText, anchor.DisplayHref, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(anchorText, anchor.RawHref, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                // Keep (url) attached to the anchor label rather than consuming a trailing <br> or block break inside <a>.
+                var savedBreaks = _pendingBreaks;
+                var savedExplicitNewlines = _pendingExplicitNewlines;
+                _pendingBreaks = 0;
+                _pendingExplicitNewlines = 0;
+                _pendingSpace = true;
+
+                WriteWord($"({anchor.DisplayHref})", recordInAnchor: false);
+
+                _pendingBreaks = Math.Max(_pendingBreaks, savedBreaks);
+                _pendingExplicitNewlines = Math.Max(_pendingExplicitNewlines, savedExplicitNewlines);
+                if (trailingSpace && _pendingBreaks == 0 && _pendingExplicitNewlines == 0)
+                {
+                    WriteSpace();
+                }
+            }
+        }
+
+        public void WriteLineBreak()
+        {
+            _pendingSpace = false;
+            if (_output.Length > 0 && _blocks[^1].HasContent)
+            {
+                _pendingExplicitNewlines++;
+            }
+
+            foreach (var anchor in _activeAnchors)
+            {
+                if (anchor.Text.Length > 0)
+                {
+                    anchor.Text.Append('\n');
+                    anchor.HasTrailingSpace = false;
+                }
+            }
+        }
+
+        public void WriteSpace()
+        {
+            _pendingSpace = true;
+            foreach (var anchor in _activeAnchors)
+            {
+                anchor.HasTrailingSpace = true;
+            }
+        }
+
+        public void WriteWord(string value, bool recordInAnchor = true)
+        {
+            if (value.Length == 0)
+            {
+                return;
+            }
+
+            // Walk back only across blocks that have not emitted content yet (each block transitions at most once).
+            var firstUnemitted = _blocks.Count;
+            var openBreaks = 0;
+            for (var i = _blocks.Count - 1; i >= 0; i--)
+            {
+                if (_blocks[i].HasContent)
+                {
+                    break;
+                }
+
+                firstUnemitted = i;
+                if (_blocks[i].Spec.Open > openBreaks)
+                {
+                    openBreaks = _blocks[i].Spec.Open;
+                }
+            }
+
+            var totalBreaks = Math.Max(_pendingBreaks, openBreaks);
+            if (_pendingExplicitNewlines > totalBreaks)
+            {
+                totalBreaks = _pendingExplicitNewlines;
+            }
+
+            if (_output.Length == 0)
+            {
+                _EmitLinePrefixes(emitForUnemitted: true);
+            }
+            else if (totalBreaks > 0)
+            {
+                _output.Append('\n');
+                for (var b = 1; b < totalBreaks; b++)
+                {
+                    _EmitLinePrefixes(emitForUnemitted: false);
+                    _output.Append('\n');
+                }
+
+                _EmitLinePrefixes(emitForUnemitted: true);
+            }
+            else if (_pendingSpace && _output[^1] != '\n')
+            {
+                _output.Append(' ');
+                if (recordInAnchor)
+                {
+                    foreach (var anchor in _activeAnchors)
+                    {
+                        if (anchor.Text.Length > 0)
+                        {
+                            anchor.Text.Append(' ');
+                        }
+                    }
+                }
+            }
+
+            for (var i = firstUnemitted; i < _blocks.Count; i++)
+            {
+                _blocks[i].HasContent = true;
+            }
+
+            _pendingBreaks = 0;
+            _pendingExplicitNewlines = 0;
+            _pendingSpace = false;
+
+            if (_activePrefixes.Count == 0 || !value.Contains('\n', StringComparison.Ordinal))
+            {
+                _output.Append(value);
+            }
+            else
+            {
+                var start = 0;
+                while (true)
+                {
+                    var relativeNl = value.AsSpan(start).IndexOf('\n');
+                    if (relativeNl < 0)
+                    {
+                        _output.Append(value, start, value.Length - start);
+                        break;
+                    }
+
+                    _output.Append(value, start, relativeNl);
+                    _output.Append('\n');
+                    _EmitLinePrefixes(emitForUnemitted: true);
+                    start += relativeNl + 1;
+                }
+            }
+
+            if (recordInAnchor)
+            {
+                foreach (var anchor in _activeAnchors)
+                {
+                    anchor.Text.Append(value);
+                    anchor.HasTrailingSpace = false;
+                }
+            }
+        }
+
+        public override string ToString() => _output.ToString().Trim('\n');
+
+        private void _EmitLinePrefixes(bool emitForUnemitted)
+        {
+            foreach (var block in _activePrefixes)
+            {
+                if (!emitForUnemitted && !block.HasContent)
+                {
+                    continue;
+                }
+
+                var prefix = block.Spec.Prefix!.Value;
+                if (!block.PrefixFirstUsed)
+                {
+                    _output.Append(prefix.First);
+                    block.PrefixFirstUsed = true;
+                }
+                else
+                {
+                    _output.Append(prefix.Rest);
+                }
+            }
+        }
+    }
+
+    private sealed class OrderedListState(Int128 next, Int128 step, int prefixLength)
+    {
+        public Int128 Next { get; set; } = next;
+
+        public Int128 Step { get; } = step;
 
         public int PrefixLength { get; } = prefixLength;
-
-        public bool Nested { get; } = nested;
     }
 
     private sealed class WalkFrame(
@@ -77,7 +336,7 @@ public static class HtmlPlainText
         IReadOnlyList<HtmlNode> children,
         bool inPre,
         bool openedBlock,
-        int textStartSegmentIndex,
+        bool openedAnchor,
         OrderedListState? orderedList
     )
     {
@@ -91,7 +350,7 @@ public static class HtmlPlainText
 
         public bool OpenedBlock { get; } = openedBlock;
 
-        public int TextStartSegmentIndex { get; } = textStartSegmentIndex;
+        public bool OpenedAnchor { get; } = openedAnchor;
 
         public OrderedListState? OrderedList { get; } = orderedList;
     }
@@ -108,6 +367,7 @@ public static class HtmlPlainText
         ["article"] = new(2, 2),
         ["aside"] = new(2, 2),
         ["blockquote"] = new(2, 2, new BlockPrefix("> ", "> ")),
+        ["body"] = new(2, 2),
         ["dd"] = new(1, 1),
         ["div"] = new(2, 2),
         ["dl"] = new(2, 2),
@@ -133,12 +393,113 @@ public static class HtmlPlainText
         ["tr"] = new(1, 1),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
+    private static readonly FrozenSet<string> _ListScopeBarriers = FrozenSet.ToFrozenSet(
+        [
+            "ul",
+            "ol",
+            "dl",
+            "table",
+            "tbody",
+            "thead",
+            "tfoot",
+            "tr",
+            "td",
+            "th",
+            "caption",
+            "body",
+            "html",
+            "template",
+            "svg",
+            "math",
+        ],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _TableCellScopeBarriers = FrozenSet.ToFrozenSet(
+        ["tr", "tbody", "thead", "tfoot", "table", "caption", "body", "html", "template", "svg", "math"],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _TableRowScopeBarriers = FrozenSet.ToFrozenSet(
+        ["tbody", "thead", "tfoot", "table", "caption", "body", "html", "template", "svg", "math"],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _TableScopeBarriers = FrozenSet.ToFrozenSet(
+        ["table", "body", "html", "template", "svg", "math"],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _ParagraphScopeBarriers = FrozenSet.ToFrozenSet(
+        [
+            "ul",
+            "ol",
+            "li",
+            "dl",
+            "dt",
+            "dd",
+            "table",
+            "tbody",
+            "thead",
+            "tfoot",
+            "tr",
+            "td",
+            "th",
+            "caption",
+            "div",
+            "blockquote",
+            "section",
+            "article",
+            "aside",
+            "header",
+            "footer",
+            "main",
+            "nav",
+            "form",
+            "body",
+            "html",
+            "template",
+            "svg",
+            "math",
+        ],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _BlockEndTagBarriers = FrozenSet.ToFrozenSet(
+        ["table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption", "body", "html", "template", "svg", "math"],
+        StringComparer.Ordinal
+    );
+
+    private static readonly FrozenSet<string> _InlineEndTagBarriers = FrozenSet.ToFrozenSet(
+        [
+            "ul",
+            "ol",
+            "li",
+            "dl",
+            "dt",
+            "dd",
+            "table",
+            "tbody",
+            "thead",
+            "tfoot",
+            "tr",
+            "td",
+            "th",
+            "caption",
+            "body",
+            "html",
+            "template",
+            "svg",
+            "math",
+        ],
+        StringComparer.Ordinal
+    );
+
     /// <summary>Converts rendered HTML markup into clean plain text.</summary>
     /// <param name="html">The rendered HTML document or fragment.</param>
     /// <param name="options">Optional conversion settings; defaults to <see cref="HtmlPlainTextOptions.Default"/>.</param>
     /// <returns>The derived plain-text string with LF (<c>\n</c>) line endings.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="html"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static string Convert(string html, HtmlPlainTextOptions? options = null)
     {
         Argument.IsNotNull(html);
@@ -150,13 +511,11 @@ public static class HtmlPlainText
 
         var resolvedOptions = options ?? HtmlPlainTextOptions.Default;
         var rootChildren = _BuildTree(HtmlTokenizer.Tokenize(html));
-        var body = _FindBody(rootChildren);
-        var startNodes = body?.Children ?? rootChildren;
 
-        var blocks = new List<OpenBlock> { new(new BlockSpec(0, 0)) };
+        var writer = new PlainTextWriter();
         var stack = new List<WalkFrame>
         {
-            new(body, startNodes, inPre: false, openedBlock: false, textStartSegmentIndex: 0, orderedList: null),
+            new(parent: null, rootChildren, inPre: false, openedBlock: false, openedAnchor: false, orderedList: null),
         };
 
         while (stack.Count > 0)
@@ -165,16 +524,16 @@ public static class HtmlPlainText
             if (frame.Index >= frame.Children.Count)
             {
                 stack.RemoveAt(stack.Count - 1);
-                _ExitElement(frame, blocks, resolvedOptions);
+                _ExitElement(frame, writer);
                 continue;
             }
 
             var node = frame.Children[frame.Index];
             frame.Index++;
-            _EnterNode(node, frame, stack, blocks, resolvedOptions);
+            _EnterNode(node, frame, stack, writer, resolvedOptions);
         }
 
-        return string.Concat(blocks[0].Segments).Trim('\n');
+        return writer.ToString();
     }
 
     private static List<HtmlNode> _BuildTree(List<HtmlToken> tokens)
@@ -211,9 +570,15 @@ public static class HtmlPlainText
                 case HtmlTokenKind.EndTag:
                     for (var i = openElements.Count - 1; i >= 1; i--)
                     {
-                        if (string.Equals(openElements[i].TagName, token.Value, StringComparison.Ordinal))
+                        var openTag = openElements[i].TagName!;
+                        if (string.Equals(openTag, token.Value, StringComparison.Ordinal))
                         {
                             openElements.RemoveRange(i, openElements.Count - i);
+                            break;
+                        }
+
+                        if (_IsEndTagBarrier(openTag, token.Value))
+                        {
                             break;
                         }
                     }
@@ -235,52 +600,105 @@ public static class HtmlPlainText
             return;
         }
 
-        var currentTag = openElements[^1].TagName;
-        if (
-            (incomingTag is "li" && currentTag is "li")
-            || (currentTag is "p" && (incomingTag is "p" or "ul" or "ol" || _TagBlocks.ContainsKey(incomingTag)))
-            || (incomingTag is "dt" or "dd" && currentTag is "dt" or "dd")
-            || (incomingTag is "td" or "th" && currentTag is "td" or "th")
-            || (incomingTag is "tr" && currentTag is "tr" or "td" or "th")
-        )
+        if (incomingTag is "li")
         {
-            openElements.RemoveAt(openElements.Count - 1);
-            if (incomingTag is "tr" && openElements.Count > 1 && openElements[^1].TagName is "tr")
+            if (!_CloseUpTo(openElements, static tag => tag is "li", _ListScopeBarriers))
             {
-                openElements.RemoveAt(openElements.Count - 1);
+                _CloseUpTo(openElements, static tag => tag is "p", _ParagraphScopeBarriers);
             }
+
+            return;
+        }
+
+        if (incomingTag is "dt" or "dd")
+        {
+            if (!_CloseUpTo(openElements, static tag => tag is "dt" or "dd", _ListScopeBarriers))
+            {
+                _CloseUpTo(openElements, static tag => tag is "p", _ParagraphScopeBarriers);
+            }
+
+            return;
+        }
+
+        if (incomingTag is "td" or "th")
+        {
+            _CloseUpTo(openElements, static tag => tag is "td" or "th", _TableCellScopeBarriers);
+            return;
+        }
+
+        if (incomingTag is "tr")
+        {
+            _CloseUpTo(openElements, static tag => tag is "tr", _TableRowScopeBarriers);
+            return;
+        }
+
+        if (incomingTag is "tbody" or "thead" or "tfoot")
+        {
+            _CloseUpTo(openElements, static tag => tag is "tbody" or "thead" or "tfoot", _TableScopeBarriers);
+            return;
+        }
+
+        if (incomingTag is "p" or "ul" or "ol" || _TagBlocks.ContainsKey(incomingTag))
+        {
+            _CloseUpTo(openElements, static tag => tag is "p", _ParagraphScopeBarriers);
         }
     }
 
-    private static HtmlNode? _FindBody(IReadOnlyList<HtmlNode> nodes)
+    private static bool _CloseUpTo(List<HtmlNode> openElements, Func<string, bool> isTarget, FrozenSet<string> barriers)
     {
-        foreach (var node in nodes)
+        for (var i = openElements.Count - 1; i >= 1; i--)
         {
-            if (node.TagName is "body")
+            var tag = openElements[i].TagName!;
+            if (isTarget(tag))
             {
-                return node;
+                openElements.RemoveRange(i, openElements.Count - i);
+                return true;
             }
 
-            if (node.TagName is "html" && node.Children is not null)
+            if (barriers.Contains(tag))
             {
-                foreach (var child in node.Children)
-                {
-                    if (child.TagName is "body")
-                    {
-                        return child;
-                    }
-                }
+                return false;
             }
         }
 
-        return null;
+        return false;
+    }
+
+    private static bool _IsEndTagBarrier(string openTag, string endTag)
+    {
+        return endTag switch
+        {
+            "html" => false,
+            "body" => openTag is "html",
+            "table" => openTag is "body" or "html" or "template" or "svg" or "math",
+            "tbody" or "thead" or "tfoot" => _TableScopeBarriers.Contains(openTag),
+            "tr" => _TableRowScopeBarriers.Contains(openTag),
+            "td" or "th" => _TableCellScopeBarriers.Contains(openTag),
+            "ol" or "ul" or "dl" => openTag
+                is "table"
+                    or "tbody"
+                    or "thead"
+                    or "tfoot"
+                    or "tr"
+                    or "td"
+                    or "th"
+                    or "caption"
+                    or "body"
+                    or "html"
+                    or "template"
+                    or "svg"
+                    or "math",
+            "li" or "dt" or "dd" => _ListScopeBarriers.Contains(openTag),
+            _ when _TagBlocks.ContainsKey(endTag) => _BlockEndTagBarriers.Contains(openTag),
+            _ => _InlineEndTagBarriers.Contains(openTag),
+        };
     }
 
     private static void _EnterNode(
         HtmlNode node,
         WalkFrame frame,
         List<WalkFrame> stack,
-        List<OpenBlock> blocks,
+        PlainTextWriter writer,
         HtmlPlainTextOptions options
     )
     {
@@ -292,12 +710,12 @@ public static class HtmlPlainText
                 var normalized = decoded.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
                 if (normalized.Length > 0)
                 {
-                    _WriteWord(blocks[^1], normalized);
+                    writer.WriteWord(normalized);
                 }
             }
             else
             {
-                _WriteCollapsedText(blocks[^1], decoded);
+                _WriteCollapsedText(writer, decoded);
             }
 
             return;
@@ -317,7 +735,7 @@ public static class HtmlPlainText
                 var alt = node.GetAttribute("alt");
                 if (!string.IsNullOrWhiteSpace(alt))
                 {
-                    _WriteCollapsedText(blocks[^1], alt);
+                    _WriteCollapsedText(writer, alt);
                 }
             }
 
@@ -341,42 +759,76 @@ public static class HtmlPlainText
         else if (tagName is "ol")
         {
             var nested = parentTag is "li";
-            var startAttr = node.GetAttribute("start");
-            var start = int.TryParse(startAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-                ? parsed
-                : 1;
+            var reversed = node.HasAttribute("reversed");
+            Int128 step = reversed ? -1 : 1;
 
             var itemCount = 0;
             if (node.Children is not null)
             {
                 foreach (var child in node.Children)
                 {
-                    if (child.TagName is "li")
+                    if (child.TagName is "li" && !_ShouldSkipElement(child))
                     {
                         itemCount++;
                     }
                 }
             }
 
+            var startAttr = node.GetAttribute("start")?.Trim();
+            Int128 start =
+                long.TryParse(startAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed
+                : reversed ? itemCount
+                : 1;
+
             var prefixLength = 0;
-            for (var n = start; n < start + itemCount; n++)
+            var current = start;
+            if (node.Children is not null)
             {
-                var prefix = $"{n.ToString(CultureInfo.InvariantCulture)}. ";
-                if (prefix.Length > prefixLength)
+                foreach (var child in node.Children)
                 {
-                    prefixLength = prefix.Length;
+                    if (child.TagName is not "li" || _ShouldSkipElement(child))
+                    {
+                        continue;
+                    }
+
+                    var valueAttr = child.GetAttribute("value")?.Trim();
+                    var ordinal = long.TryParse(
+                        valueAttr,
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture,
+                        out var parsedValue
+                    )
+                        ? (Int128)parsedValue
+                        : current;
+
+                    var len = ordinal.ToString(CultureInfo.InvariantCulture).Length + 2;
+                    if (len > prefixLength)
+                    {
+                        prefixLength = len;
+                    }
+
+                    current = ordinal + step;
                 }
             }
 
             var breaks = nested ? 1 : 2;
             blockSpec = new BlockSpec(breaks, breaks);
-            orderedList = new OrderedListState(start, prefixLength, nested);
+            orderedList = new OrderedListState(start, step, prefixLength);
         }
         else if (tagName is "li" && parentTag is "ol" && frame.OrderedList is not null)
         {
             var list = frame.OrderedList;
-            var prefix = $"{list.Next.ToString(CultureInfo.InvariantCulture)}. ".PadRight(list.PrefixLength);
-            list.Next++;
+            var valueAttr = node.GetAttribute("value")?.Trim();
+            var ordinal = long.TryParse(
+                valueAttr,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var parsedValue
+            )
+                ? (Int128)parsedValue
+                : list.Next;
+            var prefix = $"{ordinal.ToString(CultureInfo.InvariantCulture)}. ".PadRight(list.PrefixLength);
+            list.Next = ordinal + list.Step;
             blockSpec = new BlockSpec(1, 1, new BlockPrefix(prefix, new string(' ', list.PrefixLength)));
         }
         else if (tagName is "li")
@@ -386,21 +838,30 @@ public static class HtmlPlainText
 
         if (blockSpec is { } openedSpec)
         {
-            blocks.Add(new OpenBlock(openedSpec));
+            writer.OpenBlock(openedSpec);
+        }
+
+        var openedAnchor = false;
+        if (tagName is "a" && options.PreserveLinks)
+        {
+            var rawHref = node.GetAttribute("href")?.Trim() ?? string.Empty;
+            if (rawHref.Length > 0 && !rawHref.StartsWith('#', StringComparison.Ordinal))
+            {
+                writer.EnterAnchor(rawHref, _NormalizeDisplayHref(rawHref));
+                openedAnchor = true;
+            }
         }
 
         if (tagName is "hr")
         {
             if (!string.IsNullOrEmpty(options.DividerText))
             {
-                _WriteWord(blocks[^1], options.DividerText);
+                writer.WriteWord(options.DividerText);
             }
         }
         else if (tagName is "br")
         {
-            var top = blocks[^1];
-            top.PendingSpace = false;
-            top.Segments.Add("\n");
+            writer.WriteLineBreak();
         }
 
         stack.Add(
@@ -409,148 +870,76 @@ public static class HtmlPlainText
                 node.Children ?? [],
                 frame.InPre || tagName is "pre",
                 blockSpec.HasValue,
-                blocks[^1].Segments.Count,
+                openedAnchor,
                 orderedList
             )
         );
     }
 
-    private static void _ExitElement(WalkFrame frame, List<OpenBlock> blocks, HtmlPlainTextOptions options)
+    private static void _ExitElement(WalkFrame frame, PlainTextWriter writer)
     {
-        var element = frame.Parent;
-        if (element is null)
+        if (frame.OpenedAnchor)
         {
-            return;
-        }
-
-        if (element.TagName is "a" && options.PreserveLinks)
-        {
-            var rawHref = element.GetAttribute("href")?.Trim() ?? string.Empty;
-            if (rawHref.Length > 0 && !rawHref.StartsWith('#', StringComparison.Ordinal))
-            {
-                var displayHref = _NormalizeDisplayHref(rawHref);
-                var top = blocks[^1];
-                var anchorText = _JoinSegmentsFrom(top.Segments, frame.TextStartSegmentIndex).Trim();
-
-                if (anchorText.Length == 0)
-                {
-                    _WriteWord(top, displayHref);
-                }
-                else if (
-                    !string.Equals(anchorText, displayHref, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(anchorText, rawHref, StringComparison.OrdinalIgnoreCase)
-                )
-                {
-                    top.PendingSpace = true;
-                    _WriteWord(top, $"({displayHref})");
-                }
-            }
+            writer.ExitAnchor();
         }
 
         if (frame.OpenedBlock)
         {
-            _CloseBlock(blocks);
+            writer.CloseBlock();
         }
     }
 
-    private static void _CloseBlock(List<OpenBlock> blocks)
-    {
-        var child = blocks[^1];
-        blocks.RemoveAt(blocks.Count - 1);
-        var parent = blocks[^1];
-
-        var content = string.Concat(child.Segments);
-
-        if (child.Spec.Prefix is { } prefix)
-        {
-            var trimmed = content.Trim('\n');
-            content =
-                trimmed.Length > 0
-                    ? prefix.First + trimmed.Replace("\n", $"\n{prefix.Rest}", StringComparison.Ordinal)
-                    : string.Empty;
-        }
-
-        if (content.Length == 0)
-        {
-            parent.Stash = Math.Max(parent.Stash, child.Stash);
-            return;
-        }
-
-        var breaks = Math.Max(parent.Stash, child.Leading);
-        if (parent.Segments.Count > 0)
-        {
-            if (breaks > 0)
-            {
-                parent.Segments.Add(new string('\n', breaks));
-            }
-
-            parent.Segments.Add(content);
-        }
-        else
-        {
-            parent.Segments.Add(content);
-            parent.Leading = Math.Max(parent.Leading, breaks);
-        }
-
-        parent.Stash = Math.Max(child.Stash, child.Spec.Close);
-    }
-
-    private static void _WriteWord(OpenBlock block, string value)
-    {
-        if (block.Stash > 0)
-        {
-            block.Segments.Add(new string('\n', block.Stash));
-        }
-        else if (
-            block.PendingSpace
-            && block.Segments.Count > 0
-            && !block.Segments[^1].EndsWith('\n', StringComparison.Ordinal)
-        )
-        {
-            block.Segments.Add(" ");
-        }
-
-        block.Stash = 0;
-        block.PendingSpace = false;
-        block.Segments.Add(value);
-    }
-
-    private static void _WriteCollapsedText(OpenBlock block, string text)
+    private static void _WriteCollapsedText(PlainTextWriter writer, string text)
     {
         var i = 0;
         var length = text.Length;
 
         while (i < length)
         {
-            if (_IsCollapsibleWhitespace(text[i]))
+            var ch = text[i];
+            if (ch == '\u200B')
+            {
+                // Strip zero-width space wrap hints without introducing visible spaces inside words, URLs, or codes.
+                i++;
+                continue;
+            }
+
+            if (_IsCollapsibleWhitespace(ch))
             {
                 while (i < length && _IsCollapsibleWhitespace(text[i]))
                 {
                     i++;
                 }
 
-                block.PendingSpace = true;
+                writer.WriteSpace();
             }
             else
             {
                 var wordStart = i;
-                while (i < length && !_IsCollapsibleWhitespace(text[i]))
+                while (i < length && !_IsCollapsibleWhitespace(text[i]) && text[i] != '\u200B')
                 {
                     i++;
                 }
 
-                _WriteWord(block, text[wordStart..i]);
+                writer.WriteWord(text[wordStart..i]);
             }
         }
     }
 
-    private static bool _IsCollapsibleWhitespace(char ch) =>
-        ch is ' ' or '\t' or '\n' or '\r' or '\f' or '\u00A0' or '\u200B';
+    private static bool _IsCollapsibleWhitespace(char ch) => ch is ' ' or '\t' or '\n' or '\r' or '\f' or '\u00A0';
 
     private static bool _ShouldSkipElement(HtmlNode node)
     {
         var skipAttr = node.GetAttribute("data-skip-in-text");
         if (string.Equals(skipAttr?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (
+            node.TryGetAttribute("hidden", out var hiddenValue)
+            && !string.Equals(hiddenValue.Trim(), "until-found", StringComparison.OrdinalIgnoreCase)
+        )
         {
             return true;
         }
@@ -566,25 +955,16 @@ public static class HtmlPlainText
 
     private static bool _HasHiddenInlineStyle(string style)
     {
-        foreach (var rawDeclaration in style.Split(';'))
+        foreach (var declaration in CssScanner.ParseDeclarations(style))
         {
-            var colon = rawDeclaration.IndexOf(':', StringComparison.Ordinal);
-            if (colon <= 0)
-            {
-                continue;
-            }
-
-            var property = rawDeclaration[..colon].Trim();
-            var value = rawDeclaration[(colon + 1)..].Trim();
-
             if (
                 (
-                    string.Equals(property, "display", StringComparison.OrdinalIgnoreCase)
-                    && _ValueStartsWithKeyword(value, "none")
+                    string.Equals(declaration.Property, "display", StringComparison.OrdinalIgnoreCase)
+                    && _ValueStartsWithKeyword(declaration.Value, "none")
                 )
                 || (
-                    string.Equals(property, "mso-hide", StringComparison.OrdinalIgnoreCase)
-                    && _ValueStartsWithKeyword(value, "all")
+                    string.Equals(declaration.Property, "mso-hide", StringComparison.OrdinalIgnoreCase)
+                    && _ValueStartsWithKeyword(declaration.Value, "all")
                 )
             )
             {
@@ -624,21 +1004,5 @@ public static class HtmlPlainText
         }
 
         return href;
-    }
-
-    private static string _JoinSegmentsFrom(List<string> segments, int startIndex)
-    {
-        if (startIndex >= segments.Count)
-        {
-            return string.Empty;
-        }
-
-        var sb = new StringBuilder();
-        for (var i = startIndex; i < segments.Count; i++)
-        {
-            sb.Append(segments[i]);
-        }
-
-        return sb.ToString();
     }
 }

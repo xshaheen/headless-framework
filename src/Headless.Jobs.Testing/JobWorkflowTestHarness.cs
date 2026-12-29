@@ -14,7 +14,6 @@ namespace Headless.Jobs.Testing;
 /// Deterministic in-process test harness for Headless Jobs workflows. Runs the real in-memory scheduler, middleware
 /// pipeline, retry pipeline, step results, and checkpoints under a controllable <see cref="FakeTimeProvider"/>.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowTestHarness : IAsyncDisposable
 {
     private readonly ServiceProvider _serviceProvider;
@@ -531,8 +530,17 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
             foreach (var job in started)
             {
                 JobsExecutionContext.CacheFunctionReferences(job, _functionRegistry);
-                var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
-                _lifecycleHook.TrackExecution(job.JobId, executionTask);
+                _lifecycleHook.BeginTrackExecution(job.JobId);
+                try
+                {
+                    var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
+                    _lifecycleHook.AttachExecutionTask(job.JobId, executionTask);
+                }
+                catch
+                {
+                    _lifecycleHook.CancelPendingExecution(job.JobId);
+                    throw;
+                }
             }
         }
     }

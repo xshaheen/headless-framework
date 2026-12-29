@@ -24,7 +24,6 @@ namespace Tests;
 /// gets its own instance of this fixture, and so its own database on the shared server, which lets the collections
 /// below run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public class SqlServerJobsCoordinationFixture
     : HeadlessSqlServerFixture,

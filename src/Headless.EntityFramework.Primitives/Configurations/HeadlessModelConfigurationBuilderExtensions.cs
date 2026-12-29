@@ -75,7 +75,6 @@ public static class HeadlessModelConfigurationBuilderExtensions
     /// <c>"Microsoft.EntityFrameworkCore.SqlServer"</c>, or <c>"Microsoft.EntityFrameworkCore.Sqlite"</c>.
     /// </param>
     /// <returns>The configuration builder, for chaining.</returns>
-    [PublicAPI]
     public static ModelConfigurationBuilder AddHeadlessLocalizedText(
         this ModelConfigurationBuilder configurationBuilder,
         string? providerName

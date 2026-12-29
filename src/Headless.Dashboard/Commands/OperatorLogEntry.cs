@@ -4,15 +4,14 @@ namespace Headless.Dashboard;
 
 /// <summary>One operator-log entry: who ran which command, through which channel, on what, why, and with what outcome.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record OperatorLogEntry
 {
     /// <summary>Gets when the shell wrote the entry, by the registered <see cref="TimeProvider"/>.</summary>
     public required DateTimeOffset Timestamp { get; init; }
 
     /// <summary>
-    /// Gets the operator: the session's name-identifier claim, else its name, else <c>anonymous</c> when the dashboard
-    /// runs without authentication.
+    /// Gets the operator: the session's name, else its name-identifier claim, else its JWT <c>sub</c> claim, else
+    /// <c>anonymous</c> when none is present or the dashboard runs without authentication.
     /// </summary>
     public required string Actor { get; init; }
 
@@ -71,7 +70,6 @@ public sealed record OperatorLogEntry
 }
 
 /// <summary>What an operator-log entry records.</summary>
-[PublicAPI]
 public enum OperatorLogAction
 {
     /// <summary>A command run over the ids the call named.</summary>

@@ -19,6 +19,7 @@ internal static class HtmlRenderingGuards
         ')',
         '<',
         '>',
+        '\\',
         '\r',
         '\n',
     ]);
@@ -27,8 +28,39 @@ internal static class HtmlRenderingGuards
     {
         Argument.IsNotNullOrWhiteSpace(value, paramName);
 
+        var openQuote = '\0';
+        foreach (var ch in value)
+        {
+            if (ch is < (char)0x20 or (char)0x7F)
+            {
+                throw new ArgumentException(
+                    $"Parameter '{paramName}' must not contain ASCII control characters.",
+                    paramName
+                );
+            }
+
+            if (openQuote == '\0')
+            {
+                if (ch is '\'' or '"')
+                {
+                    openQuote = ch;
+                }
+            }
+            else if (ch == openQuote)
+            {
+                openQuote = '\0';
+            }
+        }
+
+        if (openQuote != '\0')
+        {
+            throw new ArgumentException($"Parameter '{paramName}' contains an unbalanced quote.", paramName);
+        }
+
         if (
             value.AsSpan().ContainsAny(_ForbiddenCssValueChars)
+            || value.Contains("/*", StringComparison.Ordinal)
+            || value.Contains("*/", StringComparison.Ordinal)
             || value.Contains("url(", StringComparison.OrdinalIgnoreCase)
             || value.Contains("expression(", StringComparison.OrdinalIgnoreCase)
             || value.Contains("</style", StringComparison.OrdinalIgnoreCase)
@@ -278,6 +310,8 @@ internal static class HtmlRenderingGuards
 
         if (
             trimmed.AsSpan().ContainsAny(_ForbiddenFontNameChars)
+            || trimmed.Contains("/*", StringComparison.Ordinal)
+            || trimmed.Contains("*/", StringComparison.Ordinal)
             || trimmed.Contains("url(", StringComparison.OrdinalIgnoreCase)
             || trimmed.Contains("expression(", StringComparison.OrdinalIgnoreCase)
             || trimmed.Contains("</style", StringComparison.OrdinalIgnoreCase)

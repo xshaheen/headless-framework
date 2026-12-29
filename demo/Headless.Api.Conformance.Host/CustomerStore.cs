@@ -10,6 +10,9 @@ namespace ConformanceHost;
 /// <summary>Customers held in memory, each with a version its writes are conditional on.</summary>
 public sealed class CustomerStore
 {
+    /// <summary>The code of the error every read of a missing customer throws.</summary>
+    public const string NotFoundCode = "customer:not_found";
+
     private readonly ConcurrentDictionary<Guid, CustomerView> _customers = new();
     private readonly Lock _writeLock = new();
 
@@ -27,7 +30,8 @@ public sealed class CustomerStore
         return customer;
     }
 
-    public CustomerView Get(Guid id) => _customers.GetValueOrDefault(id) ?? throw Error.NotFound("Customer", id);
+    public CustomerView Get(Guid id) =>
+        _customers.GetValueOrDefault(id) ?? throw Error.NotFound(NotFoundCode, "The customer does not exist.");
 
     public CustomerPage List(ListCustomers query)
     {

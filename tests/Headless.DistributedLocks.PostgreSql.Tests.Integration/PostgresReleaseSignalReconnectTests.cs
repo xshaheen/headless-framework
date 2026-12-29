@@ -91,6 +91,22 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         await _WaitForReconnectAsync(listenerPidBeforeKill);
     }
 
+    [Fact]
+    public async Task should_allow_disposing_release_signal_more_than_once()
+    {
+        // given
+        var keyPrefix = $"dispose-twice:{Faker.Random.AlphaNumeric(6)}:";
+        await using var provider = _CreateProvider(keyPrefix, pollingFallback: TimeSpan.FromSeconds(5));
+        var signal = (IAsyncDisposable)provider.GetRequiredService<IReleaseSignal>();
+
+        // when
+        await signal.DisposeAsync();
+        var secondDispose = async () => await signal.DisposeAsync();
+
+        // then
+        await secondDispose.Should().NotThrowAsync();
+    }
+
     // The release-signal listener backend should appear.
     private Task _WaitForListenerCountAtLeastAsync(int minimum) =>
         Eventually.UntilAsync(

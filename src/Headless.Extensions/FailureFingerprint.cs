@@ -23,7 +23,8 @@ namespace Headless;
 /// into two groups that look unrelated.
 /// </para>
 /// <para>
-/// <see cref="Compute"/> hashes the innermost exception type, after unwrapping <see cref="AggregateException"/> and
+/// <see cref="Compute"/> hashes the innermost exception type (with its type arguments and without assembly names, so a
+/// new assembly version keeps the group), after unwrapping <see cref="AggregateException"/> and
 /// <see cref="TargetInvocationException"/>, plus the top three stack frames outside <c>System.*</c> and
 /// <c>Microsoft.*</c>, each as a method full name with no line number and with compiler-generated lambda and async
 /// state-machine names reduced to the declaring method. A method that is not async but returns the task of a callee the
@@ -45,7 +46,6 @@ namespace Headless;
 /// from <see cref="ForCause"/>, one per cause, so every store groups those failures alike.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class FailureFingerprint
 {
     /// <summary>The prefix every version-1 fingerprint starts with.</summary>
@@ -68,7 +68,9 @@ public static class FailureFingerprint
         Argument.IsNotNull(exception);
 
         var innermost = _Unwrap(exception);
-        var input = new StringBuilder(innermost.GetType().FullName ?? innermost.GetType().Name);
+        // Type.ToString() formats generic type arguments without assembly names (avoiding version splits) while
+        // matching FullName for non-generic types.
+        var input = new StringBuilder(innermost.GetType().ToString());
 
         if (innermost is IHasError { Error.Code: var code })
         {

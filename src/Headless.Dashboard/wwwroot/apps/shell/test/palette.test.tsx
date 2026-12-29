@@ -78,6 +78,49 @@ describe('command palette', () => {
     await waitFor(() => expect(shell.requests.map((request) => request.path)).toContain('diag/commands/diag.requeue'))
   })
 
+  it('runs the chosen selection command when both checked rows and an open detail panel mount the same command', async () => {
+    const user = userEvent.setup()
+
+    function BulkAndDetailView() {
+      return (
+        <>
+          <h2>Runs</h2>
+          <CommandAction module="diag" command={requeue} ids={['r1', 'r2']} noun="runs" />
+          <CommandAction module="diag" command={requeue} ids={['r9']} noun="run" />
+        </>
+      )
+    }
+
+    const modules = [moduleManifest('diag', { displayName: 'Diagnostics' })]
+    const shell = renderShell(shellState(modules), {
+      path: '/diag/runs',
+      files: { ...moduleFiles(modules), [chunkUrl('diag', 'runs')]: { default: BulkAndDetailView } },
+      api: (request) => {
+        if (request.path === 'diag/commands/diag.requeue') {
+          const body = request.body as { ids: string[] }
+          return { rows: body.ids.map((id) => ({ id, outcome: 'done' })) }
+        }
+
+        return emptyAggregates(request)
+      },
+    })
+
+    await screen.findByRole('heading', { name: 'Runs' })
+    await user.keyboard('{Meta>}k{/Meta}')
+
+    const palette = await screen.findByRole('dialog', { name: 'Command palette' })
+    const items = within(palette).getAllByRole('menuitem', { name: /Requeue/ })
+    const single = items.find((item) => !item.textContent?.includes('2 runs'))!
+    expect(single).toBeTruthy()
+
+    await user.click(single)
+
+    await waitFor(() => {
+      const ran = shell.requests.find((request) => request.path === 'diag/commands/diag.requeue')
+      expect((ran?.body as { ids?: string[] } | undefined)?.ids).toEqual(['r9'])
+    })
+  })
+
   it('finds a sidebar entry by its label and goes there', async () => {
     const user = userEvent.setup()
     const modules = [moduleManifest('diag', { displayName: 'Diagnostics' })]

@@ -10,7 +10,6 @@ namespace Headless.Testing.Order;
 /// order by method name. Apply with <c>[TestCaseOrderer(typeof(AlphaTestsOrderer))]</c> on a
 /// test class to make test execution order deterministic and predictable.
 /// </summary>
-[PublicAPI]
 public sealed class AlphaTestsOrderer : ITestCaseOrderer
 {
     /// <summary>

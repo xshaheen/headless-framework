@@ -138,9 +138,12 @@ internal static class FcmFailureClassifier
             or ErrorCode.Aborted
             or ErrorCode.Conflict => FcmFailureKind.ServerError,
             // UNKNOWN or CANCELLED with an answer: fall back to the HTTP status class.
-            _ => exception.HttpResponse is { StatusCode: >= HttpStatusCode.InternalServerError }
-                ? FcmFailureKind.ServerError
-                : FcmFailureKind.Payload,
+            _ => exception.HttpResponse?.StatusCode switch
+            {
+                >= HttpStatusCode.InternalServerError or HttpStatusCode.RequestTimeout => FcmFailureKind.ServerError,
+                < HttpStatusCode.BadRequest => FcmFailureKind.Transport,
+                _ => FcmFailureKind.Payload,
+            },
         };
     }
 

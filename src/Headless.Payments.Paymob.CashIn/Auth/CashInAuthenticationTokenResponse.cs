@@ -6,7 +6,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// The response from the Paymob authentication endpoint, containing the bearer token used to
 /// authorise subsequent API requests.
 /// </summary>
-[PublicAPI]
 public sealed class CashInAuthenticationTokenResponse
 {
     /// <summary>The bearer token to supply in the <c>Authorization</c> header of Paymob API requests.</summary>

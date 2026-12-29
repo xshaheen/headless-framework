@@ -73,8 +73,7 @@ public static class PaymobTransactionResponseCodes
     public const int HonourWithIdentification = 8;
 
     /// <summary>
-    /// The Cardholders issuer has indicated there is a problem with the card number.
-    /// The Cardholder should contact their bank and/or use an alternate payment method.
+    /// Request in progress (ISO 8583 code 09). The previous request is still being processed by the issuer or acquirer.
     /// </summary>
     public const int RequestInProgress = 9;
 
@@ -115,7 +114,7 @@ public static class PaymobTransactionResponseCodes
     public const int NoIssuer = 15;
 
     /// <summary>
-    /// An unspecified bank error has occurred. The Cardholder should attempt to process the transaction again.
+    /// Approved, update track 3 (ISO 8583 approval code 16). The transaction was approved.
     /// </summary>
     public const int ApprovedUpdateTrack3 = 16;
 

@@ -45,7 +45,7 @@ internal sealed class IdentityEncryptedTotpCredentialVerifier<TUser>(
 
         return IdentitySecondFactorHelper.VerifyAsync(
             credential.SubjectId,
-            resolvedUserId =>
+            (_, resolvedUserId) =>
                 _innerVerifier.VerifyAsync(
                     new TotpCredential { SubjectId = resolvedUserId, Code = credential.Code },
                     context,
@@ -99,7 +99,7 @@ internal sealed class IdentityRecoveryCodeCredentialVerifier<TUser>(
 
         return IdentitySecondFactorHelper.VerifyAsync(
             credential.SubjectId,
-            resolvedUserId =>
+            (_, resolvedUserId) =>
                 _innerVerifier.VerifyAsync(
                     new RecoveryCodeCredential { SubjectId = resolvedUserId, Code = credential.Code },
                     context,
@@ -119,7 +119,7 @@ internal static class IdentitySecondFactorHelper
 {
     public static async Task<CredentialVerificationResult> VerifyAsync<TUser>(
         string subjectId,
-        Func<string, Task<CredentialVerificationResult>> verifyCore,
+        Func<TUser, string, Task<CredentialVerificationResult>> verifyCore,
         UserManager<TUser> userManager,
         IIdentitySubjectMapper<TUser> subjectMapper,
         TimeProvider timeProvider,
@@ -138,7 +138,7 @@ internal static class IdentitySecondFactorHelper
 
         if (userManager.SupportsUserLockout && await userManager.IsLockedOutAsync(user).ConfigureAwait(false))
         {
-            var retryAfter = await _GetRetryAfterAsync(userManager, user, timeProvider).ConfigureAwait(false);
+            var retryAfter = await GetRetryAfterAsync(userManager, user, timeProvider).ConfigureAwait(false);
             return CredentialVerificationResult.Failure(
                 CredentialVerificationFailureReason.LockedOut,
                 retryAfter: retryAfter
@@ -151,7 +151,7 @@ internal static class IdentitySecondFactorHelper
         }
 
         var resolvedUserId = await userManager.GetUserIdAsync(user).ConfigureAwait(false);
-        var coreResult = await verifyCore(resolvedUserId).ConfigureAwait(false);
+        var coreResult = await verifyCore(user, resolvedUserId).ConfigureAwait(false);
 
         if (!coreResult.Succeeded || coreResult.Subject is null)
         {
@@ -165,7 +165,7 @@ internal static class IdentitySecondFactorHelper
 
                 if (await userManager.IsLockedOutAsync(user).ConfigureAwait(false))
                 {
-                    var retryAfter = await _GetRetryAfterAsync(userManager, user, timeProvider).ConfigureAwait(false);
+                    var retryAfter = await GetRetryAfterAsync(userManager, user, timeProvider).ConfigureAwait(false);
                     return CredentialVerificationResult.Failure(
                         CredentialVerificationFailureReason.LockedOut,
                         retryAfter: retryAfter
@@ -191,7 +191,7 @@ internal static class IdentitySecondFactorHelper
         return CredentialVerificationResult.Success(mapped);
     }
 
-    private static async Task<TimeSpan?> _GetRetryAfterAsync<TUser>(
+    internal static async Task<TimeSpan?> GetRetryAfterAsync<TUser>(
         UserManager<TUser> userManager,
         TUser user,
         TimeProvider timeProvider

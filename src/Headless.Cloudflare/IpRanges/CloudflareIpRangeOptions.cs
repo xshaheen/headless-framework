@@ -10,7 +10,6 @@ namespace Headless.Cloudflare;
 /// compiled into the package and makes no network call; <see cref="EnableBackgroundRefresh"/> opts into fetching
 /// Cloudflare's <c>/client/v4/ips</c> list in the background.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CloudflareIpRangeOptions
 {

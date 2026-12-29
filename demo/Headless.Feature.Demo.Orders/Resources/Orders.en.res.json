@@ -1,0 +1,16 @@
+{
+  "name": "Order",
+  "namespace": "Shop.Orders",
+  "prefix": "orders",
+  "errors": {
+    "not_found": {
+      "not_found": "The order was not found."
+    },
+    "conflict": {
+      "duplicate_reference": "An order with this reference already exists."
+    },
+    "validation": {
+      "quantity_over_limit": "An order cannot have more than {@limit} items."
+    }
+  }
+}

@@ -22,7 +22,6 @@ namespace Headless.Messaging.Transport;
 /// as default interface methods with a behavior-preserving fallback.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IReplyTransport
 {
     /// <summary>

@@ -288,6 +288,182 @@ public sealed class AmazonSnsBusTransportTests : TestBase
         await _sns.ReceivedWithAnyArgs(1).PublishAsync((PublishRequest)null!, AbortToken);
     }
 
+    [Fact]
+    public async Task should_retry_topic_lookup_after_sole_waiter_cancels_and_lookup_faults()
+    {
+        await using var transport = _CreateTransport();
+        var firstLookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstLookup = new TaskCompletionSource<Topic?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+
+        _sns.FindTopicAsync("bus-orders")
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    firstLookupStarted.TrySetResult();
+                    return firstLookup.Task;
+                }
+
+                return Task.FromResult<Topic?>(new Topic { TopicArn = $"{_ArnPrefix}bus-orders" });
+            });
+
+        using var firstCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var firstSend = transport.SendAsync(_CreateMessage("orders"), firstCts.Token);
+        await firstLookupStarted.Task.WaitAsync(AbortToken);
+        transport.TryGetInFlightLookupTask("bus-orders", out var inFlightLookup).Should().BeTrue();
+
+        await firstCts.CancelAsync();
+        await FluentActions.Awaiting(() => firstSend).Should().ThrowAsync<OperationCanceledException>();
+
+        firstLookup.SetException(new AmazonSimpleNotificationServiceException("Transient SNS failure"));
+
+        // Wait deterministically for the in-flight lookup's eviction and fault completion before retrying.
+        await FluentActions
+            .Awaiting(() => inFlightLookup!.WaitAsync(AbortToken))
+            .Should()
+            .ThrowAsync<AmazonSimpleNotificationServiceException>();
+
+        var second = await transport.SendAsync(_CreateMessage("orders"), AbortToken);
+
+        second.Succeeded.Should().BeTrue("the send failed with {0}", second.Exception);
+        await _sns.Received(2).FindTopicAsync("bus-orders");
+    }
+
+    [Fact]
+    public async Task should_clear_in_flight_topic_lookup_entries_on_success_and_cancelled_miss()
+    {
+        await using var transport = _CreateTransport();
+        var missingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var missingLookup = new TaskCompletionSource<Topic?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _sns.FindTopicAsync("bus-found").Returns(new Topic { TopicArn = $"{_ArnPrefix}bus-found" });
+        _sns.FindTopicAsync("bus-missing")
+            .Returns(_ =>
+            {
+                missingStarted.TrySetResult();
+                return missingLookup.Task;
+            });
+
+        var foundResult = await transport.SendAsync(_CreateMessage("found"), AbortToken);
+        foundResult.Succeeded.Should().BeTrue();
+        transport.TryGetInFlightLookupTask("bus-found", out _).Should().BeFalse();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var missingSend = transport.SendAsync(_CreateMessage("missing"), cts.Token);
+        await missingStarted.Task.WaitAsync(AbortToken);
+        transport.TryGetInFlightLookupTask("bus-missing", out var inFlightMissing).Should().BeTrue();
+
+        await cts.CancelAsync();
+        await FluentActions.Awaiting(() => missingSend).Should().ThrowAsync<OperationCanceledException>();
+
+        missingLookup.SetResult(null);
+        await inFlightMissing!.WaitAsync(AbortToken);
+
+        transport.TryGetInFlightLookupTask("bus-missing", out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(
+        "a-very-long-message-id-"
+            + "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    )]
+    [InlineData("message id with spaces")]
+    [InlineData("message-id-unicode-é")]
+    public async Task should_hash_fifo_deduplication_id_when_message_id_exceeds_aws_limits(string messageId)
+    {
+        var topicName = AwsPhysicalAddress.BusTopic("", "order.created.fifo");
+        await using var transport = _CreateTransport(cachedTopicNames: [topicName]);
+        var published = new List<PublishRequest>();
+        _sns.PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                published.Add(call.Arg<PublishRequest>());
+                return new PublishResponse { MessageId = "msg-123" };
+            });
+
+        var message = _CreateMessage("order.created.fifo", extraHeaders: [(Headers.MessageId, messageId)]);
+
+        var first = await transport.SendAsync(message, AbortToken);
+        var second = await transport.SendAsync(message, AbortToken);
+
+        first.Succeeded.Should().BeTrue();
+        second.Succeeded.Should().BeTrue();
+        published.Should().HaveCount(2);
+        var dedupId = published[0].MessageDeduplicationId;
+        dedupId.Should().StartWith("sha256:");
+        dedupId.Length.Should().BeLessThanOrEqualTo(128);
+        dedupId.Should().MatchRegex(@"^[\x21-\x7E]+$");
+        published[1].MessageDeduplicationId.Should().Be(dedupId);
+
+        var restored = JsonSerializer.Deserialize<Dictionary<string, string?>>(
+            published[0].MessageAttributes[SqsHeaderCodec.AttributeName].StringValue
+        )!;
+        restored[Headers.MessageId].Should().Be(messageId);
+    }
+
+    [Theory]
+    [InlineData("orders.fifo", "order 42", null, null)]
+    [InlineData("orders.fifo", "order-42", "other", null)]
+    [InlineData("orders", null, null, SqsHeaderCodec.AttributeName)]
+    public async Task should_permanently_reject_invalid_envelope_before_aws_calls(
+        string destination,
+        string? affinityKey,
+        string? rawGroupId,
+        string? reservedHeader
+    )
+    {
+        await using var transport = _CreateTransport(seedTopicCache: false, stubPublishSuccess: false);
+        var extra = new List<(string Key, string? Value)> { (Headers.MessageId, "message-1") };
+        if (affinityKey is not null)
+        {
+            extra.Add((Headers.RoutingAffinityKey, affinityKey));
+        }
+
+        if (rawGroupId is not null)
+        {
+            extra.Add((AwsMessagingHeaders.MessageGroupId, rawGroupId));
+        }
+
+        if (reservedHeader is not null)
+        {
+            extra.Add((reservedHeader, "{}"));
+        }
+
+        var result = await transport.SendAsync(_CreateMessage(destination, "payload", [.. extra]), AbortToken);
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
+        _sns.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_preserve_cancellation_when_disposed_during_initial_topic_listing()
+    {
+        var transport = _CreateTransport(seedTopicCache: false, stubPublishSuccess: false);
+        var listingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listingBlock = new TaskCompletionSource<ListTopicsResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        _sns.ListTopicsAsync(Arg.Any<ListTopicsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var token = call.Arg<CancellationToken>();
+                listingStarted.TrySetResult();
+                return listingBlock.Task.WaitAsync(token);
+            });
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var sendTask = transport.SendAsync(_CreateMessage("orders"), cts.Token);
+        await listingStarted.Task.WaitAsync(AbortToken);
+
+        await transport.DisposeAsync();
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => sendTask).Should().ThrowAsync<OperationCanceledException>();
+    }
+
     [Theory]
     [InlineData(Headers.RoutingAffinityKey, "tenant-a", "tenant-a")]
     [InlineData(Headers.ConsumerIdentity, "billing.invoice-projection", "default")]

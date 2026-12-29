@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <see cref="IJobScheduler.SignalAsync{T}(JobSignalKey{T},string,T,JobSignalOptions?,CancellationToken)"/>.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> properties.</remarks>
-[PublicAPI]
 public sealed record JobSignalOptions
 {
     /// <summary>

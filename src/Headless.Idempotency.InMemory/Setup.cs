@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Idempotency;
 
 /// <summary>Chooses process memory as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencyInMemory
 {
     extension(HeadlessIdempotencySetupBuilder setup)
@@ -46,9 +45,9 @@ internal sealed class InMemoryIdempotencyOptionsExtension(InMemoryIdempotencySto
     {
         // Autonomous calls run in owned units the store begins, and enlisted calls reach the store through
         // unit.Idempotency, so the unit-of-work factory must exist whether or not the host registered it.
-        services.AddProductionGuardRule(
-            ProductionGuardRules.IdempotencyInMemory,
-            "In-memory idempotency records deduplicate only the requests this process handles and disappear when it stops. Use a shared idempotency store in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.IdempotencyInMemory,
+            "In-memory idempotency records deduplicate only the requests this process handles and disappear when it stops. Use a shared idempotency store instead."
         );
         services.TryAddSingleton(TimeProvider.System);
         services.AddUnitOfWork();

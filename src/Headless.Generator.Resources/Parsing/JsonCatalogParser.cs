@@ -48,10 +48,13 @@ internal sealed class JsonParseResult(JsonNode? root, string? errorMessage, Loca
 /// </summary>
 internal sealed class JsonCatalogParser
 {
+    private const int _MaxDepth = 64;
+
     private readonly string _filePath;
     private readonly string _text;
     private readonly int[] _lineStarts;
     private int _pos;
+    private int _depth;
 
     private JsonCatalogParser(string filePath, string text)
     {
@@ -130,6 +133,30 @@ internal sealed class JsonCatalogParser
     }
 
     private bool _TryParseObject(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
+    {
+        if (_depth >= _MaxDepth)
+        {
+            return _Fail(
+                $"JSON nesting depth exceeds maximum limit of {_MaxDepth.ToString(CultureInfo.InvariantCulture)}.",
+                _CreateLocation(_pos, Math.Min(_pos + 1, _text.Length)),
+                out node,
+                out error,
+                out errorLocation
+            );
+        }
+
+        _depth++;
+        try
+        {
+            return _TryParseObjectCore(out node, out error, out errorLocation);
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    private bool _TryParseObjectCore(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
     {
         var start = _pos;
         _pos++; // '{'
@@ -280,6 +307,31 @@ internal sealed class JsonCatalogParser
 
             if (ch != '\\')
             {
+                if (char.IsHighSurrogate(ch))
+                {
+                    if (_pos >= _text.Length || !char.IsLowSurrogate(_text[_pos]))
+                    {
+                        value = null;
+                        location = null;
+                        error = "Unpaired high UTF-16 surrogate in JSON string.";
+                        errorLocation = _CreateLocation(_pos - 1, _pos);
+                        return false;
+                    }
+
+                    sb.Append(ch);
+                    sb.Append(_text[_pos++]);
+                    continue;
+                }
+
+                if (char.IsLowSurrogate(ch))
+                {
+                    value = null;
+                    location = null;
+                    error = "Unpaired low UTF-16 surrogate in JSON string.";
+                    errorLocation = _CreateLocation(_pos - 1, _pos);
+                    return false;
+                }
+
                 sb.Append(ch);
                 continue;
             }
@@ -317,34 +369,59 @@ internal sealed class JsonCatalogParser
                     sb.Append('\t');
                     break;
                 case 'u':
-                    if (_pos + 4 > _text.Length)
+                    if (!_TryReadUnicodeEscape(out var codeUnit, out error, out errorLocation))
                     {
                         value = null;
                         location = null;
-                        error = "Incomplete Unicode escape sequence in JSON string.";
-                        errorLocation = _CreateLocation(_pos - 2, _text.Length);
                         return false;
                     }
 
-                    var hex = _text.Substring(_pos, 4);
-                    if (
-                        !ushort.TryParse(
-                            hex,
-                            NumberStyles.AllowHexSpecifier,
-                            CultureInfo.InvariantCulture,
-                            out var codeUnit
-                        )
-                    )
+                    var decodedChar = (char)codeUnit;
+                    if (char.IsHighSurrogate(decodedChar))
+                    {
+                        var highStart = _pos - 6;
+                        if (_pos + 2 > _text.Length || _text[_pos] != '\\' || _text[_pos + 1] != 'u')
+                        {
+                            value = null;
+                            location = null;
+                            error = "Unpaired high UTF-16 surrogate escape in JSON string.";
+                            errorLocation = _CreateLocation(highStart, _pos);
+                            return false;
+                        }
+
+                        _pos += 2;
+                        if (!_TryReadUnicodeEscape(out var lowCodeUnit, out error, out errorLocation))
+                        {
+                            value = null;
+                            location = null;
+                            return false;
+                        }
+
+                        var lowChar = (char)lowCodeUnit;
+                        if (!char.IsLowSurrogate(lowChar))
+                        {
+                            value = null;
+                            location = null;
+                            error = "Unpaired high UTF-16 surrogate escape in JSON string.";
+                            errorLocation = _CreateLocation(highStart, _pos);
+                            return false;
+                        }
+
+                        sb.Append(decodedChar);
+                        sb.Append(lowChar);
+                        break;
+                    }
+
+                    if (char.IsLowSurrogate(decodedChar))
                     {
                         value = null;
                         location = null;
-                        error = $"Invalid Unicode escape '\\u{hex}' in JSON string.";
-                        errorLocation = _CreateLocation(_pos - 2, _pos + 4);
+                        error = "Unpaired low UTF-16 surrogate escape in JSON string.";
+                        errorLocation = _CreateLocation(_pos - 6, _pos);
                         return false;
                     }
 
-                    sb.Append((char)codeUnit);
-                    _pos += 4;
+                    sb.Append(decodedChar);
                     break;
                 default:
                     value = null;
@@ -362,7 +439,55 @@ internal sealed class JsonCatalogParser
         return false;
     }
 
+    private bool _TryReadUnicodeEscape(out ushort codeUnit, out string? error, out LocationInfo? errorLocation)
+    {
+        if (_pos + 4 > _text.Length)
+        {
+            codeUnit = 0;
+            error = "Incomplete Unicode escape sequence in JSON string.";
+            errorLocation = _CreateLocation(_pos - 2, _text.Length);
+            return false;
+        }
+
+        var hex = _text.Substring(_pos, 4);
+        if (!ushort.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out codeUnit))
+        {
+            error = $"Invalid Unicode escape '\\u{hex}' in JSON string.";
+            errorLocation = _CreateLocation(_pos - 2, _pos + 4);
+            return false;
+        }
+
+        _pos += 4;
+        error = null;
+        errorLocation = null;
+        return true;
+    }
+
     private bool _TrySkipArray(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
+    {
+        if (_depth >= _MaxDepth)
+        {
+            return _Fail(
+                $"JSON nesting depth exceeds maximum limit of {_MaxDepth.ToString(CultureInfo.InvariantCulture)}.",
+                _CreateLocation(_pos, Math.Min(_pos + 1, _text.Length)),
+                out node,
+                out error,
+                out errorLocation
+            );
+        }
+
+        _depth++;
+        try
+        {
+            return _TrySkipArrayCore(out node, out error, out errorLocation);
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    private bool _TrySkipArrayCore(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
     {
         var start = _pos;
         _pos++; // '['
@@ -462,7 +587,7 @@ internal sealed class JsonCatalogParser
             _pos++;
         }
 
-        if (_pos >= _text.Length || !char.IsDigit(_text[_pos]))
+        if (_pos >= _text.Length || !_IsAsciiDigit(_text[_pos]))
         {
             return _Fail(
                 "Invalid JSON number.",
@@ -479,7 +604,7 @@ internal sealed class JsonCatalogParser
         }
         else
         {
-            while (_pos < _text.Length && char.IsDigit(_text[_pos]))
+            while (_pos < _text.Length && _IsAsciiDigit(_text[_pos]))
             {
                 _pos++;
             }
@@ -488,7 +613,7 @@ internal sealed class JsonCatalogParser
         if (_pos < _text.Length && _text[_pos] == '.')
         {
             _pos++;
-            if (_pos >= _text.Length || !char.IsDigit(_text[_pos]))
+            if (_pos >= _text.Length || !_IsAsciiDigit(_text[_pos]))
             {
                 return _Fail(
                     "Invalid fractional part in JSON number.",
@@ -499,7 +624,7 @@ internal sealed class JsonCatalogParser
                 );
             }
 
-            while (_pos < _text.Length && char.IsDigit(_text[_pos]))
+            while (_pos < _text.Length && _IsAsciiDigit(_text[_pos]))
             {
                 _pos++;
             }
@@ -513,7 +638,7 @@ internal sealed class JsonCatalogParser
                 _pos++;
             }
 
-            if (_pos >= _text.Length || !char.IsDigit(_text[_pos]))
+            if (_pos >= _text.Length || !_IsAsciiDigit(_text[_pos]))
             {
                 return _Fail(
                     "Invalid exponent in JSON number.",
@@ -524,7 +649,7 @@ internal sealed class JsonCatalogParser
                 );
             }
 
-            while (_pos < _text.Length && char.IsDigit(_text[_pos]))
+            while (_pos < _text.Length && _IsAsciiDigit(_text[_pos]))
             {
                 _pos++;
             }
@@ -535,6 +660,8 @@ internal sealed class JsonCatalogParser
         errorLocation = null;
         return true;
     }
+
+    private static bool _IsAsciiDigit(char ch) => ch is >= '0' and <= '9';
 
     private void _SkipWhitespace()
     {

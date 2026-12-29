@@ -5,6 +5,7 @@ using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Api;
 
@@ -138,10 +139,43 @@ internal static class TenantCatalogRejectionWriter
         await Results.Problem(problemDetails).ExecuteAsync(context).ConfigureAwait(false);
     }
 
-    // The tenant identifier is malformed, not the request body, so the generic bad-request detail would
-    // contradict the error.
-    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, ErrorDescriptor error)
+    /// <summary>
+    /// Clears any partial body and representation/redirect headers written before a post-authorization rejection while
+    /// preserving <c>Vary</c> (such as <c>Vary: X-Tenant</c> stamped during tenant resolution) and any pre-stamped
+    /// <c>Access-Control-*</c> headers so rejection responses stay consistent with pre-auth rejections.
+    /// </summary>
+    public static void ClearResponsePreservingNegotiationHeaders(HttpResponse response)
     {
-        return problemDetailsCreator.BadRequest(detail: error.Description, error: error);
+        var vary = response.Headers.Vary;
+        List<KeyValuePair<string, StringValues>>? corsHeaders = null;
+
+        foreach (var header in response.Headers)
+        {
+            if (header.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase))
+            {
+                (corsHeaders ??= []).Add(header);
+            }
+        }
+
+        response.Clear();
+
+        if (vary.Count > 0)
+        {
+            response.Headers.Vary = vary;
+        }
+
+        if (corsHeaders is not null)
+        {
+            foreach (var (key, value) in corsHeaders)
+            {
+                response.Headers[key] = value;
+            }
+        }
+    }
+
+    // Leave detail unset so ProblemDetailsCreator.Normalize promotes the localized Error.Message.
+    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, Error error)
+    {
+        return problemDetailsCreator.BadRequest(error: error);
     }
 }

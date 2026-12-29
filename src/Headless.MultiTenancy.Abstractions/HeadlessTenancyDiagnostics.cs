@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.MultiTenancy;
 
 /// <summary>Severity for a tenant posture diagnostic.</summary>
-[PublicAPI]
 public enum HeadlessTenancyDiagnosticSeverity
 {
     /// <summary>Informational diagnostic.</summary>
@@ -19,7 +18,6 @@ public enum HeadlessTenancyDiagnosticSeverity
 }
 
 /// <summary>Non-PII diagnostic emitted by tenant posture validators.</summary>
-[PublicAPI]
 public sealed record HeadlessTenancyDiagnostic
 {
     /// <summary>Creates a diagnostic, validating that the seam, code, and message are non-blank.</summary>
@@ -104,7 +102,6 @@ public sealed record HeadlessTenancyDiagnostic
 /// <param name="message">The aggregate failure message.</param>
 /// <param name="diagnostics">The startup-blocking diagnostics that caused validation to fail.</param>
 /// <exception cref="ArgumentNullException"><paramref name="diagnostics"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class HeadlessTenancyValidationException(
     string message,
     IReadOnlyList<HeadlessTenancyDiagnostic> diagnostics
@@ -117,11 +114,9 @@ public sealed class HeadlessTenancyValidationException(
 /// <summary>Validation context passed to tenant posture validators.</summary>
 /// <param name="Services">The application service provider.</param>
 /// <param name="Manifest">The shared tenant posture manifest.</param>
-[PublicAPI]
 public sealed record HeadlessTenancyValidationContext(IServiceProvider Services, TenantPostureManifest Manifest);
 
 /// <summary>Validates tenant posture at host startup.</summary>
-[PublicAPI]
 public interface IHeadlessTenancyValidator
 {
     /// <summary>Validates tenant posture and returns non-PII diagnostics.</summary>

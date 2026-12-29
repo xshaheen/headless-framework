@@ -20,7 +20,6 @@ namespace Headless.UnitOfWork;
 /// or rolled back with the transaction; when they committed, the relay and the jobs poller deliver them.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkInDoubtException : InvalidOperationException
 {
     private const string _DefaultMessage =

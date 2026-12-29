@@ -38,7 +38,14 @@ internal sealed class InfiniteRetryProcessor(IProcessor inner, ILoggerFactory lo
             catch (Exception ex)
             {
                 _logger.LogProcessorFailedRetrying(ex, inner.ToString(), (long)backoff.TotalSeconds);
-                await context.WaitAsync(WithJitter(backoff)).ConfigureAwait(false);
+                try
+                {
+                    await context.WaitAsync(WithJitter(backoff)).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (context.IsStopping)
+                {
+                    break;
+                }
 
                 // Double delay for next failure, capped at MaxBackoff.
                 var nextMs = Math.Min(backoff.TotalMilliseconds * 2, _MaxBackoff.TotalMilliseconds);

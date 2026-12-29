@@ -259,7 +259,9 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(topic, MessageLanes.Queue, "1").OnQueue(queue => queue.RawPayload());
+            messaging
+                .Message(SignalTopic.FromRuntimeName<Order>(topic), MessageLanes.Queue, "1")
+                .OnQueue(queue => queue.RawPayload());
 
             if (consume)
             {

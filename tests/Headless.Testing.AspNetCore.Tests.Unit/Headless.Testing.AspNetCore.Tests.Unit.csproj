@@ -11,8 +11,20 @@
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
     <ProjectReference Include="..\..\src\Headless.Context\Headless.Context.csproj" />
     <ProjectReference Include="..\..\src\Headless.Dashboard\Headless.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Domain\Headless.Domain.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
     <ProjectReference Include="..\Headless.Testing.AspNetCore.Tests.TestHost\Headless.Testing.AspNetCore.Tests.TestHost.csproj" />
   </ItemGroup>
+  <!-- The error code check reads what the generator writes, so its tests use a generated catalog. -->
+  <ItemGroup>
+    <ProjectReference
+      Include="..\..\src\Headless.Generator.Resources\Headless.Generator.Resources.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+  <Import Project="..\..\src\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.props" />
+  <Import Project="..\..\src\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.targets" />
 </Project>

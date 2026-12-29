@@ -854,14 +854,17 @@ public sealed class ApnsPayloadWriterTests : TestBase
             );
     }
 
-    [Fact]
-    public void should_throw_when_absolute_expiration_is_not_after_the_unix_epoch()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(500)]
+    [InlineData(999)]
+    public void should_throw_when_absolute_expiration_is_not_after_the_unix_epoch(int milliseconds)
     {
         // when
-        var act = () => ApnsExpiration.At(DateTimeOffset.UnixEpoch);
+        var act = () => ApnsExpiration.At(DateTimeOffset.UnixEpoch.AddMilliseconds(milliseconds));
 
         // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]

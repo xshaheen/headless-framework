@@ -16,7 +16,6 @@ namespace Headless.OpenApi;
 /// Registers ASP.NET Core OpenAPI documents with the Headless transformers, and configures the shared Headless
 /// enrichment options.
 /// </summary>
-[PublicAPI]
 public static class SetupHeadlessOpenApi
 {
     // Marks the options instances that already carry the transformers; the table does not keep them alive.
@@ -267,6 +266,8 @@ public static class SetupHeadlessOpenApi
         // After the problem types, so it can tell a response the operation already documents from one only the tenant
         // rejection produces; with the standard problems on, the 404 is always the former.
         options.AddOperationTransformer(new TenantResolutionTransformer());
+        // After all exact-status response adders, so HttpContractMetadata response headers cover 4xx/5xx responses too.
+        options.AddOperationTransformer(new HttpContractTransformer.ResponseHeadersTransformer());
         // Last, so every exact status is already in place and the ranges cover only what the operation does not list.
         options.AddOperationTransformer(new ProblemResponseRangeTransformer());
         // Last among the operation transformers, so it also types the headers the earlier ones declared.

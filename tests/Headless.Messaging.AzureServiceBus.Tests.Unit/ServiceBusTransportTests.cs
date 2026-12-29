@@ -350,6 +350,66 @@ public sealed class ServiceBusTransportTests : TestBase
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public async Task should_permanently_reject_overlong_partition_key_before_creating_sender()
+    {
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        await using var transport = _CreateTransport(_options, pool);
+        var message = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "message-1",
+                [Headers.MessageName] = nameof(EntityCreated),
+                [AzureServiceBusMessagingHeaders.PartitionKey] = new string('p', 129),
+            },
+            "payload"u8.ToArray()
+        );
+
+        var result = await transport.SendAsync(message, AbortToken);
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
+        pool.DidNotReceive().GetSender(Arg.Any<string>());
+    }
+
+    [Fact]
+    public void should_parse_scheduled_enqueue_time_utc_as_utc_when_offset_is_omitted()
+    {
+        var withoutOffset = AzureServiceBusMessageBuilder.Build(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = "message-1",
+                    [Headers.MessageName] = nameof(EntityCreated),
+                    [AzureServiceBusMessagingHeaders.ScheduledEnqueueTimeUtc] = "2026-12-25 19:00:00",
+                },
+                "payload"u8.ToArray()
+            ),
+            MessageLane.Bus,
+            enableSessions: false
+        );
+
+        var withOffset = AzureServiceBusMessageBuilder.Build(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = "message-2",
+                    [Headers.MessageName] = nameof(EntityCreated),
+                    [AzureServiceBusMessagingHeaders.ScheduledEnqueueTimeUtc] = "2026-12-25T21:00:00+02:00",
+                },
+                "payload"u8.ToArray()
+            ),
+            MessageLane.Bus,
+            enableSessions: false
+        );
+
+        var expected = new DateTimeOffset(2026, 12, 25, 19, 0, 0, TimeSpan.Zero);
+        withoutOffset.ScheduledEnqueueTime.Should().Be(expected);
+        withoutOffset.ScheduledEnqueueTime.Offset.Should().Be(TimeSpan.Zero);
+        withOffset.ScheduledEnqueueTime.Should().Be(expected);
+        withOffset.ScheduledEnqueueTime.Offset.Should().Be(TimeSpan.Zero);
+    }
 }
 
 internal sealed record EntityCreated(Guid Id);

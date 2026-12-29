@@ -8,6 +8,7 @@
     "tabular_column_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxColumns} عمود.",
     "tabular_record_length_exceeded": "يتجاوز الصف {@rowNumber} الحد الأقصى المسموح به وهو {@maxRecordLength} حرف.",
     "tabular_zip_entry_limit_exceeded": "يحتوي أرشيف .xlsx على أكثر من الحد الأقصى المسموح به وهو {@maxEntries} مدخل.",
+    "tabular_zip_central_directory_limit_exceeded": "يتجاوز فهرس أرشيف .xlsx الحد الأقصى المسموح به وهو {@maxCentralDirectoryBytes} بايت.",
     "tabular_zip_uncompressed_limit_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى للحجم غير المضغوط وهو {@maxUncompressedBytes} بايت.",
     "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio}.",
     "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",

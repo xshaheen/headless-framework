@@ -22,7 +22,6 @@ public sealed class TenantRecord : AggregateRoot<string>, IHasExtraProperties
 {
     /// <summary>Parameterless constructor for ORM/serializer use only.</summary>
     [SetsRequiredMembers]
-    [UsedImplicitly]
     private TenantRecord()
         : base(null!)
     {

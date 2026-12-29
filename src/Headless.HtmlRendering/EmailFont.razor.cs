@@ -16,7 +16,6 @@ namespace Headless.HtmlRendering;
 /// weights for the same font family, set <see cref="ApplyGlobally"/> to <see langword="false"/> on the additional
 /// <see cref="EmailFont"/> declarations so the global <c>* { font-family: ... }</c> rule is emitted once.
 /// </remarks>
-[PublicAPI]
 public sealed partial class EmailFont : ComponentBase
 {
     /// <summary>

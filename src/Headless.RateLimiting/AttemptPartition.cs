@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.RateLimiting;
 
 /// <summary>Identifies the distributed attempt-limiter budget charged for one resource.</summary>
-[PublicAPI]
 public sealed record AttemptPartition
 {
     /// <summary>Creates an attempt partition targeting <paramref name="purpose" /> and <paramref name="subject" />.</summary>

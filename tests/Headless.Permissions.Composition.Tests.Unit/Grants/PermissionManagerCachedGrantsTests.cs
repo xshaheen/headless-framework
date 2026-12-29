@@ -17,7 +17,9 @@ namespace Tests.Grants;
 public sealed class PermissionManagerCachedGrantsTests : TestBase
 {
     private const string _Read = "Orders.Read";
+    private static readonly Permission _ReadKey = new(_Read);
     private const string _Edit = "Orders.Edit";
+    private static readonly Permission _EditKey = new(_Edit);
     private const string _User = "user-1";
 
     private readonly ICache<PermissionGrantCacheItem> _cache = Substitute.For<ICache<PermissionGrantCacheItem>>();
@@ -97,7 +99,7 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
         _Cache("Role", "auditor", read: true, edit: null);
 
         // when
-        var results = await _sut.GetAllAsync([_Read, _Edit], _currentUser, cancellationToken: AbortToken);
+        var results = await _sut.GetAllAsync([_ReadKey, _EditKey], _currentUser, cancellationToken: AbortToken);
 
         // then
         _cacheReads.Should().ContainSingle().Which.Should().BeEquivalentTo(_cached.Keys);
@@ -126,7 +128,7 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
         _Cache(providerName, providerKey, read: false, edit: true);
 
         // when
-        var results = await _sut.GetAllAsync([_Read, _Edit], _currentUser, cancellationToken: AbortToken);
+        var results = await _sut.GetAllAsync([_ReadKey, _EditKey], _currentUser, cancellationToken: AbortToken);
 
         // then
         _cacheReads.Should().ContainSingle();
@@ -150,7 +152,7 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
             ]);
 
         // when
-        var results = await _sut.GetAllAsync([_Read, _Edit], _currentUser, cancellationToken: AbortToken);
+        var results = await _sut.GetAllAsync([_ReadKey, _EditKey], _currentUser, cancellationToken: AbortToken);
 
         // then
         results.Should().OnlyContain(x => x.IsGranted);
@@ -173,7 +175,7 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
         _Cache("User", _User, read: true, edit: false);
 
         // when
-        var results = await _sut.GetAllAsync([_Read, _Edit], _currentUser, cancellationToken: AbortToken);
+        var results = await _sut.GetAllAsync([_ReadKey, _EditKey], _currentUser, cancellationToken: AbortToken);
 
         // then
         _cacheReads.Should().ContainSingle().Which.Should().HaveCount(2);

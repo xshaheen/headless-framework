@@ -234,6 +234,145 @@ public sealed class TimerSignalingFakeTimeProviderTests : TestBase
         clock.GetUtcNow().Should().Be(start);
     }
 
+    [Fact]
+    public async Task should_return_from_advance_until_when_async_continuation_sets_done_without_another_timer()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        var done = false;
+        var timerFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var timer = clock.CreateTimer(
+            _ => timerFired.TrySetResult(),
+            state: null,
+            _Short,
+            Timeout.InfiniteTimeSpan
+        );
+
+        var work = Task.Run(
+            async () =>
+            {
+                await timerFired.Task.WaitAsync(AbortToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken); // real-wait: models an async continuation completing slightly after Advance returns
+                done = true;
+            },
+            AbortToken
+        );
+
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        guard.CancelAfter(TimeSpan.FromMilliseconds(250)); // real-wait: fails fast if AdvanceUntilAsync hangs waiting for a timer that never arrives
+
+        await clock.AdvanceUntilAsync(() => done, _Short, guard.Token);
+        await work.Bounded();
+
+        done.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_signal_timers_armed_or_rearmed_via_timer_change()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var timer = clock.CreateTimer(
+            _ => { },
+            state: null,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan
+        );
+
+        var watched = clock.WatchForTimer(_Long);
+        timer.Change(_Long, Timeout.InfiniteTimeSpan).Should().BeTrue();
+
+        watched.IsCompletedSuccessfully.Should().BeTrue();
+        clock.TryTakeTimer(out var armedDue).Should().BeTrue();
+        armedDue.Should().Be(_Long);
+
+        // Disarming a timer with InfiniteTimeSpan must not record a new timer.
+        var countBeforeDisarm = clock.TimersCreated;
+        timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan).Should().BeTrue();
+        clock.TimersCreated.Should().Be(countBeforeDisarm);
+        clock.TryTakeTimer(out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_record_zero_due_time_timer_before_reentrant_nested_timer()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        ITimer? nested = null;
+
+        await using var outer = clock.CreateTimer(
+            _ => nested = _Arm(clock, _Long),
+            state: null,
+            TimeSpan.Zero,
+            Timeout.InfiniteTimeSpan
+        );
+
+        if (nested is not null)
+        {
+            await nested.DisposeAsync();
+        }
+
+        clock.TryTakeTimer(out var first).Should().BeTrue();
+        clock.TryTakeTimer(out var second).Should().BeTrue();
+        first.Should().Be(TimeSpan.Zero);
+        second.Should().Be(_Long);
+    }
+
+    [Fact]
+    public async Task should_not_steal_subsequent_timer_after_wait_for_timer_times_out()
+    {
+        var clock = new TimerSignalingFakeTimeProvider { WaitTimeout = TimeSpan.FromMilliseconds(40) };
+
+        var timedOut = () => clock.WaitForTimerAsync(AbortToken);
+        await timedOut.Should().ThrowExactlyAsync<TimeoutException>();
+
+        await using var next = _Arm(clock, _Long);
+        clock.TryTakeTimer(out var taken).Should().BeTrue();
+        taken.Should().Be(_Long);
+    }
+
+    [Fact]
+    public async Task should_enforce_one_shared_deadline_when_unrelated_timers_keep_arriving()
+    {
+        var clock = new TimerSignalingFakeTimeProvider { WaitTimeout = TimeSpan.FromMilliseconds(80) };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        List<ITimer> created = [];
+
+        var noise = Task.Run(
+            async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    created.Add(_Arm(clock, _Short));
+                    await Task.Delay(TimeSpan.FromMilliseconds(15), stop.Token); // real-wait: emits non-matching timers faster than WaitTimeout
+                }
+            },
+            AbortToken
+        );
+
+        try
+        {
+            var wait = () => clock.WaitForTimerAsync(_Long, AbortToken);
+            await wait.Should().ThrowExactlyAsync<TimeoutException>();
+        }
+        finally
+        {
+            await stop.CancelAsync();
+
+            try
+            {
+                await noise;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when stopping the background noise emitter.
+            }
+
+            foreach (var timer in created)
+            {
+                await timer.DisposeAsync();
+            }
+        }
+    }
+
     /// <summary>A delay on <paramref name="clock"/>: its timer exists when this returns, and it ends when the timer fires.</summary>
     private static async Task _DelayAsync(TimerSignalingFakeTimeProvider clock, TimeSpan dueTime)
     {

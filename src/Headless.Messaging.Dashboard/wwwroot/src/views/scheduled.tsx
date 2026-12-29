@@ -16,10 +16,21 @@ import { FilterCombobox } from '@headless/dashboard-sdk/combobox'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
+import { useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { ScheduledIcon } from '@headless/dashboard-sdk/icons'
 import { nodeQuery } from '../messages.ts'
-import { CellText, MessagingStats, NodeSwitch, StaleNotice, useConsumers, useContracts, useNode } from '../parts.tsx'
+import {
+  CellText,
+  MessagingStats,
+  NodeSwitch,
+  StaleNotice,
+  useConsumers,
+  useContracts,
+  useNode,
+  useNodeReset,
+  useProviders,
+} from '../parts.tsx'
 
 export interface ScheduledDelivery {
   storageId: string
@@ -49,14 +60,19 @@ export default function ScheduledView() {
   const { api } = useDashboard()
   const format = useFormat()
   const [params, setParams] = useSearchParams()
-  const { node, nodes, local } = useNode()
+  const { node, local } = useNode()
   const store = params.get('store') ?? ''
   const name = params.get('name') ?? ''
+  const providers = useProviders()
   const contracts = useContracts()
   const consumers = useConsumers()
+  useTopics(node ? [`messaging.scheduled@${node}`] : [])
+  useNodeReset()
   const page = Math.max(Number.parseInt(params.get('page') ?? '1', 10) || 1, 1)
   const scheduled = useQuery({
     queryKey: ['messaging', 'scheduled', node, store, name, page],
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: () =>
       api.request<ScheduledList>({
         method: 'GET',
@@ -74,8 +90,9 @@ export default function ScheduledView() {
   const nodeName = node || local?.name || ''
   const rows = (scheduled.data?.items ?? []).map((item) => ({ ...item, id: item.storageId }))
   const frame = usePageFrame({ viewId: 'messaging.scheduled', rows })
-  const served = nodes.data?.items.find((item) => (node ? item.name === node : item.isLocal)) ?? local
-  const storeOptions = [...new Set([...(served?.stores ?? []), ...(store ? [store] : [])])].map((value) => ({
+  const storeOptions = [
+    ...new Set([...(providers.data?.outboxes ?? []).map((outbox) => outbox.name), ...(store ? [store] : [])]),
+  ].map((value) => ({
     value,
     label: value,
   }))

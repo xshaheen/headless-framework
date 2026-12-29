@@ -13,7 +13,6 @@ namespace Headless.Permissions;
 /// <summary>
 /// Registers the Entity Framework Core storage provider for Headless Permissions.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissionsEntityFramework
 {
     extension(HeadlessPermissionsSetupBuilder setup)

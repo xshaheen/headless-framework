@@ -6,7 +6,6 @@ namespace Headless.PushNotifications.Firebase;
 
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 /// <summary>Web push options of an <see cref="FcmMessage"/>, FCM's <c>webpush</c> block.</summary>
-[PublicAPI]
 public sealed record FcmWebpushOptions
 {
     /// <summary>The absolute HTTPS URL the browser opens when the user clicks the notification.</summary>
@@ -23,7 +22,6 @@ public sealed record FcmWebpushOptions
 /// APNs options of an <see cref="FcmMessage"/>, FCM's <c>apns</c> block, which FCM forwards to Apple for iOS
 /// devices.
 /// </summary>
-[PublicAPI]
 public sealed record FcmApnsOptions
 {
     /// <summary>APNs request headers, such as <c>apns-priority</c>, <c>apns-expiration</c>, or <c>apns-collapse-id</c>.</summary>

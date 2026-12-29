@@ -44,8 +44,8 @@ internal sealed class RedisMembershipHeartbeatScriptDefinition : RedisScriptDefi
             })
 
             redis.call('zadd', @liveKey, hardExpiryMs, @member)
-            -- Mirror value is a bare decimal (not JSON); read/cleanup classification depends on it not starting with '{'.
-            redis.call('hset', @knownKey, @generationField, tostring(@incarnation))
+            -- Generation mirrors live in a dedicated same-slot hash, structurally disjoint from member payloads.
+            redis.call('hset', @genMirrorKey, @nodeId, tostring(@incarnation))
             redis.call('hset', @knownKey, @member, payload)
 
             return 1
@@ -59,8 +59,9 @@ internal sealed class RedisMembershipHeartbeatScriptDefinition : RedisScriptDefi
 internal readonly record struct HeartbeatParams(
     RedisKey liveKey,
     RedisKey knownKey,
+    RedisKey genMirrorKey,
     RedisKey genKey,
-    string generationField,
+    string nodeId,
     string member,
     long incarnation,
     long hardMs,

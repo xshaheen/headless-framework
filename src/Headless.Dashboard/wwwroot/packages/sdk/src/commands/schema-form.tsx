@@ -1,7 +1,7 @@
 import { lazy, Suspense, useId, useState } from 'react'
 import { Button } from '../components/button.tsx'
 import { CheckboxField, FieldGroup, SelectField, TextInputField } from '../components/form.tsx'
-import { formatJson, PayloadView } from '../components/payload/payload-view.tsx'
+import { PayloadView } from '../components/payload/payload-view.tsx'
 import type { ArgumentProperty, ArgumentSchema } from './api.ts'
 
 /**
@@ -18,29 +18,57 @@ export type ArgumentCheck =
 // form that asks for a date-time, from the chunk the date-range entry shares.
 const DateTimeField = lazy(async () => ({ default: (await import('../components/date-time-field.tsx')).DateTimeField }))
 
+const integerPattern = /^[+-]?\d+$/
+const decimalPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)$/
+
+function isValidJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function runeLength(text: string): number {
+  return Array.from(text).length
+}
+
 function checkOne(property: ArgumentProperty, raw: string | boolean | undefined, required: boolean) {
   if (property.type === 'boolean') {
-    return { value: raw === true }
+    const value = raw === true
+
+    if (property.enum && !property.enum.includes(value)) {
+      return { error: `Choose one of the listed values for ${property.title}.` }
+    }
+
+    return { value }
   }
 
-  const text = typeof raw === 'string' ? raw.trim() : ''
+  const rawText = typeof raw === 'string' ? raw : ''
+  const trimmed = rawText.trim()
+  const isPlainText = property.type === 'string' && !property.enum && property.format !== 'date-time' && property.contentMediaType !== 'application/json'
 
-  if (text === '') {
+  if (isPlainText ? rawText === '' || (required && trimmed === '') : trimmed === '') {
     return required ? { error: `${property.title} is required.` } : {}
   }
 
   if (property.enum) {
-    const match = property.enum.find((candidate) => String(candidate) === text)
+    const match = property.enum.find((candidate) => String(candidate) === (property.type === 'string' ? rawText : trimmed))
 
     return match === undefined ? { error: `Choose one of the listed values for ${property.title}.` } : { value: match }
   }
 
   if (property.type === 'integer' || property.type === 'number') {
-    const value = Number(text)
+    const pattern = property.type === 'integer' ? integerPattern : decimalPattern
+    const parsed = pattern.test(trimmed) ? Number(trimmed) : Number.NaN
+    const valid = property.type === 'integer' ? Number.isSafeInteger(parsed) : Number.isFinite(parsed)
 
-    if (!Number.isFinite(value) || (property.type === 'integer' && !Number.isInteger(value))) {
+    if (!valid) {
       return { error: `${property.title} must be a ${property.type === 'integer' ? 'whole number' : 'number'}.` }
     }
+
+    const value = Object.is(parsed, -0) ? 0 : parsed
 
     if (property.minimum !== undefined && value < property.minimum) {
       return { error: `${property.title} must be at least ${property.minimum}.` }
@@ -54,7 +82,7 @@ function checkOne(property: ArgumentProperty, raw: string | boolean | undefined,
   }
 
   if (property.format === 'date-time') {
-    const instant = Date.parse(text)
+    const instant = Date.parse(trimmed)
 
     if (Number.isNaN(instant)) {
       return { error: `${property.title} must be a complete date and time.` }
@@ -65,18 +93,18 @@ function checkOne(property: ArgumentProperty, raw: string | boolean | undefined,
       return { error: `${property.title} must not be in the past.` }
     }
 
-    return { value: text }
+    return { value: trimmed }
   }
 
-  if (property.maxLength !== undefined && text.length > property.maxLength) {
+  if (property.maxLength !== undefined && runeLength(rawText) > property.maxLength) {
     return { error: `${property.title} must be at most ${property.maxLength} characters.` }
   }
 
-  if (property.contentMediaType === 'application/json' && formatJson(text) === null) {
+  if (property.contentMediaType === 'application/json' && !isValidJson(rawText)) {
     return { error: `${property.title} must be valid JSON.` }
   }
 
-  return { value: text }
+  return { value: rawText }
 }
 
 /**
@@ -169,7 +197,6 @@ export function SchemaFields({ schema, values, onChange, errors = {} }: SchemaFi
             error={error}
             description={range}
             inputMode={property.type === 'integer' ? 'numeric' : property.type === 'number' ? 'decimal' : 'text'}
-            maxLength={property.maxLength}
             onChange={(value) => onChange(name, value)}
           />
         )
@@ -188,7 +215,7 @@ interface JsonFieldProps {
 
 /** JSON typed as text, with the payload view's colours shown under it once the text parses. */
 function JsonField({ property, required, error, text, onChange }: JsonFieldProps) {
-  const parses = text.trim() !== '' && formatJson(text) !== null
+  const parses = text.trim() !== '' && isValidJson(text)
 
   return (
     <div className="flex flex-col gap-2">
@@ -198,7 +225,6 @@ function JsonField({ property, required, error, text, onChange }: JsonFieldProps
         isRequired={required}
         error={error}
         description={text.trim() === '' || parses ? 'JSON' : 'Not valid JSON yet'}
-        maxLength={property.maxLength}
         multiline
         code
         onChange={onChange}

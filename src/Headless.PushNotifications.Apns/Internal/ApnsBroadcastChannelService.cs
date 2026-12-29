@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -38,15 +39,17 @@ internal sealed class ApnsBroadcastChannelService(
     {
         Argument.IsInEnum(storagePolicy);
 
-        var body = JsonSerializer.SerializeToUtf8Bytes(
-            new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                ["message-storage-policy"] = (int)storagePolicy,
-                ["push-type"] = _ChannelPushType,
-            }
-        );
+        var body = _SerializeCreateBody(storagePolicy);
 
-        var answer = await _SendAsync("create", HttpMethod.Post, "channels", channelId: null, body, cancellationToken)
+        var answer = await _SendAsync(
+                "create",
+                HttpMethod.Post,
+                "channels",
+                channelId: null,
+                body,
+                HttpStatusCode.Created,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         _EnsureStatus("create", answer, HttpStatusCode.Created);
@@ -71,13 +74,35 @@ internal sealed class ApnsBroadcastChannelService(
     {
         Argument.IsNotNullOrWhiteSpace(channelId);
 
-        var answer = await _SendAsync("read", HttpMethod.Get, "channels", channelId, body: null, cancellationToken)
+        var answer = await _SendAsync(
+                "read",
+                HttpMethod.Get,
+                "channels",
+                channelId,
+                body: null,
+                HttpStatusCode.OK,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         _EnsureStatus("read", answer, HttpStatusCode.OK);
 
-        using var document = JsonDocument.Parse(answer.Body);
-        var policy = document.RootElement.GetProperty("message-storage-policy").GetInt32();
+        using var document = _ParseObjectResponse("read", answer);
+
+        if (
+            !document.RootElement.TryGetProperty("message-storage-policy", out var policyElement)
+            || policyElement.ValueKind != JsonValueKind.Number
+            || !policyElement.TryGetInt32(out var policy)
+            || !Enum.IsDefined((ApnsChannelStoragePolicy)policy)
+        )
+        {
+            throw new ApnsRequestException(
+                "APNs returned a channel read response with a missing or unsupported message-storage-policy.",
+                answer.Status,
+                reason: null,
+                answer.RequestId
+            );
+        }
 
         return new ApnsBroadcastChannel(channelId, (ApnsChannelStoragePolicy)policy);
     }
@@ -90,24 +115,63 @@ internal sealed class ApnsBroadcastChannelService(
                 "all-channels",
                 channelId: null,
                 body: null,
+                HttpStatusCode.OK,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         _EnsureStatus("list", answer, HttpStatusCode.OK);
 
-        using var document = JsonDocument.Parse(answer.Body);
+        using var document = _ParseObjectResponse("list", answer);
 
-        return document.RootElement.TryGetProperty("channels", out var channels)
-            ? [.. channels.EnumerateArray().Select(static c => c.GetString()!)]
-            : [];
+        if (
+            !document.RootElement.TryGetProperty("channels", out var channelsElement)
+            || channelsElement.ValueKind != JsonValueKind.Array
+        )
+        {
+            throw new ApnsRequestException(
+                "APNs returned a channel list response without a valid channels array.",
+                answer.Status,
+                reason: null,
+                answer.RequestId
+            );
+        }
+
+        List<string> channels = [];
+
+        foreach (var element in channelsElement.EnumerateArray())
+        {
+            var channelId = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(channelId))
+            {
+                throw new ApnsRequestException(
+                    "APNs returned a channel list response containing an invalid channel id entry.",
+                    answer.Status,
+                    reason: null,
+                    answer.RequestId
+                );
+            }
+
+            channels.Add(channelId);
+        }
+
+        return channels;
     }
 
     public async ValueTask DeleteAsync(string channelId, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNullOrWhiteSpace(channelId);
 
-        var answer = await _SendAsync("delete", HttpMethod.Delete, "channels", channelId, body: null, cancellationToken)
+        var answer = await _SendAsync(
+                "delete",
+                HttpMethod.Delete,
+                "channels",
+                channelId,
+                body: null,
+                HttpStatusCode.NoContent,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         _EnsureStatus("delete", answer, HttpStatusCode.NoContent);
@@ -119,6 +183,7 @@ internal sealed class ApnsBroadcastChannelService(
         string resource,
         string? channelId,
         byte[]? body,
+        HttpStatusCode expectedStatus,
         CancellationToken cancellationToken
     )
     {
@@ -140,6 +205,7 @@ internal sealed class ApnsBroadcastChannelService(
                 body,
                 requestId,
                 credential,
+                expectedStatus,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -163,6 +229,7 @@ internal sealed class ApnsBroadcastChannelService(
                     body,
                     requestId,
                     retryCredential,
+                    expectedStatus,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -190,6 +257,7 @@ internal sealed class ApnsBroadcastChannelService(
         byte[]? body,
         string requestId,
         ApnsCredential credential,
+        HttpStatusCode expectedStatus,
         CancellationToken cancellationToken
     )
     {
@@ -218,7 +286,7 @@ internal sealed class ApnsBroadcastChannelService(
 
         var responseBody = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         var answeredRequestId = _Header(response.Headers, _RequestIdHeader) ?? requestId;
-        var reason = response.IsSuccessStatusCode ? null : ApnsResponseMapper.ReadError(responseBody).Reason;
+        var reason = response.StatusCode == expectedStatus ? null : ApnsResponseMapper.ReadError(responseBody).Reason;
 
         return new ChannelAnswer(
             response.StatusCode,
@@ -227,6 +295,82 @@ internal sealed class ApnsBroadcastChannelService(
             answeredRequestId,
             responseBody
         );
+    }
+
+    private static byte[] _SerializeCreateBody(ApnsChannelStoragePolicy storagePolicy)
+    {
+        var buffer = new ArrayBufferWriter<byte>(64);
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("message-storage-policy", (int)storagePolicy);
+            writer.WriteString("push-type", _ChannelPushType);
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static JsonDocument _ParseObjectResponse(string operation, ChannelAnswer answer)
+    {
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(answer.Body);
+        }
+        catch (JsonException)
+        {
+#pragma warning disable MA0054 // Intentional: ApnsRequestException's structured constructor surfaces status and request id cleanly without echoing raw response bodies.
+            throw new ApnsRequestException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"APNs returned a non-JSON body for channel {operation} (HTTP {(int)answer.Status})."
+                ),
+                answer.Status,
+                reason: null,
+                answer.RequestId
+            );
+#pragma warning restore MA0054
+        }
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            document.Dispose();
+
+            throw new ApnsRequestException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"APNs returned a non-object JSON body for channel {operation} (HTTP {(int)answer.Status})."
+                ),
+                answer.Status,
+                reason: null,
+                answer.RequestId
+            );
+        }
+
+        if (
+            document.RootElement.TryGetProperty("reason", out var reasonElement)
+            && reasonElement.ValueKind == JsonValueKind.String
+            && reasonElement.GetString() is { } reason
+            && !string.IsNullOrWhiteSpace(reason)
+        )
+        {
+            document.Dispose();
+
+            throw new ApnsRequestException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"APNs rejected the channel {operation} with HTTP {(int)answer.Status} ({reason})."
+                ),
+                answer.Status,
+                reason,
+                answer.RequestId
+            );
+        }
+
+        return document;
     }
 
     private static void _EnsureStatus(string operation, ChannelAnswer answer, HttpStatusCode expected)

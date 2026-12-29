@@ -91,4 +91,17 @@ public sealed class SqlServerApplicationLockTests : TestBase
 
         timeout.Should().BeGreaterThan(120);
     }
+
+    [Fact]
+    public void should_clamp_command_timeout_without_overflow_for_max_acquire_timeout()
+    {
+        SqlServerApplicationLock
+            .GetCommandTimeoutSeconds(TimeSpan.MaxValue, TimeSpan.FromSeconds(30))
+            .Should()
+            .Be(int.MaxValue);
+        SqlServerApplicationLock
+            .GetCommandTimeoutSeconds(TimeSpan.MaxValue - TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30))
+            .Should()
+            .Be(int.MaxValue);
+    }
 }

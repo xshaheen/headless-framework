@@ -16,7 +16,6 @@ namespace Headless.Jobs;
 /// rules placed. A caller that loses the fence is told by a <see langword="null"/> result, not by
 /// an exception — losing a dispatch race is the expected outcome on every node but one.
 /// </remarks>
-[PublicAPI]
 public sealed record CronScheduleAdvance
 {
     /// <summary>The cron definition to advance.</summary>
@@ -71,7 +70,6 @@ public sealed record CronScheduleAdvance
 /// microseconds, SQL Server <c>datetimeoffset</c> ticks), and a caller that assumed its own value would drift from durable
 /// state. <see cref="StoreNow"/> is the authority for the grace comparison and for deriving the next position.
 /// </remarks>
-[PublicAPI]
 public sealed record CronScheduleAdvanceResult
 {
     /// <summary>The persisted watermark (UTC).</summary>

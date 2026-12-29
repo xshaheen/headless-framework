@@ -33,6 +33,30 @@ internal sealed class ModuleFanOut(
     )
         where TSource : class
     {
+        Argument.IsNotNull(call);
+
+        return CallAsync<TSource, TResult>(
+            access,
+            capability,
+            static _ => true,
+            (_, source, token) => call(source, token),
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Calls <paramref name="call"/> on every loaded module that implements <typeparamref name="TSource"/> and that
+    /// <paramref name="access"/> lets the user view, passing the module's merged descriptor alongside the source.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public Task<IReadOnlyList<ModuleAnswer<TResult>>> CallAsync<TSource, TResult>(
+        DashboardSessionSnapshot access,
+        string capability,
+        Func<MergedModule, TSource, CancellationToken, Task<TResult>> call,
+        CancellationToken cancellationToken
+    )
+        where TSource : class
+    {
         return CallAsync(access, capability, static _ => true, call, cancellationToken);
     }
 
@@ -41,11 +65,37 @@ internal sealed class ModuleFanOut(
     /// selects, such as the modules of one product.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public async Task<IReadOnlyList<ModuleAnswer<TResult>>> CallAsync<TSource, TResult>(
+    public Task<IReadOnlyList<ModuleAnswer<TResult>>> CallAsync<TSource, TResult>(
         DashboardSessionSnapshot access,
         string capability,
         Func<MergedModule, bool> include,
         Func<TSource, CancellationToken, Task<TResult>> call,
+        CancellationToken cancellationToken
+    )
+        where TSource : class
+    {
+        Argument.IsNotNull(call);
+
+        return CallAsync<TSource, TResult>(
+            access,
+            capability,
+            include,
+            (_, source, token) => call(source, token),
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Calls <paramref name="call"/> on every loaded module matching <paramref name="include"/>, passing the module's
+    /// merged descriptor alongside the source so projection and validation run inside the per-module isolation and
+    /// timeout boundary.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public async Task<IReadOnlyList<ModuleAnswer<TResult>>> CallAsync<TSource, TResult>(
+        DashboardSessionSnapshot access,
+        string capability,
+        Func<MergedModule, bool> include,
+        Func<MergedModule, TSource, CancellationToken, Task<TResult>> call,
         CancellationToken cancellationToken
     )
         where TSource : class
@@ -78,7 +128,7 @@ internal sealed class ModuleFanOut(
         MergedModule module,
         TSource source,
         string capability,
-        Func<TSource, CancellationToken, Task<TResult>> call,
+        Func<MergedModule, TSource, CancellationToken, Task<TResult>> call,
         CancellationToken cancellationToken
     )
     {
@@ -93,13 +143,20 @@ internal sealed class ModuleFanOut(
 
         try
         {
-            task = call(source, linked.Token);
+            // Dispatch onto the thread pool so a module that blocks synchronously before its first await cannot stall
+            // sibling modules or bypass WaitAsync.
+            task = Task.Run(() => call(module, source, linked.Token), linked.Token);
 
             // WaitAsync stops the wait even when the module ignores its token, so a stuck module cannot hold the
             // response past the timeout.
             var result = await task.WaitAsync(linked.Token).ConfigureAwait(false);
 
             return new ModuleAnswer<TResult>(module, result, Stale: false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ObserveLateFailure(task);
+            throw;
         }
         catch (OperationCanceledException)
             when (timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -119,11 +176,11 @@ internal sealed class ModuleFanOut(
         }
     }
 
-    // A module abandoned at the timeout may still fail later; observing it keeps that failure out of
-    // TaskScheduler.UnobservedTaskException.
+    // A module abandoned at the timeout or on caller cancellation may still fail later; observing it keeps that
+    // failure out of TaskScheduler.UnobservedTaskException.
     internal static void ObserveLateFailure(Task? task)
     {
-        if (task is null)
+        if (task is null || task.IsCompletedSuccessfully)
         {
             return;
         }

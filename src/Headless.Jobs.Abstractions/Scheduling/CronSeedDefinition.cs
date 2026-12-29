@@ -76,7 +76,6 @@ namespace Headless.Jobs;
 /// definition; edit the definition through <c>ICronJobManager</c> instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public readonly record struct CronSeedDefinition(
     Guid Id,
     string Marker,

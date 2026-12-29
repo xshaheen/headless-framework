@@ -12,7 +12,6 @@ namespace Headless.Emails;
 /// instance-scoped <c>Use*</c> extension calls (for example <c>UseAzure</c>, <c>UseAwsSes</c>,
 /// <c>UseMailkit</c>, <c>UseResend</c>, <c>UseDevelopment</c>, <c>UseNoop</c>).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessEmailInstanceBuilder
 {
     internal HeadlessEmailInstanceBuilder(string name)

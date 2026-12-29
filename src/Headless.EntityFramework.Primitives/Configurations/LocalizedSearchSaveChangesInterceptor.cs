@@ -15,7 +15,6 @@ namespace Headless.EntityFramework;
 /// <c>HeadlessDbContext</c> runs the same sync inside its built-in save pipeline and does not need this
 /// interceptor.
 /// </remarks>
-[PublicAPI]
 public sealed class LocalizedSearchSaveChangesInterceptor : SaveChangesInterceptor
 {
     /// <inheritdoc/>

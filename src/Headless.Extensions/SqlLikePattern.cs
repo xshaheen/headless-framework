@@ -14,7 +14,6 @@ namespace Headless;
 /// <c>[</c> is harmless on PostgreSQL and SQLite, where an escaped ordinary character matches itself, so one
 /// pattern works on every supported provider.
 /// </remarks>
-[PublicAPI]
 public static class SqlLikePattern
 {
     /// <summary>The escape character the patterns use, for the <c>ESCAPE</c> clause.</summary>

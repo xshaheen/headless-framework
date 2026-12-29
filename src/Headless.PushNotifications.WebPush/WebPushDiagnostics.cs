@@ -15,7 +15,6 @@ namespace Headless.PushNotifications.WebPush;
 /// package dependency, and bespoke <c>headless.webpush.*</c> instrument and attribute names. Subscription
 /// endpoints and keys are never attached as tags.
 /// </remarks>
-[PublicAPI]
 public static class WebPushDiagnostics
 {
     /// <summary>
@@ -43,7 +42,6 @@ public static class WebPushDiagnostics
 }
 
 /// <summary>Well-known Web Push tag names emitted by the framework on metric instruments and activity spans.</summary>
-[PublicAPI]
 public static class WebPushTags
 {
     /// <summary>Send outcome: <c>succeeded</c>, <c>unregistered</c>, or <c>failed</c>.</summary>

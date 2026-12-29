@@ -3,7 +3,6 @@
 namespace Headless.Tabular;
 
 /// <summary>Portable length limits enforced across every tabular import ledger provider (InMemory, PostgreSQL, SQL Server).</summary>
-[PublicAPI]
 public static class TabularImportFieldLimits
 {
     public const int TenantIdMaxLength = 128;

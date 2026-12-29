@@ -115,6 +115,41 @@ public sealed class TusAzureStoreOptionsTests : TestBase
 
     #endregion
 
+    #region Validation - BlobPrefix
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("/")]
+    [InlineData("/uploads")]
+    [InlineData("/uploads/")]
+    public void should_reject_empty_or_leading_slash_blob_prefix(string blobPrefix)
+    {
+        // given
+        var options = new TusAzureStoreOptions { BlobPrefix = blobPrefix };
+
+        // when
+        var result = _validator.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.BlobPrefix);
+    }
+
+    [Fact]
+    public void should_reject_null_blob_prefix()
+    {
+        // given
+        var options = new TusAzureStoreOptions { BlobPrefix = null! };
+
+        // when
+        var result = _validator.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.BlobPrefix);
+    }
+
+    #endregion
+
     #region Validation - BlobMaxChunkSize
 
     [Fact]

@@ -12,15 +12,14 @@ public static class FilterDescriptorExtensions
 {
     /// <summary>
     /// Collects all <see cref="IAuthorizationRequirement"/> instances from the effective authorization
-    /// policy for a given action's filter pipeline. Stops at the first
-    /// <see cref="AllowAnonymousFilter"/> found when scanning from the innermost filter outward,
-    /// matching ASP.NET Core's short-circuit behavior.
+    /// policy for a given action's filter pipeline. Returns an empty list whenever any
+    /// <see cref="IAllowAnonymousFilter"/> is present in the pipeline, matching ASP.NET Core's
+    /// <c>AuthorizeFilter.HasAllowAnonymous</c> behavior.
     /// </summary>
     /// <param name="mvcFilterDescriptors">The filter descriptors for the action, ordered by scope.</param>
     /// <returns>
-    /// Requirements from all <see cref="AuthorizeFilter"/>s that apply before any
-    /// <see cref="AllowAnonymousFilter"/>. Returns an empty list when the action allows anonymous
-    /// access or has no authorization filters.
+    /// Requirements from all <see cref="AuthorizeFilter"/>s on the action, or an empty list when the
+    /// action allows anonymous access or has no authorization filters.
     /// </returns>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="mvcFilterDescriptors"/> is <see langword="null"/>.
@@ -31,18 +30,19 @@ public static class FilterDescriptorExtensions
     {
         Argument.IsNotNull(mvcFilterDescriptors);
 
+        for (var i = 0; i < mvcFilterDescriptors.Count; i++)
+        {
+            if (mvcFilterDescriptors[i].Filter is IAllowAnonymousFilter)
+            {
+                return [];
+            }
+        }
+
         var policyRequirements = new List<IAuthorizationRequirement>();
 
         for (var i = mvcFilterDescriptors.Count - 1; i >= 0; --i)
         {
-            var filterDescriptor = mvcFilterDescriptors[i];
-
-            if (filterDescriptor.Filter is AllowAnonymousFilter)
-            {
-                break;
-            }
-
-            if (filterDescriptor.Filter is AuthorizeFilter { Policy: not null } authorizeFilter)
+            if (mvcFilterDescriptors[i].Filter is AuthorizeFilter { Policy: not null } authorizeFilter)
             {
                 policyRequirements.AddRange(authorizeFilter.Policy.Requirements);
             }

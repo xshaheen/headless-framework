@@ -118,6 +118,22 @@ public sealed class RedisReleaseSignalTests(RedisTestFixture fixture) : TestBase
         decoded.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_allow_disposing_release_signal_more_than_once()
+    {
+        // given
+        var keyPrefix = $"locks-dispose-{Faker.Random.AlphaNumeric(8)}:";
+        await using var provider = _StartReplica(fixture.ConnectionMultiplexer, keyPrefix, TimeProvider.System);
+        var signal = (IAsyncDisposable)provider.GetRequiredService<IDistributedLockReleaseSignal>();
+
+        // when
+        await signal.DisposeAsync();
+        var secondDispose = async () => await signal.DisposeAsync();
+
+        // then
+        await secondDispose.Should().NotThrowAsync();
+    }
+
     private static ServiceProvider _StartReplica(
         IConnectionMultiplexer connection,
         string keyPrefix,

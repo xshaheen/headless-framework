@@ -71,9 +71,10 @@ internal sealed class BlobMessageClaimCheck(
 
         await using (download.ConfigureAwait(false))
         {
-            var buffer = download.ContentLength is { } length and <= int.MaxValue
-                ? new MemoryStream((int)length)
-                : new MemoryStream();
+            var buffer =
+                download.ContentLength is { } length && length >= 0 && length <= Array.MaxLength
+                    ? new MemoryStream((int)length)
+                    : new MemoryStream();
             await using (buffer.ConfigureAwait(false))
             {
                 await download.Stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
@@ -144,7 +145,7 @@ internal sealed class BlobMessageClaimCheck(
         var wait = context.NotBefore is { } notBefore && notBefore > now ? notBefore - now : TimeSpan.Zero;
         var window = replayWindow.Value;
 
-        if (wait + window > retention)
+        if (wait > retention || window > retention - wait)
         {
             throw new InvalidOperationException(
                 $"Message '{context.MessageName}' is due in {wait}, and with its replay window of {window} its claimed body would have to outlive the claim-check retention of {retention}. Send it sooner, or raise ClaimCheckOptions.Retention."

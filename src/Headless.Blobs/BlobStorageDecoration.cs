@@ -14,7 +14,6 @@ namespace Headless.Blobs;
 /// default store), and the service provider, and returns the store to hand out. Return the store unchanged to leave
 /// it undecorated.
 /// </param>
-[PublicAPI]
 public sealed class BlobStorageDecoration(Func<IBlobStorage, string?, IServiceProvider, IBlobStorage> decorate)
 {
     private readonly Func<IBlobStorage, string?, IServiceProvider, IBlobStorage> _decorate = Argument.IsNotNull(

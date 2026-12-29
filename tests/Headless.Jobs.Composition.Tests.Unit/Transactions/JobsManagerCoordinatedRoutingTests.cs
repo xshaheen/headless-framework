@@ -10,6 +10,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -277,7 +278,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [Fact]
     public async Task time_job_resource_less_unit_refuses_before_any_effect()
     {
-        // unit.Jobs on a unit that carries no relational resource (BeginAsync() with no db) cannot enlist, and
+        // unit.Jobs on a unit that carries no relational resource (RunAsync with no db) cannot enlist, and
         // silently falling back to an autonomous insert would break the promise the receiver makes — refuse
         // before any effect and point at the injected scheduler for an autonomous write.
         var sut = _CreateSut(CoordinatorMode.NonRelational, withWriter: true);
@@ -1009,9 +1010,15 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     public async Task keyed_replace_and_cancel_each_enqueue_one_schedule_changed_signal()
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
+        var supersededId = Guid.NewGuid();
         var runId = Guid.NewGuid();
         sut.Writer.WriteKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
-            .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle));
+            .ReturnsForAnyArgs(
+                new KeyedJobWriteResult(
+                    new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle),
+                    supersededId
+                )
+            );
         sut.Writer.CancelKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
             .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Cancelled, runId, 2, JobStatus.Cancelled));
         var restarts = 0;
@@ -1618,7 +1625,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // The autonomous receiver: the facade is bound to no unit of work.
         None,
 
-        // A resource-less unit of work (IUnitOfWorkFactory.BeginAsync() with no db) bound to the facade: Resource
+        // A resource-less unit of work (IUnitOfWorkFactory.RunAsync with no db) bound to the facade: Resource
         // is null, so unit.Jobs has nothing to enlist in and refuses rather than writing autonomously.
         NonRelational,
 
@@ -1628,6 +1635,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // An owned unit of work whose resource's connection reports Closed — the "incompatible/dead resource"
         // case, which the enlisted receiver refuses.
         DeadRelational,
+
+        // An owned unit of work whose connection is still Open and still referenced by Transaction.Connection
+        // (matching Npgsql after a direct commit/rollback), while IsTransactionCompleted is true.
+        CompletedTransactionRelational,
 
         // An observed-mode unit of work over a live transaction someone else commits — the shape the EF save
         // pipeline enlists its own save in.
@@ -1716,6 +1727,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 unitOfWorkFactory,
                 ConnectionState.Closed
             ),
+            CoordinatorMode.CompletedTransactionRelational => _OpenRelationalProbe(
+                unitOfWorkServices,
+                unitOfWorkFactory,
+                ConnectionState.Open,
+                isTransactionCompleted: true
+            ),
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
 
@@ -1764,6 +1781,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             Dispatcher = dispatcher,
             Coordinator = coordinator,
             Manager = manager,
+            Registry = _registry,
             Logger = logger,
             Signals = signals,
             SignalsLogger = signalsLogger,
@@ -1773,18 +1791,16 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     private static UnitOfWorkProbe _OpenRelationalProbe(
         ServiceProvider services,
         IUnitOfWorkFactory factory,
-        ConnectionState connectionState
+        ConnectionState connectionState,
+        bool isTransactionCompleted = false
     )
     {
         return new UnitOfWorkProbe(
             services,
-            _AwaitSync(
-                factory.BeginAsync(
-                    _ =>
-                        ValueTask.FromResult<IUnitOfWorkResource>(
-                            new FakeRelationalResource(_CreateTransaction(connectionState))
-                        ),
-                    cancellationToken: default
+            factory.Enlist(
+                new FakeRelationalResource(
+                    _CreateTransaction(connectionState),
+                    isTransactionCompleted: isTransactionCompleted
                 )
             )
         );
@@ -1938,12 +1954,23 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public required IJobsDispatcher Dispatcher { get; init; }
         public required UnitOfWorkProbe? Coordinator { get; init; }
         public required JobsManager<TimeJobEntity, CronJobEntity> Manager { get; init; }
+        public required JobFunctionRegistry Registry { get; init; }
         public required CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> Logger { get; init; }
         public required JobsPostCommitSignalService Signals { get; init; }
         public required CapturingLogger<JobsPostCommitSignalService> SignalsLogger { get; init; }
 
         // The facade over the singleton core, bound to THIS test's coordinator — the enlisted shape `unit.Jobs`
         // builds in production — or to no unit at all, which is the injected autonomous receiver.
+        public IJobScheduler Jobs =>
+            new UnitOfWorkJobsFeature<TimeJobEntity, CronJobEntity>(
+                Manager,
+                Registry,
+                Substitute.For<IInternalJobManager>(),
+                Scheduler,
+                new JobsRequestSerializationOptions(),
+                JobSchedulingPolicies.Empty
+            ).Bind(Coordinator!);
+
         public ITimeJobManager<TimeJobEntity> Time =>
             new JobsManagerFacade<TimeJobEntity, CronJobEntity>(Manager, Coordinator);
 
@@ -1974,8 +2001,11 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public override void Rollback() => throw new NotSupportedException();
     }
 
-    private sealed class FakeRelationalResource(DbTransaction transaction, bool isOwned = true)
-        : IRelationalUnitOfWorkResource
+    private sealed class FakeRelationalResource(
+        DbTransaction transaction,
+        bool isOwned = true,
+        bool isTransactionCompleted = false
+    ) : IRelationalUnitOfWorkResource
     {
         public DbConnection Connection => Transaction.Connection!;
 
@@ -1983,7 +2013,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         public bool IsOwned => isOwned;
 
-        public bool IsTransactionCompleted => false;
+        public bool IsTransactionCompleted => isTransactionCompleted;
 
         public ValueTask CommitAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
@@ -2008,6 +2038,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public IRelationalUnitOfWorkResource? Relational => inner.Resource as IRelationalUnitOfWorkResource;
 
         public bool IsRetryPrevented => inner.IsRetryPrevented;
+
+        public Error? RollbackOnlyError => inner.RollbackOnlyError;
 
         public IDisposable OnCompleted(Func<ValueTask> work)
         {
@@ -2038,6 +2070,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             where TFeature : class, IUnitOfWorkFeature => inner.GetFeature<TFeature>();
 
         public void PreventRetry() => inner.PreventRetry();
+
+        public void MarkRollbackOnly(Error error) => inner.MarkRollbackOnly(error);
 
         public ValueTask CompleteAsync(CancellationToken cancellationToken = default) =>
             inner.CompleteAsync(cancellationToken);

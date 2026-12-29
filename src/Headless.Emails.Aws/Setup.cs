@@ -16,7 +16,6 @@ namespace Headless.Emails;
 /// Extension members for selecting Amazon SES v2 as the default (unkeyed) Headless email sender on
 /// <see cref="HeadlessEmailsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAwsSes
 {
     extension(HeadlessEmailsSetupBuilder setup)
@@ -135,7 +134,6 @@ public static class SetupAwsSes
 /// Extension members for selecting Amazon SES v2 as a named Headless email sender on
 /// <see cref="HeadlessEmailInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAwsSesNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)
@@ -175,7 +173,6 @@ public static class SetupAwsSesNamed
 /// Registers the <see cref="SesWebhookVerifier"/>, which decides whether a body posted to a public endpoint is a
 /// genuine Amazon SES event delivered by one of your Amazon SNS topics.
 /// </summary>
-[PublicAPI]
 public static class SetupSesWebhooks
 {
     // SNS gives an HTTPS endpoint 15 seconds to answer, so a slow certificate read must fail before that.

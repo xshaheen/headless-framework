@@ -30,6 +30,6 @@ internal static class PreconditionProblems
     /// <summary>The 412 <c>g:precondition_failed</c> problem.</summary>
     public static ProblemDetails Failed(IProblemDetailsCreator creator)
     {
-        return creator.PreconditionFailed(error: GeneralErrors.PreconditionFailed());
+        return creator.PreconditionFailed();
     }
 }

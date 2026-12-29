@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tests.Helpers;
 
 #pragma warning disable IDE0060 // Remove unused parameter
 namespace Tests;
@@ -17,7 +18,7 @@ public sealed class RuntimeSubscriberTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<RuntimeMessage>("runtime.message", MessageLanes.Bus)
+            messaging.Message(SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.message"), MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {
@@ -29,7 +30,10 @@ public sealed class RuntimeSubscriberTests : TestBase
         var registry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
         var handler = new NamedRuntimeHandler();
 
-        var result = registry.Register<RuntimeMessage>(handler.HandleAsync);
+        var result = registry.Register(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.message"),
+            handler.HandleAsync
+        );
 
         result.Lane.Should().Be(MessageLane.Bus);
         result.MessageName.Should().Be("runtime.message");
@@ -49,17 +53,17 @@ public sealed class RuntimeSubscriberTests : TestBase
     {
         await using var provider = _CreateProvider();
         var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
-        var conventions = provider.GetRequiredService<IOptions<MessagingOptions>>().Value.Conventions;
 
         var handler = provider.GetRequiredService<NamedRuntimeHandler>();
 
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.message"),
             handler.HandleAsync,
             cancellationToken: AbortToken
         );
 
         handle.IsAttached.Should().BeTrue();
-        handle.MessageName.Should().Be(conventions.GetMessageName(typeof(RuntimeMessage)));
+        handle.MessageName.Should().Be("runtime.message");
         handle
             .HandlerId.Should()
             .Be(
@@ -85,7 +89,11 @@ public sealed class RuntimeSubscriberTests : TestBase
 
         var act = () =>
             runtimeSubscriber
-                .SubscribeAsync<RuntimeMessage>((_, _, _) => ValueTask.CompletedTask, cancellationToken: AbortToken)
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.message"),
+                    (_, _, _) => ValueTask.CompletedTask,
+                    cancellationToken: AbortToken
+                )
                 .AsTask();
 
         await act.Should()
@@ -103,16 +111,17 @@ public sealed class RuntimeSubscriberTests : TestBase
         var secondHandler = provider.GetRequiredService<AlternateNamedRuntimeHandler>();
 
         var first = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.duplicate"),
             firstHandler.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.duplicate", Identity = "runtime.group" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.group" },
             AbortToken
         );
 
         var ignored = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.duplicate"),
             secondHandler.HandleAsync,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.duplicate",
                 Identity = "runtime.group",
                 DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Ignore,
             },
@@ -122,10 +131,10 @@ public sealed class RuntimeSubscriberTests : TestBase
         ignored.IsAttached.Should().BeFalse();
 
         var replaced = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.duplicate"),
             secondHandler.HandleAsync,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.duplicate",
                 Identity = "runtime.group",
                 DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
             },
@@ -138,6 +147,112 @@ public sealed class RuntimeSubscriberTests : TestBase
         descriptor!.HandlerId.Should().Be(replaced.HandlerId);
         // A runtime subscription is consumed through the binding captured from its type argument.
         descriptor.MessageBinding.Should().BeSameAs(ConsumeMessageBinding.For<RuntimeMessage>());
+
+        await first.DisposeAsync();
+        await replaced.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_descriptor_and_invoker_visible_throughout_replace(bool sameHandlerId)
+    {
+        // given — observe the lock-free registry snapshot during the replace log event, which sits right between
+        // remove and add whenever replacement publishes two snapshots instead of one.
+        const string messageName = "runtime.atomic-replace";
+        const string identity = "runtime.atomic-group";
+        const string sharedHandlerId = "runtime.shared-handler";
+
+        IRuntimeConsumerRegistry? registry = null;
+        string? firstHandlerId = null;
+        string? secondHandlerId = null;
+        var replaceLogsObserved = 0;
+        var descriptorVisibleDuringReplace = false;
+        var invokerVisibleDuringReplace = false;
+
+        var services = new ServiceCollection();
+        services.AddLogging(builder =>
+        {
+            builder.AddProvider(LoggerProvider);
+            builder.AddProvider(
+                new CallbackLoggerProvider(eventId =>
+                {
+                    if (eventId.Id != 3103 || registry is null)
+                    {
+                        return;
+                    }
+
+                    replaceLogsObserved++;
+                    descriptorVisibleDuringReplace = registry
+                        .GetDescriptors()
+                        .Any(d =>
+                            string.Equals(d.MessageName, messageName, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(d.SubscriptionName, identity, StringComparison.Ordinal)
+                        );
+                    invokerVisibleDuringReplace =
+                        (
+                            firstHandlerId is not null
+                            && registry.TryGetInvoker(messageName, identity, firstHandlerId, MessageLane.Bus, out _)
+                        )
+                        || (
+                            secondHandlerId is not null
+                            && registry.TryGetInvoker(messageName, identity, secondHandlerId, MessageLane.Bus, out _)
+                        );
+                })
+            );
+            builder.SetMinimumLevel(LogLevel.Debug);
+        });
+        services.AddSingleton<NamedRuntimeHandler>();
+        services.AddSingleton<AlternateNamedRuntimeHandler>();
+        services.AddHeadlessMessaging(options =>
+        {
+            options.UseInMemory();
+            options.UseProcessLocalInMemoryStorage();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        registry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var firstHandler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var secondHandler = provider.GetRequiredService<AlternateNamedRuntimeHandler>();
+
+        var first = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>(messageName),
+            firstHandler.HandleAsync,
+            new RuntimeSubscriptionOptions { Identity = identity, HandlerId = sameHandlerId ? sharedHandlerId : null },
+            AbortToken
+        );
+        firstHandlerId = first.HandlerId;
+        secondHandlerId = sameHandlerId
+            ? sharedHandlerId
+            : MessagingConventions.GetDefaultRuntimeHandlerId(
+                typeof(AlternateNamedRuntimeHandler),
+                nameof(AlternateNamedRuntimeHandler.HandleAsync),
+                typeof(RuntimeMessage)
+            );
+
+        // when
+        var replaced = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>(messageName),
+            secondHandler.HandleAsync,
+            new RuntimeSubscriptionOptions
+            {
+                Identity = identity,
+                HandlerId = sameHandlerId ? sharedHandlerId : null,
+                DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
+            },
+            AbortToken
+        );
+
+        // then — the replace log fired and readers never observed a snapshot missing the descriptor or invoker
+        replaceLogsObserved.Should().Be(1);
+        descriptorVisibleDuringReplace.Should().BeTrue();
+        invokerVisibleDuringReplace.Should().BeTrue();
+        replaced.IsAttached.Should().BeTrue();
+        replaced.SubscriptionId.Should().NotBe(first.SubscriptionId);
+        replaced.HandlerId.Should().Be(secondHandlerId);
+        registry.GetDescriptors().Should().ContainSingle().Which.HandlerId.Should().Be(secondHandlerId);
+        registry.TryGetInvoker(messageName, identity, secondHandlerId, MessageLane.Bus, out _).Should().BeTrue();
 
         await first.DisposeAsync();
         await replaced.DisposeAsync();
@@ -157,8 +272,9 @@ public sealed class RuntimeSubscriberTests : TestBase
         var act = () =>
             runtimeSubscriber
                 .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>(messageName),
                     handler.HandleAsync,
-                    new RuntimeSubscriptionOptions { MessageName = messageName, Identity = "runtime.invalid" },
+                    new RuntimeSubscriptionOptions { Identity = "runtime.invalid" },
                     AbortToken
                 )
                 .AsTask();
@@ -179,12 +295,9 @@ public sealed class RuntimeSubscriberTests : TestBase
             (handler, index) =>
                 runtimeSubscriber
                     .SubscribeAsync<RuntimeMessage>(
+                        SignalTopic.FromRuntimeName<RuntimeMessage>($"runtime.concurrent.{index}"),
                         handler.HandleAsync,
-                        new RuntimeSubscriptionOptions
-                        {
-                            MessageName = $"runtime.concurrent.{index}",
-                            Identity = "runtime.concurrent",
-                        },
+                        new RuntimeSubscriptionOptions { Identity = "runtime.concurrent" },
                         AbortToken
                     )
                     .AsTask()
@@ -198,16 +311,68 @@ public sealed class RuntimeSubscriberTests : TestBase
         cache.GetAllMessageNames().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_not_attach_when_cancelled_in_the_moment_the_waiting_subscribe_gets_its_turn()
+    {
+        // Whether the cancellation or the freed lock reaches the waiting call first is up to the scheduler, so one
+        // attempt could pass by luck. A cancelled call must not attach in either order.
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            // given
+            IRuntimeSubscriber? runtimeSubscriber = null;
+            Task<RuntimeSubscriptionHandle>? waiting = null;
+            using var waitingCancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+            await using var provider = _CreateProvider(eventId =>
+            {
+                // The first call logs its attachment right before it frees the lock.
+                if (eventId.Id != 3100 || waiting is not null)
+                {
+                    return;
+                }
+
+                waiting = runtimeSubscriber!
+                    .SubscribeAsync<RuntimeMessage>(
+                        SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.waiting"),
+                        (_, _, _) => ValueTask.CompletedTask,
+                        new RuntimeSubscriptionOptions { HandlerId = "runtime.waiting" },
+                        waitingCancellation.Token
+                    )
+                    .AsTask();
+                waitingCancellation.Cancel();
+            });
+            runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+
+            // when
+            await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.first"),
+                (_, _, _) => ValueTask.CompletedTask,
+                new RuntimeSubscriptionOptions { HandlerId = "runtime.first" },
+                AbortToken
+            );
+
+            // then
+            waiting.Should().NotBeNull();
+            await FluentActions.Awaiting(() => waiting!).Should().ThrowAsync<OperationCanceledException>();
+            provider
+                .GetRequiredService<IRuntimeConsumerRegistry>()
+                .GetDescriptors()
+                .Should()
+                .ContainSingle()
+                .Which.MessageName.Should()
+                .Be("runtime.first");
+        }
+    }
+
     [Theory]
-    [InlineData(true, null, false)]
+    [InlineData(true, "workers.run", false)]
     [InlineData(true, "unrelated.alias", false)]
     [InlineData(false, "workers.run", false)]
     [InlineData(false, "WORKERS.RUN", false)]
-    [InlineData(true, null, true)]
+    [InlineData(true, "workers.run", true)]
     [InlineData(false, "workers.run", true)]
     public async Task should_reject_runtime_subscription_on_excluded_bus_lane_before_registry_or_broker_mutation(
         bool useRestrictedType,
-        string? explicitName,
+        string explicitName,
         bool useInlineSingleLane
     )
     {
@@ -219,11 +384,17 @@ public sealed class RuntimeSubscriberTests : TestBase
         {
             if (useInlineSingleLane)
             {
-                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Queue);
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<QueueOnlyRuntimeMessage>("workers.run"),
+                    MessageLanes.Queue
+                );
             }
             else
             {
-                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Both);
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<QueueOnlyRuntimeMessage>("workers.run"),
+                    MessageLanes.Both
+                );
                 messaging.RestrictTo<QueueOnlyRuntimeMessage>(MessageLane.Queue);
             }
         });
@@ -238,17 +409,27 @@ public sealed class RuntimeSubscriberTests : TestBase
         await using var provider = services.BuildServiceProvider();
         var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
         var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
-        var options = new RuntimeSubscriptionOptions { HandlerId = "runtime.guard", MessageName = explicitName };
+        var options = new RuntimeSubscriptionOptions { HandlerId = "runtime.guard" };
 
         // when
         Func<Task<RuntimeSubscriptionHandle>> act = useRestrictedType
             ? () =>
                 runtimeSubscriber
-                    .SubscribeAsync<QueueOnlyRuntimeMessage>((_, _, _) => ValueTask.CompletedTask, options, AbortToken)
+                    .SubscribeAsync<QueueOnlyRuntimeMessage>(
+                        SignalTopic.FromRuntimeName<QueueOnlyRuntimeMessage>(explicitName),
+                        (_, _, _) => ValueTask.CompletedTask,
+                        options,
+                        AbortToken
+                    )
                     .AsTask()
             : () =>
                 runtimeSubscriber
-                    .SubscribeAsync<RuntimeMessage>((_, _, _) => ValueTask.CompletedTask, options, AbortToken)
+                    .SubscribeAsync<RuntimeMessage>(
+                        SignalTopic.FromRuntimeName<RuntimeMessage>(explicitName),
+                        (_, _, _) => ValueTask.CompletedTask,
+                        options,
+                        AbortToken
+                    )
                     .AsTask();
 
         // then
@@ -257,14 +438,63 @@ public sealed class RuntimeSubscriberTests : TestBase
         await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_refuse_runtime_subscription_on_queue_only_transport_and_leave_registry_empty()
+    {
+        // given — a transport that declares only the Queue lane (like Kafka)
+        var consumerRegister = Substitute.For<IConsumerRegister>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        TransportCapabilityOverrides.Replace(
+            services,
+            transportName: null,
+            MessagingProviderCapabilities.Transport(
+                "queue-only-test",
+                [MessageLane.Queue],
+                supportsIndependentLaneTopology: false
+            )
+        );
+        services.Replace(ServiceDescriptor.Singleton(consumerRegister));
+
+        await using var provider = services.BuildServiceProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+
+        // when
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.queue-only-check"),
+                    (_, _, _) => ValueTask.CompletedTask,
+                    new RuntimeSubscriptionOptions { HandlerId = "runtime.queue-only-check" },
+                    AbortToken
+                )
+                .AsTask();
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*queue-only-test*Bus*");
+        runtimeRegistry.GetDescriptors().Should().BeEmpty("rejected subscriptions must not mutate the registry");
+        await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
+    }
+
     private sealed record QueueOnlyRuntimeMessage(string Id);
 
-    private ServiceProvider _CreateProvider()
+    private ServiceProvider _CreateProvider(Action<EventId>? onLog = null)
     {
         var services = new ServiceCollection();
         services.AddLogging(builder =>
         {
             builder.AddProvider(LoggerProvider);
+            if (onLog is not null)
+            {
+                builder.AddProvider(new CallbackLoggerProvider(onLog));
+            }
+
             builder.SetMinimumLevel(LogLevel.Debug);
         });
 
@@ -320,6 +550,29 @@ public sealed class RuntimeSubscriberTests : TestBase
         )
         {
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class CallbackLoggerProvider(Action<EventId> onLog) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new CallbackLogger(onLog);
+
+        public void Dispose() { }
+
+        private sealed class CallbackLogger(Action<EventId> onLog) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            ) => onLog(eventId);
         }
     }
 }

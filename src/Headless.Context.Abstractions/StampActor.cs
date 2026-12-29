@@ -14,7 +14,6 @@ namespace Headless.Context;
 /// The recorded actor is who a row is attributed to. It is separate from the acting principal in
 /// <see cref="ICurrentUser"/>, which authorization and the audit log read.
 /// </remarks>
-[PublicAPI]
 public readonly record struct StampActor(UserId? UserId, AccountId? AccountId)
 {
     /// <summary>Gets the actor that records no id: every actor id the save stamps is left <see langword="null"/>.</summary>

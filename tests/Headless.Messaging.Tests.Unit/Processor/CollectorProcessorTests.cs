@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -402,18 +404,262 @@ public sealed class CollectorProcessorTests : TestBase
         election.Declared.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_cap_primary_collection_rounds_at_cleanup_max_batches_per_run()
+    {
+        // given — storage keeps returning full batches indefinitely
+        var storage = Substitute.For<IDataStorage>();
+        storage.DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken).Returns(1000);
+        storage.DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken).Returns(0);
+        storage.DeleteExpiredInboxAuditsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, AbortToken).Returns(0);
+        storage.DeleteExpiredInboxReceiptsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, AbortToken).Returns(0);
+        var clock = new TimerSignalingFakeTimeProvider();
+        var waits = new List<TimeSpan>();
+        await using var provider = _CreateProvider(storage, clock);
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            NullLogger<CollectorProcessor>.Instance,
+            Options.Create(
+                new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37), CleanupMaxBatchesPerRun = 3 }
+            ),
+            provider
+        );
+
+        // when
+        await _RunAsync(sut, context, clock, waits);
+
+        // then — stops after exactly 3 rounds instead of draining unboundedly
+        await storage.Received(3).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(3).DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        waits
+            .Should()
+            .Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(37));
+    }
+
+    [Fact]
+    public async Task should_cap_additional_outbox_collection_rounds_at_cleanup_max_batches_per_run()
+    {
+        // given — secondary outbox keeps returning full batches indefinitely
+        var primary = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        billing
+            .Storage.DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns(1000);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(
+            primary,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(primary, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            NullLogger<CollectorProcessor>.Instance,
+            Options.Create(
+                new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37), CleanupMaxBatchesPerRun = 2 }
+            ),
+            provider
+        );
+
+        // when
+        await _RunAsync(sut, context, clock);
+
+        // then
+        await billing
+            .Storage.Received(2)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_record_retention_deleted_metrics_with_fixed_snake_case_categories_only()
+    {
+        // given
+        var primary = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        primary.DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken).Returns(10, 0);
+        primary.DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken).Returns(7, 0);
+        primary.DeleteExpiredInboxAuditsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, AbortToken).Returns(5, 0);
+        primary
+            .DeleteExpiredInboxReceiptsAsync(Arg.Any<InboxHistoryRetentionCutoffs>(), 1000, AbortToken)
+            .Returns(3, 0);
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        billing
+            .Storage.DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns(4, 0);
+
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(
+            primary,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(primary, billing),
+            addMetrics: true
+        );
+
+        var meterFactory = provider.GetRequiredService<IMeterFactory>();
+        var measurements = new ConcurrentQueue<(long Value, string? Category)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (
+                ReferenceEquals(instrument.Meter.Scope, meterFactory)
+                && string.Equals(instrument.Name, MessagingMetrics.RetentionDeletedName, StringComparison.Ordinal)
+            )
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, value, tags, _) =>
+            {
+                string? category = null;
+                foreach (var tag in tags)
+                {
+                    if (string.Equals(tag.Key, MessagingMetrics.TagRetentionCategory, StringComparison.Ordinal))
+                    {
+                        category = tag.Value as string;
+                    }
+                }
+
+                measurements.Enqueue((value, category));
+            }
+        );
+        listener.Start();
+
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _RunAsync(_CreateCollector(provider), context, clock);
+
+        // then — secondary outbox reports "published" (never its outbox name "billing")
+        measurements
+            .Should()
+            .BeEquivalentTo([
+                (4L, MessagingMetrics.RetentionCategoryPublished),
+                (10L, MessagingMetrics.RetentionCategoryPublished),
+                (7L, MessagingMetrics.RetentionCategoryReceived),
+                (5L, MessagingMetrics.RetentionCategoryInboxAudits),
+                (3L, MessagingMetrics.RetentionCategoryInboxReceipts),
+            ]);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(20, true)]
+    [InlineData(1_000, true)]
+    [InlineData(1_001, false)]
+    public void should_validate_cleanup_max_batches_per_run_bounds(int value, bool expectedValid)
+    {
+        var validator = new MessagingOptionsValidator();
+        var options = new MessagingOptions { CleanupMaxBatchesPerRun = value };
+
+        validator.Validate(options).IsValid.Should().Be(expectedValid);
+    }
+
+    [Fact]
+    public async Task should_keep_cleaning_other_outboxes_and_primary_when_one_outbox_throws_non_stopping_task_canceled_exception()
+    {
+        // given: one secondary outbox times out with TaskCanceledException while the host is still running
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var broken = AdditionalOutboxDoubles.CreateOutbox("broken");
+        var timeout = new TaskCanceledException("outbox request timed out");
+        broken
+            .Storage.DeleteExpiresAsync("broken.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns<ValueTask<int>>(_ => ValueTask.FromException<int>(timeout));
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        var logger = Substitute.For<ILogger<CollectorProcessor>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, broken, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            logger,
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
+            provider
+        );
+
+        // when
+        await _RunAsync(sut, context, clock);
+
+        // then: the next outbox and primary storage still ran, and one error entry was logged for the timed-out outbox
+        await billing
+            .Storage.Received(1)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        var error = logger
+            .ReceivedCalls()
+            .Single(call =>
+                string.Equals(call.GetMethodInfo().Name, "Log", StringComparison.Ordinal)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Error
+            );
+        error.GetArguments()[3].Should().BeSameAs(timeout);
+        error.GetArguments()[2]!.ToString().Should().Contain("broken");
+    }
+
+    [Fact]
+    public async Task should_not_log_error_when_primary_cleanup_is_cancelled_by_host_stop()
+    {
+        // given: the host stops while primary cleanup is deleting expired rows
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var cancellationToken = cancellation.Token;
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, cancellationToken)
+            .Returns<ValueTask<int>>(async _ =>
+            {
+                await cancellation.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+                return 0;
+            });
+        var logger = Substitute.For<ILogger<CollectorProcessor>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(storage, clock);
+        await using var context = new ProcessingContext(provider, clock, cancellationToken);
+        var sut = new CollectorProcessor(
+            logger,
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
+            provider
+        );
+
+        // when
+        var act = () => _RunAsync(sut, context, clock);
+
+        // then: shutdown propagates without logging a spurious error
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger
+            .ReceivedCalls()
+            .Should()
+            .NotContain(call =>
+                string.Equals(call.GetMethodInfo().Name, "Log", StringComparison.Ordinal)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Error
+            );
+    }
+
     private static ServiceProvider _CreateProvider(
         IDataStorage storage,
         TimeProvider clock,
         IClusterDutyElection? election = null,
         MessagingOutboxes? outboxes = null,
-        IMessagingCapabilityModel? capabilities = null
+        IMessagingCapabilityModel? capabilities = null,
+        bool addMetrics = false
     )
     {
         var tableNames = Substitute.For<IStorageTableNames>();
         tableNames.GetPublishedTableName().Returns("published");
         tableNames.GetReceivedTableName().Returns("received");
         var services = new ServiceCollection().AddSingleton(storage).AddSingleton(clock).AddSingleton(tableNames);
+
+        if (addMetrics)
+        {
+            services.AddMetrics();
+            services.AddSingleton(sp => MessagingMetrics.Create(sp.GetRequiredService<IMeterFactory>()));
+        }
 
         if (election is not null)
         {

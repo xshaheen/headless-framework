@@ -151,12 +151,12 @@ export default function RunsView() {
   const items = runs.rows
   const list = runs.query
   const matches = (run: Run) => runMatches(run, filter, scope)
-  const frame = usePageFrame({ viewId: 'jobs.runs', rows: items, matches })
+  const [allMatching, setAllMatching] = useState(false)
+  const frame = usePageFrame({ viewId: 'jobs.runs', rows: items, matches, preserveChecked: allMatching })
   const newRows = useNewRows<Run>(runsTopic, matches)
   const functions = useFunctions()
   const commands = useJobsCommands()
   const pending = usePending()
-  const [allMatching, setAllMatching] = useState(false)
   // A live change can move a checked run out of the list while the cache still holds it: the bar counts and acts on
   // the checked runs the list shows, never on hidden ones.
   const checkedRuns = items.filter((run) => frame.checked.has(run.id) && matches(run))
@@ -577,7 +577,9 @@ function RunsTable({
       matches={matches}
       hasMore={runs.hasMore}
       isLoadingMore={runs.isLoadingMore}
+      loadMoreError={runs.loadMoreError}
       onLoadMore={runs.loadMore}
+      onRetryLoadMore={runs.retryLoadMore}
       newRows={newRows}
       selectionMode="multiple"
       matchingCount={runs.count?.value}

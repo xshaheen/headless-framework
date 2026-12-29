@@ -17,7 +17,6 @@ namespace Tests;
 /// collection gets its own instance of this fixture, and so its own pair of files in directories of their own, which
 /// lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteFencingFixture
     : ICollectionFixture<SqliteFencingFixture>,
@@ -86,6 +85,16 @@ public sealed class SqliteFencingFixture
     public DbConnection CreateOtherDatabaseConnection()
     {
         return new SqliteConnection(_other.ConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqliteConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

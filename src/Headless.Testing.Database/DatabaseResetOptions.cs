@@ -9,7 +9,6 @@ namespace Headless.Testing.Database;
 /// <summary>
 /// Configuration for <see cref="DatabaseReset"/> and <c>HeadlessTestServer&lt;TProgram&gt;</c> database resets.
 /// </summary>
-[PublicAPI]
 public sealed class DatabaseResetOptions
 {
     /// <summary>

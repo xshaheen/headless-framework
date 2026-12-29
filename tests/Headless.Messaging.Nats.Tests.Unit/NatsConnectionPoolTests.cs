@@ -131,6 +131,41 @@ public sealed class NatsConnectionPoolTests : TestBase
         pool.ConnectionOpts.Url.Should().Be("nats://localhost:4222");
     }
 
+    [Fact]
+    public async Task should_format_servers_address_from_configure_connection_url_override()
+    {
+        var options = MsOptions.Options.Create(
+            new NatsMessagingOptions
+            {
+                Servers = "nats://127.0.0.1:4222",
+                ConfigureConnection = opts => opts with { Url = "nats://prod-broker:4222" },
+            }
+        );
+
+        await using var pool = new NatsConnectionPool(_logger, options);
+
+        pool.ServersAddress.Should().Be("nats://prod-broker:4222");
+    }
+
+    [Fact]
+    public async Task should_emit_distinct_event_ids_for_connection_pool_and_transport_logs()
+    {
+        using var logs = new Headless.Testing.RecordingLoggerProvider();
+        var poolLogger = logs.CreateLogger<NatsConnectionPool>();
+        var transportLogger = logs.CreateLogger<NatsTransport>();
+
+        await using var pool = new NatsConnectionPool(poolLogger, _options);
+        transportLogger.LogNatsStreamMessagePublished("orders.placed", 1);
+
+        var poolEntry = logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "NatsConnectionPoolCreated", StringComparison.Ordinal)
+        );
+        var transportEntry = logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "NatsStreamMessagePublished", StringComparison.Ordinal)
+        );
+        poolEntry.EventId.Id.Should().NotBe(transportEntry.EventId.Id);
+    }
+
     private static INatsConnection _CreateSuppliedConnection(string url)
     {
         var connection = Substitute.For<INatsConnection>();

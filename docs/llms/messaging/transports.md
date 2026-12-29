@@ -87,14 +87,13 @@ services.AddHeadlessMessaging(setup =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderChanged>("orders.changed", MessageLanes.Queue)
+        .Message(OrderTopics.Changed, MessageLanes.Queue)
         .OnQueue(queue => queue.RequireRoutingAffinity())
 );
 
-await queue.EnqueueAsync(order, new QueueOptions
+await unit.Outbox.EnqueueAsync(OrderTopics.Changed, order, new OutboxOptions
 {
     RoutingAffinityKey = order.OrderId.ToString(),
-    DeliveryMode = DeliveryMode.Durable,
 }, cancellationToken);
 ```
 
@@ -171,21 +170,27 @@ services.AddHeadlessMessaging(setup =>
 });
 
 // Publish through the partner broker.
-public sealed record OrderShipped(Guid OrderId);
+public sealed record ParcelLocated(Guid OrderId, string Depot);
+
+public static class PartnerTopics
+{
+    // A position hint outside any transaction. The next one replaces a lost one.
+    public static readonly SignalTopic<ParcelLocated> ParcelLocated = new("partner.parcel-located");
+}
 
 public sealed class PartnerNotifier([FromKeyedServices("partner")] IBus partnerBus)
 {
-    public Task NotifyAsync(OrderShipped message, CancellationToken cancellationToken) =>
-        partnerBus.PublishAsync(message, cancellationToken);
+    public Task NotifyAsync(ParcelLocated message, CancellationToken cancellationToken) =>
+        partnerBus.PublishAsync(PartnerTopics.ParcelLocated, message, cancellationToken);
 }
 ```
 
 - **Name.** `AddTransport(name)` takes letters, digits, `-`, and `_`, at most 64 characters (`MessagingSetupBuilder.TransportNameMaxLength`), unique within the host, compared case-insensitively. `default` (`MessagingSetupBuilder.DefaultTransportName`) is reserved for the default transport. `AddHeadlessMessaging` throws for a duplicate, malformed, or `default` name, for an `AddTransport(name)` without a provider, and for a second provider on one `AddTransport(name)`. Choose the name once and keep it: every durable row stores it.
 - **Providers.** `AddTransport(name)` returns a `MessagingTransportBuilder`. Only `UseInMemory()` and `UseRabbitMq(...)` (the parameterless overload binding `Headless:Messaging:RabbitMq:{name}` in isolation, the `string` host name, and the standard overload trio) register a named transport today. Each named transport has its own named options (validated at start), connection pool, consumer clients, and topology provisioner, so two transports never share a connection or a setting, even two of one provider. A named in-memory transport is a broker of its own: its messages never reach the default in-memory broker.
 - **What is shared.** One storage, one inbox, one retry relay, one failure-policy model, and one dashboard serve every transport. [Additional outboxes](storage.md#additional-outboxes) are independent of transports: any unit of work's outbox can hold rows for any transport.
-- **Publishing.** The unkeyed `IBus` and `IQueue` publish through the default transport. The keyed `IBus` and `IQueue` (`[FromKeyedServices("partner")]`, `GetRequiredKeyedService<IBus>("partner")`) publish through the named one, keyed by the name exactly as `AddTransport` spelled it. Inside a unit of work, `unit.Outbox.PublishAsync(message, new OutboxOptions { TransportName = "partner" }, ct)` (and `EnqueueAsync`) picks the transport. `TransportName = null` or `"default"` is the default transport. A name the host does not register throws `MessagingConfigurationException` before any row is written. Each publish is checked against its own transport's capabilities, so that transport refuses a lane or schedule its broker does not support.
+- **Publishing.** The unkeyed `IBus` and `IQueue` publish through the default transport. The keyed `IBus` and `IQueue` (`[FromKeyedServices("partner")]`, `GetRequiredKeyedService<IBus>("partner")`) publish through the named one, keyed by the name exactly as `AddTransport` spelled it. Inside a unit of work, `unit.Outbox.PublishAsync(topic, message, new OutboxOptions { TransportName = "partner" }, ct)` (and `EnqueueAsync`) picks the transport. `TransportName = null` or `"default"` is the default transport. A name the host does not register throws `MessagingConfigurationException` before any row is written. Each publish is checked against its own transport's capabilities, so that transport refuses a lane, a schedule, or a [routing affinity](#routing-affinity) key its broker does not support, and accepts a key that only the default transport would refuse.
 - **Durable rows remember their transport.** The published row stores the transport name (`transport` / `Transport`, `NULL` for the default), so the relay, a retry, a delayed claim, and a dead-owner reclaim send the row through the broker it was published through, also after a restart. Every host that shares the storage must register the same named transports. A host that picks up a row naming a transport it does not register fails the row with `MessageTerminalReason.NoTransport`. `MediumMessage.TransportName`, `MessageView.TransportName`, and the dashboard row's `transport` carry the name.
-- **Consuming.** A consumer subscribes on the default transport unless `Tune(identity, c => c.Transport("partner"))` or `Headless:Messaging:Consumers:{identity}:Transport` binds it to a named one; `Transport("default")` binds it back. It then subscribes on that broker only. Startup fails, naming the identity, for a binding to a name the host does not register and for a responder bound to a named transport. `ConsumerMetadata.TransportName` carries the binding, spelled as in `AddTransport`.
+- **Consuming.** A consumer subscribes on the default transport unless `Tune(identity, c => c.Transport("partner"))` or `Headless:Messaging:Consumers:{identity}:Transport` binds it to a named one; `Transport("default")` binds it back. It then subscribes on that broker only, and a `Sequential()` consumer picks its [one reading host](ordering.md#order-across-feeds-and-hosts) by what that broker offers. Startup fails, naming the identity, for a binding to a name the host does not register and for a responder bound to a named transport. `ConsumerMetadata.TransportName` carries the binding, spelled as in `AddTransport`.
 - **Failure isolation.** Each transport reports into its own broker check (`messaging-broker-{name}`; see [Health checks](operations.md#health-checks)), and its consumer clients are rebuilt alone. When a named broker is down at startup, the host starts, the default transport's consumers run, and the transport check creates the missing subscriptions once the broker answers. Publishes to the named transport are stored and wait for the relay. Its topology is its own resource, `topology-{name}`, with the default `GateReadiness` startup check, so a named broker that is down holds readiness without stopping the host.
 - **Topology.** `resources provision` creates each named transport's topology from the consumers bound to it. The declared message contracts provision on the default transport only, so a Queue-lane message published through a named transport needs its consumer's topology on that broker, as for a foreign producer.
 - **Request/reply** runs on the default transport only. A named transport opens no reply channel.
@@ -207,13 +212,13 @@ dotnet add package Headless.Messaging.InMemory
 setup.UseInMemory();
 ```
 
-**Verify:** the `describe` host manifest's `messaging.transports` shows `"bus": "in_memory"` and `"queue": "in_memory"`. Outside the Development and Test environments the host also logs warning `3013` (`InMemoryTransportOutsideDevelopment`) at start.
+**Verify:** the `describe` host manifest's `messaging.transports` shows `"bus": "in_memory"` and `"queue": "in_memory"`. Outside the Development and Test environments the host instead fails to start with a `DevelopmentOnlyRuleException`.
 
 ### Design and runtime behavior
 
 - **Delivery.** Bus fan-out per consumer identity, competing replicas, Queue ownership, every-instance subscriptions, and same-name Bus/Queue isolation, all within the process. Request/reply uses an in-process reply channel per listener.
 - **Routing affinity.** No native mapping. `RequireRoutingAffinity()` fails startup. A supplied `RoutingAffinityKey` travels as the envelope header, which a consumer tuned `Sequential()` orders by. In-memory storage keeps the key on stored rows.
-- **Not for production.** Outside Development and Test, warning `3013` logs at start. In `Production` the host also fails to start on the `Messaging.InMemoryTransport` [production guard](../utilities.md#production-guard) rule. A single-process deployment that chooses this transport on purpose acknowledges that rule.
+- **Development and tests only.** A host outside `Development` and `Test` fails to start on the `Messaging.InMemoryTransport` [development-only rule](../utilities.md#development-only-rules). A single-process deployment that chooses this transport on purpose allows that rule.
 - **Redelivery delay.** A rejected delivery is requeued to the same consumer client after a jittered back-off: about one second for the first delivery, doubling with each redelivery up to 30 seconds. The core rejects every delivery while a consumer's circuit is open or its half-open probe is out, so without the delay those deliveries would spin. A requeue still pending when the client stops is dropped. The delay runs on the [back-off clock](test-harness.md#headlessmessagingtesting).
 - **Callback failure.** A delivery whose consumer callback throws before settling it is requeued with the same back-off as a rejected one, and the listener keeps consuming. A delivery settles once, so a callback that committed or rejected before throwing gets no second requeue.
 - **Shutdown.** Stopping a consumer client waits, within the shutdown budget (30 seconds when the client is disposed directly), for its running handlers. Messages still queued in the client are dropped.

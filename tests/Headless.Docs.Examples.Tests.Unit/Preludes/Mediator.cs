@@ -1,0 +1,29 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+// Context for the examples in docs/llms/mediator.md: the namespace of the Headless package the guide documents, the
+// services and values an example calls, and placeholder application types the examples name but do not declare. An
+// example that declares a type of the same name uses its own.
+
+global using Headless.Mediator;
+
+namespace DocsPrelude
+{
+    public abstract partial class Ambient
+    {
+        protected ISender sender = null!;
+        protected global::Headless.MultiTenancy.ICurrentTenant currentTenant = null!;
+        protected string productId = "";
+    }
+
+    public sealed record CreateOrder(string ProductId) : IRequest<CreateOrderResponse>;
+
+    public sealed record CreateOrderResponse(Guid OrderId);
+
+    public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, CreateOrderResponse>
+    {
+        public ValueTask<CreateOrderResponse> Handle(CreateOrder request, CancellationToken cancellationToken) =>
+            default;
+    }
+
+    public sealed class CreateOrderValidator : global::FluentValidation.AbstractValidator<CreateOrder>;
+}

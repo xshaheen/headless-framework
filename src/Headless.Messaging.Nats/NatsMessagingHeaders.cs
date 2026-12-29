@@ -3,7 +3,6 @@
 namespace Headless.Messaging.Nats;
 
 /// <summary>Framework-defined header names used with the NATS JetStream transport.</summary>
-[PublicAPI]
 public static class NatsMessagingHeaders
 {
     /// <summary>

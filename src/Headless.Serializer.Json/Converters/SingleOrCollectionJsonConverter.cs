@@ -44,13 +44,13 @@ public class SingleOrCollectionJsonConverter<TCollection, TItem> : JsonConverter
             {
                 if (reader.TokenType == JsonTokenType.EndArray)
                 {
-                    break;
+                    return list;
                 }
 
                 list.Add(JsonSerializer.Deserialize<TItem>(ref reader, options));
             }
 
-            return list;
+            throw new JsonException("Unexpected end of JSON while reading array.");
         }
 
         var item = JsonSerializer.Deserialize<TItem?>(ref reader, options);

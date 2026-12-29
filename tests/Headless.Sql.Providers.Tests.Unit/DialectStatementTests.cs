@@ -195,13 +195,39 @@ public sealed class DialectStatementTests : TestBase
             );
 
         var sqlServer = SqlServerDialect.Instance.Render(statement);
-        sqlServer.Should().StartWith("DECLARE @lockResult int;").And.Contain("@Resource = @A");
+        sqlServer.Should().StartWith("DECLARE @lockResult int,").And.Contain("@Resource = @A");
         sqlServer
             .IndexOf("@Resource = @A", StringComparison.Ordinal)
             .Should()
             .BeLessThan(sqlServer.IndexOf("@Resource = @B", StringComparison.Ordinal));
         sqlServer.Split("DECLARE").Should().HaveCount(2, "a batch declares the result variable once");
         sqlServer.Split("THROW").Should().HaveCount(3, "every refused lock ends the batch");
+        sqlServer.Should().Contain("WHEN -3 THEN 51003");
+        sqlServer.Should().Contain("WHEN -1 THEN 51001");
+        sqlServer.Should().Contain("WHEN -2 THEN 51002");
+    }
+
+    [Fact]
+    public void should_render_valid_returning_clause_on_postgresql_when_returning_is_empty()
+    {
+        var dialect = PostgreSqlDialect.Instance;
+        var transition = new SqlFencedTransition(
+            dialect.Qualify("s", "t"),
+            [new(dialect.Quote("k"), "K")],
+            "\"v\" > 0",
+            "\"v\" = 1",
+            []
+        );
+        var insert = new SqlInsertIfAbsent(
+            dialect.Qualify("s", "t"),
+            [new(dialect.Quote("k"), "K")],
+            ["\"v\""],
+            ["1"],
+            []
+        );
+
+        dialect.Render(transition).Should().Contain("RETURNING 1");
+        dialect.Render(insert).Should().Contain("RETURNING 1");
     }
 
     [Fact]
@@ -312,6 +338,52 @@ public sealed class DialectStatementTests : TestBase
             .Should()
             .Be(postgreSql.Render(_Claim(postgreSql)), "PostgreSQL has no such hint and must run the same text");
     }
+
+    [Fact]
+    public void should_seek_delete_and_lock_batches_on_sql_server_alone_and_keep_their_lock_hints()
+    {
+        var sqlServer = SqlServerDialect.Instance;
+        var postgreSql = PostgreSqlDialect.Instance;
+        var sqlite = SqliteDialect.Instance;
+
+        sqlServer
+            .Render(_Delete(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_Delete(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_Delete(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql.Render(_Delete(postgreSql) with { Seek = true }).Should().Be(postgreSql.Render(_Delete(postgreSql)));
+        sqlite.Render(_Delete(sqlite) with { Seek = true }).Should().Be(sqlite.Render(_Delete(sqlite)));
+
+        sqlServer
+            .Render(_LockBatch(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_LockBatch(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_LockBatch(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql
+            .Render(_LockBatch(postgreSql) with { Seek = true })
+            .Should()
+            .Be(postgreSql.Render(_LockBatch(postgreSql)));
+        sqlite.Render(_LockBatch(sqlite) with { Seek = true }).Should().Be(sqlite.Render(_LockBatch(sqlite)));
+    }
+
+    private static SqlLockBatch _LockBatch(ISqlDialect d) =>
+        new(
+            d.Qualify("s", "t"),
+            [d.Quote("k")],
+            $"{d.Quote("v")} <= {SqlDialectTokens.Now}",
+            [d.Quote("k")],
+            "BatchSize"
+        );
 
     private static SqlClaimNext _Claim(ISqlDialect d) =>
         new(

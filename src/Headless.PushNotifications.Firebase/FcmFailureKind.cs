@@ -12,7 +12,6 @@ namespace Headless.PushNotifications.Firebase;
 /// which is why <see cref="Payload"/>, <see cref="Configuration"/>, and <see cref="Authentication"/> are not
 /// retryable: the same request sent again unchanged fails the same way.
 /// </remarks>
-[PublicAPI]
 public enum FcmFailureKind
 {
     /// <summary>

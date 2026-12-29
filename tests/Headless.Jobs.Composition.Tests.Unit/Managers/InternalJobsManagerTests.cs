@@ -332,6 +332,156 @@ public sealed class InternalJobsManagerTests : TestBase
         await sut.Provider.Received(2).SkipStrandedTimedChildrenAsync(Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task stranded_child_safety_net_cadence_ignores_wall_clock_jumps()
+    {
+        var timeProvider = new WallClockJumpableFakeTimeProvider(
+            new DateTimeOffset(2026, 7, 24, 10, 0, 0, TimeSpan.Zero)
+        );
+        var schedulerOptions = new SchedulerOptionsBuilder();
+        var sut = _CreateSut(timeProvider: timeProvider, schedulerOptions: schedulerOptions);
+        _PeekReturns(sut.Provider, EarliestTimeJobs.None);
+
+        await sut.Manager.GetNextJobs(AbortToken);
+        await sut.Provider.Received(1).SkipStrandedTimedChildrenAsync(Arg.Any<CancellationToken>());
+
+        // A backward wall-clock jump must not lock out the sweep once monotonic time elapses.
+        timeProvider.JumpWallClock(TimeSpan.FromHours(-1));
+        timeProvider.Advance(schedulerOptions.FallbackIntervalChecker + TimeSpan.FromSeconds(1));
+        await sut.Manager.GetNextJobs(AbortToken);
+        await sut.Provider.Received(2).SkipStrandedTimedChildrenAsync(Arg.Any<CancellationToken>());
+
+        // A forward wall-clock jump with zero monotonic elapsed time must not trigger an early sweep.
+        timeProvider.JumpWallClock(TimeSpan.FromHours(1));
+        await sut.Manager.GetNextJobs(AbortToken);
+        await sut.Provider.Received(2).SkipStrandedTimedChildrenAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task sweep_expired_dispatch_grace_isolates_follow_up_failures_and_surfaces_single_exception()
+    {
+        var sut = _CreateSut();
+        var member1 = Guid.NewGuid();
+        var member2 = Guid.NewGuid();
+        var fanOutId = Guid.NewGuid();
+        var workflowId = Guid.NewGuid();
+        var failure = new InvalidOperationException("member1 reconcile failed");
+
+        sut.Provider.SweepExpiredWorkflowDispatchGraceAsync(
+                Arg.Any<TimeSpan>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new WorkflowDispatchGraceSweepResult
+                {
+                    FailedCount = 2,
+                    FailedMemberIds = [member1, member2],
+                    AffectedJoinFanOutIds = [fanOutId],
+                    AffectedWorkflowIds = [workflowId],
+                }
+            );
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(member1, Arg.Any<CancellationToken>())
+            .Returns<DateTimeOffset?>(_ => throw failure);
+
+        var act = () => sut.Manager.SweepExpiredDispatchGraceAsync(AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
+        thrown.Which.Should().BeSameAs(failure);
+        await sut.Provider.Received(1).ApplyParentTerminalRunConditionsAsync(member2, CancellationToken.None);
+        await sut.Provider.Received(1).ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None);
+        await sut.Provider.Received(1).ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task sweep_expired_dispatch_grace_aggregates_multiple_follow_up_failures()
+    {
+        var sut = _CreateSut();
+        var member1 = Guid.NewGuid();
+        var fanOutId = Guid.NewGuid();
+        var workflowId = Guid.NewGuid();
+        var firstError = new InvalidOperationException("first failed");
+        var secondError = new InvalidOperationException("second failed");
+
+        sut.Provider.SweepExpiredWorkflowDispatchGraceAsync(
+                Arg.Any<TimeSpan>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new WorkflowDispatchGraceSweepResult
+                {
+                    FailedCount = 1,
+                    FailedMemberIds = [member1],
+                    AffectedJoinFanOutIds = [fanOutId],
+                    AffectedWorkflowIds = [workflowId],
+                }
+            );
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(member1, Arg.Any<CancellationToken>())
+            .Returns<DateTimeOffset?>(_ => throw firstError);
+        sut.Provider.ReleaseCompletedJoinAsync(fanOutId, Arg.Any<CancellationToken>())
+            .Returns<DateTimeOffset?>(_ => throw secondError);
+
+        var act = () => sut.Manager.SweepExpiredDispatchGraceAsync(AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<AggregateException>();
+        thrown.Which.InnerExceptions.Should().ContainInOrder(firstError, secondError);
+        await sut.Provider.Received(1).ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task sweep_expired_dispatch_grace_runs_all_follow_ups_when_caller_token_is_cancelled_after_commit()
+    {
+        var sut = _CreateSut();
+        var member1 = Guid.NewGuid();
+        var fanOutId = Guid.NewGuid();
+        var workflowId = Guid.NewGuid();
+        using var callerCts = new CancellationTokenSource();
+
+        sut.Provider.SweepExpiredWorkflowDispatchGraceAsync(
+                Arg.Any<TimeSpan>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async _ =>
+            {
+                await callerCts.CancelAsync();
+                return new WorkflowDispatchGraceSweepResult
+                {
+                    FailedCount = 1,
+                    FailedMemberIds = [member1],
+                    AffectedJoinFanOutIds = [fanOutId],
+                    AffectedWorkflowIds = [workflowId],
+                };
+            });
+
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(Arg.Any<Guid?>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                callInfo.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return (DateTimeOffset?)null;
+            });
+        sut.Provider.ReleaseCompletedJoinAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                callInfo.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return (DateTimeOffset?)null;
+            });
+        sut.Provider.ReleaseWorkflowCompletionAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                callInfo.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return (DateTimeOffset?)null;
+            });
+
+        var count = await sut.Manager.SweepExpiredDispatchGraceAsync(callerCts.Token);
+
+        count.Should().Be(1);
+        await sut.Provider.Received(1).ApplyParentTerminalRunConditionsAsync(member1, CancellationToken.None);
+        await sut.Provider.Received(1).ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None);
+        await sut.Provider.Received(1).ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -830,10 +980,15 @@ public sealed class InternalJobsManagerTests : TestBase
             .Returns(Task.FromResult(purged));
 
         var result = await sut.Manager.PurgeFinishedJobsAsync(
-            succeededRetention: TimeSpan.FromHours(24),
-            failedRetention: TimeSpan.FromDays(15),
-            cronOccurrenceSucceededRetention: TimeSpan.FromDays(20),
-            cronOccurrenceFailedRetention: TimeSpan.FromDays(30),
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = TimeSpan.FromHours(24),
+                FailedRetention = TimeSpan.FromDays(15),
+                CronOccurrenceSucceededRetention = TimeSpan.FromDays(20),
+                CronOccurrenceFailedRetention = TimeSpan.FromDays(30),
+                MaxBatchSize = 250,
+                MaxBatches = 10,
+            },
             AbortToken
         );
 
@@ -843,8 +998,8 @@ public sealed class InternalJobsManagerTests : TestBase
         request.FailedRetention.Should().Be(TimeSpan.FromDays(15));
         request.CronOccurrenceSucceededRetention.Should().Be(TimeSpan.FromDays(20));
         request.CronOccurrenceFailedRetention.Should().Be(TimeSpan.FromDays(30));
-        request.MaxBatchSize.Should().Be(500);
-        request.MaxBatches.Should().Be(20);
+        request.MaxBatchSize.Should().Be(250);
+        request.MaxBatches.Should().Be(10);
     }
 
     [Fact]

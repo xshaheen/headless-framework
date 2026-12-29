@@ -14,7 +14,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Blobs;
 
 /// <summary>Extension methods to register the SFTP/SSH blob storage provider.</summary>
-[PublicAPI]
 public static class SetupSsh
 {
     extension(HeadlessBlobsSetupBuilder setup)
@@ -187,7 +186,6 @@ public static class SetupSsh
 }
 
 /// <summary>Extension methods to register the SFTP/SSH blob storage provider as a named store.</summary>
-[PublicAPI]
 public static class SetupSshNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

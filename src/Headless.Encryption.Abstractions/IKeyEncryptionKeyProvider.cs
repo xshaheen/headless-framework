@@ -16,7 +16,6 @@ namespace Headless.Encryption;
 /// New members arrive as default interface members, so an existing provider keeps compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IKeyEncryptionKeyProvider
 {
     /// <summary>

@@ -128,6 +128,30 @@ describe('bootstrap', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
+  it('does not reload when sessionStorage is unavailable or refuses writes', async () => {
+    const state = shellState([], { session: { authenticated: false } })
+    const reload = vi.fn()
+    const fetcher = fakeFetch(signedIn)
+
+    expect((await settleSession(state, { fetch: fetcher, storage: undefined, reload })).status).toBe('ready')
+    expect(reload).not.toHaveBeenCalled()
+
+    const blockedStorage = {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      },
+      removeItem: () => {
+        throw new Error('blocked')
+      },
+    }
+
+    expect((await settleSession(state, { fetch: fetcher, storage: blockedStorage, reload })).status).toBe('ready')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   it('does not reload when the inlined state matches the server', async () => {
     const reload = vi.fn()
     const state = shellState([moduleManifest('diag')])
@@ -181,6 +205,33 @@ describe('bootstrap', () => {
     expect(await streamScope(shellState([moduleManifest('diag', { canReadPayload: false })]))).not.toBe(scope)
     expect(scope).toMatch(/^headless-dashboard:\/headless:[0-9a-f]{24}$/)
     expect(scope).not.toContain('Mona')
+  })
+
+  it('computes a distinct stream scope without SubtleCrypto in a non-secure HTTP context', async () => {
+    const anon = shellState([moduleManifest('diag')], { authMode: 'anonymous', session: { authenticated: false } })
+    const mona = shellState([moduleManifest('diag', { canOperate: true })])
+    const sami = shellState([moduleManifest('diag', { canOperate: true })], {
+      session: { authenticated: true, name: 'Sami Nasser' },
+    })
+
+    const subtle = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle')
+    Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
+
+    try {
+      const anonScope = await streamScope(anon)
+      const monaScope = await streamScope(mona)
+      const samiScope = await streamScope(sami)
+
+      expect(anonScope).toMatch(/^headless-dashboard:\/headless:[0-9a-f]{24}$/)
+      expect(monaScope).toMatch(/^headless-dashboard:\/headless:[0-9a-f]{24}$/)
+      expect(monaScope).not.toContain('Mona')
+      expect(monaScope).not.toBe(samiScope)
+      expect(anonScope).not.toBe(monaScope)
+    } finally {
+      if (subtle) {
+        Object.defineProperty(globalThis.crypto, 'subtle', subtle)
+      }
+    }
   })
 
   it('signs every tab at the base path out on one channel, whoever loaded it', () => {

@@ -6,6 +6,7 @@ using System.Text;
 using Headless.Coordination;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -33,12 +34,14 @@ internal sealed class CollectorProcessor : IProcessor
 
     private readonly TimeSpan _delay = TimeSpan.FromSeconds(1);
     private readonly ILogger _logger;
+    private readonly MessagingMetrics _metrics;
     private readonly IServiceProvider _serviceProvider;
     private readonly TimeProvider _timeProvider;
 
     private readonly string _publishedTableName;
     private readonly string _receivedTableName;
     private readonly TimeSpan _waitingInterval;
+    private readonly int _maxBatchesPerRun;
 
     // One duty per store the collector cleans, keyed by duty name: every host sharing a store asks the same duty, and
     // each store is elected on its own so their cleanup spreads across hosts.
@@ -53,8 +56,10 @@ internal sealed class CollectorProcessor : IProcessor
     {
         _logger = logger;
         _serviceProvider = serviceProvider;
+        _metrics = serviceProvider.GetService<MessagingMetrics>() ?? MessagingMetrics.Default;
         _timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
         _waitingInterval = options.Value.CleanupInterval;
+        _maxBatchesPerRun = options.Value.CleanupMaxBatchesPerRun;
 
         var tableNames = _serviceProvider.GetRequiredService<IStorageTableNames>();
 
@@ -100,9 +105,10 @@ internal sealed class CollectorProcessor : IProcessor
             .GetInboxHistoryRetentionCutoffsAsync(context.CancellationToken)
             .ConfigureAwait(false);
         var time = _timeProvider.GetUtcNow();
+        var rounds = 0;
         bool deletedInRound;
 
-        // Freeze eligibility for this sweep so new history cannot keep extending it.
+        // Freeze eligibility for this sweep so new history cannot keep extending it, and bound rounds per pass.
         do
         {
             deletedInRound = false;
@@ -133,13 +139,14 @@ internal sealed class CollectorProcessor : IProcessor
                     if (deletedCount != 0)
                     {
                         deletedInRound = true;
+                        _metrics.RecordRetentionDeleted(_CategoryTag(category), deletedCount);
                         _logger.ExpiredItemsDeleted(deletedCount, name);
 
                         await context.WaitAsync(_delay).ConfigureAwait(false);
                         context.ThrowIfStopping();
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!RetryHelper.IsCancellation(ex, context.CancellationToken))
                 {
                     _logger.ExpiredDataDeleteFailed(ex, name, ex.Message);
                     throw;
@@ -150,7 +157,8 @@ internal sealed class CollectorProcessor : IProcessor
             // behind one that succeeded does not hide the failure from standby takeover, while a long multi-round
             // drain still reports progress every round.
             duty.RecordProgress();
-        } while (deletedInRound);
+            rounds++;
+        } while (deletedInRound && rounds < _maxBatchesPerRun);
 
         return true;
     }
@@ -235,6 +243,7 @@ internal sealed class CollectorProcessor : IProcessor
 
                 var table = outbox.Initializer.GetPublishedTableName();
                 var time = _timeProvider.GetUtcNow();
+                var rounds = 0;
                 int deletedCount;
                 do
                 {
@@ -244,15 +253,17 @@ internal sealed class CollectorProcessor : IProcessor
                         .Storage.DeleteExpiresAsync(table, time, _ItemBatch, context.CancellationToken)
                         .ConfigureAwait(false);
                     duty.RecordProgress();
+                    rounds++;
 
                     if (deletedCount != 0)
                     {
+                        _metrics.RecordRetentionDeleted(MessagingMetrics.RetentionCategoryPublished, deletedCount);
                         _logger.ExpiredItemsDeleted(deletedCount, category);
                         await context.WaitAsync(_delay).ConfigureAwait(false);
                     }
-                } while (deletedCount != 0);
+                } while (deletedCount != 0 && rounds < _maxBatchesPerRun);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!RetryHelper.IsCancellation(ex, context.CancellationToken))
             {
                 _logger.ExpiredDataDeleteFailed(ex, category, ex.Message);
             }
@@ -260,6 +271,16 @@ internal sealed class CollectorProcessor : IProcessor
 
         return cleanedAny;
     }
+
+    private static string _CategoryTag(CleanupCategory category) =>
+        category switch
+        {
+            CleanupCategory.Published => MessagingMetrics.RetentionCategoryPublished,
+            CleanupCategory.Received => MessagingMetrics.RetentionCategoryReceived,
+            CleanupCategory.InboxAudits => MessagingMetrics.RetentionCategoryInboxAudits,
+            CleanupCategory.InboxReceipts => MessagingMetrics.RetentionCategoryInboxReceipts,
+            _ => throw new UnreachableException(),
+        };
 
     private enum CleanupCategory
     {

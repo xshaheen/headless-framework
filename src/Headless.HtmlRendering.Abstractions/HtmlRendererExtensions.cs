@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Application-facing extension methods over <see cref="IHtmlRenderer"/> providing typed model binding and default
 /// parameter overloads.
 /// </summary>
-[PublicAPI]
 public static class HtmlRendererExtensions
 {
     extension(IHtmlRenderer renderer)
@@ -51,7 +50,7 @@ public static class HtmlRendererExtensions
 
             var parameters = new Dictionary<string, object?>(1, StringComparer.Ordinal)
             {
-                [nameof(IHtmlTemplate<TModel>.Model)] = model,
+                [nameof(IHtmlTemplate<>.Model)] = model,
             };
 
             return renderer.RenderAsync<TComponent>(parameters, options, cancellationToken);
@@ -148,7 +147,7 @@ public static class HtmlRendererExtensions
 
             var parameters = new Dictionary<string, object?>(1, StringComparer.Ordinal)
             {
-                [nameof(IHtmlTemplate<TModel>.Model)] = model,
+                [nameof(IHtmlTemplate<>.Model)] = model,
             };
 
             return _RenderEmailCoreAsync<TComponent>(

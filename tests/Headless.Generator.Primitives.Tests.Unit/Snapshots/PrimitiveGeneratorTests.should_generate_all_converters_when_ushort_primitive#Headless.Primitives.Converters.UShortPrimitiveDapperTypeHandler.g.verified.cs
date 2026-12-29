@@ -10,24 +10,29 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "UShortPrimitive"/></summary>
-public sealed class UShortPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<UShortPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.UShortPrimitive"/></summary>
+public sealed class UShortPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.UShortPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, UShortPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.UShortPrimitive value)
     {
         parameter.Value = (ushort)value;
     }
 
-    public override UShortPrimitive Parse(object value)
+    public override global::Headless.Primitives.UShortPrimitive Parse(object value)
     {
         return value switch
         {
-            ushort primitiveValue => new UShortPrimitive(primitiveValue),
+            ushort ushortValue => new global::Headless.Primitives.UShortPrimitive(ushortValue),
+            byte byteValue => new global::Headless.Primitives.UShortPrimitive(byteValue),
+            short shortValue and >= 0 => new global::Headless.Primitives.UShortPrimitive((ushort)shortValue),
+            int intValue and <= ushort.MaxValue and >= ushort.MinValue => new global::Headless.Primitives.UShortPrimitive((ushort)intValue),
+            long longValue and <= ushort.MaxValue and >= ushort.MinValue => new global::Headless.Primitives.UShortPrimitive((ushort)longValue),
+            decimal decimalValue and <= ushort.MaxValue and >= ushort.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.UShortPrimitive((ushort)decimalValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && ushort.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.UShortPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to UShortPrimitive"),
         };
     }

@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "TimeSpanPrimitive"/></summary>
-public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<TimeSpanPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.TimeSpanPrimitive"/></summary>
+public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.TimeSpanPrimitive>
 {
     /// <inheritdoc/>
-    public override TimeSpanPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.TimeSpanPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<TimeSpanPrimi
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, TimeSpanPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.TimeSpanPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.TimeSpanConverter.Write(writer, (TimeSpan)value, options);
     }
 
     /// <inheritdoc/>
-    public override TimeSpanPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.TimeSpanPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<TimeSpanPrimi
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, TimeSpanPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.TimeSpanPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.TimeSpanConverter.WriteAsPropertyName(writer, (TimeSpan)value, options);
     }

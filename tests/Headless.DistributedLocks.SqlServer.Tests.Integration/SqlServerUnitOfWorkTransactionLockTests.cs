@@ -15,9 +15,13 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
+#pragma warning disable HF2003 // The tests take a session lock on purpose while a unit is open, to prove that it contends with the transaction lock.
+
 [Collection<SqlServerDistributedLockFixture>]
 public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributedLockFixture fixture) : TestBase
 {
+    private static readonly LockKey<Guid> _Wallet = new("wallet");
+
     [Fact]
     public async Task should_hold_the_lock_inside_the_unit_and_release_it_on_complete()
     {
@@ -103,20 +107,30 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         var resource = _CreateResourceName();
 
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
-        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // when — the unit's transaction is the owner, so acquiring again is granted instead of reported as contention
-        var bounded = await unit.TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(1), AbortToken);
-        var unbounded = await unit.TransactionLocks.AcquireAsync(resource, Timeout.InfiniteTimeSpan, AbortToken);
-        var tryOnce = await unit.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken);
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
-        bounded.Should().Be(new TransactionLockHandle(resource));
-        unbounded.Should().Be(bounded);
-        tryOnce.Should().Be(bounded);
+                // when — the unit's transaction is the owner, so acquiring again is granted instead of reported as contention
+                var bounded = await unit.TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(1), AbortToken);
+                var unbounded = await unit.TransactionLocks.AcquireAsync(
+                    resource,
+                    Timeout.InfiniteTimeSpan,
+                    AbortToken
+                );
+                var tryOnce = await unit.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken);
 
-        await unit.CompleteAsync(AbortToken);
+                // then
+                bounded.Should().Be(new TransactionLockHandle(resource));
+                unbounded.Should().Be(bounded);
+                tryOnce.Should().Be(bounded);
+            },
+            AbortToken
+        );
+
         (await _TryContendAsync(resource)).Should().BeTrue();
     }
 
@@ -177,14 +191,19 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         // given
         await using var provider = _BuildProvider();
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(cancellationToken: AbortToken);
 
-        // when
-        var act = async () =>
-            await unit.TransactionLocks.AcquireAsync(_CreateResourceName(), cancellationToken: AbortToken);
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                // when
+                var act = async () =>
+                    await unit.TransactionLocks.AcquireAsync(_CreateResourceName(), cancellationToken: AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no relational resource*");
+                // then
+                await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no relational resource*");
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -196,20 +215,24 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         var (first, second) = _CreateOrderedPair();
 
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
 
-        // when — unsorted, with a duplicate
-        var handles = await unit.TransactionLocks.AcquireAllAsync(
-            [second, first, second],
-            cancellationToken: AbortToken
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when — unsorted, with a duplicate
+                var handles = await unit.TransactionLocks.AcquireAllAsync(
+                    [second, first, second],
+                    cancellationToken: AbortToken
+                );
+
+                // then
+                handles.Should().Equal(new TransactionLockHandle(first), new TransactionLockHandle(second));
+                (await _TryContendAsync(first)).Should().BeFalse();
+                (await _TryContendAsync(second)).Should().BeFalse();
+            },
+            AbortToken
         );
-
-        // then
-        handles.Should().Equal(new TransactionLockHandle(first), new TransactionLockHandle(second));
-        (await _TryContendAsync(first)).Should().BeFalse();
-        (await _TryContendAsync(second)).Should().BeFalse();
-
-        await unit.CompleteAsync(AbortToken);
 
         (await _TryContendAsync(first)).Should().BeTrue();
         (await _TryContendAsync(second)).Should().BeTrue();
@@ -427,21 +450,30 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await using var provider = _BuildProvider();
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var lockProvider = provider.GetRequiredService<IDistributedLock>();
-        var resource = LockKey.For<SqlServerUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var id = Guid.NewGuid();
 
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when
+                var handle = await unit.TransactionLocks.AcquireAsync(_Wallet, id, cancellationToken: AbortToken);
 
-        // when
-        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+                // then
+                handle.Resource.Should().Be($"wallet:{id}");
 
-        // then — the session provider encodes the same typed name onto the same @Resource
-        var lease = await lockProvider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                // the session provider encodes the same typed name onto the same @Resource
+                var lease = await lockProvider.TryAcquireAsync(
+                    _Wallet,
+                    id,
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                    AbortToken
+                );
+                lease.Should().BeNull();
+            },
             AbortToken
         );
-        lease.Should().BeNull();
     }
 
     [Fact]
@@ -537,7 +569,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var lockProvider = provider.GetRequiredService<IDistributedLock>();
         var readWriteLockProvider = provider.GetRequiredService<IDistributedReadWriteLock>();
-        var resource = LockKey.For<SqlServerUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var resource = _Wallet.GetResource(Guid.NewGuid());
 
         await using var sharedConnection = new SqlConnection(fixture.ConnectionString);
         await using var exclusiveConnection = new SqlConnection(fixture.ConnectionString);
@@ -733,11 +765,24 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
                 cancellationToken: AbortToken
             );
         var syncUpgrade = () => unit.TransactionLocks.TryAcquire(heldShared);
+        var unitTransaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unit, "static-sync-upgrade");
+        var staticSyncUpgrade = () =>
+            SqlServerDistributedLock.TryAcquireWithTransaction(
+                heldShared,
+                unitTransaction,
+                keyPrefix: DistributedLockOptions.DefaultKeyPrefix
+            );
 
         // then — refused before acquiring anything; free is untouched and heldShared remains Shared (not Exclusive)
         await singleUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
         await setUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
         syncUpgrade.Should().Throw<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        staticSyncUpgrade
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*'{heldShared}'*")
+            .And.Message.Should()
+            .NotContain(DistributedLockOptions.DefaultKeyPrefix);
         (await _TryContendAsync(free)).Should().BeTrue();
 
         await using (var otherConnection = new SqlConnection(fixture.ConnectionString))
@@ -942,14 +987,20 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
 
         // when
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await using var unit = await provider
-            .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(connection, AbortToken);
-        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
-        (await _TryContendAsync(resource)).Should().BeFalse();
-        await unit.CompleteAsync(AbortToken);
+        await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                connection,
+                async (unit, _) =>
+                {
+                    await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+                    // then
+                    (await _TryContendAsync(resource)).Should().BeFalse();
+                },
+                AbortToken
+            );
     }
 
     private static (string First, string Second) _CreateOrderedPair()

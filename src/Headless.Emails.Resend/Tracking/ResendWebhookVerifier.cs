@@ -18,7 +18,6 @@ namespace Headless.Emails.Resend.Tracking;
 /// entries. Pass the exact raw UTF-8 request body string (before any JSON re-serialization) to
 /// <see cref="Verify"/> or <see cref="TryVerifyAndDeserialize"/>.
 /// </remarks>
-[PublicAPI]
 public static class ResendWebhookVerifier
 {
     /// <summary>The webhook message identifier header name (<c>svix-id</c>).</summary>

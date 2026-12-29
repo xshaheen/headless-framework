@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Sequences;
 
 /// <summary>Registers tenant-scoped sequences.</summary>
-[PublicAPI]
 public static class SetupSequences
 {
     extension(IServiceCollection services)

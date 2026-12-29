@@ -8,7 +8,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace Tests;
 
 /// <summary>
-/// The <c>messaging-nats</c> check against a server that goes away: the ping waits for the client's reconnect, so the
+/// The <c>messaging-nats</c> check against a server that goes away: the request waits for the client's reconnect, so the
 /// check must end on its own timeout instead of holding the health request open for the whole outage.
 /// </summary>
 [Collection("NatsConnectivity")]

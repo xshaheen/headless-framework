@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Caching;
 
 /// <summary>Provides <see cref="ICache{T}"/> extension methods that keep cache entries in step with their source.</summary>
-[PublicAPI]
 public static class CacheSourceSyncExtensions
 {
     /// <summary>How many compare-and-swap rounds run before the keys still contended are removed instead.</summary>
@@ -66,8 +65,7 @@ public static class CacheSourceSyncExtensions
             var current = await cache.GetAllAsync(pending, cancellationToken).ConfigureAwait(false);
             var fresh = await readSource(pending, cancellationToken).ConfigureAwait(false);
 
-            var presentKeys = new List<string>(pending.Count);
-            var swaps = new List<Task<bool>>(pending.Count);
+            var presentSwaps = new List<(string Key, T? Expected, T Value)>(pending.Count);
             var absent = new Dictionary<string, T>(StringComparer.Ordinal);
             var omitted = new List<string>();
 
@@ -82,10 +80,7 @@ public static class CacheSourceSyncExtensions
 
                 if (current.TryGetValue(key, out var entry) && entry.HasValue)
                 {
-                    presentKeys.Add(key);
-                    swaps.Add(
-                        cache.TryReplaceIfEqualAsync(key, entry.Value, value, expiration, cancellationToken).AsTask()
-                    );
+                    presentSwaps.Add((key, entry.Value, value));
                 }
                 else
                 {
@@ -112,15 +107,42 @@ public static class CacheSourceSyncExtensions
                 }
             }
 
-            if (swaps.Count > 0)
+            if (presentSwaps.Count > 0)
             {
+                var swaps = new List<Task<bool>>(presentSwaps.Count);
+
+                try
+                {
+                    foreach (var (key, expected, value) in presentSwaps)
+                    {
+                        swaps.Add(
+                            cache.TryReplaceIfEqualAsync(key, expected, value, expiration, cancellationToken).AsTask()
+                        );
+                    }
+                }
+                catch
+                {
+                    if (swaps.Count > 0)
+                    {
+                        _ = Task.WhenAll(swaps)
+                            .ContinueWith(
+                                static task => _ = task.Exception,
+                                CancellationToken.None,
+                                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default
+                            );
+                    }
+
+                    throw;
+                }
+
                 var results = await Task.WhenAll(swaps).ConfigureAwait(false);
 
                 for (var i = 0; i < results.Length; i++)
                 {
                     if (!results[i])
                     {
-                        contended.Add(presentKeys[i]);
+                        contended.Add(presentSwaps[i].Key);
                     }
                 }
             }

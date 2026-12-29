@@ -10,7 +10,6 @@ using Microsoft.Extensions.Hosting;
 
 namespace Headless.AuditLog;
 
-[PublicAPI]
 public static class SetupAuditLogEntityFramework
 {
     extension(HeadlessAuditLogSetupBuilder setup)
@@ -157,6 +156,10 @@ public static class SetupAuditLogEntityFramework
             services.TryAddSingleton(
                 typeof(IAuditLogRetention<>).MakeGenericType(dbContextType),
                 typeof(EfAuditLogRetention<>).MakeGenericType(dbContextType)
+            );
+            services.TryAddSingleton(
+                typeof(IAuditLogRetentionExecutor),
+                typeof(AuditLogRetentionExecutor<>).MakeGenericType(dbContextType)
             );
         }
     }

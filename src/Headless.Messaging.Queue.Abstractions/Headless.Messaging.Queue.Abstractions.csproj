@@ -6,6 +6,12 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Notifications" />
+    <InternalsVisibleTo Include="Headless.Notifications.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.Tests.Unit" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />

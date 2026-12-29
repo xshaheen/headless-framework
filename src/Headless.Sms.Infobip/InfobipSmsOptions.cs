@@ -11,7 +11,6 @@ namespace Headless.Sms.Infobip;
 /// personal base URL shown on the Infobip web portal (for example
 /// <c>https://&lt;your-id&gt;.api.infobip.com</c>).
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class InfobipSmsOptions
 {
@@ -34,7 +33,6 @@ public sealed class InfobipSmsOptions
     public required string BasePath { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed class InfobipSmsOptionsValidator : AbstractValidator<InfobipSmsOptions>
 {
     public InfobipSmsOptionsValidator()

@@ -442,11 +442,7 @@ internal sealed class NatsStreamProvisioner(
         assertedFields.Add(nameof(StreamConfig.NoAck));
         assertedFields.Add(nameof(StreamConfig.Retention));
         assertedFields.Add(nameof(StreamConfig.DuplicateWindow));
-
-        if (maxAge > TimeSpan.Zero)
-        {
-            assertedFields.Add(nameof(StreamConfig.MaxAge));
-        }
+        assertedFields.Add(nameof(StreamConfig.MaxAge));
 
         if (spec.MaxBytes is not null)
         {

@@ -47,7 +47,9 @@ public sealed class PreTenantGuardIntegrationTests : TestBase
         await connection.OpenAsync(AbortToken);
 
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
         builder.Services.AddSingleton<ICurrentTenant, CurrentTenant>();

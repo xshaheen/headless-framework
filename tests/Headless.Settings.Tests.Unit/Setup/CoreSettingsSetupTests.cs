@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Tests.Setup;
 
@@ -49,7 +50,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         // when
         var value = await provider
             .GetRequiredService<ISettingManager>()
-            .GetAsync("App.Theme", cancellationToken: AbortToken);
+            .GetValueAsync(Setting.FromRuntimeName<string?>("App.Theme"), cancellationToken: AbortToken);
 
         // then the User level holds nothing, and the read falls through to the value below it
         value.Value.Should().Be("dark");
@@ -90,10 +91,7 @@ public sealed class CoreSettingsSetupTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddSingleton(definitionProvider);
-        services.Configure<SettingManagementProvidersOptions>(options =>
-            options.DefinitionProviders.Add(definitionProvider)
-        );
+        services.AddSingleton(typeof(ISettingDefinitionProvider), definitionProvider);
         services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
         await using var provider = services.BuildServiceProvider();
         var validators = provider
@@ -120,16 +118,59 @@ public sealed class CoreSettingsSetupTests : TestBase
         }
     }
 
+    [Fact]
+    public void should_register_settings_core_when_a_custom_setting_manager_is_registered_first()
+    {
+        // given
+        var customManager = Substitute.For<ISettingManager>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContextFactory<OptionsTestDbContext>();
+        services.AddSingleton(Substitute.For<Headless.Caching.ICache>());
+        services.AddSingleton(Substitute.For<Headless.Caching.ICache<SettingValueCacheItem>>());
+        services.AddSingleton(Substitute.For<Headless.DistributedLocks.IDistributedLock>());
+        services.AddSingleton(Substitute.For<Headless.IGuidGenerator>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(customManager);
+
+        // when
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetRequiredService<ISettingManager>().Should().BeSameAs(customManager);
+        provider.GetService<ISettingDefinitionManager>().Should().NotBeNull();
+        provider.GetService<ISettingValueStore>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public void should_deduplicate_repeated_definition_provider_registrations()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSettingDefinitionProvider<ValidProvider>();
+        services.AddSettingDefinitionProvider<ValidProvider>();
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
+
+        // when
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetServices<ISettingDefinitionProvider>().Should().ContainSingle(p => p is ValidProvider);
+    }
+
+#pragma warning disable HA019 // Each test creates or registers the provider it needs, so the module must leave them out.
     private sealed class ValidProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) =>
-            context.Add(new SettingDefinitionCreateOptions { Name = "App.Theme" });
+            context.Add(Setting.FromRuntimeName<string?>("App.Theme"), null);
     }
 
     private sealed class ThrowingProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) => throw new InvalidOperationException("Broken catalog");
     }
+#pragma warning restore HA019
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

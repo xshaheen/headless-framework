@@ -381,6 +381,115 @@ public sealed class LeaseMonitorTests : TestBase
         sut.LostToken.IsCancellationRequested.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_not_shorten_deadline_on_shorter_renew_or_rearm_deadline_after_infinite_renew()
+    {
+        // given — 10-minute lease; renewing with 5 seconds must not pull the loss deadline earlier
+        var handle = new FakeLeaseHandle(_timeProvider)
+        {
+            LeaseDuration = TimeSpan.FromMinutes(10),
+            MonitoringCadence = TimeSpan.FromMinutes(5),
+        };
+        await using var sut = _CreateMonitor(handle);
+
+        // when — shorter renew reported
+        sut.OnLeaseRenewed(_timeProvider.GetTimestamp(), TimeSpan.FromSeconds(5));
+        _timeProvider.Advance(TimeSpan.FromSeconds(6));
+        await DistributedLockTestSupport.DrainUntilAsync(() => sut.LostToken.IsCancellationRequested, AbortToken);
+
+        // then — still held because store does not shorten live leases
+        sut.LostToken.IsCancellationRequested.Should().BeFalse();
+
+        // and — once renewed as non-expiring, a subsequent finite renew (e.g., auto-extend tick) must not re-arm a deadline
+        sut.OnLeaseRenewed(_timeProvider.GetTimestamp(), Timeout.InfiniteTimeSpan);
+        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        sut.OnLeaseRenewed(_timeProvider.GetTimestamp(), TimeSpan.FromSeconds(10));
+        _timeProvider.Advance(TimeSpan.FromHours(1));
+        await DistributedLockTestSupport.DrainUntilAsync(() => sut.LostToken.IsCancellationRequested, AbortToken);
+
+        sut.LostToken.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_drain_loss_callbacks_before_dispose_returns_when_deadline_races_dispose()
+    {
+        // given — pause _SetState inside _logger.Log (after state flips to Lost) while DisposeAsync starts
+        var handle = new FakeLeaseHandle(_timeProvider) { MonitoringCadence = TimeSpan.FromSeconds(10) };
+        var enteredLogger = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowLoggerExit = new ManualResetEventSlim();
+        var logger = new BlockingStateChangeLogger(enteredLogger, allowLoggerExit);
+
+        var sut = new LeaseMonitor(handle, _timeProvider, logger);
+        var callbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowCallbackExit = new ManualResetEventSlim();
+        var callbackCompleted = false;
+
+        sut.LostToken.Register(() =>
+        {
+            callbackStarted.TrySetResult();
+            allowCallbackExit.Wait(AbortToken);
+            Volatile.Write(ref callbackCompleted, true);
+        });
+
+        Task? deadlineTask = null;
+
+        try
+        {
+            // when — advance past the loss deadline on a worker thread so _OnDeadlineReached blocks in the logger
+            deadlineTask = Task.Run(() => _timeProvider.Advance(TimeSpan.FromSeconds(10)), AbortToken);
+            await enteredLogger.Task.Bounded();
+
+            var disposeTask = sut.DisposeAsync().AsTask();
+            await DistributedLockTestSupport.DrainUntilAsync(() => disposeTask.IsCompleted, AbortToken);
+
+            // then — DisposeAsync must NOT have completed and disposed _handleLostSource while _SetState is still running
+            disposeTask.IsCompleted.Should().BeFalse();
+
+            allowLoggerExit.Set();
+            await deadlineTask.Bounded();
+            await callbackStarted.Task.Bounded();
+            disposeTask.IsCompleted.Should().BeFalse();
+
+            allowCallbackExit.Set();
+            await disposeTask.Bounded();
+            Volatile.Read(ref callbackCompleted).Should().BeTrue();
+        }
+        finally
+        {
+            allowLoggerExit.Set();
+            allowCallbackExit.Set();
+
+            if (deadlineTask is not null)
+            {
+                await deadlineTask.Bounded();
+            }
+        }
+    }
+
+    private sealed class BlockingStateChangeLogger(TaskCompletionSource entered, ManualResetEventSlim allowExit)
+        : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (eventId.Id == 30 && formatter(state, exception).Contains("Lost", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                allowExit.Wait();
+            }
+        }
+    }
+
     private static async Task _WaitForLossAsync(LeaseMonitor sut)
     {
         var lostSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -15,7 +15,6 @@ namespace Headless.Sequences;
 /// mode, and argument checks happen before a call reaches the store. A provider package registers the
 /// implementation; application code never calls it.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface ISequenceStore
 {

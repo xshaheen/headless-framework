@@ -112,7 +112,8 @@ internal static class DatabaseResetSupport
     {
         if (timeout is { } value)
         {
-            command.CommandTimeout = Math.Max(1, (int)Math.Ceiling(value.TotalSeconds));
+            command.CommandTimeout =
+                value.TotalSeconds >= int.MaxValue ? int.MaxValue : Math.Max(1, (int)Math.Ceiling(value.TotalSeconds));
         }
     }
 

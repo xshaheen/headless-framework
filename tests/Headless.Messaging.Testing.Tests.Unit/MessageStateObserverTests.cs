@@ -26,7 +26,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         services.AddMessagingStateObserver();
@@ -38,7 +38,11 @@ public sealed class MessageStateObserverTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new OrderCreatedEvent("ORD-OBS-1", 19.99m), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-OBS-1", 19.99m),
+            cancellationToken: AbortToken
+        );
         var outbox = await observer.WaitForOutboxStatusAsync<OrderCreatedEvent>(
             StatusName.Succeeded,
             cancellationToken: AbortToken
@@ -113,7 +117,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
         });
         services.AddMessagingStateObserver();
 
@@ -124,7 +128,11 @@ public sealed class MessageStateObserverTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new OrderCreatedEvent("ORD-BROKER-1", 55m), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-BROKER-1", 55m),
+            cancellationToken: AbortToken
+        );
         var outbox = await observer.WaitForOutboxStatusAsync<OrderCreatedEvent>(
             StatusName.Succeeded,
             cancellationToken: AbortToken
@@ -171,7 +179,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
         });
         services.AddMessagingStateObserver();
 
@@ -181,7 +189,11 @@ public sealed class MessageStateObserverTests : TestBase
         var observer = provider.GetRequiredService<MessageStateObserver>();
         var bus = provider.GetRequiredService<IBus>();
 
-        await bus.PublishAsync(new OrderCreatedEvent("ORD-CLR-1", 10m), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-CLR-1", 10m),
+            cancellationToken: AbortToken
+        );
         await observer.WaitForOutboxStatusAsync<OrderCreatedEvent>(StatusName.Succeeded, cancellationToken: AbortToken);
         observer.OutboxTransitions.Should().NotBeEmpty();
 

@@ -18,7 +18,6 @@ namespace Headless.Cloudflare;
 /// </remarks>
 /// <param name="tags">The tags: printable ASCII with no space or comma.</param>
 /// <exception cref="ArgumentException">A tag is empty or holds a control character, whitespace, a comma, or non-ASCII text.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = true)]
 public sealed class CloudflareCacheTagsAttribute(params string[] tags)
     : Attribute,

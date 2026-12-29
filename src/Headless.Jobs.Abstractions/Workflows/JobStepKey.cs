@@ -14,7 +14,6 @@ namespace Headless.Jobs;
 /// The store persists only <see cref="Name"/> and <see cref="Version"/> and compares both ordinally; bump
 /// <see cref="Version"/> whenever the serialized schema changes incompatibly.
 /// </remarks>
-[PublicAPI]
 public sealed record JobStepKey<T>
 {
     /// <summary>Initializes a new step result key after validating <paramref name="name"/> and <paramref name="version"/>.</summary>

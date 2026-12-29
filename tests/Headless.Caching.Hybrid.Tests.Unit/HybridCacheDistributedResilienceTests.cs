@@ -466,6 +466,120 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_degrade_and_open_circuit_when_l2_read_throws_synchronously_under_finite_timeout()
+    {
+        // given — a custom IRemoteCache whose read method throws synchronously before returning a ValueTask
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<CacheValueWithExpiration<int>>>(_ =>
+                throw new InvalidOperationException("synchronous l2 failure")
+            );
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions
+            {
+                DistributedCacheHardTimeout = TimeSpan.FromSeconds(5),
+                DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30),
+                ReThrowDistributedCacheExceptions = false,
+            }
+        );
+
+        // when
+        var first = await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
+
+        // then — degraded to miss and opened the circuit
+        first.HasValue.Should().BeFalse();
+        l2.ClearReceivedCalls();
+        (await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken)).HasValue.Should().BeFalse();
+        l2.ReceivedCalls().Should().BeEmpty("the synchronous failure should have opened the circuit");
+    }
+
+    [Fact]
+    public async Task should_still_degrade_on_timeout_when_cancellation_callback_throws()
+    {
+        // given — a slow L2 read that registers a throwing callback on the timeout token
+        var readTimeout = TimeSpan.FromSeconds(1);
+        var answer = new TaskCompletionSource<CacheValueWithExpiration<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var token = call.ArgAt<CancellationToken>(1);
+                token.Register(() => throw new InvalidOperationException("callback failed"));
+                return new ValueTask<CacheValueWithExpiration<int>>(answer.Task);
+            });
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions { DistributedCacheHardTimeout = readTimeout }
+        );
+
+        // when — timeout fires and triggers the throwing callback
+        var timerArmed = FakeTime.WatchForTimer(readTimeout);
+        var pending = cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken).AsTask();
+        await timerArmed.Bounded();
+        FakeTime.Advance(readTimeout);
+
+        var result = await pending.Bounded();
+
+        // then — timeout still degrades cleanly and abandoned read completes cleanly
+        result.HasValue.Should().BeFalse();
+        answer.TrySetResult(new CacheValueWithExpiration<int>(CacheValue<int>.NoValue, null));
+    }
+
+    [Fact]
+    public async Task should_cancel_caller_promptly_on_non_cooperative_l2_read_under_finite_timeout()
+    {
+        // given — a non-cooperative L2 (like Redis) that ignores the token, behind a long finite timeout
+        var answer = new TaskCompletionSource<CacheValueWithExpiration<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<CacheValueWithExpiration<int>>(answer.Task));
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions { DistributedCacheHardTimeout = TimeSpan.FromSeconds(30) }
+        );
+
+        using var callerCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var pending = cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), callerCts.Token).AsTask();
+
+        // when — caller cancels without advancing FakeTime past the 30s timeout
+        await callerCts.CancelAsync();
+
+        // then — caller wakes immediately with cancellation instead of stalling for the full timeout
+        var act = async () => await pending.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        answer.TrySetResult(new CacheValueWithExpiration<int>(CacheValue<int>.NoValue, null));
+    }
+
+    [Fact]
+    public async Task should_keep_circuit_open_when_breaker_duration_overflows_ticks()
+    {
+        // given — valid TimeSpan.MaxValue breaker duration whose ticks overflow when added to UtcTicks
+        var (cache, _, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.MaxValue }
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        await l2.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when — first read fails and opens the circuit
+        l2.FailReads = true;
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        l2.ReadAttempts.Should().Be(1);
+
+        // then — circuit stays open on the next read instead of wrapping negative and closing immediately
+        l2.FailReads = false;
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        l2.ReadAttempts.Should().Be(1);
+    }
+
     // The clock moves on, so an invalidation that follows is newer than the entry.
     private async Task _UpsertTaggedAsync(HybridCache cache, string key, int value, string tag)
     {

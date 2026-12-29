@@ -10,7 +10,6 @@ namespace Headless.Imaging;
 /// <see cref="HeadlessImagingSetupBuilder.RegisterExtension" />; <c>AddHeadlessImaging</c> calls
 /// <see cref="AddServices" /> once per registered extension, after the core imaging services.
 /// </remarks>
-[PublicAPI]
 public interface IImagingProviderOptionsExtension
 {
     /// <summary>Registers the provider's contributors and options.</summary>

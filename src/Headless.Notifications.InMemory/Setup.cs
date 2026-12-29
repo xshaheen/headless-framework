@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.Notifications.InMemory;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Notifications;
 
 /// <summary>Chooses the in-process in-memory send-ledger provider for Headless notifications.</summary>
-[PublicAPI]
 public static class SetupNotificationsInMemory
 {
     extension(HeadlessNotificationsSetupBuilder setup)
@@ -34,6 +34,10 @@ public static class SetupNotificationsInMemory
 
         public void AddServices(IServiceCollection services)
         {
+            services.AddDevelopmentOnlyRule(
+                DevelopmentOnlyRules.NotificationsInMemory,
+                "The in-memory notification ledger loses its rows on restart, and each replica deduplicates only its own sends. Use a database notification storage provider instead."
+            );
             services.AddUnitOfWork();
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<INotificationLedgerStore, InMemoryNotificationLedgerStore>();

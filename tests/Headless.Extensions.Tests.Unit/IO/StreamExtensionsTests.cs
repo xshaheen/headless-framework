@@ -114,6 +114,40 @@ public sealed class StreamExtensionsTests : TestBase
         asyncResult.Should().Equal(bytes);
     }
 
+    [Fact]
+    public async Task should_honor_cancellation_when_reading_all_bytes_from_memory_stream()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using var stream = new MemoryStream([1, 2, 3]);
+        stream.Position = 2;
+
+        // when
+        var act = async () => await stream.GetAllBytesAsync(cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        stream.Position.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_return_available_bytes_when_seekable_stream_ends_before_reported_length()
+    {
+        // given
+        byte[] bytes = [1, 2, 3, 4, 5];
+        await using var source = new MemoryStream(bytes);
+        await using var slice = source.ReadSlice(10);
+
+        // when
+        var syncBytes = slice.GetAllBytes();
+        var asyncBytes = await slice.GetAllBytesAsync(AbortToken);
+
+        // then
+        syncBytes.Should().Equal(bytes);
+        asyncBytes.Should().Equal(bytes);
+    }
+
     #endregion
 
     #region Write Text
@@ -164,6 +198,58 @@ public sealed class StreamExtensionsTests : TestBase
         // then - not even the byte order mark reaches the stream
         await act.Should().ThrowAsync<OperationCanceledException>();
         stream.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_pass_cancellation_token_when_flushing_short_text_in_write_text_async()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        await using var stream = new CancelOnFlushWriteStream(cts);
+
+        // when - short text stays inside StreamWriter's buffer until flush, so flush must carry the caller token
+        var act = async () => await stream.WriteTextAsync("hello", Encoding.UTF8, cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        stream.ReceivedCallerToken.Should().BeTrue();
+    }
+
+    private sealed class CancelOnFlushWriteStream(CancellationTokenSource cts) : Stream
+    {
+        public bool ReceivedCallerToken { get; private set; }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken == cts.Token)
+            {
+                ReceivedCallerToken = true;
+                cts.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return ValueTask.CompletedTask;
+        }
     }
 
     #endregion

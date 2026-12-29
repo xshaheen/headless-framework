@@ -12,7 +12,6 @@ namespace Tests;
 /// crash also aborts the open transactions, including one whose COMMIT was sent and never answered, and ends every
 /// session with its advisory locks, listeners, and prepared statements.
 /// </summary>
-[PublicAPI]
 public static class DatabaseServerCrash
 {
     /// <summary>

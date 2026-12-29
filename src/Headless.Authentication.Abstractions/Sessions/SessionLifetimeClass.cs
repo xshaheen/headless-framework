@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Lifetime class chosen at sign-in and preserved across every rotation of the session chain.</summary>
-[PublicAPI]
 public enum SessionLifetimeClass
 {
     /// <summary>Standard interactive session (e.g., without "remember me").</summary>

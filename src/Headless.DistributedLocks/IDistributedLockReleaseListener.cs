@@ -11,7 +11,6 @@ namespace Headless.DistributedLocks;
 /// Each provider registers the same singleton it serves under this interface, so a decorator around
 /// <see cref="IDistributedLock"/> cannot cut waiters off from release signals.
 /// </remarks>
-[PublicAPI]
 public interface IDistributedLockReleaseListener
 {
     /// <summary>

@@ -214,6 +214,8 @@ verify_package_archives() {
         "$actual_ids" \
         "$actual_identities" <<'PY'
 import json
+import posixpath
+import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -263,6 +265,25 @@ def verify_sbom(raw: bytes, package_id: str, package_version: str) -> None:
         fail(f"Invalid or mismatched SPDX SBOM for {package_id} {package_version}")
 
 
+def verify_guides(zf: zipfile.ZipFile, names: list[str]) -> None:
+    """Headless.Docs is read offline from its own folder, so every relative link must land on a packed file."""
+    for required in ("docs/llms/index.md", "buildTransitive/Headless.Docs.props"):
+        if required not in names:
+            fail(f"Headless.Docs lacks {required}")
+    if any(name.endswith(".dll") for name in names):
+        fail("Headless.Docs must hold no assembly")
+
+    for guide in (name for name in names if name.startswith("docs/llms/") and name.endswith(".md")):
+        # Code holds brackets and parentheses that read as links.
+        prose = re.sub(r"^(\s*)(`{3,}).*?^\s*\2\s*$|`[^`\n]+`", "", zf.read(guide).decode("utf-8"), flags=re.M | re.S)
+        for link in re.findall(r"\]\(\s*([^()\s]+)", prose):
+            target = link.split("#")[0].split("?")[0]
+            if not target or re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:|//", target):
+                continue
+            if posixpath.normpath(posixpath.join(posixpath.dirname(guide), target)) not in names:
+                fail(f"Headless.Docs: {guide} links to {link}, which the package does not hold")
+
+
 packages_dir = Path(sys.argv[1])
 expected_version = sys.argv[2]
 expected_repo_url = sys.argv[3]
@@ -293,6 +314,8 @@ for package in nupkgs:
 
             nuspec_bytes = zf.read(nuspec_entries[0])
             sbom_bytes = zf.read("_manifest/spdx_2.2/manifest.spdx.json")
+            if nuspec_entries[0] == "Headless.Docs.nuspec":
+                verify_guides(zf, names)
     except zipfile.BadZipFile:
         fail(f"Corrupt NuGet archive: {package}")
 

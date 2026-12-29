@@ -54,7 +54,6 @@ namespace Headless.Threading;
 /// </code>
 /// </remarks>
 /// <seealso href="https://stackoverflow.com/questions/31138179/asynchronous-locking-based-on-a-key"/>
-[PublicAPI]
 public sealed class KeyedAsyncLock : IDisposable
 {
     // Power-of-two near ProcessorCount, clamped to [8, 64].
@@ -75,6 +74,9 @@ public sealed class KeyedAsyncLock : IDisposable
 
         return Math.Clamp(p, 8, 64);
     }
+
+    // Matches Timer.MaxSupportedTimeout (0xFFFFFFFE ms, ~49.71 days) enforced by Task.Delay / TimeProvider.CreateTimer.
+    private static readonly TimeSpan _MaxSupportedTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     private readonly Shard[] _shards;
     private volatile bool _disposed;
@@ -104,7 +106,6 @@ public sealed class KeyedAsyncLock : IDisposable
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is empty.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled before the lock is acquired.</exception>
-    [MustDisposeResource]
     public ValueTask<Releaser> LockAsync(string key, CancellationToken cancellationToken = default)
     {
         if (!_TryGetEntry(key, out var entry, out var failure))
@@ -119,7 +120,18 @@ public sealed class KeyedAsyncLock : IDisposable
             return ValueTask.FromCanceled<Releaser>(cancellationToken);
         }
 
-        if (entry.Semaphore.Wait(0, CancellationToken.None))
+        bool acquired;
+        try
+        {
+            acquired = entry.Semaphore.Wait(0, CancellationToken.None);
+        }
+        catch (ObjectDisposedException e)
+        {
+            entry.Shard.DecrementRefCount(entry);
+            return ValueTask.FromException<Releaser>(e);
+        }
+
+        if (acquired)
         {
             return new(new Releaser(entry));
         }
@@ -154,7 +166,6 @@ public sealed class KeyedAsyncLock : IDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is empty.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
-    [MustDisposeResource]
     public Releaser? TryLock(string key)
     {
         Argument.IsNotNullOrEmpty(key);
@@ -186,10 +197,9 @@ public sealed class KeyedAsyncLock : IDisposable
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> or <paramref name="timeProvider"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeout"/> is not positive and is not <see cref="Timeout.InfiniteTimeSpan"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeout"/> is not positive, exceeds the maximum supported timer duration (<c>uint.MaxValue - 1</c> ms), and is not <see cref="Timeout.InfiniteTimeSpan"/>.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled before the lock is acquired.</exception>
-    [MustDisposeResource]
     public ValueTask<Releaser?> LockAsync(
         string key,
         TimeSpan timeout,
@@ -204,6 +214,7 @@ public sealed class KeyedAsyncLock : IDisposable
             if (timeout != Timeout.InfiniteTimeSpan)
             {
                 Argument.IsPositive(timeout);
+                Argument.IsLessThanOrEqualTo(timeout, _MaxSupportedTimeout);
             }
         }
         catch (ArgumentException e)
@@ -231,7 +242,18 @@ public sealed class KeyedAsyncLock : IDisposable
             return ValueTask.FromCanceled<Releaser?>(cancellationToken);
         }
 
-        if (entry.Semaphore.Wait(0, CancellationToken.None))
+        bool acquired;
+        try
+        {
+            acquired = entry.Semaphore.Wait(0, CancellationToken.None);
+        }
+        catch (ObjectDisposedException e)
+        {
+            entry.Shard.DecrementRefCount(entry);
+            return ValueTask.FromException<Releaser?>(e);
+        }
+
+        if (acquired)
         {
             return new(new Releaser(entry));
         }
@@ -258,8 +280,32 @@ public sealed class KeyedAsyncLock : IDisposable
         if (!cancellationToken.CanBeCanceled)
         {
             using var delayCts = new CancellationTokenSource();
-            var waitTask = semaphore.WaitAsync(delayCts.Token);
-            var delayTask = Task.Delay(timeout, timeProvider, delayCts.Token);
+
+            // Start the delay before enqueuing on the semaphore so a throwing TimeProvider never leaves an orphaned
+            // waiter holding the key or leaks the entry reference count.
+            Task delayTask;
+            try
+            {
+                delayTask = Task.Delay(timeout, timeProvider, delayCts.Token);
+            }
+            catch
+            {
+                shard.DecrementRefCount(entry);
+                throw;
+            }
+
+            Task waitTask;
+            try
+            {
+                waitTask = semaphore.WaitAsync(delayCts.Token);
+            }
+            catch
+            {
+                await delayCts.CancelAsync().ConfigureAwait(false);
+                shard.DecrementRefCount(entry);
+                throw;
+            }
+
             var winner = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
 
             if (winner == waitTask)
@@ -305,8 +351,30 @@ public sealed class KeyedAsyncLock : IDisposable
         // Both a finite timeout AND a cancellable caller token: link them so either can abort the wait.
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var delayCts2 = new CancellationTokenSource();
-        var waitTask2 = semaphore.WaitAsync(waitCts.Token);
-        var delayTask2 = Task.Delay(timeout, timeProvider, delayCts2.Token);
+
+        Task delayTask2;
+        try
+        {
+            delayTask2 = Task.Delay(timeout, timeProvider, delayCts2.Token);
+        }
+        catch
+        {
+            shard.DecrementRefCount(entry);
+            throw;
+        }
+
+        Task waitTask2;
+        try
+        {
+            waitTask2 = semaphore.WaitAsync(waitCts.Token);
+        }
+        catch
+        {
+            await delayCts2.CancelAsync().ConfigureAwait(false);
+            shard.DecrementRefCount(entry);
+            throw;
+        }
+
         var winner2 = await Task.WhenAny(waitTask2, delayTask2).ConfigureAwait(false);
 
         if (winner2 == waitTask2)
@@ -314,6 +382,13 @@ public sealed class KeyedAsyncLock : IDisposable
             try
             {
                 await waitTask2.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await delayCts2.CancelAsync().ConfigureAwait(false);
+                shard.DecrementRefCount(entry);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
             }
             catch
             {
@@ -337,6 +412,12 @@ public sealed class KeyedAsyncLock : IDisposable
         {
             // Cancelled by waitCts (timeout path), not by the caller.
             shard.DecrementRefCount(entry);
+        }
+        catch (OperationCanceledException)
+        {
+            shard.DecrementRefCount(entry);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
         }
         catch
         {

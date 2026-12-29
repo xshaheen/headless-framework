@@ -39,8 +39,9 @@ Install `Headless.Caching.Abstractions` and one provider package. Register every
 - Fail-safe is opt-in per entry (`IsFailSafeEnabled`) and only `GetOrAddAsync` reads the reserve. Caller cancellation never serves stale. See [Factory-backed reads](caching/factory.md).
 - Do not capture request-scoped disposables in a `GetOrAddAsync` factory that can run in the background (soft timeout or eager refresh). Create a fresh scope inside the factory.
 - `CacheEntryOptions.UseDistributedFactoryLock` needs `setup.UseDistributedFactoryLock()` and a registered `IDistributedLock`; without the adapter the read throws `InvalidOperationException`. Reserve it for expensive factories: single-flight per node is always on.
+- Declare each key once, in a `static readonly` `CacheEntry` field, and pass the field: `cache.GetAsync(ProductCache.ById, id, ct)`. The field fixes the key's text and the value's type for every reader and writer. A literal key is a build error ([HF3004](diagnostics.md#hf3004)), and so is a `CacheEntry` made anywhere but in such a field ([HF3006](diagnostics.md#hf3006)). See [Typed keys](#typed-keys).
 - Namespace keys per application or module with the provider's `KeyPrefix`. The host-wide `Headless:Prefix` goes in front of it on every Redis and in-memory cache, default and named, and in front of the Redis invalidation channel, so environments that share one Redis never see each other's keys. See [Isolation prefix](utilities.md#isolation-prefix).
-- For tenant-owned values, register `services.AddTenantScopedCache<T>()` (`Headless.MultiTenancy`) instead of adding the tenant to keys yourself. It registers `ICache<T>` with keys under `t:{tenantId}:`, refuses an operation with no ambient tenant, and evicts one tenant's entries with `RemoveByPrefixAsync("")`. See [Tenant-Scoped Blobs and Caches](multi-tenancy/blobs-and-caches.md#tenant-scoped-blobs-and-caches).
+- For tenant-owned values, register `services.AddTenantScopedCache<T>()` (`Headless.MultiTenancy`) instead of adding the tenant to keys yourself. A typed key whose id holds the tenant, such as `CacheEntry<(string? TenantId, Guid OrderId), OrderView>` in [the feature card](card.md#a-query-with-a-cache-entry), is as safe when every read and write passes the field. It registers `ICache<T>` with keys under `t:{tenantId}:`, refuses an operation with no ambient tenant, and evicts one tenant's entries with `RemoveByPrefixAsync("")`. See [Tenant-Scoped Blobs and Caches](multi-tenancy/blobs-and-caches.md#tenant-scoped-blobs-and-caches).
 - Do not use a reserved name for a named instance: the role keys `Headless.Caching:Memory`, `Headless.Caching:Remote`, and `Headless.Caching:Hybrid`, or any name under `Headless.Caching:`. `setup.AddNamed` throws `ArgumentException` for a reserved, empty, or duplicate name.
 - The cache does not limit key length. Enforce key limits at your own boundaries.
 
@@ -103,13 +104,17 @@ public interface IProductRepository
     ValueTask<Product?> GetAsync(int id, CancellationToken cancellationToken);
 }
 
+public static class ProductCache
+{
+    public static readonly CacheEntry<int, Product> ById = new("product");
+}
+
 public sealed class ProductService(ICache cache, IProductRepository repository)
 {
     public async Task<Product?> GetProductAsync(int id, CancellationToken ct)
     {
-        var key = $"product:{id}";
         var cached = await cache
-            .GetOrAddAsync(key, token => repository.GetAsync(id, token), TimeSpan.FromMinutes(10), ct)
+            .GetOrAddAsync(ProductCache.ById, id, token => repository.GetAsync(id, token), TimeSpan.FromMinutes(10), ct)
             .ConfigureAwait(false);
 
         return cached.HasValue ? cached.Value : null;
@@ -117,10 +122,10 @@ public sealed class ProductService(ICache cache, IProductRepository repository)
 
     public async Task<Product?> GetProductWithOptionsAsync(int id, CancellationToken ct)
     {
-        var key = $"product:{id}";
         var cached = await cache
             .GetOrAddAsync(
-                key,
+                ProductCache.ById,
+                id,
                 token => repository.GetAsync(id, token),
                 new CacheEntryOptions
                 {
@@ -152,6 +157,7 @@ public sealed class ProductService(ICache cache, IProductRepository repository)
 | `ICache<T>` | The same operations bound to one value type, over the default `ICache`. |
 | `IInMemoryCache` | The L1 tier. Adds no members. |
 | `IRemoteCache` | The L2 tier. Adds `GetWithExpirationAsync<T>` and `GetAllWithExpirationAsync<T>`, which return values with their remaining TTL in one round trip. |
+| `CacheEntry<TKey, TValue>`, `CacheEntry<TValue>` | A key and the type of its value, declared once. See [Typed keys](#typed-keys). |
 | `ICacheProvider` | Resolves named instances and role keys: `GetCache(name)`, `GetCacheOrNull(name)`, `RegisteredNames`. |
 | `CacheValue<T>` | A read result: `HasValue`, `Value`, and `IsStale`, which is `true` only for a call that fail-safe served stale. |
 | `CacheEntryOptions` | Options for `GetOrAddAsync` and `UpsertEntryAsync`. `Duration` is required. See [Factory-backed reads](caching/factory.md). |
@@ -162,13 +168,46 @@ public sealed class ProductService(ICache cache, IProductRepository repository)
 | `ICacheEvents` | The `cache.Events` hooks. See [Events](caching/observability.md#events). |
 | `ScopedCache<T>` | An `ICache<T>` that prefixes every key with `{scope}:`, reading the scope from a delegate on each call. See below. |
 
+### Typed keys
+
+Declare a cache entry once and pass the declaration wherever the cache takes a key:
+
+```csharp
+public static class GeoCache
+{
+    // geo:districts:5
+    public static readonly CacheEntry<int, District[]> Districts = new("geo:districts");
+
+    // A composite key passes the function that formats it: sales:2026/north
+    public static readonly CacheEntry<(int Year, string Region), SalesTotal> Sales =
+        new("sales", key => $"{key.Year}/{key.Region}");
+
+    // One entry with no varying part: geo.countries
+    public static readonly CacheEntry<Country[]> Countries = new("geo.countries");
+}
+
+var districts = await cache.GetOrAddAsync(GeoCache.Districts, governorateId, LoadDistrictsAsync, options, ct);
+var countries = await cache.GetAsync(GeoCache.Countries, ct);
+await cache.RemoveAsync(GeoCache.Districts, governorateId, ct);
+```
+
+The typed members are extensions over the string members of `ICache`, `ICache<T>`, and `IRemoteCache`, so every provider has them, and `entry.GetKey(id)` returns the string they use. Prefix and tag operations, `SyncWithSourceAsync`, and the `IBufferCache` members take strings, as does a named instance's configuration: pass them `entry.GetKey(id)`, or `entry.Name` for a `CacheEntry<TValue>`. `ICache<T>` accepts only entries whose value type is `T`, and an `ICache<T>` from `AddTenantScopedCache<T>()` adds the tenant in front of the formed key as it does for a string.
+
+- **The key is the name, a colon, and the value.** Without a function, the key type is a `string`, a type that implements `ISpanFormattable` (numbers, `Guid`, enums, dates), or a [generated primitive](utilities.md#headlessgeneratorprimitives) over one of these, also when it wraps another primitive. A `bool` primitive, and a numeric one that declares its own `ToString`, need a function. A date or time uses the round-trip `O` format, so no part of it is lost. A generated primitive uses its value, not its `ToString()`.
+- **The culture never matters.** Values are formatted in the invariant culture, and a format function runs in it too.
+- **Two different keys never share a string.** The name may contain `:`. Inside the value, `:` becomes `%3A` and `%` becomes `%25`, so the last colon always ends the name. Use a separator other than `:` in a format function when you want the composite to stay readable. A `CacheEntry<TValue>` has no value part, so its name cannot contain `:` ([HF3005](diagnostics.md#hf3005)).
+- **A literal that is already stored keeps its string.** For a literal such as `"geo:countries"`, declare `new CacheEntry<string, Country[]>("geo")` and pass `"countries"`: the key is still `geo:countries`. Renaming it to `geo.countries` costs a cold cache entry, and old and new nodes stop sharing it during a rolling deployment.
+- **What counts as different is the text.** `1.0m` and `1.00m` form two keys, and so do two `DateTimeOffset` values of one instant with different offsets. Normalize such a value first. A format function must keep every part that makes the key unique.
+- **A typed call allocates the final string and nothing else** for a string, a number, a `Guid`, and a generated primitive over one of them. A `struct` primitive over a `string`, which `HF1016` warns about, also allocates its box.
+- `GetAllAsync(entry, ids)` and `GetAllWithExpirationAsync(entry, ids)` return a dictionary keyed by the ids you passed.
+
 ### Operation notes
 
 - **Sets.** String members compare ordinally (case-sensitive) on every provider. Other member types compare by serialized bytes on Redis and by `Equals` on InMemory, so a custom `Equals` or a non-canonical serializer can behave differently across providers. `GetSetAsync(key, pageIndex = 1, pageSize = 100)` reads one page, so a call that names no page still returns at most 100 members. `pageIndex` is 1-based, and a `pageIndex` or `pageSize` below 1 throws `ArgumentOutOfRangeException`. To read every live member, call `GetAllSetMembersAsync(key)`; its cost grows with the set, so do not use it for a set whose size request input controls. Both return `HasValue = false` with a `null` `Value` whenever the result has no members: an absent key, an empty set, a set whose members all expired, and a page past the end all read the same, with no extra round trip. `Value` is never an empty collection.
 - **A set's key.** `ExistsAsync`, `GetExpirationAsync`, `RemoveAsync`, and `ExpireAsync` treat the set as one entry. It exists while it has a live member, its expiration is that of its longest-lived member, and `ExpireAsync` removes it.
-- **`SetIfHigherAsync` and `SetIfLowerAsync`** return the difference (`new - old` or `old - new`) when they update, `0` when they do not, and the stored value when the key was absent. A `0` is ambiguous when `0` is a valid stored value; call `ExistsAsync` first when that matters.
+- **`SetIfHigherAsync` and `SetIfLowerAsync`** return the difference (`new - old` or `old - new`) when they update, `0` when they do not, and the stored value when the key was absent. A `0` is ambiguous when `0` is a valid stored value; call `ExistsAsync` first when that matters. The `double` overloads of `IncrementAsync`, `SetIfHigherAsync`, and `SetIfLowerAsync` reject non-finite values (`NaN` and infinity) with `ArgumentException`.
 - **`RefreshAsync(key)`** re-arms a sliding entry without reading its value; see [Sliding expiration](caching/factory.md#sliding-expiration).
-- **Prefix operations** (`GetByPrefixAsync`, `RemoveByPrefixAsync`, `GetAllKeysByPrefixAsync`, `GetCountAsync`) see entries a tag or clear invalidated until they physically expire.
+- **Prefix and count operations.** `GetAllKeysByPrefixAsync`, `GetCountAsync`, and `RemoveByPrefixAsync` see physically present entries that a tag or clear invalidated until they expire. `GetByPrefixAsync` returns only logically live hits (excluding logically expired reserves and tag- or clear-invalidated entries).
 
 ### Helpers
 
@@ -192,6 +231,8 @@ dotnet add package Headless.Caching
 Provider packages reference it, so you rarely add it by hand. The `Use*` and `Add*Tier` members come from the provider packages:
 
 ```csharp
+using StackExchange.Redis;
+
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
 services.AddHeadlessCaching(setup =>

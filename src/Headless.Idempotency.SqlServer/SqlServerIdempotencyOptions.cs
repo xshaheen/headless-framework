@@ -11,7 +11,6 @@ namespace Headless.Idempotency.SqlServer;
 /// that holds the records; name the database explicitly (<c>Initial Catalog</c>). The schema that holds the record
 /// table is shared by every idempotency provider and configured through <see cref="IdempotencyStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerIdempotencyOptions : RelationalIdempotencyOptions
 {

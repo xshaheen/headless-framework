@@ -14,7 +14,6 @@ namespace Headless.Coordination;
 /// <see cref="INodeMembership.LocalMembershipLostToken"/> is never cancelled. This implementation serves as
 /// a safe fallback when coordination is optional.
 /// </remarks>
-[PublicAPI]
 public sealed class NullNodeMembership : INodeMembership
 {
     private static readonly NodeIdentity _NullIdentity = new(new NodeId("null"), new NodeIncarnation(1));

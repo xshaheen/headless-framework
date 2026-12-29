@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -11,7 +12,10 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-public sealed record CallbackOrderShipped(string OrderId);
+public sealed record CallbackOrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<CallbackOrderShipped> Topic = new("callbacks.other");
+}
 
 /// <summary>
 /// Where a consumer's callback response is written. The transactional tier owes the response the handler's own
@@ -31,14 +35,20 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
         public bool IsTransactionCompleted { get; private set; }
 
+        public bool IsCommitted { get; private set; }
+
+        public bool IsRolledBack { get; private set; }
+
         public ValueTask CommitAsync(CancellationToken cancellationToken)
         {
+            IsCommitted = true;
             IsTransactionCompleted = true;
             return ValueTask.CompletedTask;
         }
 
         public ValueTask RollbackAsync(CancellationToken cancellationToken)
         {
+            IsRolledBack = true;
             IsTransactionCompleted = true;
             return ValueTask.CompletedTask;
         }
@@ -55,16 +65,19 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
         public bool HandlerCompleted { get; private set; }
 
+        public bool Committed { get; private set; }
+
+        public NonRelationalResource? Resource { get; private set; }
+
         public async Task ExecuteAsync(
             MediumMessage message,
             Func<IUnitOfWork, CancellationToken, Task> handler,
             CancellationToken cancellationToken
         )
         {
-            await using var unitOfWork = await unitOfWorkFactory.BeginAsync(
-                _ => ValueTask.FromResult<IUnitOfWorkResource>(new NonRelationalResource()),
-                cancellationToken
-            );
+            var resource = new NonRelationalResource();
+            Resource = resource;
+            await using var unitOfWork = unitOfWorkFactory.Enlist(resource);
 
             await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
             HandlerCompleted = true;
@@ -77,7 +90,14 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             }
 
             await unitOfWork.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            Committed = true;
         }
+
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
 
         public Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,
@@ -206,7 +226,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         return page.Items;
     }
 
-    private static MediumMessage _CreateMediumMessage()
+    private static MediumMessage _CreateMediumMessage(string? correlationId = null)
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -214,6 +234,11 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             [Headers.MessageName] = "test.messageName",
             [Headers.ConsumerIdentity] = "tests.subscribe-callback",
         };
+
+        if (correlationId is not null)
+        {
+            headers[Headers.CorrelationId] = correlationId;
+        }
 
         return new MediumMessage
         {
@@ -225,9 +250,9 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         };
     }
 
-    private static MediumMessage _CreateTransactionalMessage()
+    private static MediumMessage _CreateTransactionalMessage(string? correlationId = null)
     {
-        var message = _CreateMediumMessage();
+        var message = _CreateMediumMessage(correlationId);
         message.InboxKey = new InboxKey(
             TenantId: null,
             message.Origin.Id,
@@ -353,21 +378,21 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
                 {
                     if (useInlineSingleLane)
                     {
-                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Queue);
+                        messaging.Message(CallbackOrderShipped.Topic, MessageLanes.Queue);
                     }
                     else
                     {
-                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Both);
+                        messaging.Message(CallbackOrderShipped.Topic, MessageLanes.Both);
                         messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
                     }
                 }
                 else if (useInlineSingleLane)
                 {
-                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Queue);
+                    messaging.Message(QueueOnlyCallbackTarget.Topic, MessageLanes.Queue);
                 }
                 else
                 {
-                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Both);
+                    messaging.Message(QueueOnlyCallbackTarget.Topic, MessageLanes.Both);
                     messaging.RestrictTo<QueueOnlyCallbackTarget>(MessageLane.Queue);
                 }
             })
@@ -386,7 +411,73 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         (await _PublishedRowsAsync(host)).Should().BeEmpty();
     }
 
-    private sealed record QueueOnlyCallbackTarget(string Id);
+    [Theory]
+    [InlineData(true, CausalScope.IdMaxLength, "", true)]
+    [InlineData(true, CausalScope.IdMaxLength + 1, "", false)]
+    [InlineData(true, 5, "\r\n42", false)]
+    [InlineData(false, CausalScope.IdMaxLength, "", true)]
+    [InlineData(false, CausalScope.IdMaxLength + 1, "", false)]
+    [InlineData(false, 5, "\r\n42", false)]
+    public async Task should_keep_the_incoming_correlation_id_on_the_callback_only_when_a_message_can_carry_it(
+        bool transactional,
+        int prefixLength,
+        string suffix,
+        bool shouldKeepIncomingCorrelationId
+    )
+    {
+        // given — an incoming correlation id at the indexable limit, one past it, or with a control character
+        var incomingCorrelationId = new string('c', prefixLength) + suffix;
+        FakeInboxTransactionRunner? runner = null;
+        await using var host = _BuildMessagingHost(services =>
+        {
+            if (transactional)
+            {
+                services.AddScoped<IInboxTransactionRunner>(sp =>
+                    runner = new FakeInboxTransactionRunner(sp.GetRequiredService<IUnitOfWorkFactory>())
+                );
+            }
+        });
+        var executor = _CreateExecutor(
+            host,
+            _InvokerReturningCallback(inScope: transactional),
+            new MessagingOptions
+            {
+                MinimumInboxGuarantee = transactional ? InboxGuarantee.Transactional : InboxGuarantee.ProcessLocal,
+            }
+        );
+        var incoming = transactional
+            ? _CreateTransactionalMessage(incomingCorrelationId)
+            : _CreateMediumMessage(incomingCorrelationId);
+
+        // when
+        var result = await executor.ExecuteAsync(incoming, host, _CreateDescriptor(), AbortToken);
+
+        // then — the handler commits and the callback response is published with the expected correlation id
+        result.Succeeded.Should().BeTrue();
+        if (transactional)
+        {
+            runner.Should().NotBeNull();
+            runner!.Committed.Should().BeTrue("the handler's transaction must stay committed");
+            runner.Resource.Should().NotBeNull();
+            runner.Resource!.IsCommitted.Should().BeTrue();
+            runner.Resource.IsRolledBack.Should().BeFalse();
+        }
+
+        var rows = await _PublishedRowsAsync(host);
+        rows.Select(row => row.Name).Should().Equal(_CallbackName);
+        rows[0].IsEnlisted.Should().Be(transactional);
+
+        var published = host.GetRequiredService<IMessageSerializer>().Deserialize(rows[0].Content!);
+        published.Should().NotBeNull();
+        var expectedCorrelationId = shouldKeepIncomingCorrelationId ? incomingCorrelationId : incoming.Origin.Id;
+        published!.Headers[Headers.CorrelationId].Should().Be(expectedCorrelationId);
+        published.Headers[Headers.CausationId].Should().Be(incoming.Origin.Id);
+    }
+
+    private sealed record QueueOnlyCallbackTarget(string Id)
+    {
+        public static readonly SignalTopic<QueueOnlyCallbackTarget> Topic = new("callbacks.order-shipped");
+    }
 }
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>

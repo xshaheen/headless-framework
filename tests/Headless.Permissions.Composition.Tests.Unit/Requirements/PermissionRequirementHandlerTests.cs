@@ -13,9 +13,9 @@ namespace Tests.Requirements;
 
 public sealed class PermissionRequirementHandlerTests : TestBase
 {
-    private const string _Read = "Orders.Read";
-    private const string _Delete = "Orders.Delete";
-    private const string _Export = "Orders.Export";
+    private static readonly Permission _Read = new("Orders.Read");
+    private static readonly Permission _Delete = new("Orders.Delete");
+    private static readonly Permission _Export = new("Orders.Export");
 
     private readonly IPermissionManager _permissionManager = Substitute.For<IPermissionManager>();
 
@@ -38,7 +38,7 @@ public sealed class PermissionRequirementHandlerTests : TestBase
         await _permissionManager
             .Received(1)
             .GetAllAsync(
-                Arg.Is<IReadOnlyCollection<string>>(names =>
+                Arg.Is<IReadOnlyCollection<Permission>>(names =>
                     names.Count == 3 && names.Contains(_Read) && names.Contains(_Delete) && names.Contains(_Export)
                 ),
                 Arg.Any<ICurrentUser>(),
@@ -88,12 +88,12 @@ public sealed class PermissionRequirementHandlerTests : TestBase
     [Fact]
     public async Task should_ignore_a_grant_or_denial_from_a_provider_the_permission_excludes()
     {
-        var restricted = new PermissionDefinition(_Read);
+        var restricted = new PermissionDefinition(_Read.Name);
         restricted.Providers.Add(PermissionGrantProviderNames.Role);
-        var unrestricted = new PermissionDefinition(_Export);
+        var unrestricted = new PermissionDefinition(_Export.Name);
         var definitions = Substitute.For<IPermissionDefinitionManager>();
-        definitions.FindAsync(_Read, Arg.Any<CancellationToken>()).Returns(restricted);
-        definitions.FindAsync(_Export, Arg.Any<CancellationToken>()).Returns(unrestricted);
+        definitions.FindAsync(_Read.Name, Arg.Any<CancellationToken>()).Returns(restricted);
+        definitions.FindAsync(_Export.Name, Arg.Any<CancellationToken>()).Returns(unrestricted);
         var role = Substitute.For<IPermissionGrantProvider>();
         role.Name.Returns(PermissionGrantProviderNames.Role);
         var user = Substitute.For<IPermissionGrantProvider>();
@@ -118,8 +118,16 @@ public sealed class PermissionRequirementHandlerTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(
-                new MultiplePermissionGrantStatusResult([_Read, _Export], ["role"], PermissionGrantStatus.Undefined),
-                new MultiplePermissionGrantStatusResult([_Read, _Export], ["role"], PermissionGrantStatus.Granted)
+                new MultiplePermissionGrantStatusResult(
+                    [_Read.Name, _Export.Name],
+                    ["role"],
+                    PermissionGrantStatus.Undefined
+                ),
+                new MultiplePermissionGrantStatusResult(
+                    [_Read.Name, _Export.Name],
+                    ["role"],
+                    PermissionGrantStatus.Granted
+                )
             );
         user.CheckAsync(
                 Arg.Any<IReadOnlyCollection<PermissionDefinition>>(),
@@ -127,8 +135,12 @@ public sealed class PermissionRequirementHandlerTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(
-                new MultiplePermissionGrantStatusResult([_Read, _Export], ["user"], PermissionGrantStatus.Granted),
-                new MultiplePermissionGrantStatusResult([_Read], ["user"], PermissionGrantStatus.Prohibited)
+                new MultiplePermissionGrantStatusResult(
+                    [_Read.Name, _Export.Name],
+                    ["user"],
+                    PermissionGrantStatus.Granted
+                ),
+                new MultiplePermissionGrantStatusResult([_Read.Name], ["user"], PermissionGrantStatus.Prohibited)
             );
 
         (await _AuthorizeAsync(policy, manager)).Succeeded.Should().BeFalse();
@@ -157,18 +169,18 @@ public sealed class PermissionRequirementHandlerTests : TestBase
         await _permissionManager.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default!, default, AbortToken);
     }
 
-    private void _Grant(params string[] granted)
+    private void _Grant(params Permission[] granted)
     {
         _permissionManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Permission>>(),
                 Arg.Any<ICurrentUser>(),
                 Arg.Any<string?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>
-                call.ArgAt<IReadOnlyCollection<string>>(0)
-                    .Select(name => new GrantedPermissionResult(name, granted.Contains(name, StringComparer.Ordinal)))
+                call.ArgAt<IReadOnlyCollection<Permission>>(0)
+                    .Select(permission => new GrantedPermissionResult(permission.Name, granted.Contains(permission)))
                     .ToList()
             );
     }

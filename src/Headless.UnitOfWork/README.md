@@ -4,7 +4,7 @@ Singleton unit-of-work factory and engine for explicit transactional boundaries.
 
 ## Why use this package
 
-Implements the singleton `UnitOfWorkFactory` (independent units, nothing ambient or scoped, no `AsyncLocal`), the in-process unit engine with the atomic terminal claim, and `AddUnitOfWork()`.
+Implements the singleton `UnitOfWorkFactory` (independent units, no ambient or scoped unit), the in-process unit engine with the atomic terminal claim, and `AddUnitOfWork()`.
 
 ## Install
 

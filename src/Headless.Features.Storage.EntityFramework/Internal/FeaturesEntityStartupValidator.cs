@@ -4,6 +4,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Features.Internal;
 
@@ -20,7 +21,10 @@ namespace Headless.Features.Internal;
 internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider services) : IHeadlessStartupValidator
     where TContext : DbContext
 {
-    /// <summary>Validates the required EF entity types and the SQL Server provider-key collation.</summary>
+    /// <summary>
+    /// Validates the required EF entity types and that SQL Server compares feature, group, and provider names
+    /// and provider keys with binary collation.
+    /// </summary>
     /// <param name="cancellationToken">Token to cancel context creation.</param>
     /// <exception cref="InvalidOperationException">
     /// The <typeparamref name="TContext"/> does not contain one of the required feature entity types
@@ -51,6 +55,51 @@ internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider 
             nameof(FeatureValueRecord.ProviderKey),
             nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
         );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureValueRecord),
+            nameof(FeatureValueRecord.Name),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureValueRecord),
+            nameof(FeatureValueRecord.ProviderName),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureDefinitionRecord),
+            nameof(FeatureDefinitionRecord.GroupName),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureDefinitionRecord),
+            nameof(FeatureDefinitionRecord.Name),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureGroupDefinitionRecord),
+            nameof(FeatureGroupDefinitionRecord.Name),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+
+        // The seeder saves the definitions of the host. Without definitions, or with the seeder off, the host may only
+        // read, and then no save raises an event.
+        if (
+            services.GetRequiredService<IOptions<FeatureManagementOptions>>().Value.SaveStaticFeaturesToDatabase
+            && (
+                await services
+                    .GetRequiredService<IStaticFeatureDefinitionStore>()
+                    .GetGroupsAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count != 0
+        )
+        {
+            DomainEventDispatcherCheck.EnsureRegistered(context, services, "Headless.Features");
+        }
     }
 
     /// <summary>

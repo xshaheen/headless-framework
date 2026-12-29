@@ -37,6 +37,6 @@ internal static class DashboardSpaHelper
             basePath = "/" + basePath;
         }
 
-        return basePath.TrimEnd('/');
+        return basePath.EndsWith('/', StringComparison.Ordinal) ? basePath[..^1] : basePath;
     }
 }

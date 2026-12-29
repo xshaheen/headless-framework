@@ -8,7 +8,6 @@ namespace Headless.Urls;
 /// <summary>
 /// A mutable object for fluently building and parsing URLs.
 /// </summary>
-[PublicAPI]
 public sealed class Url
 {
     private readonly string? _originalString;

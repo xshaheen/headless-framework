@@ -24,7 +24,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request and answer records grow instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardTraceSource
 {
     /// <summary>Returns the module's objects whose correlation id is <see cref="DashboardTraceRequest.CorrelationId"/>.</summary>
@@ -40,7 +39,6 @@ public interface IDashboardTraceSource
 
 /// <summary>A request for a module's objects that carry one correlation id.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardTraceRequest
 {
     /// <summary>
@@ -55,7 +53,6 @@ public sealed record DashboardTraceRequest
 
 /// <summary>A module's part of a trace: its objects, whether it stopped at its limit, and the sources that did not answer.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardTraceAnswer
 {
     /// <summary>Gets the objects that carry the correlation id, oldest first, each once.</summary>
@@ -85,7 +82,6 @@ public sealed record DashboardTraceAnswer
 /// <see cref="State"/> as history state, so the correlation id never travels in the URL.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardTraceListLink
 {
     /// <summary>Gets the list's path inside the module, such as <c>runs</c>, without the base path or module id.</summary>
@@ -100,7 +96,6 @@ public sealed record DashboardTraceListLink
 
 /// <summary>One object on a trace: a job run, a published message, a received generation, or a scheduled delivery.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardTraceItem
 {
     /// <summary>Gets the object's reference, which the row opens; its <see cref="ObjectRef.Kind"/> is the object's kind.</summary>
@@ -166,7 +161,6 @@ public sealed record DashboardTraceItem
 
 /// <summary>A typed causal key: a kind of object and its id, so a raw id never matches an object of another kind.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardTraceKey
 {
     /// <summary>Gets the kind of object the key names.</summary>
@@ -177,7 +171,6 @@ public sealed record DashboardTraceKey
 }
 
 /// <summary>The kind of object a <see cref="DashboardTraceKey"/> names.</summary>
-[PublicAPI]
 public enum DashboardTraceKeyKind
 {
     /// <summary>A job run, by its run id.</summary>
@@ -191,7 +184,6 @@ public enum DashboardTraceKeyKind
 }
 
 /// <summary>What a <see cref="DashboardTraceItem.At"/> marks.</summary>
-[PublicAPI]
 public enum DashboardTraceTimestampKind
 {
     /// <summary>When the object ran or was handled.</summary>

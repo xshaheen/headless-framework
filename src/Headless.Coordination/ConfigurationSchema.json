@@ -66,7 +66,7 @@
                 "string",
                 "null"
               ],
-              "description": "Gets or sets the optional role label for this node, written to the node descriptor during RegisterAsync. Roles are informational; the system does not enforce topology based on roles."
+              "description": "Gets or sets the optional role label for this node, written to the node descriptor during RegisterAsync. Roles are informational; the system does not enforce topology based on roles. Must not exceed CoordinationOptions.RoleMaxLength characters and must not contain NUL characters or unpaired UTF-16 surrogates."
             },
             "SelfFenceMargin": {
               "type": [

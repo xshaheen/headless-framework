@@ -42,7 +42,7 @@ public sealed class NatsHealthCheckRegistrationTests : TestBase
         services.AddHeadlessMessaging(setup => setup.UseNats("nats://localhost:4222"));
         await using var provider = services.BuildServiceProvider();
 
-        // then - a ping waits for the client's reconnect while the server is down, so only the timeout ends it
+        // then - a request waits for the client's reconnect while the server is down, so only the timeout ends it
         var registration = provider
             .GetRequiredService<IOptions<HealthCheckServiceOptions>>()
             .Value.Registrations.Should()

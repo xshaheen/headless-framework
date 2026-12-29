@@ -22,7 +22,6 @@ namespace Headless.Messaging;
 /// Initializes a new instance of the <see cref="MessagingBuilder"/> class with the specified service collection.
 /// </remarks>
 /// <param name="services">The <see cref="IServiceCollection"/> where messaging services are being configured.</param>
-[PublicAPI]
 public sealed class MessagingBuilder(IServiceCollection services)
 {
     /// <summary>
@@ -116,6 +115,7 @@ public sealed class MessagingBuilder(IServiceCollection services)
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     public MiddlewareRegistration AddPublishMiddlewareFor<TMiddleware, TMessage>(MessageLane lane)
         where TMiddleware : class, IPublishMiddleware<PublishContext<TMessage>>
+        where TMessage : class
     {
         var contextType = typeof(PublishContext<TMessage>);
         var serviceType = typeof(IPublishMiddleware<PublishContext<TMessage>>);

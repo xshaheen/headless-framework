@@ -2,12 +2,13 @@
 // number, so no changed identity re-triggers it), and the shell's assets sit near their size budget.
 'use no memo'
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ProgressBar as AriaProgressBar } from 'react-aria-components'
 import { useDashboard } from '../context.tsx'
 import { useNewRows } from '../data/hooks.ts'
 import { useStreamStatus } from '../stream/hooks.ts'
 import { CloseIcon } from '../icons/index.ts'
+import type { Toast } from '../toast-store.ts'
 import { Button } from './button.tsx'
 
 /**
@@ -104,6 +105,59 @@ export function NewRowsNotice({ topic }: { topic: string }) {
   )
 }
 
+function ToastItem({ toast }: { toast: Toast }) {
+  const { toasts } = useDashboard()
+  const hovered = useRef(false)
+  const focused = useRef(false)
+
+  return (
+    // A group named by its message, so Undo and Dismiss read as this toast's.
+    <div
+      role="group"
+      aria-label={toast.message}
+      className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl bg-foreground py-1.5 ps-3 pe-1.5 text-background shadow-lg [&_.hd-btn]:h-auto [&_.hd-btn]:px-1 [&_.hd-btn]:font-semibold [&_.hd-btn]:text-inherit"
+      onMouseEnter={() => {
+        hovered.current = true
+        toasts.pause?.(toast.id)
+      }}
+      onMouseLeave={() => {
+        hovered.current = false
+
+        if (!focused.current) {
+          toasts.resume?.(toast.id)
+        }
+      }}
+      onFocus={() => {
+        focused.current = true
+        toasts.pause?.(toast.id)
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          focused.current = false
+
+          if (!hovered.current) {
+            toasts.resume?.(toast.id)
+          }
+        }
+      }}
+    >
+      <span>{toast.message}</span>
+      {toast.action ? (
+        <Button
+          variant="ghost"
+          onPress={() => {
+            toasts.dismiss(toast.id)
+            toast.action?.onAction()
+          }}
+        >
+          {toast.action.label}
+        </Button>
+      ) : null}
+      <Button variant="ghost" icon={CloseIcon} className="opacity-60" aria-label="Dismiss" onPress={() => toasts.dismiss(toast.id)} />
+    </div>
+  )
+}
+
 /** Shows the toasts: outcomes with no place on screen, and Undo for an action that has an inverse. */
 export function ToastRegion() {
   const { toasts } = useDashboard()
@@ -120,27 +174,7 @@ export function ToastRegion() {
       aria-live="polite"
     >
       {items.map((toast) => (
-        // A group named by its message, so Undo and Dismiss read as this toast's.
-        <div
-          key={toast.id}
-          role="group"
-          aria-label={toast.message}
-          className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl bg-foreground py-1.5 ps-3 pe-1.5 text-background shadow-lg [&_.hd-btn]:h-auto [&_.hd-btn]:px-1 [&_.hd-btn]:font-semibold [&_.hd-btn]:text-inherit"
-        >
-          <span>{toast.message}</span>
-          {toast.action ? (
-            <Button
-              variant="ghost"
-              onPress={() => {
-                toasts.dismiss(toast.id)
-                toast.action?.onAction()
-              }}
-            >
-              {toast.action.label}
-            </Button>
-          ) : null}
-          <Button variant="ghost" icon={CloseIcon} className="opacity-60" aria-label="Dismiss" onPress={() => toasts.dismiss(toast.id)} />
-        </div>
+        <ToastItem key={toast.id} toast={toast} />
       ))}
     </section>
   )

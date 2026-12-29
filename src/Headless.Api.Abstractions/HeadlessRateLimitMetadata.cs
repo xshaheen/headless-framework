@@ -11,7 +11,6 @@ namespace System.Threading.RateLimiting;
 /// Lives in <see cref="System.Threading.RateLimiting"/> alongside <see cref="MetadataName"/> so callers writing or
 /// reading custom leases need no extra import. Uses the string keys from <see cref="RateLimitMetadataNames"/>.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessRateLimitMetadata
 {
     /// <summary>

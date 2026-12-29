@@ -1,13 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
-using Headless.Jobs.BackgroundServices;
-using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests;
 
@@ -25,7 +22,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
         // A clean stop must drain: previously StopAsync froze the pool and cancelled every in-flight job with no
         // terminal write, so a routine deploy was indistinguishable from node death.
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var service = _Service(taskScheduler);
+        using var service = TestSchedulerService.Create(taskScheduler);
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,7 +57,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
     public async Task stop_returns_after_the_shutdown_budget_when_work_does_not_finish()
     {
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var service = _Service(taskScheduler);
+        using var service = TestSchedulerService.Create(taskScheduler);
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -205,7 +202,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
                     )
                 )
             );
-        using var service = _Service(taskScheduler, manager);
+        using var service = TestSchedulerService.Create(taskScheduler, manager);
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -243,45 +240,5 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             release.TrySetResult();
             await stop.WaitAsync(_waitBudget, AbortToken);
         }
-    }
-
-    private static JobsSchedulerBackgroundService _Service(
-        JobsTaskScheduler taskScheduler,
-        IInternalJobManager? manager = null
-    )
-    {
-        manager ??= Substitute.For<IInternalJobManager>();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        var serviceProvider = services.BuildServiceProvider();
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], []))
-        );
-
-        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
-
-        return new JobsSchedulerBackgroundService(
-            new JobsExecutionContext(),
-            JobFunctionRegistryBuilder.Build([], [], []),
-            handler,
-            taskScheduler,
-            manager,
-            new JobFunctionConcurrencyGate(),
-            TimeProvider.System,
-            ownerIdentity,
-            new SchedulerOptionsBuilder(),
-            TestActivationBarrier.Opened(),
-            NullLogger<JobsSchedulerBackgroundService>.Instance
-        );
     }
 }

@@ -20,7 +20,8 @@ public sealed partial class InMemoryDataStorageTests
                 ? new PersistedFailure(
                     published ? null : row.ConsumerIdentity,
                     row.ExceptionInfo,
-                    row.FailureFingerprint
+                    row.FailureFingerprint,
+                    row.StatusName.ToString("G")
                 )
                 : null
         );
@@ -36,7 +37,12 @@ public sealed partial class InMemoryDataStorageTests
         return Task.FromResult<IReadOnlyList<PersistedFailure>>(
             _storage!
                 .ReceivedMessages.Values.Where(row => string.Equals(row.Origin.Id, messageId, StringComparison.Ordinal))
-                .Select(row => new PersistedFailure(row.ConsumerIdentity, row.ExceptionInfo, row.FailureFingerprint))
+                .Select(row => new PersistedFailure(
+                    row.ConsumerIdentity,
+                    row.ExceptionInfo,
+                    row.FailureFingerprint,
+                    row.StatusName.ToString("G")
+                ))
                 .ToList()
         );
     }

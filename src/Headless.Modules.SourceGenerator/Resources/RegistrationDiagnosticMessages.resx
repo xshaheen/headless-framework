@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="UnregisteredNeededClassTitle" xml:space="preserve">
+    <value>Needed class that is not registered</value>
+  </data>
+  <data name="UnregisteredNeededClassMessage" xml:space="preserve">
+    <value>The class '{0}' is needed by '{1}' and nothing registers it: the module registers a class as scoped only when that cannot change what it does, and {2}; register it with the lifetime it needs, with {3}</value>
+  </data>
+  <data name="UnregisteredRoleClassTitle" xml:space="preserve">
+    <value>Validator or definition provider that is not registered</value>
+  </data>
+  <data name="UnregisteredRoleClassMessage" xml:space="preserve">
+    <value>The class '{0}' is not registered, so {1}: {2}; change that, or register the class by hand, with '{3}'</value>
+  </data>
+</root>

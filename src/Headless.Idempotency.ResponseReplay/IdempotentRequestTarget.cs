@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// <param name="Method">The earlier request's HTTP method, such as <c>POST</c>.</param>
 /// <param name="Path">The earlier request's path, such as <c>/transactions</c>.</param>
 /// <param name="Key">The idempotency key the earlier request carried.</param>
-[PublicAPI]
 public sealed record IdempotentRequestTarget(string Method, PathString Path, string Key)
 {
     /// <summary>Gets the earlier request's query string, when it had one; part of the record's address.</summary>

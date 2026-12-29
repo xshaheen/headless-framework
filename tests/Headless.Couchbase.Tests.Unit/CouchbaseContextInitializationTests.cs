@@ -99,6 +99,34 @@ public sealed class CouchbaseContextInitializationTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*Invalid Collection on Documents*");
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_blank_default_scope_name_and_null_dependencies(string blankScope)
+    {
+        var (provider, bucket, transactions) = _CreateDependencies();
+        using var providerLifetime = provider;
+
+        var blankScopeAct = () =>
+            CouchbaseBucketContextInitializer.Initialize<TestBucketContext>(
+                provider,
+                bucket,
+                transactions,
+                defaultScopeName: blankScope
+            );
+        var nullProviderAct = () =>
+            CouchbaseBucketContextInitializer.Initialize<TestBucketContext>(null!, bucket, transactions, null);
+        var nullBucketAct = () =>
+            CouchbaseBucketContextInitializer.Initialize<TestBucketContext>(provider, null!, transactions, null);
+        var nullTransactionsAct = () =>
+            CouchbaseBucketContextInitializer.Initialize<TestBucketContext>(provider, bucket, null!, null);
+
+        blankScopeAct.Should().Throw<ArgumentException>().WithParameterName("defaultScopeName");
+        nullProviderAct.Should().Throw<ArgumentNullException>().WithParameterName("serviceProvider");
+        nullBucketAct.Should().Throw<ArgumentNullException>().WithParameterName("bucket");
+        nullTransactionsAct.Should().Throw<ArgumentNullException>().WithParameterName("transactions");
+    }
+
     [Fact]
     public void should_reuse_the_compiled_initializer_for_every_context_of_a_type()
     {

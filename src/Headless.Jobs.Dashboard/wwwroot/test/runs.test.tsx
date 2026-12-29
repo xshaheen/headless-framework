@@ -717,13 +717,13 @@ describe('jobs runs list', () => {
   it('offers Open trace and the host tracing tool on a run with a correlation id, and opens the trace on T', async () => {
     const actor = user()
     const traced = run('Succeeded', { function: 'orders.place', correlationId: 'ord-7', traceId: 'abc123' })
-    const view = list({ runs: [traced] }, '', { traceLinkTemplate: 'https://traces.example/{traceId}' })
+    const view = list({ runs: [traced] }, '', { traceLinkTemplate: 'https://traces.example/{traceId}?q={traceId}' })
 
     await actor.click(await screen.findByRole('row', { name: /orders\.place/ }))
 
     expect(within(panel(traced.id)).getByRole('link', { name: 'Open trace' }).getAttribute('href')).toBe('/trace#ord-7')
     expect(within(panel(traced.id)).getByRole('link', { name: 'Open in tracing tool' }).getAttribute('href')).toBe(
-      'https://traces.example/abc123',
+      'https://traces.example/abc123?q=abc123',
     )
 
     await actor.keyboard('t')

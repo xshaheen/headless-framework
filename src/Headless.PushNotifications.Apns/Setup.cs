@@ -39,7 +39,6 @@ namespace Headless.PushNotifications;
 /// circuit breaker. Pass <c>configureResilience</c> to change it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupApnsPushNotifications
 {
     internal const string HttpClientName = "Headless:Apns";
@@ -461,6 +460,10 @@ public static class SetupApnsPushNotifications
         // holds connections for hours and pings hourly to keep idle ones alive through middleboxes.
         var handler = new SocketsHttpHandler
         {
+            // APNs POSTs are not deduplicated and carry the bearer token, so redirects must never be followed
+            // automatically and cookies are never stored.
+            AllowAutoRedirect = false,
+            UseCookies = false,
             EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromHours(6),
             PooledConnectionIdleTimeout = TimeSpan.FromHours(1),
@@ -524,7 +527,6 @@ public static class SetupApnsPushNotifications
 /// <see cref="HeadlessPushNotificationsInstanceBuilder"/>. The instance owns its own named options, HTTP client,
 /// resilience pipeline, and keyed service; it shares only the provider-token cache, keyed by team id and key id.
 /// </summary>
-[PublicAPI]
 public static class SetupApnsPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)

@@ -11,11 +11,20 @@ internal static class ForwardingProtocol
     /// <summary>The named <see cref="HttpClient"/> every forwarded call goes through.</summary>
     public const string ClientName = "Headless.Dashboard.Forwarding";
 
-    /// <summary>Marks a forwarded call and names the serving node; a peer serves such a call itself.</summary>
+    /// <summary>
+    /// Marks a forwarded call and names the serving node, escaped with <see cref="Uri.EscapeDataString(string)"/>; a
+    /// peer serves such a call itself.
+    /// </summary>
     public const string HopHeader = "X-Headless-Forwarded";
 
     /// <summary>
-    /// The signature of a key-mode call: <c>v1;ts={unix seconds};nonce={base64url};sig={base64url HMAC-SHA256}</c>.
+    /// Names the peer node the forwarded call is addressed to, escaped with <see cref="Uri.EscapeDataString(string)"/>;
+    /// signed with the call so a peer refuses a call meant for another node.
+    /// </summary>
+    public const string NodeHeader = "X-Headless-Forwarded-To";
+
+    /// <summary>
+    /// The signature of a key-mode call: <c>v2;ts={unix seconds};nonce={base64url};sig={base64url HMAC-SHA256}</c>.
     /// </summary>
     public const string SignatureHeader = "X-Headless-Forwarding-Signature";
 
@@ -55,6 +64,7 @@ internal static class ForwardingProtocol
     public const string RefusalKey = "key-rejected";
     public const string RefusalPolicy = "policy-denied";
     public const string RefusalAccess = "access-denied";
+    public const string RefusalWrongNode = "wrong-node";
 }
 
 /// <summary>The state of a peer the last forwarded call to it found.</summary>
@@ -66,6 +76,7 @@ internal enum PeerState
     PolicyDenied = 3,
     ViewOnly = 4,
     InsecurePeer = 5,
+    WrongNode = 6,
 }
 
 internal static class PeerStates
@@ -79,6 +90,7 @@ internal static class PeerStates
             PeerState.PolicyDenied => "policy-denied",
             PeerState.ViewOnly => "view-only",
             PeerState.InsecurePeer => "insecure-peer",
+            PeerState.WrongNode => "wrong-node",
             _ => "not-answering",
         };
 
@@ -92,6 +104,8 @@ internal static class PeerStates
             PeerState.ViewOnly => ViewOnly(node),
             PeerState.InsecurePeer =>
                 $"Node {node} is an insecure peer: its address is not https, and AllowInsecurePeers is off",
+            PeerState.WrongNode =>
+                $"Node {node} knows itself under another name: give it the name service discovery lists",
             _ => $"Node {node} is not answering",
         };
 

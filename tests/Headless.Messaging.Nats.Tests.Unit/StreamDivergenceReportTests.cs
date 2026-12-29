@@ -118,6 +118,44 @@ public sealed class StreamDivergenceReportTests : TestBase
         divergences[0].IsImmutable.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(nameof(StreamConfig.Sealed))]
+    [InlineData(nameof(StreamConfig.DenyDelete))]
+    [InlineData(nameof(StreamConfig.DenyPurge))]
+    public void should_classify_enabling_one_way_flags_as_reconcilable_and_disabling_them_as_immutable(string property)
+    {
+        var asserted = new HashSet<string>(StringComparer.Ordinal) { property };
+        var enabled = _ConfigWithFlag(property, value: true);
+        var disabled = _ConfigWithFlag(property, value: false);
+
+        var enableDivergences = NatsStreamReconciliation.CompareFields(enabled, disabled, asserted);
+        var disableDivergences = NatsStreamReconciliation.CompareFields(disabled, enabled, asserted);
+
+        enableDivergences.Should().ContainSingle().Which.IsImmutable.Should().BeFalse();
+        disableDivergences.Should().ContainSingle().Which.IsImmutable.Should().BeTrue();
+    }
+
+    private static StreamConfig _ConfigWithFlag(string property, bool value)
+    {
+        var config = new StreamConfig { Name = "s" };
+        switch (property)
+        {
+            case nameof(StreamConfig.Sealed):
+                config.Sealed = value;
+                break;
+            case nameof(StreamConfig.DenyDelete):
+                config.DenyDelete = value;
+                break;
+            case nameof(StreamConfig.DenyPurge):
+                config.DenyPurge = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(property), property, message: null);
+        }
+
+        return config;
+    }
+
     [Fact]
     public void should_identify_only_the_fields_the_callback_changed()
     {

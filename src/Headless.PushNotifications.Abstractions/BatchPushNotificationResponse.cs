@@ -1,11 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.PushNotifications;
 
 /// <summary>
 /// Represents the aggregate result of a multicast send, combining overall counts with per-client outcomes.
 /// </summary>
-[PublicAPI]
+[MustUse("check FailureCount or Responses")]
 public sealed class BatchPushNotificationResponse
 {
     /// <summary>Gets the number of client identifiers the provider accepted for delivery.</summary>

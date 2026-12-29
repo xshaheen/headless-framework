@@ -15,7 +15,6 @@ namespace Headless.Api;
 /// on a controller or action beats it. Any of these beats the surface's setting, including a marker on a group around
 /// <c>MapApiSurface(...)</c>, and the surface's setting beats the API-wide one.
 /// </remarks>
-[PublicAPI]
 public static class StandardProblemResponsesEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

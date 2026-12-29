@@ -48,6 +48,9 @@ public static class HeadlessEntityConventionExtensions
     /// Configures an optional <c>CreatedById</c> foreign key and <c>CreatedBy</c> navigation for entities
     /// that implement <c>ICreateAudit&lt;TId?, TCreator?&gt;</c> with a nullable actor reference.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// <typeparamref name="TId"/> is a value type that cannot hold <see langword="null"/>, such as <c>Guid</c>.
+    /// </exception>
     public static void ConfigureOptionalCreateAudit<TId, TEntity, TCreator>(this EntityTypeBuilder<TEntity> builder)
         where TEntity : class, ICreateAudit<TId?, TCreator?>
         where TCreator : class
@@ -186,8 +189,14 @@ public static class HeadlessEntityConventionExtensions
     /// Configures <c>UpdatedById</c> and <c>UpdatedAt</c> as optional, and wires the <c>UpdatedBy</c>
     /// navigation with a restrict delete behavior.
     /// </summary>
+    /// <remarks>
+    /// An entity has no updater until its first update, so <typeparamref name="TId"/> must be able to hold
+    /// <see langword="null"/>: a nullable value type such as <c>Guid?</c>, or a reference type.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// <typeparamref name="TId"/> is a value type that cannot hold <see langword="null"/>, such as <c>Guid</c>.
+    /// </exception>
     public static void ConfigureUpdateAudit<TId, TEntity, TCreator>(this EntityTypeBuilder<TEntity> builder)
-        where TId : struct, IEquatable<TId>
         where TEntity : class, IUpdateAudit<TId, TCreator>
         where TCreator : class
     {
@@ -289,21 +298,38 @@ public static class HeadlessEntityConventionExtensions
     }
 
     /// <summary>
-    /// Configures <c>DeletedById</c> and <c>DeletedAt</c> as optional, and wires the <c>DeletedBy</c>
-    /// navigation with a restrict delete behavior.
+    /// Configures <c>IsDeleted</c> as required with a default of <see langword="false"/> and the delete and restore
+    /// columns as optional, and wires the <c>DeletedBy</c> and <c>RestoredBy</c> navigations with a restrict delete
+    /// behavior.
     /// </summary>
+    /// <remarks>
+    /// An entity has no deleter until its first soft delete, so <typeparamref name="TId"/> must be able to hold
+    /// <see langword="null"/>: a nullable value type such as <c>Guid?</c>, or a reference type.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// <typeparamref name="TId"/> is a value type that cannot hold <see langword="null"/>, such as <c>Guid</c>.
+    /// </exception>
     public static void ConfigureDeleteAudit<TId, TEntity, TCreator>(this EntityTypeBuilder<TEntity> builder)
-        where TId : struct, IEquatable<TId>
         where TEntity : class, IDeleteAudit<TId, TCreator>
         where TCreator : class
     {
+        builder.Property(x => x.IsDeleted).IsRequired().HasDefaultValue(value: false);
         builder.Property(x => x.DeletedById).IsRequired(false);
         builder.Property(x => x.DeletedAt).IsRequired(false);
+        builder.Property(x => x.RestoredById).IsRequired(false);
+        builder.Property(x => x.RestoredAt).IsRequired(false);
 
         builder
             .HasOne(x => x.DeletedBy)
             .WithMany()
             .HasForeignKey(x => x.DeletedById)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder
+            .HasOne(x => x.RestoredBy)
+            .WithMany()
+            .HasForeignKey(x => x.RestoredById)
             .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
     }

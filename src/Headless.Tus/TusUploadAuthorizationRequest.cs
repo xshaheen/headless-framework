@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Tus;
 
 /// <summary>The request an upload endpoint asks an <see cref="ITusUploadAuthorizer"/> to authorize.</summary>
-[PublicAPI]
 public sealed class TusUploadAuthorizationRequest
 {
     /// <summary>The tus operation the request asks to perform.</summary>

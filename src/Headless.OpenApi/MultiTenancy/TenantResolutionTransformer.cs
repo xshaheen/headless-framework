@@ -264,12 +264,8 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
         foreach (var example in rejection.Examples)
         {
             var value = (JsonObject)template.DeepClone();
-
-            if (example.Detail is { } detail)
-            {
-                value["detail"] = detail;
-            }
-
+            // Runtime ProblemDetailsCreator.Normalize promotes error.Description into detail when no custom detail is supplied.
+            value["detail"] = example.Detail ?? example.ErrorDescription;
             value["error"] = ProblemDetailsTransformer.Error(example.Code, example.ErrorDescription);
             examples.TryAdd(example.Name, new OpenApiExample { Summary = example.Summary, Value = value });
         }

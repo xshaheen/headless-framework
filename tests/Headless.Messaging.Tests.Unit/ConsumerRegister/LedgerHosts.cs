@@ -12,6 +12,8 @@ namespace Tests;
 public sealed record PipelineRefund(string Id)
 {
     public const string Name = "tests.pipeline.refund";
+
+    public static readonly SignalTopic<PipelineRefund> Topic = new(Name);
 }
 
 /// <summary>
@@ -72,8 +74,8 @@ internal static class LedgerHosts
                 RegisterEventLog.AddTo(services);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Queue);
-                    messaging.Message<PipelineRefund>(PipelineRefund.Name, MessageLanes.Both);
+                    messaging.Message(PipelineOrder.Topic, MessageLanes.Queue);
+                    messaging.Message(PipelineRefund.Topic, MessageLanes.Both);
                 });
                 configureServices?.Invoke(services);
             },
@@ -102,7 +104,7 @@ internal static class LedgerHosts
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new PipelineRefund(id), options: null, cancellationToken)
+            .EnqueueAsync(PipelineRefund.Topic, new PipelineRefund(id), options: null, cancellationToken)
             .ConfigureAwait(false);
     }
 

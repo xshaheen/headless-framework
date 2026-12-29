@@ -28,7 +28,7 @@ public sealed class FeatureDefinitionSerializerTests : TestBase
         var group = new FeatureGroupDefinition("Billing");
         group["Order"] = 5;
         group["Kind"] = DayOfWeek.Monday;
-        var feature = group.AddChild(new FeatureDefinitionCreateOptions { Name = "Invoices" });
+        var feature = group.AddChild(Feature.FromRuntimeName<string?>("Invoices"), null);
         feature["Group"] = "Billing";
         feature["Tags"] = new[] { "a", "b" };
         var groupRecord = _sut.Serialize(group);
@@ -45,6 +45,49 @@ public sealed class FeatureDefinitionSerializerTests : TestBase
         // then — otherwise every seed rewrites the definitions and seed verification reports the store stale forever
         sameGroup.Should().BeTrue();
         sameFeature.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Custom,A")]
+    public void should_refuse_blank_or_separator_provider_name_and_name_the_feature(string? badProvider)
+    {
+        // given
+        var group = new FeatureGroupDefinition("Billing");
+        var feature = group.AddChild(Feature.FromRuntimeName<string?>("Billing.Invoices"), null);
+        feature.Providers.Add("Tenant");
+        feature.Providers.Add(badProvider!);
+
+        // when
+        var act = () => _sut.Serialize(feature, group);
+
+        // then
+        if (badProvider is null)
+        {
+            act.Should().Throw<ArgumentNullException>().WithMessage("*Billing.Invoices*");
+        }
+        else
+        {
+            act.Should().Throw<ArgumentException>().WithMessage("*Billing.Invoices*");
+        }
+    }
+
+    [Fact]
+    public void should_require_non_nullable_display_name_on_feature_definition_record_constructor()
+    {
+        // given
+        var ctor = typeof(FeatureDefinitionRecord).GetConstructors().Single(static c => c.GetParameters().Length > 0);
+        var displayNameParam = ctor.GetParameters()
+            .Single(static p => string.Equals(p.Name, "displayName", StringComparison.Ordinal));
+
+        // when
+        var nullability = new System.Reflection.NullabilityInfoContext().Create(displayNameParam);
+
+        // then
+        displayNameParam.HasDefaultValue.Should().BeFalse();
+        nullability.ReadState.Should().Be(System.Reflection.NullabilityState.NotNull);
     }
 
     private static void _ReplaceWithStoredBag(IHasExtraProperties record)

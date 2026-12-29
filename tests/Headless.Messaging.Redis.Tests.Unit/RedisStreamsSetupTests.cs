@@ -251,4 +251,94 @@ public sealed class RedisStreamsSetupTests : TestBase
         options.StreamEntriesCount.Should().Be(100);
         options.Configuration!.EndPoints.Should().Contain(e => e.ToString()!.Contains("custom-host:1234"));
     }
+
+    [Fact]
+    public void should_have_unique_logger_message_event_ids_across_the_redis_assembly()
+    {
+        var eventIds = typeof(RedisStreamManager)
+            .Assembly.GetTypes()
+            .SelectMany(static type =>
+                type.GetMethods(
+                    System.Reflection.BindingFlags.Static
+                        | System.Reflection.BindingFlags.NonPublic
+                        | System.Reflection.BindingFlags.Public
+                )
+            )
+            .Select(static method =>
+                (
+                    Method: $"{method.DeclaringType?.Name}.{method.Name}",
+                    Attribute: method
+                        .GetCustomAttributes(typeof(Microsoft.Extensions.Logging.LoggerMessageAttribute), false)
+                        .OfType<Microsoft.Extensions.Logging.LoggerMessageAttribute>()
+                        .FirstOrDefault()
+                )
+            )
+            .Where(static entry => entry.Attribute is not null)
+            .ToList();
+
+        var duplicates = eventIds
+            .GroupBy(static entry => entry.Attribute!.EventId)
+            .Where(static group => group.Skip(1).Any())
+            .Select(static group => $"{group.Key}: {string.Join(", ", group.Select(static x => x.Method))}")
+            .ToList();
+
+        duplicates.Should().BeEmpty("every LoggerMessage EventId in an assembly must be unique");
+    }
+
+    [Fact]
+    public async Task should_ignore_app_time_provider_for_minid_trimming_and_poll_waits()
+    {
+        // given - an app TimeProvider frozen far in the future (year 2099)
+        var frozenAppClock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
+        var database = Substitute.For<IDatabase>();
+        StreamAddOptions? capturedAddOptions = null;
+        database
+            .StreamGroupInfoAsync("orders-stream", Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(new StreamGroupInfo[1]));
+        database
+            .StreamAddAsync(
+                Arg.Any<RedisKey>(),
+                Arg.Any<NameValueEntry[]>(),
+                Arg.Any<StreamAddOptions>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(call =>
+            {
+                capturedAddOptions = call.Arg<StreamAddOptions>();
+                return new RedisValue("1-0");
+            });
+
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(database);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(frozenAppClock);
+        services.AddSingleton(multiplexer);
+        services.AddHeadlessMessaging(opt =>
+            opt.UseRedis(redis =>
+            {
+                redis.StreamMaxAge = TimeSpan.FromHours(1);
+                redis.WakeConsumersOnPublish = false;
+            })
+        );
+
+        await using var provider = services.BuildServiceProvider();
+        var manager = provider.GetRequiredService<IRedisStreamManager>();
+
+        // when
+        await manager.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
+
+        // then - MINID must reflect real UTC time, far below the frozen year-2099 app clock
+        capturedAddOptions.Should().NotBeNull();
+        var minIdMs = long.Parse(
+            capturedAddOptions!.Value.MinId.ToString().Split('-')[0],
+            CultureInfo.InvariantCulture
+        );
+        var lowerBoundMs = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var upperBoundMs = new DateTimeOffset(2090, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        minIdMs.Should().BeInRange(lowerBoundMs, upperBoundMs);
+    }
 }

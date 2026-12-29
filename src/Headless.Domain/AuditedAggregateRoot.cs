@@ -13,7 +13,6 @@ namespace Headless.Domain;
 /// state. Derive from <see cref="SoftDeletableAggregateRoot{TId}"/> instead when the aggregate also needs soft delete.
 /// </remarks>
 /// <typeparam name="TId">The primary key type.</typeparam>
-[PublicAPI]
 public abstract class AuditedAggregateRoot<TId> : AggregateRoot<TId>, ICreateAudit, IUpdateAudit
     where TId : IEquatable<TId>
 {
@@ -39,7 +38,6 @@ public abstract class AuditedAggregateRoot<TId> : AggregateRoot<TId>, ICreateAud
 /// </summary>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
-[PublicAPI]
 public abstract class AuditedAggregateRoot<TId, TAccountId>
     : AuditedAggregateRoot<TId>,
         ICreateAudit<TAccountId>,
@@ -69,7 +67,6 @@ public abstract class AuditedAggregateRoot<TId, TAccountId>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
 /// <typeparam name="TAccount">The account entity type.</typeparam>
-[PublicAPI]
 public abstract class AuditedAggregateRoot<TId, TAccountId, TAccount>
     : AuditedAggregateRoot<TId, TAccountId>,
         ICreateAudit<TAccountId, TAccount>,

@@ -15,7 +15,8 @@ namespace Headless.Api;
 /// ASP.NET Core's developer exception page answers a JSON client with the exception's message as <c>detail</c> and its
 /// full <see cref="Exception.ToString"/>, the request headers, path, and route values under the <c>exception</c>
 /// extension; an app's own writer can put exception text in any member. So every string of an exception's body is
-/// masked: the title, the detail, and each string inside an extension.
+/// masked: the title, the detail, and each string inside an extension. An error's code and a field's name stay as they
+/// are, because a client branches on them.
 /// </remarks>
 internal static class ProblemDetailsExceptionText
 {
@@ -47,8 +48,39 @@ internal static class ProblemDetailsExceptionText
                 case JsonElement element when _HasText(element):
                     problemDetails.Extensions[key] = _Mask(element, masker);
                     break;
+                // The default error of a status repeats the detail, so masking the detail alone would leave its text here.
+                case ProblemDetailsError error:
+                    problemDetails.Extensions[key] = _Mask(error, masker);
+                    break;
+                case IReadOnlyDictionary<string, IReadOnlyList<ProblemDetailsError>> fields:
+                    problemDetails.Extensions[key] = fields.ToDictionary(
+                        field => field.Key,
+                        IReadOnlyList<ProblemDetailsError> (field) =>
+                            [.. field.Value.Select(error => _Mask(error, masker))],
+                        StringComparer.Ordinal
+                    );
+                    break;
             }
         }
+    }
+
+    private static ProblemDetailsError _Mask(ProblemDetailsError error, ILogTextMasker masker)
+    {
+        return error with
+        {
+            Message = masker.Mask(error.Message),
+            Params = error.Params?.ToDictionary(
+                param => param.Key,
+                param =>
+                    param.Value switch
+                    {
+                        string text => masker.Mask(text),
+                        JsonElement element when _HasText(element) => _Mask(element, masker),
+                        var value => value,
+                    },
+                StringComparer.Ordinal
+            ),
+        };
     }
 
     private static bool _HasText(JsonElement element) =>

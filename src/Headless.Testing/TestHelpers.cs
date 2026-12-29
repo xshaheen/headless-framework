@@ -11,7 +11,6 @@ namespace Headless.Testing;
 /// Miscellaneous test utilities: a shared frozen <see cref="System.Text.Json.JsonSerializerOptions"/> instance,
 /// JSON pretty-printing, and an xUnit-wired <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/>.
 /// </summary>
-[PublicAPI]
 public static class TestHelpers
 {
     /// <summary>

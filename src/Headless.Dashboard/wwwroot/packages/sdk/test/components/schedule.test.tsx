@@ -104,4 +104,49 @@ describe('ScheduleStrip', () => {
 
     expect(onSelect).toHaveBeenCalledWith('fire-2')
   })
+
+  it('falls back to the display time zone when timeZone is a Windows or unknown zone id', () => {
+    render(
+      <DashboardProvider
+        client={createDashboardClient()}
+        environment={{
+          basePath: '/headless',
+          apiBase: '/headless/api',
+          session: { authenticated: true },
+          permissions: {},
+          stream: createFakeStream(),
+          api: { request: () => Promise.reject(new Error('No API in this test.')) },
+        }}
+      >
+        <ScheduleStrip label="Schedule" tracks={tracks} now={now} timeZone="Egypt Standard Time" />
+      </DashboardProvider>,
+    )
+
+    const marks = screen.getAllByRole('gridcell')
+    expect(marks[1]!.getAttribute('aria-label')).toMatch(/^billing\.charge, next fire, .*10:10:00 UTC/)
+  })
+
+  it('skips empty tracks on vertical arrow keys and keeps a past run at exact now separate from future fires', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const multi: ScheduleTrack[] = [
+      { id: 't1', label: 'first', ticks: [{ id: 'a1', at: new Date(now).toISOString(), label: 'succeeded', tone: 'ok' }, { id: 'f1', at: minutes(1), label: 'next fire' }] },
+      { id: 't2', label: 'empty', ticks: [] },
+      { id: 't3', label: 'third', ticks: [{ id: 'c1', at: minutes(10), label: 'next fire' }] },
+    ]
+    renderStrip({ tracks: multi, onSelect })
+
+    const marks = screen.getAllByRole('gridcell')
+    // Past run at exact `now` must stay in its own filled mark and never merge with the future fire 1 min later.
+    expect(marks).toHaveLength(3)
+    expect(marks[0]!.getAttribute('class')).not.toContain('hd-strip-future')
+    expect(marks[1]!.getAttribute('class')).toContain('hd-strip-future')
+
+    await user.tab()
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(onSelect).toHaveBeenCalledWith('c1')
+
+    await user.keyboard('{ArrowUp}{Enter}')
+    expect(onSelect).toHaveBeenLastCalledWith('a1')
+  })
 })

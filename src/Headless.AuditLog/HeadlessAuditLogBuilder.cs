@@ -9,7 +9,6 @@ namespace Headless.AuditLog;
 /// Provides access to the <see cref="IServiceCollection"/> for further service registration after
 /// the audit log and its storage provider have been configured.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessAuditLogBuilder(IServiceCollection services)
 {
     /// <summary>The underlying service collection.</summary>

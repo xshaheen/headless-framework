@@ -6,7 +6,6 @@ using Headless.FluentValidation;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for <see cref="IEnumerable{T}"/> collection properties.</summary>
-[PublicAPI]
 public static class HeadlessCollectionValidators
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -46,7 +45,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.MaximumElements());
+                .WithError(() => FluentValidatorErrors.MaximumElements());
         }
 
         /// <summary>Validates that the collection contains at least <paramref name="minElements"/> elements.</summary>
@@ -83,7 +82,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.MinimumElements());
+                .WithError(() => FluentValidatorErrors.MinimumElements());
         }
 
         /// <summary>Validates that all elements in the collection are distinct.</summary>
@@ -124,7 +123,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.UniqueElements());
+                .WithError(() => FluentValidatorErrors.UniqueElements());
         }
 
         /// <summary>
@@ -171,7 +170,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.UniqueElements());
+                .WithError(() => FluentValidatorErrors.UniqueElements());
         }
     }
 }

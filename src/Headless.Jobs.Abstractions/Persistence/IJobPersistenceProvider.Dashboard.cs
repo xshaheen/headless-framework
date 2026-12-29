@@ -245,8 +245,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         foreach (var kind in _RunKinds(query))
         {
             // One row past the cap proves the count is capped; the second table only needs what the first left.
-            matched += await CountJobRunRowsAsync(kind, query, (int)(cap + 1 - matched), cancellationToken)
-                .ConfigureAwait(false);
+            var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
+            matched += await CountJobRunRowsAsync(kind, query, remainingLimit, cancellationToken).ConfigureAwait(false);
 
             if (matched > cap)
             {
@@ -495,7 +495,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
         foreach (var kind in _RunKinds(scope.Query))
         {
-            matched += await CountJobOperationTargetsAsync(kind, scope, (int)(cap + 1 - matched), cancellationToken)
+            var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
+            matched += await CountJobOperationTargetsAsync(kind, scope, remainingLimit, cancellationToken)
                 .ConfigureAwait(false);
 
             if (matched > cap)
@@ -754,9 +755,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     {
         Argument.IsPositiveOrZero(lateAfter);
 
-        var start = now - JobOverviewFigures.Window;
-        var current = await _CountWindowAsync(start, now, lateAfter, cancellationToken).ConfigureAwait(false);
-        var previous = await _CountWindowAsync(start - JobOverviewFigures.Window, start, lateAfter, cancellationToken)
+        var end = now.ToUniversalTime();
+        var windowTicks = JobOverviewFigures.Window.Ticks;
+        var start = end.UtcTicks < windowTicks ? DateTimeOffset.MinValue : end - JobOverviewFigures.Window;
+        var previousStart = start.UtcTicks < windowTicks ? DateTimeOffset.MinValue : start - JobOverviewFigures.Window;
+        var current = await _CountWindowAsync(start, end, lateAfter, cancellationToken).ConfigureAwait(false);
+        var previous = await _CountWindowAsync(previousStart, start, lateAfter, cancellationToken)
             .ConfigureAwait(false);
 
         return new JobOverviewFigures(current, previous);

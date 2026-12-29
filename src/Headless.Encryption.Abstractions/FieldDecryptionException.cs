@@ -9,7 +9,6 @@ namespace Headless.Encryption;
 /// <param name="failure">Why the value was refused.</param>
 /// <param name="message">The message that describes the failure.</param>
 /// <param name="innerException">The cryptographic exception that caused it, or <see langword="null" />.</param>
-[PublicAPI]
 public sealed class FieldDecryptionException(
     FieldDecryptionFailure failure,
     string message,

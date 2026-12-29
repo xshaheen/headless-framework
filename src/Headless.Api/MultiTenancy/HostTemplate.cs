@@ -181,17 +181,35 @@ internal sealed class HostTemplate
     {
         if (labels is [_TenantToken])
         {
-            return "^(?<tenant>.+)$";
+            return @"^(?<tenant>.+)\z";
+        }
+
+        // Collapse consecutive '*' wildcards: adjacent zero-or-more label wildcards have the same semantics as one,
+        // and collapsing prevents incompatible trailing-dot/leading-dot quantifiers on patterns like "{tenant}.*.*".
+        List<string> normalized = [with(labels.Length)];
+
+        foreach (var label in labels)
+        {
+            if (
+                string.Equals(label, "*", StringComparison.Ordinal)
+                && normalized.Count > 0
+                && string.Equals(normalized[^1], "*", StringComparison.Ordinal)
+            )
+            {
+                continue;
+            }
+
+            normalized.Add(label);
         }
 
         var builder = new StringBuilder("^");
         var skipNextSeparator = false;
 
-        for (var i = 0; i < labels.Length; i++)
+        for (var i = 0; i < normalized.Count; i++)
         {
-            var label = labels[i];
+            var label = normalized[i];
             var isFirst = i == 0;
-            var isLast = i == labels.Length - 1;
+            var isLast = i == normalized.Count - 1;
 
             if (!isFirst && !skipNextSeparator && !(isLast && string.Equals(label, "*", StringComparison.Ordinal)))
             {
@@ -227,7 +245,7 @@ internal sealed class HostTemplate
             }
         }
 
-        builder.Append('$');
+        builder.Append("\\z");
         return builder.ToString();
     }
 }

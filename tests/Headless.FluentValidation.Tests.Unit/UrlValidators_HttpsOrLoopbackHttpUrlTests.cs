@@ -13,6 +13,7 @@ public sealed class UrlValidatorsHttpsOrLoopbackHttpUrlTests
     [Theory]
     [InlineData(null, true)]
     [InlineData("https://example.com/api", true)]
+    [InlineData("https://example.com/profiles/@alice", true)]
     [InlineData("https://10.0.0.10/api", true)]
     [InlineData("http://localhost:5000/api", true)]
     [InlineData("http://127.0.0.1:5000/api", true)]
@@ -22,6 +23,8 @@ public sealed class UrlValidatorsHttpsOrLoopbackHttpUrlTests
     [InlineData("http://internal-api/api", false)]
     [InlineData("https://user:password@example.com/api", false)]
     [InlineData("http://user:password@localhost:5000/api", false)]
+    [InlineData("https://@example.com/api", false)]
+    [InlineData("http://@localhost:5000/api", false)]
     [InlineData("not-a-url", false)]
     [InlineData("ftp://example.com/api", false)]
     public void should_validate_https_or_loopback_http_url(string? endpoint, bool isValid)

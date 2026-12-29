@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Tests.Simulation;
 
 /// <summary>Shutdown stopped making progress because it waits on simulated time the test is not advancing.</summary>
-[PublicAPI]
 public sealed class SimulationStallException(string message) : Exception(message);
 
 /// <summary>
@@ -30,7 +29,6 @@ public sealed class SimulationStallException(string message) : Exception(message
 /// store; a host that created its broker shares one script with it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SimulationHost : IAsyncDisposable
 {
     private readonly ServiceProvider _services;

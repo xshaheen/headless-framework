@@ -10,7 +10,6 @@ namespace Headless.Authentication;
 /// Inject it plainly for the default cookie. A cookie registered for a realm resolves by its realm name:
 /// <c>[FromKeyedServices("admin")] IRefreshTokenCookie</c>.
 /// </remarks>
-[PublicAPI]
 public interface IRefreshTokenCookie
 {
     /// <summary>Writes <paramref name="token"/> to the response cookie.</summary>

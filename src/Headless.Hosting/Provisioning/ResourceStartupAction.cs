@@ -3,7 +3,6 @@
 namespace Headless.Hosting;
 
 /// <summary>What <c>AddDeployStepsOnStartup</c> does to the provisioned resources when the host starts.</summary>
-[PublicAPI]
 public enum ResourceStartupAction
 {
     /// <summary>Leave the resources alone; the deployment provisions them.</summary>

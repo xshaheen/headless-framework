@@ -35,7 +35,6 @@ public sealed class DefaultCancellationTokenProvider : ICancellationTokenProvide
     public CancellationToken Token => CancellationToken.None;
 }
 
-[PublicAPI]
 public static class CancellationTokenProviderExtensions
 {
     /// <summary>

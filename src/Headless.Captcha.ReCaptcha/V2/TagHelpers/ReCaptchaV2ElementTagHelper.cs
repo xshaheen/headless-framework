@@ -8,7 +8,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Injects reCAPTCHA v2 widget attributes onto an HTML element.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("*", Attributes = _BadgeAttributeName)]
 [HtmlTargetElement("*", Attributes = _ThemeAttributeName)]
 [HtmlTargetElement("*", Attributes = _SizeAttributeName)]

@@ -34,6 +34,7 @@ public sealed class EntityTagTests : TestBase
     [Theory]
     [InlineData("\"revision-42\"", false, "revision-42")]
     [InlineData("W/\"revision-42\"", true, "revision-42")]
+    [InlineData("\"!#~\"", false, "!#~")]
     public void should_parse_valid_entity_tags(string value, bool isWeak, string opaqueValue)
     {
         var parsed = EntityTag.TryParse(value, out var entityTag);
@@ -51,9 +52,37 @@ public sealed class EntityTagTests : TestBase
     [InlineData("*")]
     [InlineData("revision-42")]
     [InlineData("\"one\", \"two\"")]
+    [InlineData("\"v1 v2\"")]
+    [InlineData("\"v1\tv2\"")]
+    [InlineData("\"v1\\\"v2\"")]
+    [InlineData("\"v1\r\nX-Bad: 1\"")]
+    [InlineData("\"v1\"\r\n")]
+    [InlineData("\"v1\u007F\"")]
+    [InlineData("\"v1\0v2\"")]
+    [InlineData("\"v1é\"")]
+    [InlineData("w/\"v1\"")]
+    [InlineData("W/ \"v1\"")]
     public void should_reject_values_that_are_not_single_entity_tags(string? value)
     {
         EntityTag.TryParse(value, out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("v1\r\nX-Bad: 1")]
+    [InlineData("v1\0v2")]
+    [InlineData("v1\u007F")]
+    [InlineData("v1 v2")]
+    [InlineData("v1\tv2")]
+    [InlineData("v1\"v2")]
+    [InlineData("v1\\\"v2")]
+    [InlineData("v1é")]
+    public void should_reject_invalid_opaque_values_when_creating_entity_tags(string opaqueValue)
+    {
+        var strong = () => EntityTag.CreateStrong(opaqueValue);
+        var weak = () => EntityTag.CreateWeak(opaqueValue);
+
+        strong.Should().Throw<ArgumentException>();
+        weak.Should().Throw<ArgumentException>();
     }
 
     [Fact]

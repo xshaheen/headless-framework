@@ -17,7 +17,6 @@ namespace Headless.DistributedLocks;
 /// lock-specific exceptions such as <see cref="LockHandleLostException"/> under the same
 /// base, while keeping lock-acquisition timeouts distinct from generic I/O-style timeouts.
 /// </remarks>
-[PublicAPI]
 public sealed class LockAcquisitionTimeoutException : DistributedLockException, IHasError
 {
     // Validation runs as part of the chained-ctor argument evaluation (left-to-right) so an
@@ -65,7 +64,7 @@ public sealed class LockAcquisitionTimeoutException : DistributedLockException, 
     /// finish.
     /// </summary>
     /// <remarks>Built on each read, so its text follows the culture of whoever reads it.</remarks>
-    public Error Error => Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy());
+    public Error Error => DistributedLockErrors.ResourceBusy();
 
     /// <summary>
     /// Throw shape for the <c>acquireTimeout: TimeSpan.Zero</c> fast-path. The single storage

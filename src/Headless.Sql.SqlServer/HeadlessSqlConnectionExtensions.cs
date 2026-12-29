@@ -10,7 +10,6 @@ namespace Microsoft.Data.SqlClient;
 /// the Jobs coordination store or the Messaging storage built from an application <c>DbContext</c>. Declared in the
 /// augmented type's namespace so the accessor is discoverable wherever a <see cref="SqlConnection" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static partial class HeadlessSqlConnectionExtensions
 {
     extension(SqlConnection connection)
@@ -36,9 +35,10 @@ public static partial class HeadlessSqlConnectionExtensions
         /// <exception cref="InvalidOperationException">
         /// The connection authenticates with an <see cref="SqlConnection.AccessToken" />, an
         /// <see cref="SqlConnection.AccessTokenCallback" />, or a <see cref="SqlConnection.Credential" />, none of
-        /// which a connection string carries; or the string names a SQL login and no password keyword, as the
-        /// connection's own string does once it has opened unless <c>Persist Security Info</c> is set. An explicit
-        /// empty password (<c>Password=;</c>) is accepted.
+        /// which a connection string carries; or the string names a password-based login (SQL login, Active Directory
+        /// Password, or Active Directory Service Principal) and no password keyword, as the connection's own string
+        /// does once it has opened unless <c>Persist Security Info</c> is set. An explicit empty password
+        /// (<c>Password=;</c>) is accepted.
         /// </exception>
         public string GetReusableConnectionString(string? configuredConnectionString = null)
         {
@@ -67,7 +67,13 @@ public static partial class HeadlessSqlConnectionExtensions
 
             if (
                 !builder.IntegratedSecurity
-                && builder.Authentication is SqlAuthenticationMethod.NotSpecified or SqlAuthenticationMethod.SqlPassword
+                && builder.Authentication
+                    is SqlAuthenticationMethod.NotSpecified
+                        or SqlAuthenticationMethod.SqlPassword
+#pragma warning disable CS0618 // Still a valid SqlClient connection-string mode that requires a password when configured.
+                        or SqlAuthenticationMethod.ActiveDirectoryPassword
+#pragma warning restore CS0618
+                        or SqlAuthenticationMethod.ActiveDirectoryServicePrincipal
                 && !string.IsNullOrEmpty(builder.UserID)
                 && !_NamesPassword(connectionString)
             )

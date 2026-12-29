@@ -44,6 +44,37 @@
               "description": "Strategy applied when a PostgreSQL or SQL Server audit store cannot enroll in the caller's transaction: no IAmbientDbTransactionAccessor is registered, the saving context has no active transaction, or its connection uses another database driver. Applies to the automatic SaveChanges entries and to IAuditLog<TContext>.LogAsync; IAuditLogWriter<TContext> always commits on its own connection, and Entity Framework storage always writes in the saving context's transaction. Default: MissingTransactionStrategy.Continue — write the rows on a separate connection and log a warning once per context type or driver. Set to MissingTransactionStrategy.Throw to fail before any audit row is written.",
               "default": "Continue"
             },
+            "Retention": {
+              "type": "object",
+              "description": "Opt-in retention configuration for purging old audit log entries through the framework retention runner.",
+              "properties": {
+                "BatchSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of audit log entries deleted in a single database batch. Defaults to 500. Range: 1 to 4,000.",
+                  "default": 500
+                },
+                "MaxBatchesPerRun": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of consecutive batches executed in one retention pass. Defaults to 20. Range: 1 to 1,000.",
+                  "default": 20
+                },
+                "MaxRunDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the soft monotonic time budget for one retention pass before yielding until the next scheduled pass. Defaults to 30 seconds. Range: greater than zero up to 10 minutes.",
+                  "default": "00:00:30"
+                },
+                "Window": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long audit log entries are retained before scheduled retention purges them. Defaults to null (opt-in disabled; nothing is deleted until configured). When both this value and MinimumRetention are configured, this value must be greater than or equal to MinimumRetention."
+                }
+              },
+              "additionalProperties": false
+            },
             "SensitiveDataKeys": {
               "type": "array",
               "items": {

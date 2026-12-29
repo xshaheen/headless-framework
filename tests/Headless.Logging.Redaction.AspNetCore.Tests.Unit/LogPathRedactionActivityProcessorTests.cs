@@ -4,7 +4,10 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Logging;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.Extensions.DependencyInjection;
 using OpenTelemetry;
@@ -83,6 +86,91 @@ public sealed class LogPathRedactionActivityProcessorTests : TestBase
         // then
         services.Count(d => d.ServiceType == typeof(IStartupFilter)).Should().Be(1);
         services.Count(d => d.ServiceType == typeof(IHttpLoggingInterceptor)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("", "url.path", "/blobs/abc123", "/blobs/***")]
+    [InlineData("", "http.target", "/blobs/abc123?sig=1#f", "/blobs/***")]
+    [InlineData("", "url.full", "https://cdn.example.com/blobs/abc123?sig=1#f", "https://cdn.example.com/blobs/***")]
+    [InlineData("/app", "http.target", "/app/blobs/abc123?sig=1", "/app/blobs/***")]
+    [InlineData(
+        "/app",
+        "url.full",
+        "https://cdn.example.com/app/blobs/abc123?sig=1",
+        "https://cdn.example.com/app/blobs/***"
+    )]
+    [InlineData(
+        "",
+        "url.full",
+        "https://public.example.com/api/blobs/abc123?sig=1",
+        "https://public.example.com/api/blobs/***"
+    )]
+    [InlineData("", "url.full", "https://cdn.example.com/other?next=/blobs/abc123", "https://cdn.example.com/other")]
+    public async Task should_replace_a_declared_path_and_drop_query_and_fragment_on_the_request_span(
+        string pathBase,
+        string tag,
+        string value,
+        string expected
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogPathRedactor>(new PrefixRedactor("/blobs"));
+        services.AddHeadlessRequestLogRedaction();
+        await using var provider = services.BuildServiceProvider();
+
+        using var activity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
+        activity.SetTag(tag, value);
+
+        var context = new DefaultHttpContext
+        {
+            RequestServices = provider,
+            Request = { PathBase = pathBase, Path = "/blobs/abc123" },
+        };
+        context.Features.Set<IHttpActivityFeature>(new ActivityFeature(activity));
+
+        var app = new ApplicationBuilder(provider);
+        var pipeline = provider.GetRequiredService<IStartupFilter>().Configure(_ => { });
+        pipeline(app);
+
+        // when
+        await app.Build()(context);
+
+        // then
+        activity.GetTagItem(tag).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("http.target", "/files/abc123?sig=1")]
+    [InlineData("url.full", "https://cdn.example.com/files/abc123?sig=1")]
+    public async Task should_leave_non_matching_path_tags_unchanged_on_the_request_span(string tag, string value)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogPathRedactor>(new PrefixRedactor("/blobs"));
+        services.AddHeadlessRequestLogRedaction();
+        await using var provider = services.BuildServiceProvider();
+
+        using var activity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
+        activity.SetTag(tag, value);
+
+        var context = new DefaultHttpContext { RequestServices = provider, Request = { Path = "/blobs/abc123" } };
+        context.Features.Set<IHttpActivityFeature>(new ActivityFeature(activity));
+
+        var app = new ApplicationBuilder(provider);
+        var pipeline = provider.GetRequiredService<IStartupFilter>().Configure(_ => { });
+        pipeline(app);
+
+        // when
+        await app.Build()(context);
+
+        // then
+        activity.GetTagItem(tag).Should().Be(value);
+    }
+
+    private sealed class ActivityFeature(Activity activity) : IHttpActivityFeature
+    {
+        public Activity Activity { get; set; } = activity;
     }
 
     private static Activity _Record(string tag, string value, ILogPathRedactor? redactor)

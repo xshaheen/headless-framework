@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Stored representation of a verification challenge.</summary>
-[PublicAPI]
 public sealed record ChallengeRecord
 {
     /// <summary>Unique identifier of the challenge.</summary>

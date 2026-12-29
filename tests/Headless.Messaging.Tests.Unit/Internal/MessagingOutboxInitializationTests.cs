@@ -75,4 +75,22 @@ public sealed class MessagingOutboxInitializationTests : TestBase
         sut.IsInitialized.Should().BeTrue();
         await sut.Initializer.Received(2).InitializeAsync(Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task should_report_a_non_stopping_task_canceled_exception_instead_of_retrying_in_a_tight_loop()
+    {
+        // given: the initializer times out with TaskCanceledException while the caller token is not cancelled
+        var sut = AdditionalOutboxDoubles.CreateOutbox("billing", initialized: false);
+        var timeout = new TaskCanceledException("database connect timed out");
+        sut.Initializer.InitializeAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(timeout), Task.CompletedTask);
+
+        // when
+        var act = () => sut.EnsureInitializedAsync(AbortToken);
+
+        // then: the timeout surfaces once instead of looping inside EnsureInitializedAsync
+        (await act.Should().ThrowAsync<TaskCanceledException>()).Which.Should().BeSameAs(timeout);
+        sut.IsInitialized.Should().BeFalse();
+        await sut.Initializer.Received(1).InitializeAsync(Arg.Any<CancellationToken>());
+    }
 }

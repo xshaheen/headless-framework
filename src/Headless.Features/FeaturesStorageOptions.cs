@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Features;
 
 /// <summary>Storage-layer configuration shared across all feature-management database providers.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class FeaturesStorageOptions
 {
@@ -165,6 +164,13 @@ internal static class FeaturesStorageOptionsRules
     /// valid on each database.
     /// </summary>
     private const int _ColumnMaxLength = 4000;
+
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(FeaturesStorageOptions)}.{nameof(FeaturesStorageOptions.FeatureValuesProviderNameMaxLength)}",
+        $"{nameof(FeaturesStorageOptions)}.{nameof(FeaturesStorageOptions.FeatureValuesProviderKeyMaxLength)}",
+    ];
 
     public static void AddColumnLengthRules(this AbstractValidator<FeaturesStorageOptions> validator)
     {

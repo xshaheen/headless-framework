@@ -14,7 +14,6 @@ namespace Headless.Hosting;
 /// Sets the host's isolation prefix (<see cref="HeadlessPrefixOptions" />) in code, and lets a feature apply it to the
 /// names its options carry.
 /// </summary>
-[PublicAPI]
 public static class HeadlessPrefixServiceCollectionExtensions
 {
     extension(IServiceCollection services)

@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Builder;
 namespace Headless.Api;
 
 /// <summary>Sets the RFC 9213 <c>CDN-Cache-Control</c> header on an endpoint or every endpoint of a group.</summary>
-[PublicAPI]
 public static class CdnCacheControlEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

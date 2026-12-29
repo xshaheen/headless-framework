@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// <see cref="JobContext.GetJoinBranchResultsAsync{T}"/>.
 /// </summary>
 /// <typeparam name="T">The expected branch output type.</typeparam>
-[PublicAPI]
 public sealed record JobJoinBranchResult<T>
 {
     /// <summary>Identifier of the branch's time job.</summary>

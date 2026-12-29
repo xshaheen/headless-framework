@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// The join waits for every branch either way. The policy only decides what the join does once they are all done.
 /// Values are persisted, so existing members keep their explicit values.
 /// </remarks>
-[PublicAPI]
 public enum JoinPolicy
 {
     /// <summary>

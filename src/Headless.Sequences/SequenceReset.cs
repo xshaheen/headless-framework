@@ -3,7 +3,6 @@
 namespace Headless.Sequences;
 
 /// <summary>When a document-number counter starts again from its start value.</summary>
-[PublicAPI]
 public enum SequenceReset
 {
     /// <summary>Never: one counter for all time.</summary>

@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for WebAuthn / FIDO2 passkey assertion verification.</summary>
-[PublicAPI]
 public sealed record PasskeyCredential
 {
     /// <summary>JSON-serialized <c>PublicKeyCredential</c> assertion returned by the authenticator.</summary>

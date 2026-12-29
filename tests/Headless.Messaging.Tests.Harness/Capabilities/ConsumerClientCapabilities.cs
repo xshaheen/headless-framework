@@ -3,7 +3,6 @@
 namespace Tests.Capabilities;
 
 /// <summary>Flags indicating consumer client-specific capabilities for conditional test execution.</summary>
-[PublicAPI]
 public sealed class ConsumerClientCapabilities
 {
     public static ConsumerClientCapabilities Default { get; } = new();

@@ -34,7 +34,6 @@ namespace Headless.Api;
 /// A one-time warning is logged the first time this happens so a misordered pipeline is visible in the logs.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class RedirectToCanonicalUrlRule : IRule
 {
     private const char _SlashCharacter = '/';
@@ -109,7 +108,7 @@ public sealed partial class RedirectToCanonicalUrlRule : IRule
     /// <param name="context">The <see cref="RewriteContext" />.</param>
     /// <param name="canonicalUrl">The canonical URL.</param>
     /// <returns><see langword="true"/> if the URL is canonical, otherwise <see langword="false"/>.</returns>
-    private bool _TryGetCanonicalUrl(RewriteContext context, [NotNullWhen(false)] out Uri? canonicalUrl)
+    private bool _TryGetCanonicalUrl(RewriteContext context, [NotNullWhen(false)] out string? canonicalUrl)
     {
         Argument.IsNotNull(context);
 
@@ -133,6 +132,7 @@ public sealed partial class RedirectToCanonicalUrlRule : IRule
 
         var request = context.HttpContext.Request;
         var hasPath = request.Path.HasValue && request.Path.Value.Length > 1;
+        var hasPathBase = request.PathBase.HasValue && request.PathBase.Value.Length > 0;
 
         // If we are not dealing with the home page. Note, the home page is a special case and it doesn't matter
         // if there is a trailing slash or not. Both will be treated as the same by search engines.
@@ -160,57 +160,109 @@ public sealed partial class RedirectToCanonicalUrlRule : IRule
             }
         }
 
-        if (hasPath || request.QueryString.HasValue)
+        if (LowercaseUrls && (hasPath || hasPathBase || request.QueryString.HasValue))
         {
             // Lowercasing must NOT be gated on the NoTrailingSlash opt-out — that attribute only
             // suppresses trailing-slash normalization. The query has its own NoLowercaseQueryString
-            // opt-out below; path lowercasing has no opt-out attribute.
-            if (LowercaseUrls)
+            // opt-out below; path and path-base lowercasing have no opt-out attribute.
+            if (hasPathBase && _HasUpper(request.PathBase.Value!))
             {
-                if (hasPath)
-                {
-                    foreach (var character in request.Path.Value!)
-                    {
-                        if (char.IsUpper(character))
-                        {
-                            request.Path = new PathString(request.Path.Value.ToLowerInvariant());
-                            isCanonical = false;
+                request.PathBase = new PathString(request.PathBase.Value!.ToLowerInvariant());
+                isCanonical = false;
+            }
 
-                            break;
-                        }
-                    }
-                }
+            if (hasPath && _HasUpper(request.Path.Value!))
+            {
+                request.Path = new PathString(request.Path.Value!.ToLowerInvariant());
+                isCanonical = false;
+            }
 
-                if (
-                    request.QueryString.HasValue
-                    && endpoint.Metadata.GetMetadata<NoLowercaseQueryStringAttribute>() is null
-                )
-                {
-                    foreach (var character in request.QueryString.Value!)
-                    {
-                        if (char.IsUpper(character))
-                        {
-                            request.QueryString = new QueryString(request.QueryString.Value.ToLowerInvariant());
-                            isCanonical = false;
-
-                            break;
-                        }
-                    }
-                }
+            if (
+                request.QueryString.HasValue
+                && endpoint.Metadata.GetMetadata<NoLowercaseQueryStringAttribute>() is null
+                && _TryLowercaseQueryString(request.QueryString.Value!, out var lowerQuery)
+            )
+            {
+                request.QueryString = new QueryString(lowerQuery);
+                isCanonical = false;
             }
         }
 
-        canonicalUrl = isCanonical ? null : new Uri(request.GetEncodedUrl(), UriKind.Absolute);
+        canonicalUrl = isCanonical ? null : request.GetEncodedUrl();
 
         return isCanonical;
+    }
+
+    private static bool _HasUpper(string value)
+    {
+        foreach (var character in value)
+        {
+            if (char.IsUpper(character))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Lowercases unescaped query characters while preserving %XX percent-encoding hex digits verbatim (RFC 3986
+    // canonical form uses uppercase hex), avoiding spurious redirects on encoded non-ASCII or reserved characters.
+    private static bool _TryLowercaseQueryString(string query, out string lowered)
+    {
+        StringBuilder? builder = null;
+        var index = 0;
+
+        while (index < query.Length)
+        {
+            var ch = query[index];
+
+            if (
+                ch == '%'
+                && index + 2 < query.Length
+                && char.IsAsciiHexDigit(query[index + 1])
+                && char.IsAsciiHexDigit(query[index + 2])
+            )
+            {
+                builder?.Append(query, index, 3);
+                index += 3;
+                continue;
+            }
+
+            if (char.IsUpper(ch))
+            {
+                if (builder is null)
+                {
+                    builder = new StringBuilder(query.Length);
+                    builder.Append(query, 0, index);
+                }
+
+                builder.Append(char.ToLowerInvariant(ch));
+            }
+            else
+            {
+                builder?.Append(ch);
+            }
+
+            index++;
+        }
+
+        if (builder is null)
+        {
+            lowered = query;
+            return false;
+        }
+
+        lowered = builder.ToString();
+        return true;
     }
 
     /// <summary>
     /// Handles HTTP requests for URL's that are not canonical. Performs a 301 Permanent Redirect to the canonical URL.
     /// </summary>
     /// <param name="context">The <see cref="RewriteContext" />.</param>
-    /// <param name="canonicalUrl">The canonical URL.</param>
-    private static void _HandleNonCanonicalRequest(RewriteContext context, Uri canonicalUrl)
+    /// <param name="canonicalUrl">The encoded canonical URL.</param>
+    private static void _HandleNonCanonicalRequest(RewriteContext context, string canonicalUrl)
     {
         Argument.IsNotNull(context);
         Argument.IsNotNull(canonicalUrl);
@@ -218,7 +270,7 @@ public sealed partial class RedirectToCanonicalUrlRule : IRule
         var response = context.HttpContext.Response;
         response.StatusCode = StatusCodes.Status301MovedPermanently;
         context.Result = RuleResult.EndResponse;
-        response.Headers.Location = canonicalUrl.ToString();
+        response.Headers.Location = canonicalUrl;
     }
 
     /// <summary>

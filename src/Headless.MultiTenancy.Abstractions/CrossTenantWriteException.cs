@@ -15,10 +15,9 @@ namespace Headless.MultiTenancy;
 /// <param name="entityType">The CLR entity type name that failed the guard.</param>
 /// <param name="operation">The operation that failed the guard, for example <c>Added</c>, <c>Modified</c>, or <c>Deleted</c>.</param>
 /// <param name="innerException">The exception that caused this one, if any.</param>
-[PublicAPI]
 public sealed class CrossTenantWriteException(string entityType, string operation, Exception? innerException = null)
     : ConflictException(
-        Error.Conflict(TenancyErrors.CrossTenantWrite()),
+        TenancyErrors.CrossTenantWrite(),
         $"Tenant-owned {operation} write for entity type '{entityType}' does not match the current tenant context.",
         innerException
     )

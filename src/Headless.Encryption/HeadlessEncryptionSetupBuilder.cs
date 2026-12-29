@@ -11,7 +11,6 @@ namespace Headless.Encryption;
 /// (<c>UsePostgreSql</c> or <c>UseSqlServer</c>), and exactly one key-encryption key (<c>UseLocalKey</c> or a key
 /// service provider).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessEncryptionSetupBuilder
 {
     internal HeadlessEncryptionSetupBuilder(IServiceCollection services)

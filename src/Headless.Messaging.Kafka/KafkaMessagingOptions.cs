@@ -132,5 +132,18 @@ internal sealed class KafkaMessagingOptionsValidator : AbstractValidator<KafkaMe
     {
         RuleFor(x => x.Servers).NotEmpty();
         RuleFor(x => x.MaxDeliveryCount).GreaterThan(0).When(x => x.MaxDeliveryCount.HasValue);
+        RuleFor(x => x.TopicOptions).NotNull();
+        When(
+            x => x.TopicOptions is not null,
+            () =>
+            {
+                RuleFor(x => x.TopicOptions.NumPartitions)
+                    .Must(static value => value is -1 or > 0)
+                    .WithMessage("TopicOptions.NumPartitions must be -1 (broker default) or greater than 0.");
+                RuleFor(x => x.TopicOptions.ReplicationFactor)
+                    .Must(static value => value is -1 or > 0)
+                    .WithMessage("TopicOptions.ReplicationFactor must be -1 (broker default) or greater than 0.");
+            }
+        );
     }
 }

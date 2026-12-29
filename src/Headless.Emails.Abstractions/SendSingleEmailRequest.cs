@@ -12,7 +12,6 @@ namespace Headless.Emails;
 /// <see cref="Validate"/> (which calls <see cref="EnsureHasBody"/>) before sending, so a body-less or malformed
 /// request is rejected identically regardless of backend (except <c>UseNoop</c>, which discards without validation).
 /// </remarks>
-[PublicAPI]
 public sealed record SendSingleEmailRequest
 {
     /// <summary>Gets the sender address displayed in the email From header.</summary>
@@ -262,7 +261,6 @@ public sealed record SendSingleEmailRequest
 /// The display name shown alongside the address, for example <c>Alice</c>. When <see langword="null"/>,
 /// only the bare address is used.
 /// </param>
-[PublicAPI]
 public sealed record EmailRequestAddress(string EmailAddress, string? DisplayName = null)
 {
     /// <summary>
@@ -296,7 +294,6 @@ public sealed record EmailRequestAddress(string EmailAddress, string? DisplayNam
 /// <summary>
 /// Represents recipient addresses for an outgoing email.
 /// </summary>
-[PublicAPI]
 public sealed record EmailRequestDestination
 {
     /// <summary>Gets the primary recipient addresses (To line).</summary>
@@ -312,7 +309,6 @@ public sealed record EmailRequestDestination
 /// <summary>
 /// Represents a binary or inline file attachment in an outgoing email.
 /// </summary>
-[PublicAPI]
 public sealed record EmailRequestAttachment
 {
     /// <summary>Gets the file name displayed to the recipient, for example <c>invoice.pdf</c> or <c>logo.png</c>.</summary>

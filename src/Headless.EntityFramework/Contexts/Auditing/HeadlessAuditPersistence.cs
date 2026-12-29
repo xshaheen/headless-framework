@@ -5,7 +5,6 @@ using Headless.Context;
 using Headless.MultiTenancy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -32,8 +31,8 @@ internal sealed class HeadlessAuditPersistence(
     /// <summary>
     /// Captures audit entries from a pre-materialized change-tracker snapshot.
     /// Returns <see langword="null"/> when audit capture is not registered or fails (with
-    /// <see cref="CaptureErrorStrategy.Continue"/>). Rethrows when configured for
-    /// <see cref="CaptureErrorStrategy.Throw"/>.
+    /// <see cref="CaptureErrorStrategy.Continue"/>). Always rethrows <see cref="OptionsValidationException"/>,
+    /// and rethrows all failures when configured for <see cref="CaptureErrorStrategy.Throw"/>.
     /// </summary>
     public IReadOnlyList<AuditLogEntryData>? CaptureEntries(
         IReadOnlyList<EntityEntry> entries,
@@ -66,7 +65,7 @@ internal sealed class HeadlessAuditPersistence(
                 {
                     UserId = userId?.ToString(),
                     AccountId = accountId?.ToString(),
-                    TenantId = _currentTenant?.Id,
+                    TenantId = HeadlessTenantKey.NormalizeTenantId(_currentTenant?.Id),
                     CorrelationId = _correlationIdProvider?.CorrelationId,
                     IpAddress = _clientInfo?.IpAddress,
                     UserAgent = _clientInfo?.UserAgent,
@@ -74,7 +73,7 @@ internal sealed class HeadlessAuditPersistence(
                 }
             );
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OptionsValidationException)
         {
             // Elevated to Error: capture failure means an audit-tracked entity change is going to be
             // persisted without its audit row. Operators must see this in logs.
@@ -199,20 +198,19 @@ internal sealed class HeadlessAuditPersistence(
             );
         }
 
-        var snapshots = TrackedEntrySnapshot.Capture(context);
-
-        var auditEntries = await _SaveEntriesAsync(context, entries, cancellationToken).ConfigureAwait(false);
-
+        var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
+        context.ChangeTracker.AutoDetectChangesEnabled = false;
         var persistedThroughContextSave = false;
+        IReadOnlyList<IAuditLogStoreEntry> auditEntries;
 
-        if (auditEntries.Count > 0)
+        try
         {
-            var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
-            context.ChangeTracker.AutoDetectChangesEnabled = false;
+            var pendingEntries = PendingEntriesSnapshot.Capture(context);
+            auditEntries = await _SaveEntriesAsync(context, entries, cancellationToken).ConfigureAwait(false);
 
-            try
+            if (auditEntries.Count > 0)
             {
-                _SuppressEntries(context, snapshots);
+                pendingEntries.Hide();
 
                 try
                 {
@@ -226,13 +224,13 @@ internal sealed class HeadlessAuditPersistence(
                 }
                 finally
                 {
-                    _RestoreEntries(context, snapshots);
+                    pendingEntries.Restore();
                 }
             }
-            finally
-            {
-                context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
-            }
+        }
+        finally
+        {
+            context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
         }
 
         return new(RequiresManualAcceptAllChanges: true, auditEntries, persistedThroughContextSave);
@@ -257,20 +255,19 @@ internal sealed class HeadlessAuditPersistence(
             return new(RequiresManualAcceptAllChanges: true, _SaveEntries(context, entries));
         }
 
-        var snapshots = TrackedEntrySnapshot.Capture(context);
-
-        var auditEntries = _SaveEntries(context, entries);
-
+        var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
+        context.ChangeTracker.AutoDetectChangesEnabled = false;
         var persistedThroughContextSave = false;
+        IReadOnlyList<IAuditLogStoreEntry> auditEntries;
 
-        if (auditEntries.Count > 0)
+        try
         {
-            var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
-            context.ChangeTracker.AutoDetectChangesEnabled = false;
+            var pendingEntries = PendingEntriesSnapshot.Capture(context);
+            auditEntries = _SaveEntries(context, entries);
 
-            try
+            if (auditEntries.Count > 0)
             {
-                _SuppressEntries(context, snapshots);
+                pendingEntries.Hide();
 
                 try
                 {
@@ -284,13 +281,13 @@ internal sealed class HeadlessAuditPersistence(
                 }
                 finally
                 {
-                    _RestoreEntries(context, snapshots);
+                    pendingEntries.Restore();
                 }
             }
-            finally
-            {
-                context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
-            }
+        }
+        finally
+        {
+            context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
         }
 
         return new(RequiresManualAcceptAllChanges: true, auditEntries, persistedThroughContextSave);
@@ -383,100 +380,13 @@ internal sealed class HeadlessAuditPersistence(
                 "IAuditLogStore.SaveAsync returned null; implementation must return an empty list when no entries are saved, never null."
             );
     }
-
-    private static void _SuppressEntries(DbContext context, IReadOnlyList<TrackedEntrySnapshot> snapshots)
-    {
-        foreach (var snapshot in snapshots)
-        {
-            var entry = context.Entry(snapshot.Entity);
-            entry.State = snapshot.State == EntityState.Deleted ? EntityState.Detached : EntityState.Unchanged;
-        }
-    }
-
-    private static void _RestoreEntries(DbContext context, IReadOnlyList<TrackedEntrySnapshot> snapshots)
-    {
-        foreach (var snapshot in snapshots)
-        {
-            snapshot.Restore(context);
-        }
-    }
-
-    private sealed record TrackedEntrySnapshot(
-        object Entity,
-        EntityState State,
-        IReadOnlyList<PropertySnapshot> Properties
-    )
-    {
-        public static List<TrackedEntrySnapshot> Capture(DbContext context)
-        {
-            List<TrackedEntrySnapshot>? snapshots = null;
-
-            foreach (var entry in context.ChangeTracker.Entries())
-            {
-                if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
-                {
-                    continue;
-                }
-
-                var properties = new List<PropertySnapshot>();
-
-                foreach (var property in entry.Properties)
-                {
-                    properties.Add(
-                        new(property.Metadata, property.OriginalValue, property.CurrentValue, property.IsModified)
-                    );
-                }
-
-                (snapshots ??= []).Add(new(entry.Entity, entry.State, properties));
-            }
-
-            return snapshots ?? [];
-        }
-
-        public void Restore(DbContext context)
-        {
-            var entry = context.Entry(Entity);
-            entry.State = EntityState.Unchanged;
-
-            foreach (var property in Properties)
-            {
-                var propertyEntry = entry.Property(property.Metadata);
-
-                // The Modified→Unchanged transition above rejected the pending changes, so EF reset
-                // each current value to its original — including store-generated values the business
-                // save read back (RETURNING). Put the saved current values back first, then the
-                // original and the modified flag, so change detection ends consistent. The equality
-                // guard leaves key and untouched properties out of EF's key-modification checks.
-                if (!Equals(propertyEntry.CurrentValue, property.CurrentValue))
-                {
-                    propertyEntry.CurrentValue = property.CurrentValue;
-                }
-
-                propertyEntry.OriginalValue = property.OriginalValue;
-                propertyEntry.IsModified = property.IsModified;
-            }
-
-            if (State != EntityState.Modified)
-            {
-                entry.State = State;
-            }
-        }
-    }
-
-    // Keyed by the property metadata, so the restore reads each property without a by-name lookup.
-    private sealed record PropertySnapshot(
-        IProperty Metadata,
-        object? OriginalValue,
-        object? CurrentValue,
-        bool IsModified
-    );
 }
 
 internal static partial class HeadlessAuditPersistenceLog
 {
     [LoggerMessage(
-        EventId = 1,
-        EventName = "AuditCaptureFailed",
+        EventId = 8,
+        EventName = "AuditPersistenceCaptureFailed",
         Level = LogLevel.Error,
         Message = "Audit change capture failed."
     )]

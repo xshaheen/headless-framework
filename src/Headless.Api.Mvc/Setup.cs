@@ -1,12 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api.Options;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class SetupMvc
 {
     /// <summary>
@@ -19,6 +19,7 @@ public static class SetupMvc
     ///         that cannot be bound.</item>
     ///   <item>Request binding shared with Minimal API: enums outside the body bind by the host's <c>EnumNaming</c>
     ///         when it has one, and a Minimal API endpoint refuses a content type only after authorization.</item>
+    ///   <item>The mediator's <see cref="ISender"/>, so a send in a host with no handler names the request.</item>
     /// </list>
     /// </summary>
     /// <param name="services">The service collection to configure.</param>
@@ -28,6 +29,7 @@ public static class SetupMvc
         services.ConfigureOptions<ConfigureMvcJsonOptions>();
         services.ConfigureOptions<ConfigureMvcApiOptions>();
         services.AddRequestBinding();
+        services.AddRequestSender();
 
         return services;
     }
@@ -51,9 +53,8 @@ public static class SetupMvc
     /// <c>ValidateArguments()</c> does for a Minimal API endpoint.
     /// </summary>
     /// <remarks>
-    /// Leave it off when the actions send their arguments through a mediator that validates them, such as one with
-    /// <c>AddMediatorValidationRequestBehavior()</c>: both would run the same validators on every request. Registration is
-    /// idempotent.
+    /// A mediator request is left out, because sending it validates it. An action that takes one and never sends it is
+    /// therefore not validated. Registration is idempotent.
     /// </remarks>
     /// <param name="services">The service collection to configure.</param>
     /// <returns><paramref name="services"/> for chaining.</returns>

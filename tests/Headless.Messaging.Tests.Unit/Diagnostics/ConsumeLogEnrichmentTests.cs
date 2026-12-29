@@ -59,11 +59,15 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
 
             if (lane == MessageLane.Bus)
             {
-                await scope.ServiceProvider.GetRequiredService<IBus>().PublishAsync(new BusProbe("b1"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IBus>()
+                    .PublishAsync(BusProbe.Topic, new BusProbe("b1"), AbortToken);
             }
             else
             {
-                await scope.ServiceProvider.GetRequiredService<IQueue>().EnqueueAsync(new QueueProbe("q1"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IQueue>()
+                    .EnqueueAsync(QueueProbe.Topic, new QueueProbe("q1"), AbortToken);
             }
         }
 
@@ -94,13 +98,17 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
             using (var request = _StartRequest("POST /a"))
             {
                 busTraceId = request.TraceId;
-                await scope.ServiceProvider.GetRequiredService<IBus>().PublishAsync(new BusProbe("b2"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IBus>()
+                    .PublishAsync(BusProbe.Topic, new BusProbe("b2"), AbortToken);
             }
 
             using (var request = _StartRequest("POST /b"))
             {
                 queueTraceId = request.TraceId;
-                await scope.ServiceProvider.GetRequiredService<IQueue>().EnqueueAsync(new QueueProbe("q2"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IQueue>()
+                    .EnqueueAsync(QueueProbe.Topic, new QueueProbe("q2"), AbortToken);
             }
         }
 
@@ -131,11 +139,15 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
 
             if (lane == MessageLane.Bus)
             {
-                await scope.ServiceProvider.GetRequiredService<IBus>().PublishAsync(new BusProbe("b1"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IBus>()
+                    .PublishAsync(BusProbe.Topic, new BusProbe("b1"), AbortToken);
             }
             else
             {
-                await scope.ServiceProvider.GetRequiredService<IQueue>().EnqueueAsync(new QueueProbe("q1"), AbortToken);
+                await scope
+                    .ServiceProvider.GetRequiredService<IQueue>()
+                    .EnqueueAsync(QueueProbe.Topic, new QueueProbe("q1"), AbortToken);
             }
         }
 
@@ -265,8 +277,8 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         builder.Services.AddSingleton<ConsumeRecorder>();
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<BusProbe>("tests.consume-log.bus-probe", MessageLanes.Bus);
-            messaging.Message<QueueProbe>("tests.consume-log.queue-probe", MessageLanes.Queue);
+            messaging.Message(BusProbe.Topic, MessageLanes.Bus);
+            messaging.Message(QueueProbe.Topic, MessageLanes.Queue);
         });
         builder.Services.AddHeadlessMessaging(messaging =>
         {
@@ -281,9 +293,15 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         return host;
     }
 
-    private sealed record BusProbe(string Id);
+    private sealed record BusProbe(string Id)
+    {
+        public static readonly SignalTopic<BusProbe> Topic = new("tests.consume-log.bus-probe");
+    }
 
-    private sealed record QueueProbe(string Id);
+    private sealed record QueueProbe(string Id)
+    {
+        public static readonly SignalTopic<QueueProbe> Topic = new("tests.consume-log.queue-probe");
+    }
 
     private sealed class ConsumeRecorder
     {

@@ -374,7 +374,10 @@ public sealed class InvoicesController(IProblemDetailsCreator problems) : Contro
 
     [HttpDelete("{id:int}")]
     public ApiActionResult Delete(int id) =>
-        (id > 0 ? Result.Success : Error.NotFound("Invoice", "id")).ToActionResult(this, problems);
+        (id > 0 ? Result.Success : Error.NotFound("invoice:not_found", "The invoice does not exist.")).ToActionResult(
+            this,
+            problems
+        );
 }
 
 public sealed class RegisterRequest

@@ -217,8 +217,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             _ = new JobOptionsBuilder().WithRetries(0).Build();
             _ = new PublishOptionsBuilder().WithHeader("source", "checkout").Build() with { DeliveryMode = DeliveryMode.Direct };
             _ = new QueueOptionsBuilder().WithDelay(TimeSpan.FromSeconds(1)).Build();
-            _ = bus.PublishAsync<Request>(null, p => p.WithCorrelationId("order"), ct);
-            _ = queue.EnqueueAsync<Request>(null, p => p.WithCorrelationId("order"), ct);
+            _ = bus.PublishAsync<Request>(topic, null, p => p.WithCorrelationId("order"), ct);
+            _ = queue.EnqueueAsync<Request>(topic, null, p => p.WithCorrelationId("order"), ct);
             _ = scheduler.EnqueueAsync<Request?>(null, p => p.WithRetries(0), ct);
             _ = scheduler.ScheduleAsync<Request?>(null, scheduledAt, p => p.WithRetries(0), ct);
             _ = scheduler.ScheduleAfterAsync<Request?>(null, delay, p => p.WithRetries(0), ct);
@@ -344,11 +344,12 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
     /// </summary>
     private static string _Arguments(string receiver, string verb, bool requestless, bool named = false)
     {
-        var name = receiver is "scheduler" ? "request" : "contentObj";
-        var arguments =
-            requestless ? ""
-            : named ? $"{name}: request"
-            : "request";
+        var arguments = receiver switch
+        {
+            "scheduler" when requestless => "",
+            "scheduler" => named ? "request: request" : "request",
+            _ => named ? "topic: topic, message: request" : "topic, request",
+        };
         return verb switch
         {
             "ScheduleAsync" => _Join(arguments, named ? "scheduledAt: scheduledAt" : "scheduledAt"),
@@ -393,7 +394,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         public sealed record Request;
         public static class Consumer
         {
-            public static void Run(IBus bus, IQueue queue, IJobScheduler scheduler, Request request,
+            public static void Run(IBus bus, IQueue queue, IJobScheduler scheduler, SignalTopic<Request> topic, Request request,
                 DateTimeOffset scheduledAt, TimeSpan delay,
                 CancellationToken ct, Action<{{options}}Builder> configure)
             {

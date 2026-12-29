@@ -9,18 +9,28 @@ namespace Headless.Dashboard;
 
 /// <summary>
 /// Signs a key-mode forwarded call and checks a received one. The key never travels: the calling node sends an
-/// HMAC-SHA256 over the call, so a peer that receives a call learns nothing it can replay elsewhere or later.
+/// HMAC-SHA256 over the call, including the target node name, so an address added to discovery under a new name
+/// receives calls that no other node accepts.
 /// </summary>
 /// <remarks>
-/// The signed string is the version tag, the timestamp, the nonce, the method, the request target as sent (path and
-/// query, escaped), the hex SHA-256 of the body, and the hop, actor, and access headers, joined with <c>\n</c>. A call
-/// that carries the payload header appends its value as one more line, so the header can be neither added nor stripped
-/// in transit. A call without it signs the string an older node signs; an older node refuses a call that carries it.
-/// None of those values can hold a raw line break, so two different calls never give the same string.
+/// <para>
+/// The signed string is the version tag (<c>v2</c>), the timestamp, the nonce, the method, the request target as sent
+/// (path and query, escaped), the hex SHA-256 of the body, the hop header, the target node header, and the actor and
+/// access headers, joined with <c>\n</c>. A call that carries the payload header appends its value as one more line,
+/// so the header can be neither added nor stripped in transit. None of those values can hold a raw line break, so two
+/// different calls never give the same string.
+/// </para>
+/// <para>
+/// An address added under an existing node's name receives that node's calls and can pass each one on to it once, so
+/// it sees what that node answers; only access control on discovery, or policy mode with a credential such as mutual
+/// TLS, prevents that. Several instances of one node do not share their nonces, and a restart empties them, so within
+/// <see cref="DashboardForwardingOptions.MaxClockSkew"/> a call can be replayed once to each other instance of the
+/// same name or after a restart.
+/// </para>
 /// </remarks>
 internal static class ForwardingSignature
 {
-    public const string Version = "v1";
+    public const string Version = "v2";
 
     private const int _NonceBytes = 16;
     private const int _SignatureBytes = 32;
@@ -57,6 +67,7 @@ internal static class ForwardingSignature
             request.RequestUri!.PathAndQuery,
             body,
             _Header(request, ForwardingProtocol.HopHeader),
+            _Header(request, ForwardingProtocol.NodeHeader),
             _Header(request, ForwardingProtocol.ActorHeader),
             _Header(request, ForwardingProtocol.AccessHeader),
             _Header(request, ForwardingProtocol.PayloadHeader)
@@ -82,6 +93,7 @@ internal static class ForwardingSignature
         string target,
         string bodyHash,
         string hop,
+        string to,
         string actor,
         string access,
         string payload
@@ -96,6 +108,7 @@ internal static class ForwardingSignature
             target,
             bodyHash,
             hop,
+            to,
             actor,
             access
         );
@@ -124,7 +137,7 @@ internal static class ForwardingSignature
     }
 
     /// <summary>
-    /// Reads a signature header. Only the exact <c>v1;ts=..;nonce=..;sig=..</c> shape parses, with a 16-byte nonce and a
+    /// Reads a signature header. Only the exact <c>v2;ts=..;nonce=..;sig=..</c> shape parses, with a 16-byte nonce and a
     /// 32-byte signature.
     /// </summary>
     public static bool TryParse(string header, out long timestamp, out string nonce, out byte[] signature)

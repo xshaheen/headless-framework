@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 /// Filter and pagination parameters passed to <see cref="IMonitoringApi.GetMessagesAsync"/>.
 /// All filter properties are optional; omitting them returns all rows of the selected type.
 /// </summary>
-[PublicAPI]
 public sealed class MessageQuery
 {
     /// <summary>Gets or sets whether to query the published or received message table.</summary>
@@ -34,6 +33,6 @@ public sealed class MessageQuery
     /// </summary>
     public int CurrentPage { get; set; }
 
-    /// <summary>Gets or sets the maximum number of rows returned per page.</summary>
-    public int PageSize { get; set; }
+    /// <summary>Gets or sets the maximum number of rows returned per page. Defaults to 20; must be positive.</summary>
+    public int PageSize { get; set; } = 20;
 }

@@ -14,8 +14,14 @@ internal static class Names
     public const string ReadPermission = "Orders.Read";
     public const string EditPermission = "Orders.Edit";
     public const string Role = "clerk";
-    public const string Feature = "Orders.Discounts";
-    public const string Setting = "Orders.Currency";
+}
+
+internal static class OrderKeys
+{
+    public static readonly Permission Read = new(Names.ReadPermission);
+    public static readonly Permission Edit = new(Names.EditPermission);
+    public static readonly Feature<bool> Discounts = new("Orders.Discounts");
+    public static readonly Setting<string> Currency = new("Orders.Currency", SettingScope.Tenant);
 }
 
 public sealed record CreateOrder(string CustomerName, decimal Amount, string[] Tags);
@@ -85,44 +91,38 @@ internal sealed class OrderDefinitions
     public void Define(IPermissionDefinitionContext context)
     {
         var group = context.AddGroup("Orders");
-        group.AddChild(Names.ReadPermission);
-        group.AddChild(Names.EditPermission);
+        group.AddChild(OrderKeys.Read);
+        group.AddChild(OrderKeys.Edit);
 
         for (var i = 0; i < _Others; i++)
         {
-            group.AddChild(string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}"));
+            group.AddChild(Permission.FromRuntimeName(string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}")));
         }
     }
 
     public void Define(IFeatureDefinitionContext context)
     {
         var group = context.AddGroup("Orders");
-        group.AddChild(new FeatureDefinitionCreateOptions { Name = Names.Feature, DefaultValue = "false" });
+        group.AddChild(OrderKeys.Discounts, defaultValue: false);
 
         for (var i = 0; i < _Others; i++)
         {
             group.AddChild(
-                new FeatureDefinitionCreateOptions
-                {
-                    Name = string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}"),
-                    DefaultValue = "false",
-                }
+                Feature.FromRuntimeName<bool>(string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}")),
+                defaultValue: false
             );
         }
     }
 
     public void Define(ISettingDefinitionContext context)
     {
-        context.Add(new SettingDefinitionCreateOptions { Name = Names.Setting, DefaultValue = "USD" });
+        context.Add(OrderKeys.Currency, "USD");
 
         for (var i = 0; i < _Others; i++)
         {
             context.Add(
-                new SettingDefinitionCreateOptions
-                {
-                    Name = string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}"),
-                    DefaultValue = "x",
-                }
+                Setting.FromRuntimeName<string>(string.Create(CultureInfo.InvariantCulture, $"Orders.Other{i}")),
+                "x"
             );
         }
     }

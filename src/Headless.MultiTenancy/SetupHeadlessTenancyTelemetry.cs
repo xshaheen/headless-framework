@@ -12,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.MultiTenancy;
 
 /// <summary>Configures tenant telemetry enrichment through the root Headless tenancy builder.</summary>
-[PublicAPI]
 public static class SetupHeadlessTenancyTelemetry
 {
     /// <summary>The canonical configuration section path for <see cref="TenantTelemetryOptions"/> (<c>Headless:MultiTenancy:Telemetry</c>).</summary>

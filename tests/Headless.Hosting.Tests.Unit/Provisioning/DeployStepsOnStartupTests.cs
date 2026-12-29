@@ -68,8 +68,10 @@ public sealed class DeployStepsOnStartupTests : TestBase
         );
         builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("RabbitMQ", "orders", _log));
         builder.Services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.ProvisionAndPurge);
-        // Acknowledged so the start reaches the purge refusal this test is about.
-        builder.Services.ConfigureProductionGuard(o => o.AllowInProduction(ProductionGuardRules.DeployStepsOnStartup));
+        // Allowed so the start reaches the purge refusal this test is about.
+        builder.Services.ConfigureDevelopmentOnlyRules(o =>
+            o.AllowOutsideDevelopment(DevelopmentOnlyRules.DeployStepsOnStartup)
+        );
         using var host = builder.Build();
 
         // when

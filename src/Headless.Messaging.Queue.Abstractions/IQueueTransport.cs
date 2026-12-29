@@ -21,5 +21,4 @@ namespace Headless.Messaging;
 /// provider that ships an <see cref="IQueueTransport"/>. Misconfigurations are caught at host startup.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IQueueTransport : ITransport;

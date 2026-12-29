@@ -18,7 +18,6 @@ namespace Headless.Blobs;
 /// ASP.NET Core's hosting request logs. Resolve it to redact a path the framework does not log itself, such as one a
 /// third-party request-logging middleware writes.
 /// </remarks>
-[PublicAPI]
 public sealed class BlobSignedUrlPathRedactor : ILogPathRedactor
 {
     /// <summary>The text that replaces everything below the route prefix.</summary>
@@ -33,14 +32,43 @@ public sealed class BlobSignedUrlPathRedactor : ILogPathRedactor
         Argument.IsNotNull(options);
 
         var settings = options.Value;
-        var routePrefix = new PathString(settings.RoutePrefix.TrimEnd('/'));
-        var publicPathBase = settings.BaseUrl?.AbsolutePath.TrimEnd('/');
+        var trimmedRoutePrefix = settings.RoutePrefix.TrimEnd('/');
+
+        if (string.IsNullOrEmpty(trimmedRoutePrefix))
+        {
+            _prefixes = [];
+            return;
+        }
+
+        var routePrefix = new PathString(trimmedRoutePrefix);
+        var prefixes = new List<PathString>(3) { routePrefix };
 
         // A URL minted under a public path base (https://example.com/app) reaches the app as /app/blobs/{token} until
         // UsePathBase moves /app into PathBase, which may happen after the point that logs or tags the path.
-        _prefixes = string.IsNullOrEmpty(publicPathBase)
-            ? [routePrefix]
-            : [routePrefix, new PathString(publicPathBase).Add(routePrefix)];
+        if (settings.BaseUrl is { } baseUrl)
+        {
+            // Decode percent-encoded segments so incoming ASP.NET Core request paths (which are decoded before
+            // reaching hosting logs, HTTP logging, and url.path tags) match the configured public base path.
+            var decodedBase = PathString.FromUriComponent(baseUrl).Value?.TrimEnd('/');
+
+            if (!string.IsNullOrEmpty(decodedBase))
+            {
+                prefixes.Add(new PathString(decodedBase).Add(routePrefix));
+            }
+
+            // Also match the percent-encoded path carried in url.full span tags when it differs from the decoded path.
+            var escapedBase = baseUrl.AbsolutePath.TrimEnd('/');
+
+            if (
+                !string.IsNullOrEmpty(escapedBase)
+                && !string.Equals(escapedBase, decodedBase, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                prefixes.Add(new PathString(escapedBase).Add(routePrefix));
+            }
+        }
+
+        _prefixes = [.. prefixes];
     }
 
     /// <summary>
@@ -79,7 +107,9 @@ public sealed class BlobSignedUrlPathRedactor : ILogPathRedactor
     {
         if (TryRedact(new PathString(path), out var redactedPath))
         {
-            redacted = redactedPath.ToString();
+            // PathString.Value preserves the caller's representation (decoded in hosting logs / url.path,
+            // percent-encoded in url.full) without double-escaping '%' into '%25'.
+            redacted = redactedPath.Value!;
 
             return true;
         }

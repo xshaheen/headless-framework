@@ -7,7 +7,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: store request/outcome envelopes paired with ISessionStore.
 
 /// <summary>Store-level creation payload for a new session chain.</summary>
-[PublicAPI]
 public sealed record SessionStoreCreateRequest
 {
     public required Guid SessionId { get; init; }
@@ -35,7 +34,6 @@ public sealed record SessionStoreCreateRequest
 }
 
 /// <summary>Store-level CAS rotation payload evaluated on the store clock.</summary>
-[PublicAPI]
 public sealed record SessionStoreRotateRequest
 {
     public required Guid SessionId { get; init; }
@@ -43,6 +41,13 @@ public sealed record SessionStoreRotateRequest
     public required TimeSpan IdleLifetime { get; init; }
     public required TimeSpan GraceWindow { get; init; }
     public required SessionGracePolicy GracePolicy { get; init; }
+
+    /// <summary>
+    /// Optional active pepper key identifier to re-key the session onto during generation rotation; when
+    /// <see langword="null" />, preserves the session's existing key identifier. Grace-window reissues always preserve
+    /// the stored key identifier.
+    /// </summary>
+    public string? ActiveKeyId { get; init; }
 
     /// <summary>
     /// The scope the caller decided on, or <see langword="null" /> to skip the check. When the locked session has another
@@ -56,7 +61,6 @@ public sealed record SessionStoreRotateRequest
 }
 
 /// <summary>The part of a session's scope that <see cref="ISessionManager.UpdateScopeAsync" /> can change.</summary>
-[PublicAPI]
 public sealed record SessionStoreExpectedScope
 {
     public required string? TenantId { get; init; }
@@ -75,7 +79,6 @@ public sealed record SessionStoreExpectedScope
 }
 
 /// <summary>Outcome of a store-level CAS rotation.</summary>
-[PublicAPI]
 public sealed record SessionStoreRotateResult
 {
     public required bool Succeeded { get; init; }
@@ -90,7 +93,6 @@ public sealed record SessionStoreRotateResult
 }
 
 /// <summary>Store-level payload for updating scope or metadata on an active session chain.</summary>
-[PublicAPI]
 public sealed record SessionStoreScopeUpdate
 {
     public required Guid SessionId { get; init; }
@@ -109,7 +111,6 @@ public sealed record SessionStoreScopeUpdate
 /// database-clock expiry and grace-window checks, multi-hop impersonation ancestor liveness, and reuse revocation
 /// atomically.
 /// </summary>
-[PublicAPI]
 public interface ISessionStore
 {
     /// <summary>Persists a new session chain row and computes its idle and absolute deadlines on the store clock.</summary>

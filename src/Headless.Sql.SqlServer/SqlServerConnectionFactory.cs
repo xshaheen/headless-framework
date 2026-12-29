@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
 using Microsoft.Data.SqlClient;
 
 namespace Headless.Sql.SqlServer;
@@ -9,13 +10,14 @@ namespace Headless.Sql.SqlServer;
 /// <see cref="ISqlConnectionFactory"/> implementation that creates open <see cref="SqlConnection"/> instances.
 /// </summary>
 /// <param name="connectionString">The SQL Server connection string used for every created connection.</param>
-[PublicAPI]
 public sealed class SqlServerConnectionFactory(string connectionString) : ISqlConnectionFactory
 {
+    private readonly string _connectionString = Argument.IsNotNullOrWhiteSpace(connectionString);
+
     /// <inheritdoc />
     public string GetConnectionString()
     {
-        return connectionString;
+        return _connectionString;
     }
 
     /// <summary>
@@ -33,7 +35,7 @@ public sealed class SqlServerConnectionFactory(string connectionString) : ISqlCo
     /// </exception>
     public async ValueTask<SqlConnection> CreateNewConnectionAsync(CancellationToken cancellationToken = default)
     {
-        var connection = new SqlConnection(connectionString);
+        var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         return connection;

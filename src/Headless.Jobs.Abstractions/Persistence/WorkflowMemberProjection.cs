@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Minimal member projection read inside the workflow completion transaction to compute the workflow's final outcome.
 /// </summary>
-[PublicAPI]
 public sealed record WorkflowMemberProjection
 {
     /// <summary>Gets the member job's identifier.</summary>

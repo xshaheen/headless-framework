@@ -5,7 +5,6 @@ using Headless.Primitives;
 namespace Headless.Messaging;
 
 /// <summary>Provider-neutral, payload-free scheduled delivery administration surface.</summary>
-[PublicAPI]
 public interface IScheduledDeliveryOperationsApi
 {
     /// <summary>Queries pending scheduled deliveries without loading message payloads or arbitrary headers.</summary>

@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.RateLimiting;
 
 /// <summary>Options for <see cref="IAttemptLimiter"/>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AttemptLimiterOptions
 {

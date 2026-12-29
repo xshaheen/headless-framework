@@ -21,7 +21,6 @@ namespace Headless.Api;
 /// <param name="operationId">The operation id, such as <c>Orders_Get</c>. Must not be empty or white space.</param>
 /// <exception cref="ArgumentNullException"><paramref name="operationId"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException"><paramref name="operationId"/> is empty or white space.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class OperationIdAttribute(string operationId) : Attribute
 {

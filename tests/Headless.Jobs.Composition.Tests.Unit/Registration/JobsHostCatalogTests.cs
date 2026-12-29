@@ -20,7 +20,7 @@ public sealed class JobsHostCatalogTests : TestBase
     {
         // given
         const string functionName = GeneratedFixture.DiscoveryJobs.FunctionName;
-        await using var host = _Host(options => options.AddModule<GeneratedFixture.JobsModule>());
+        await using var host = _Host(options => options.AddModule<GeneratedFixture.AppModule>());
 
         // when
         var registry = host.GetRequiredService<JobFunctionRegistry>();
@@ -85,8 +85,8 @@ public sealed class JobsHostCatalogTests : TestBase
         // given
         await using var host = _Host(options =>
         {
-            options.AddModule<MiddlewareFixture.JobsModule>();
-            options.AddModule<MiddlewareFixture.JobsModule>();
+            options.AddModule<MiddlewareFixture.AppModule>();
+            options.AddModule<MiddlewareFixture.AppModule>();
         });
         var registry = host.GetRequiredService<JobFunctionRegistry>();
         await using var services = new ServiceCollection()

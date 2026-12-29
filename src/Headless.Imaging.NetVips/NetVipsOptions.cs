@@ -10,7 +10,6 @@ namespace Headless.Imaging;
 /// The encoder settings apply to every image the contributors write, in the source format or in the requested
 /// <c>OutputMimeType</c>, whether it comes from a resize or a compression.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class NetVipsOptions
 {

@@ -140,8 +140,10 @@ internal sealed partial class JobsPostCommitSignalService(
         finally
         {
             // Every exit of the single reader (budget exhaustion, dispose, activation failure, stop before
-            // activation) leaves whatever is still queued to the poll sweep; report it so an accepted signal never
-            // vanishes silently.
+            // activation) leaves whatever is still queued to the poll sweep; close the writer first so later
+            // TrySignal calls report drops instead of buffering into an unread channel.
+            Volatile.Write(ref _stopping, 1);
+            _channel.Writer.TryComplete();
             _ReportAbandonedSignals();
         }
     }
@@ -370,6 +372,10 @@ internal sealed partial class JobsPostCommitSignalService(
             return;
         }
 
+        // Close the writer so TrySignal reports "stopping" drops even when Dispose runs without StopAsync.
+        Volatile.Write(ref _stopping, 1);
+        _channel.Writer.TryComplete();
+
         // A side effect abandoned at its deadline still holds the drain token; cancelling here stops it with the host.
         // Omit Dispose() to prevent ObjectDisposedException on late-fault tasks or unregistration callbacks.
         _drainCts.Cancel();
@@ -401,10 +407,11 @@ internal sealed partial class JobsPostCommitSignalService(
                 LateFaultObserver.ObserveLateFault(work, _logger, signal.JobScope, Log.PostCommitSignalFailed);
             }
         }
-        catch (TimeoutException) when (work is { IsCompleted: false })
+        catch (TimeoutException ex)
+            when (work is not null && (!work.IsFaulted || work.Exception?.InnerExceptions.Contains(ex) != true))
         {
-            // A side effect's own TimeoutException completes `work` and is reported as a failure below; only the wait
-            // bound lands here.
+            // A side effect's own TimeoutException faults `work` with that exception instance and is reported as a
+            // failure below; WaitAsync's own timeout lands here even if `work` completed or faulted concurrently.
             Log.PostCommitSignalTimedOut(_logger, signal.JobScope, SignalDeadline);
             LateFaultObserver.ObserveLateFault(work, _logger, signal.JobScope, Log.PostCommitSignalFailed);
         }

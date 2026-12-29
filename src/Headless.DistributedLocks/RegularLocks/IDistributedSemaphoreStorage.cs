@@ -14,7 +14,6 @@ namespace Headless.DistributedLocks;
 /// guarantee that <see cref="TryAcquireAsync"/> and <see cref="ReleaseAsync"/> are atomic with
 /// respect to the slot count so the semaphore capacity limit is never exceeded under contention.
 /// </remarks>
-[PublicAPI]
 public interface IDistributedSemaphoreStorage
 {
     /// <summary>

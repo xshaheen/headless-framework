@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Renders the reCAPTCHA v3 API <c>&lt;script&gt;</c> tag with the configured site key.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("recaptcha-script-v3", TagStructure = TagStructure.WithoutEndTag)]
 public sealed class ReCaptchaV3ScriptTagHelper(
     IOptionsSnapshot<ReCaptchaOptions> optionsAccessor,

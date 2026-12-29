@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Sequences.Sqlite;
 
 /// <summary>Connection, command, and table options for the SQLite sequence provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqliteSequencesOptions() : RelationalSequencesOptions(DefaultTableName)
 {

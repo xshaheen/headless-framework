@@ -13,7 +13,6 @@ namespace Headless.Fencing;
 /// characters, <c>FencingFieldLimits.HolderMaxLength</c> by default, null), and the takeover count (32-bit integer,
 /// not null, default 0).
 /// </remarks>
-[PublicAPI]
 public sealed class FencedRowColumns
 {
     /// <summary>Gets the generation column's name. Defaults to <c>lease_generation</c>.</summary>

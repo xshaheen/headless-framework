@@ -3,7 +3,6 @@
 namespace Headless.Messaging.Testing;
 
 /// <summary>A snapshot of one physical row, including the serialized envelope as stored.</summary>
-[PublicAPI]
 public sealed record StoredMessageRow
 {
     /// <summary>The storage row identifier.</summary>

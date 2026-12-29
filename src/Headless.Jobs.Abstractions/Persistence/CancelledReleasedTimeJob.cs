@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// Describes a time job row whose release from <c>Queued</c> settled to <c>Cancelled</c> because
 /// <c>CancelRequested</c> was set.
 /// </summary>
-[PublicAPI]
 public sealed record CancelledReleasedTimeJob
 {
     /// <summary>Gets the cancelled time job's identifier.</summary>

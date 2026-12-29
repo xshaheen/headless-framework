@@ -1,10 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.IO.Pipelines;
 using System.Reflection;
+using System.Security.Claims;
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
@@ -15,7 +19,8 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// The arguments to validate are chosen once, when the endpoint is built, from the handler's parameters and the
-/// registered services, so an endpoint with none gets no filter and pays nothing per request.
+/// registered services, so an endpoint with none gets no filter and pays nothing per request. A mediator request is not
+/// one of them, because sending it validates it.
 /// </remarks>
 internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
 {
@@ -43,7 +48,18 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
 
         for (var i = 0; i < parameters.Length; i++)
         {
-            if (ArgumentValidation.For(parameters[i].ParameterType, isService) is { } validate)
+            var parameter = parameters[i];
+
+            // The mediator validates its own requests when they are sent, so here they would be validated twice.
+            if (
+                parameter.ParameterType.IsAssignableTo(typeof(IBaseRequest))
+                || _IsServiceOrSpecialParameter(parameter, isService)
+            )
+            {
+                continue;
+            }
+
+            if (ArgumentValidation.For(parameter.ParameterType, isService) is { } validate)
             {
                 (arguments ??= []).Add(new ValidatedArgument(i, validate));
             }
@@ -81,6 +97,54 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
         return failures is null
             ? await next(context).ConfigureAwait(false)
             : EndpointValidation.UnprocessableEntity(context.HttpContext, failures);
+    }
+
+    private static bool _IsServiceOrSpecialParameter(ParameterInfo parameter, IServiceProviderIsService isService)
+    {
+        var hasExplicitRequestBinding = false;
+
+        foreach (var attribute in parameter.GetCustomAttributes(inherit: true))
+        {
+            if (attribute is IFromServiceMetadata or FromKeyedServicesAttribute)
+            {
+                return true;
+            }
+
+            if (
+                attribute
+                is IFromBodyMetadata
+                    or IFromRouteMetadata
+                    or IFromQueryMetadata
+                    or IFromHeaderMetadata
+                    or IFromFormMetadata
+                    or AsParametersAttribute
+            )
+            {
+                hasExplicitRequestBinding = true;
+            }
+        }
+
+        if (hasExplicitRequestBinding)
+        {
+            return false;
+        }
+
+        var type = parameter.ParameterType;
+
+        if (
+            type == typeof(HttpContext)
+            || type == typeof(HttpRequest)
+            || type == typeof(HttpResponse)
+            || type == typeof(ClaimsPrincipal)
+            || type == typeof(CancellationToken)
+            || type == typeof(Stream)
+            || type == typeof(PipeReader)
+        )
+        {
+            return true;
+        }
+
+        return isService.IsService(type);
     }
 
     private readonly record struct ValidatedArgument(int Index, ArgumentValidator Validate);

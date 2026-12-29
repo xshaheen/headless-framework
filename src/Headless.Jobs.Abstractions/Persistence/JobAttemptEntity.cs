@@ -21,7 +21,6 @@ namespace Headless.Jobs;
 /// Deleting a run deletes its attempts. The setters are public so a third-party persistence provider can write them.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public abstract class JobAttemptEntity
 {
     /// <summary>The identifier of the time job or cron occurrence this attempt belongs to.</summary>
@@ -56,9 +55,7 @@ public abstract class JobAttemptEntity
 }
 
 /// <summary>One attempt of a time job; <see cref="JobAttemptEntity.RunId"/> is the time job's identifier.</summary>
-[PublicAPI]
 public sealed class TimeJobAttemptEntity : JobAttemptEntity;
 
 /// <summary>One attempt of a cron occurrence; <see cref="JobAttemptEntity.RunId"/> is the occurrence's identifier.</summary>
-[PublicAPI]
 public sealed class CronJobOccurrenceAttemptEntity : JobAttemptEntity;

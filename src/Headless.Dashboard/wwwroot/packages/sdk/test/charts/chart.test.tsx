@@ -228,6 +228,20 @@ describe('Chart', () => {
     expect(screen.getByText('Nothing ran today')).toBeTruthy()
   })
 
+  it('shows the partial-counts notice instead of an empty state when all-zero counts are incomplete or capped', () => {
+    const zero = outcomes.parts.map((part) => ({ ...part, count: { value: 0, capped: false } }))
+
+    const first = renderChart({ ...outcomes, parts: zero, complete: false })
+    expect(screen.queryByText('No runs in this range')).toBeNull()
+    expect(screen.getByText(/These counts are partial, so no shares are shown\./)).toBeTruthy()
+    first.unmount()
+
+    const cappedZero = outcomes.parts.map((part) => ({ ...part, count: { value: 0, capped: true } }))
+    renderChart({ ...outcomes, parts: cappedZero, complete: true })
+    expect(screen.queryByText('No runs in this range')).toBeNull()
+    expect(screen.getByText(/These counts are partial, so no shares are shown\./)).toBeTruthy()
+  })
+
   it('names counts with no range as covering every item, and keeps their as-of time', () => {
     renderChart({ ...outcomes, start: undefined, end: undefined })
 
@@ -286,15 +300,19 @@ describe('Chart', () => {
     expect(screen.queryByRole('img')).toBeNull()
   })
 
-  it('draws a measurement with no measured neighbour as a dot, since no line reaches it', () => {
-    const { container } = renderChart({
-      ...rate,
-      series: [{ name: 'Consume time', tone: 'proc', points: [null, null, 40, null, null, 12, 14, null] }],
-    })
+  it.each(['line', 'area'] as const)(
+    'draws a measurement with no measured neighbour as a dot in %s charts, since no line reaches it',
+    (kind) => {
+      const { container } = renderChart({
+        ...rate,
+        kind,
+        series: [{ name: 'Consume time', tone: 'proc', points: [null, null, 40, null, null, 12, 14, null] }],
+      })
 
-    // The lone 40 is a dot; 12 and 14 are joined by a line and need none.
-    expect(container.querySelectorAll('circle')).toHaveLength(1)
-  })
+      // The lone 40 is a dot; 12 and 14 are joined by a line and need none.
+      expect(container.querySelectorAll('circle')).toHaveLength(1)
+    },
+  )
 
   it('says a range the server measured nothing in is empty too', () => {
     renderChart({ ...days, series: days.series.map((item) => ({ ...item, points: item.points.map(() => null) })) })

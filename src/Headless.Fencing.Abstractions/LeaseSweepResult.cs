@@ -8,5 +8,4 @@ namespace Headless.Fencing;
 /// The expired leases whose handler threw. Each claim rolled back, so the lease is still active and expired, and a
 /// later sweep call offers it again.
 /// </param>
-[PublicAPI]
 public sealed record LeaseSweepResult(IReadOnlyList<ExpiredLease> Handled, IReadOnlyList<LeaseSweepFailure> Failures);

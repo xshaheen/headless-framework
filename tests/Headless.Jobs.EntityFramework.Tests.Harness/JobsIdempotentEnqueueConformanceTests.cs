@@ -184,6 +184,18 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
             cancellationToken
         );
 
+    private static Task<Guid> _EnqueueAsync(
+        UnitOfWorkJobs jobs,
+        string value,
+        string key,
+        CancellationToken cancellationToken
+    ) =>
+        jobs.EnqueueAsync(
+            new CoordinatedFacadeRequest(Guid.NewGuid(), value),
+            _Options(key, tenantId: null),
+            cancellationToken
+        );
+
     private static async Task<string[]> _ReservationKeysAsync(StartedJobsHost host, CancellationToken ct)
     {
         await using var db = await host

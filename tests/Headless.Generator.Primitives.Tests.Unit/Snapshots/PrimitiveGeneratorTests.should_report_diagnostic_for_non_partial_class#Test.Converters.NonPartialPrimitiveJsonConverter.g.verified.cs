@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Test;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Test.Converters;
 
-/// <summary>JsonConverter for <see cref = "NonPartialPrimitive"/></summary>
-public sealed class NonPartialPrimitiveJsonConverter : JsonConverter<NonPartialPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Test.NonPartialPrimitive"/></summary>
+public sealed class NonPartialPrimitiveJsonConverter : JsonConverter<global::Test.NonPartialPrimitive>
 {
     /// <inheritdoc/>
-    public override NonPartialPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Test.NonPartialPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (NonPartialPrimitive)JsonInternalConverters.Int32Converter.Read(ref reader, typeToConvert, options);
+            return (global::Test.NonPartialPrimitive)JsonInternalConverters.Int32Converter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class NonPartialPrimitiveJsonConverter : JsonConverter<NonPartialP
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, NonPartialPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Test.NonPartialPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int32Converter.Write(writer, (int)value, options);
     }
 
     /// <inheritdoc/>
-    public override NonPartialPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Test.NonPartialPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (NonPartialPrimitive)JsonInternalConverters.Int32Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Test.NonPartialPrimitive)JsonInternalConverters.Int32Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class NonPartialPrimitiveJsonConverter : JsonConverter<NonPartialP
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, NonPartialPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Test.NonPartialPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.Int32Converter.WriteAsPropertyName(writer, (int)value, options);
     }

@@ -116,6 +116,24 @@ public sealed class SingleOrCollectionJsonConverterTests
         act.Should().Throw<JsonException>();
     }
 
+    [Fact]
+    public void should_throw_json_exception_when_array_ends_before_end_array_token()
+    {
+        // given
+        var converter = new SingleOrListJsonConverter<MyItem>();
+
+        // when
+        Action act = () =>
+        {
+            var reader = new Utf8JsonReader("[{\"Id\":1,\"Name\":\"Item 1\"}"u8, isFinalBlock: false, state: default);
+            reader.Read().Should().BeTrue();
+            _ = converter.Read(ref reader, typeof(List<MyItem>), _jsonOptions);
+        };
+
+        // then
+        act.Should().Throw<JsonException>();
+    }
+
     private sealed class MyItem
     {
         public int Id { get; init; }

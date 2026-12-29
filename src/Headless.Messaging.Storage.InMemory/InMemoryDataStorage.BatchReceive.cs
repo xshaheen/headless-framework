@@ -75,7 +75,7 @@ internal sealed partial class InMemoryDataStorage
             messages,
             (current, message, now) =>
             {
-                if (message.Lease.State != RowLeaseState.Active)
+                if (message.Lease.State != RowLeaseState.Active || current.Lease.Generation != message.Lease.Generation)
                 {
                     return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
                 }
@@ -276,7 +276,7 @@ internal sealed partial class InMemoryDataStorage
                     return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
                 }
 
-                current.NextRetryAt = now.Add(delay);
+                current.NextRetryAt = now.SafeAdd(delay);
                 _StampChange(current);
 
                 return _Applied(current.StorageId, lease: null);
@@ -297,6 +297,11 @@ internal sealed partial class InMemoryDataStorage
             messages,
             (current, message, now) =>
             {
+                if (message.Lease.State != RowLeaseState.Active || current.Lease.Generation != message.Lease.Generation)
+                {
+                    return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
+                }
+
                 if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
                 {
                     return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Terminal);
@@ -308,7 +313,7 @@ internal sealed partial class InMemoryDataStorage
                     message.Lane,
                     message.InboxAttemptFence
                 );
-                if (message.Lease.State != RowLeaseState.Active || !_TryReleaseLease(current, identity, now))
+                if (!_TryReleaseLease(current, identity, now))
                 {
                     return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
                 }

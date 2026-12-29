@@ -71,7 +71,7 @@ public sealed class IpAddressJsonConverterTests
         Action act = () => JsonSerializer.Deserialize<IPAddress?>(json, _options);
 
         // then
-        act.Should().Throw<FormatException>();
+        act.Should().Throw<JsonException>().Which.Message.Should().NotContain("999.999.999.999");
     }
 
     [Fact]
@@ -84,6 +84,19 @@ public sealed class IpAddressJsonConverterTests
         Action act = () => JsonSerializer.Deserialize<IPAddress?>(json, _options);
 
         // then
-        act.Should().Throw<FormatException>();
+        act.Should().Throw<JsonException>();
+    }
+
+    [Theory]
+    [InlineData("123")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    public void should_throw_json_exception_when_ip_json_converter_reading_non_string_token(string json)
+    {
+        // when
+        Action act = () => JsonSerializer.Deserialize<IPAddress?>(json, _options);
+
+        // then
+        act.Should().Throw<JsonException>();
     }
 }

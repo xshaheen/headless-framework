@@ -64,7 +64,7 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         // Postgres consumers), so this storage never disposes it.
         _dataSource = dataSource;
         _connectionString = _dataSource.ConnectionString;
-        _commandTimeoutSeconds = (int)_options.CommandTimeout.TotalSeconds;
+        _commandTimeoutSeconds = PostgreSqlDistributedLockOptions.ToWholeSeconds(_options.CommandTimeout);
         // Exclusive acquires draw their fencing token in the grant statement, on the session that holds the lock.
         _exclusiveLock = new PostgresAdvisoryLock(
             isShared: false,
@@ -103,6 +103,8 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(_disposed, this);
+
         var name = _keyPrefix + resource;
         var strategy = isShared ? _sharedLock : _exclusiveLock;
 
@@ -132,13 +134,17 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         {
             var connectionLostToken = observeLoss ? engineHandle.LostToken : CancellationToken.None;
 
-            // Close the dispose race: if teardown has begun, the just-acquired lock would be missed by the
-            // teardown snapshot of _heldByLockId, leaking its connection and advisory lock under No Reset On
-            // Close. Drop it explicitly instead of registering it.
-            Ensure.NotDisposed(_disposed, this);
-
             var held = new HeldLock(resource, leaseId, engineHandle, connectionLostToken);
             _heldByLockId[leaseId] = held;
+
+            // Close the dispose race: register before re-checking _disposed so either DisposeAsync claims the entry,
+            // or we observe _disposed here and remove + drop the engine handle explicitly.
+            if (_disposed)
+            {
+                _heldByLockId.TryRemove(leaseId, out _);
+                Ensure.NotDisposed(_disposed, this);
+            }
+
             ownershipTransferred = true;
 
             return new ConnectionScopedLockHandle(resource, leaseId, ReleaseAsync, connectionLostToken)
@@ -258,7 +264,7 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         // Direct enumeration instead of .Values.FirstOrDefault's dictionary snapshot per call.
         foreach (var held in _heldByLockId)
         {
-            if (string.Equals(held.Value.Resource, resource, StringComparison.Ordinal))
+            if (string.Equals(held.Value.Resource, resource, StringComparison.Ordinal) && !held.Value.IsLost)
             {
                 return ValueTask.FromResult<string?>(held.Value.LeaseId);
             }
@@ -309,7 +315,8 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         // enumerate this provider's resource names across the whole namespace once long keys are hashed into advisory
         // integers. Provider-wide listing therefore remains local-handle only.
         IReadOnlyList<DistributedLockInfo> locks = _heldByLockId
-            .Values.Select(x => new DistributedLockInfo
+            .Values.Where(static x => !x.IsLost)
+            .Select(static x => new DistributedLockInfo
             {
                 Resource = x.Resource,
                 LeaseId = x.LeaseId,
@@ -331,7 +338,18 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
     public ValueTask<long> GetActiveLocksCountAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.FromResult((long)_heldByLockId.Count);
+
+        var count = 0L;
+
+        foreach (var held in _heldByLockId)
+        {
+            if (!held.Value.IsLost)
+            {
+                count++;
+            }
+        }
+
+        return ValueTask.FromResult(count);
     }
 
     /// <summary>Tears down every held advisory lock. The shared data source is not disposed here.</summary>
@@ -343,14 +361,21 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
-        // Set before the snapshot iteration so a concurrent acquire observes disposal and drops its
-        // just-acquired lock rather than registering it after the teardown loop has already passed.
+        // Set before draining so a concurrent acquire observes disposal and drops its just-acquired lock rather than
+        // registering it after teardown finishes.
         _disposed = true;
 
         List<Exception>? teardownErrors = null;
 
-        foreach (var held in _heldByLockId.Values)
+        foreach (var leaseId in _heldByLockId.Keys)
         {
+#pragma warning disable CA2000 // False positive: the removed HeldLock is unconditionally disposed in the try block immediately below.
+            if (!_heldByLockId.TryRemove(leaseId, out var held))
+#pragma warning restore CA2000
+            {
+                continue;
+            }
+
             try
             {
                 await held.DisposeAsync().ConfigureAwait(false);
@@ -363,8 +388,6 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
                 (teardownErrors ??= []).Add(exception);
             }
         }
-
-        _heldByLockId.Clear();
 
         // The data source is shared and owned by the DI registration; it is not disposed here.
 

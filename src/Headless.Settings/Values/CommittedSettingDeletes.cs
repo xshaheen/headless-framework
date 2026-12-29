@@ -15,7 +15,6 @@ internal static class CommittedSettingDeletes
     /// <summary>
     /// Adds every name reported in the current flow to <paramref name="names"/> until the returned handle is disposed.
     /// </summary>
-    [MustDisposeResource]
     public static IDisposable CollectInto(HashSet<string> names) => _Names.Push(names);
 
     /// <summary>Reports names whose delete committed although the call that deleted them is about to throw.</summary>

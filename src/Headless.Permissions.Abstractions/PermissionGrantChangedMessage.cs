@@ -20,7 +20,6 @@ namespace Headless.Permissions;
 /// This message exists for state the framework cannot see: a resolved grant a consumer copied into its own state.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record PermissionGrantChangedMessage
 {
     /// <summary>

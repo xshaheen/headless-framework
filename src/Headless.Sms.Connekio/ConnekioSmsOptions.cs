@@ -11,7 +11,6 @@ namespace Headless.Sms.Connekio;
 /// and batch sends route to separate endpoints; the sender selects the endpoint automatically based on the
 /// number of recipients in the request.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ConnekioSmsOptions
 {
@@ -40,7 +39,6 @@ public sealed class ConnekioSmsOptions
     public required string Password { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed class ConnekioSmsOptionsValidator : AbstractValidator<ConnekioSmsOptions>
 {
     public ConnekioSmsOptionsValidator()

@@ -18,7 +18,6 @@ namespace Headless.Features;
 /// cache the answer.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITenantEditionResolver
 {
     /// <summary>Returns the edition <paramref name="tenantId"/> subscribes to.</summary>

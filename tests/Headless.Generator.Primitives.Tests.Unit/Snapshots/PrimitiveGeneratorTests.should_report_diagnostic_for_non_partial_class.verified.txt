@@ -14,7 +14,7 @@ public struct NonPartialPrimitive : IPrimitive<int>
         Id: HF1002,
         Title: Primitive must be partial,
         Description: Primitive '{0}' must be declared partial so the generator can add its members,
-        HelpLink: https://github.com/xshaheen/headless-framework/blob/main/docs/llms/utilities.md#hf1002,
+        HelpLink: https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#hf1002,
         MessageFormat: Primitive '{0}' must be declared partial so the generator can add its members,
         Category: Headless.Generator.Primitives,
         DefaultSeverity: Error,

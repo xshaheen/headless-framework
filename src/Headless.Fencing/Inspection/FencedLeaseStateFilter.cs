@@ -7,7 +7,6 @@ namespace Headless.Fencing;
 /// <see cref="Live" />, <see cref="Expired" />, and <see cref="Ended" /> partition the leases: every lease is in
 /// exactly one of them, judged by the database clock when the statement runs.
 /// </remarks>
-[PublicAPI]
 public enum FencedLeaseStateFilter
 {
     /// <summary>Every lease, whatever its state.</summary>

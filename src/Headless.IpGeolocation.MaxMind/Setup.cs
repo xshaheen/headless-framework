@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.IpGeolocation;
 
 /// <summary>Chooses MaxMind GeoIP2 or GeoLite2 databases as the IP geolocation provider.</summary>
-[PublicAPI]
 public static class SetupMaxMind
 {
     /// <summary>

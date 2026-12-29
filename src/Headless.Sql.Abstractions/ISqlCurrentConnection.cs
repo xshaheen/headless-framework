@@ -12,7 +12,6 @@ namespace Headless.Sql;
 /// underlying <see cref="DbConnection"/> without re-opening it. Dispose the scope (or the
 /// implementation directly) to close and release the connection.
 /// </remarks>
-[PublicAPI]
 public interface ISqlCurrentConnection : IAsyncDisposable
 {
     /// <summary>

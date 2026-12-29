@@ -10,7 +10,6 @@ namespace OpenTelemetry.Metrics;
 /// it surfaces next to the provider builder without an extra import; only <c>OpenTelemetry.Api</c> surface is used (no
 /// SDK dependency).
 /// </summary>
-[PublicAPI]
 public static class HeadlessHostingMeteringExtensions
 {
     /// <summary>

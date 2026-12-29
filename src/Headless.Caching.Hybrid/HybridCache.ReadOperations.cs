@@ -148,6 +148,8 @@ public sealed partial class HybridCache
             return l2Entry.IsNull ? CacheValue<T>.Null : new CacheValue<T>(l2Entry.Value, hasValue: true);
         }
 
+        var plainL1Generation = _CaptureL1Generation(key);
+
         var l2Read = await _ReadFromL2Async(
                 key,
                 ct => l2Cache.GetWithExpirationAsync<T>(key, ct),
@@ -169,8 +171,13 @@ public sealed partial class HybridCache
         {
             var localExpiration = _GetLocalExpiration(l2Read.Value.Expiration);
             _logger.LogSettingLocalCacheKey(key, localExpiration);
-            await LocalCache
-                .UpsertAsync(key, cacheValue.Value, localExpiration, cancellationToken)
+            await _PromoteValueToLocalAsync(
+                    key,
+                    cacheValue.Value,
+                    localExpiration,
+                    plainL1Generation,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -239,7 +246,7 @@ public sealed partial class HybridCache
             }
         }
 
-        Interlocked.Add(ref _localCacheHits, keysCollection.Count - missedKeys.Count);
+        Interlocked.Add(ref _localCacheHits, localValues.Count - missedKeys.Count);
 
         // All keys found in local cache
         if (missedKeys.Count == 0)
@@ -293,7 +300,7 @@ public sealed partial class HybridCache
         {
             result[kvp.Key] = kvp.Value.Value;
 
-            if (kvp.Value.Value is { HasValue: true, Value: not null })
+            if (kvp.Value.Value.HasValue)
             {
                 var localExpiration = _GetLocalExpiration(kvp.Value.Expiration);
                 _logger.LogSettingLocalCacheKey(kvp.Key, localExpiration);

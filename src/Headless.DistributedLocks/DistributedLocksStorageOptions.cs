@@ -10,7 +10,6 @@ namespace Headless.DistributedLocks;
 /// fencing sequence lands in the same schema whichever database backs it; a provider package contributes only the
 /// dialect rules used to validate it. Providers that create no schema-bound object (Redis, in-memory) ignore it.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DistributedLocksStorageOptions
 {

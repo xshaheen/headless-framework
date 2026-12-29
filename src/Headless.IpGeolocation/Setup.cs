@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.IpGeolocation;
 
 /// <summary>Registers IP geolocation.</summary>
-[PublicAPI]
 public static class SetupIpGeolocation
 {
     private const string _ProvidersHint = "`UseMaxMind` (Headless.IpGeolocation.MaxMind)";

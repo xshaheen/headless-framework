@@ -6,27 +6,31 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
 
-/// <summary>Executes the problem-details response of a failed <see cref="Result{T}"/>.</summary>
+/// <summary>Executes the problem-details response of an <see cref="Error"/>.</summary>
 internal static class ErrorProblemResponse
 {
     // Before execution the request's services are out of reach, so an error the application may map reports no
     // status rather than a guessed 409.
     public static int? GetStatusCode(Error error)
     {
-        return error is MalformedRequestError
-            ? StatusCodes.Status400BadRequest
-            : ErrorProblemDetails.GetStatusCode(error);
+        return ErrorProblemDetails.GetStatusCode(error);
     }
 
     public static Task ExecuteAsync(HttpContext httpContext, Error error)
     {
-        if (error is MalformedRequestError)
-        {
-            var creator = httpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
+        var services = httpContext.RequestServices;
+        var creator = services.GetRequiredService<IProblemDetailsCreator>();
 
-            return TypedResults.Problem(creator.BadRequest()).ExecuteAsync(httpContext);
-        }
+        var problemDetails = ErrorProblemDetails.Create(
+            error,
+            creator,
+            ErrorProblemDetails.GetMappings(services),
+            out var retryAfterSeconds,
+            out var noStore
+        );
 
-        return error.ToHttpResult(httpContext).ExecuteAsync(httpContext);
+        ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
+
+        return TypedResults.Problem(problemDetails).ExecuteAsync(httpContext);
     }
 }

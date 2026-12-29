@@ -16,9 +16,13 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
               "name": "Order",
               "prefix": "order",
               "errors": {
-                "already_cancelled": "Order is already cancelled.",
+                "conflict": {
+                  "already_cancelled": "Order is already cancelled."
+                },
                 "payment": {
-                  "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  "rate_limited": {
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  }
                 }
               },
               "messages": {
@@ -76,7 +80,9 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
               "namespace": "MyApp.Orders",
               "errors": {
                 "payment": {
-                  "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  "rate_limited": {
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  }
                 }
               }
             }
@@ -103,8 +109,8 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
             {
                 public static partial class Payment
                 {
-                    public static ErrorDescriptor RetryLimitExceeded(int maxAttempts, TimeSpan period) =>
-                        _RetryLimitExceeded(maxAttempts, $"{period.TotalSeconds}s")
+                    public static RateLimitedError RetryLimitExceeded(int maxAttempts, TimeSpan period) =>
+                        _RetryLimitExceeded(maxAttempts, $"{period.TotalSeconds}s", period)
                             .WithParam("period", period.ToString("c", CultureInfo.InvariantCulture));
                 }
             }
@@ -130,8 +136,10 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
               "prefix": "billing",
               "namespace": "MyApp.Billing",
               "errors": {
-                "card_expired": "Card is expired.",
-                "limit_exceeded": "Limit {@limit} exceeded."
+                "conflict": {
+                  "card_expired": "Card is expired.",
+                  "limit_exceeded": "Limit {@limit} exceeded."
+                }
               }
             }
             """;

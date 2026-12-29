@@ -5,7 +5,6 @@ using System.Security.Claims;
 namespace Headless.Authentication;
 
 /// <summary>Request to start an impersonation session bound to an administrator's session chain.</summary>
-[PublicAPI]
 public sealed record ImpersonationStartRequest
 {
     /// <summary>The administrator's active session chain identifier (bound to the chain, not a single generation).</summary>

@@ -28,7 +28,6 @@ namespace Headless.Sql;
 /// error could still doom the transaction and a <c>SET</c> would outlive the statement.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ISqlDialect
 {
     /// <summary>Gets the engine's display name, for messages.</summary>
@@ -253,7 +252,6 @@ public interface ISqlDialect
 }
 
 /// <summary>Placeholders a store writes in statement fragments, replaced by each dialect.</summary>
-[PublicAPI]
 public static class SqlDialectTokens
 {
     /// <summary>
@@ -274,7 +272,6 @@ public static class SqlDialectTokens
 /// <param name="MaxLength">
 /// The maximum length of a text column, or the exact length of a fixed-length binary column; ignored for other kinds.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SqlColumnType(SqlColumnKind Kind, int MaxLength = 0)
 {
@@ -334,7 +331,6 @@ public readonly record struct SqlColumnType(SqlColumnKind Kind, int MaxLength = 
 }
 
 /// <summary>The kind of a portable column type.</summary>
-[PublicAPI]
 public enum SqlColumnKind
 {
     KeyText = 0,

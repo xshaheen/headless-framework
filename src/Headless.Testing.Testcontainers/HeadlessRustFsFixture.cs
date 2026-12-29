@@ -26,7 +26,6 @@ namespace Headless.Testing.Testcontainers;
 /// <c>ListBuckets</c> count) sees other runs' buckets. Keep such a test on a private fixture or filter by prefix.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRustFsFixture : IAsyncLifetime
 {
     /// <summary>The container port RustFS serves the S3 API on.</summary>
@@ -124,9 +123,13 @@ public class HeadlessRustFsFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("rustfs", image, string.Empty) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) => PortCheck.VerifyAsync(container, allowRestart: !_shared, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

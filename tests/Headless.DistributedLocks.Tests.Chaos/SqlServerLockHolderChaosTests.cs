@@ -12,7 +12,6 @@ using Tests.Toxiproxy;
 namespace Tests;
 
 /// <summary>A private SQL Server for the lock chaos scenarios, which kill sessions on it and kill it.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerLockChaosFixture : HeadlessSqlServerFixture, ICollectionFixture<SqlServerLockChaosFixture>
 {

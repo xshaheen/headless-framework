@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.MultiTenancy;
 
 /// <summary>Scopes work to an explicitly named tenant through <see cref="ICurrentTenant"/>.</summary>
-[PublicAPI]
 public static class CurrentTenantExtensions
 {
     /// <summary>
@@ -30,7 +29,6 @@ public static class CurrentTenantExtensions
     /// </exception>
     /// <exception cref="ArgumentException"><paramref name="tenantId"/> is empty or white space.</exception>
     /// <exception cref="TenantMismatchException">The ambient tenant is a different tenant.</exception>
-    [MustDisposeResource]
     public static IDisposable EnterOrVerify(this ICurrentTenant currentTenant, string tenantId)
     {
         Argument.IsNotNull(currentTenant);

@@ -14,7 +14,6 @@ namespace Headless.Domain;
 /// who deleted it and when.
 /// </remarks>
 /// <typeparam name="TId">The primary key type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableAggregateRoot<TId> : AuditedAggregateRoot<TId>, IDeleteAudit
     where TId : IEquatable<TId>
 {
@@ -43,7 +42,6 @@ public abstract class SoftDeletableAggregateRoot<TId> : AuditedAggregateRoot<TId
 /// </summary>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableAggregateRoot<TId, TAccountId>
     : AuditedAggregateRoot<TId, TAccountId>,
         IDeleteAudit<TAccountId>
@@ -81,7 +79,6 @@ public abstract class SoftDeletableAggregateRoot<TId, TAccountId>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
 /// <typeparam name="TAccount">The account entity type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableAggregateRoot<TId, TAccountId, TAccount>
     : AuditedAggregateRoot<TId, TAccountId, TAccount>,
         IDeleteAudit<TAccountId, TAccount>

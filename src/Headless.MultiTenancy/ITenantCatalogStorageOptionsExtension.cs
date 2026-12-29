@@ -8,7 +8,6 @@ namespace Headless.MultiTenancy;
 /// Setup-time extension hook for tenant catalog storage provider packages. Implementations register
 /// provider-specific services into the DI container during the <c>Catalog(...)</c> build phase.
 /// </summary>
-[PublicAPI]
 public interface ITenantCatalogStorageOptionsExtension
 {
     /// <summary>Registers the services required by this storage provider extension.</summary>

@@ -2,16 +2,23 @@
 
 using Headless.Context;
 using Headless.Logging;
+using Headless.Mediator;
 using Headless.Mediator.Behaviors;
-using Mediator;
+using Headless.Mediator.Internal;
+using Headless.Primitives;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests;
 
-public sealed class LoggingBehaviorsTests
+public sealed class LoggingBehaviorsTests : TestBase
 {
+    private static readonly IServiceProvider _Services = new ServiceCollection()
+        .AddSingleton<ICurrentUser, NullCurrentUser>()
+        .BuildServiceProvider();
+
     private static readonly MediatorPayloadLogging _PayloadsOff = new(Enabled: false);
     private static readonly MediatorPayloadLogging _PayloadsOn = new(Enabled: true);
 
@@ -20,19 +27,11 @@ public sealed class LoggingBehaviorsTests
     {
         // given
         var response = new TestResponse();
-        var behavior = new RequestLoggingBehavior<TestRequest, TestResponse>(
-            new NullCurrentUser(),
-            NullLogger<RequestLoggingBehavior<TestRequest, TestResponse>>.Instance,
-            _PayloadsOff
-        );
+        var behavior = new RequestLoggingBehavior(NullLogger<RequestLoggingBehavior>.Instance, _PayloadsOff);
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(
-            new TestRequest(),
-            _CreateNext(response, () => callCount++),
-            CancellationToken.None
-        );
+        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
         result.Should().BeSameAs(response);
@@ -44,19 +43,11 @@ public sealed class LoggingBehaviorsTests
     {
         // given
         var response = new TestResponse();
-        var behavior = new ResponseLoggingBehavior<TestRequest, TestResponse>(
-            new NullCurrentUser(),
-            NullLogger<ResponseLoggingBehavior<TestRequest, TestResponse>>.Instance,
-            _PayloadsOff
-        );
+        var behavior = new ResponseLoggingBehavior(NullLogger<ResponseLoggingBehavior>.Instance, _PayloadsOff);
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(
-            new TestRequest(),
-            _CreateNext(response, () => callCount++),
-            CancellationToken.None
-        );
+        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
         result.Should().BeSameAs(response);
@@ -68,19 +59,14 @@ public sealed class LoggingBehaviorsTests
     {
         // given
         var response = new TestResponse();
-        var behavior = new CriticalRequestLoggingBehavior<TestRequest, TestResponse>(
-            new NullCurrentUser(),
-            NullLogger<CriticalRequestLoggingBehavior<TestRequest, TestResponse>>.Instance,
+        var behavior = new CriticalRequestLoggingBehavior(
+            NullLogger<CriticalRequestLoggingBehavior>.Instance,
             _PayloadsOff
         );
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(
-            new TestRequest(),
-            _CreateNext(response, () => callCount++),
-            CancellationToken.None
-        );
+        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
         result.Should().BeSameAs(response);
@@ -90,47 +76,72 @@ public sealed class LoggingBehaviorsTests
     [Fact]
     public void should_throw_argument_null_exception_when_logging_behavior_dependencies_are_null()
     {
-        // given
-        ICurrentUser? currentUser = null;
-
         // when
-        var currentUserAction = () =>
-            new RequestLoggingBehavior<TestRequest, TestResponse>(
-                currentUser!,
-                NullLogger<RequestLoggingBehavior<TestRequest, TestResponse>>.Instance,
-                _PayloadsOff
-            );
-        var loggerAction = () =>
-            new RequestLoggingBehavior<TestRequest, TestResponse>(new NullCurrentUser(), logger: null!, _PayloadsOff);
+        var loggerAction = () => new RequestLoggingBehavior(logger: null!, _PayloadsOff);
+        var payloadsAction = () =>
+            new RequestLoggingBehavior(NullLogger<RequestLoggingBehavior>.Instance, payloadLogging: null!);
 
         // then
-        currentUserAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName(nameof(currentUser));
         loggerAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName("logger");
+        payloadsAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName("payloadLogging");
+    }
+
+    [Theory]
+    [InlineData(false, "[Mediator:Message] (null) TestRequest")]
+    [InlineData(true, "[Mediator:Message] user-7 TestRequest")]
+    public async Task should_log_the_user_of_the_scope_when_the_host_registers_one(bool hasUser, string expected)
+    {
+        // given
+        var logger = new CapturingLogger<RequestLoggingBehavior>();
+        var behavior = new RequestLoggingBehavior(logger, _PayloadsOff);
+        var services = new ServiceCollection();
+
+        if (hasUser)
+        {
+            var user = Substitute.For<ICurrentUser>();
+            user.UserId.Returns(new UserId("user-7"));
+            services.AddScoped(_ => user);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        await behavior.Handle(
+            new TestRequest(),
+            new RequestNext<TestRequest, TestResponse>(
+                (_, _) => ValueTask.FromResult(new TestResponse()),
+                scope.ServiceProvider
+            ),
+            AbortToken
+        );
+
+        // then
+        logger.Entries.Should().ContainSingle().Which.Message.Should().Be(expected);
     }
 
     [Fact]
     public async Task should_not_log_payload_at_warning_from_critical_request_logging_behavior()
     {
         // given
-        var logger = new CapturingLogger<CriticalRequestLoggingBehavior<SensitiveRequest, TestResponse>>();
-        var behavior = new CriticalRequestLoggingBehavior<SensitiveRequest, TestResponse>(
-            new NullCurrentUser(),
-            logger,
-            _PayloadsOn
-        );
+        var logger = new CapturingLogger<CriticalRequestLoggingBehavior>();
+        var behavior = new CriticalRequestLoggingBehavior(logger, _PayloadsOn);
         var response = new TestResponse();
 
         // when
         var result = await behavior.Handle(
             new SensitiveRequest(Password: "hunter2"),
-            async (_, cancellationToken) =>
-            {
-                // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
-                await Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken);
+            new RequestNext<SensitiveRequest, TestResponse>(
+                async (_, cancellationToken) =>
+                {
+                    // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
+                    await Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken);
 
-                return response;
-            },
-            CancellationToken.None
+                    return response;
+                },
+                _Services
+            ),
+            AbortToken
         );
 
         // then: the Warning alert carries type names only; payloads are Debug-only
@@ -147,24 +158,23 @@ public sealed class LoggingBehaviorsTests
     public async Task should_log_no_payload_from_slow_request_behavior_when_payloads_are_off()
     {
         // given
-        var logger = new CapturingLogger<CriticalRequestLoggingBehavior<SensitiveRequest, TestResponse>>();
-        var behavior = new CriticalRequestLoggingBehavior<SensitiveRequest, TestResponse>(
-            new NullCurrentUser(),
-            logger,
-            _PayloadsOff
-        );
+        var logger = new CapturingLogger<CriticalRequestLoggingBehavior>();
+        var behavior = new CriticalRequestLoggingBehavior(logger, _PayloadsOff);
 
         // when
         await behavior.Handle(
             new SensitiveRequest(Password: "hunter2"),
-            async (_, cancellationToken) =>
-            {
-                // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
-                await Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken);
+            new RequestNext<SensitiveRequest, TestResponse>(
+                async (_, cancellationToken) =>
+                {
+                    // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
+                    await Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken);
 
-                return new TestResponse();
-            },
-            CancellationToken.None
+                    return new TestResponse();
+                },
+                _Services
+            ),
+            AbortToken
         );
 
         // then: the Warning alert still fires, and no entry carries the payload
@@ -178,19 +188,11 @@ public sealed class LoggingBehaviorsTests
     public async Task should_log_request_payload_only_when_payloads_are_on(bool logPayloads)
     {
         // given
-        var logger = new CapturingLogger<RequestLoggingBehavior<SensitiveRequest, TestResponse>>();
-        var behavior = new RequestLoggingBehavior<SensitiveRequest, TestResponse>(
-            new NullCurrentUser(),
-            logger,
-            new MediatorPayloadLogging(logPayloads)
-        );
+        var logger = new CapturingLogger<RequestLoggingBehavior>();
+        var behavior = new RequestLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        await behavior.Handle(
-            new SensitiveRequest(Password: "hunter2"),
-            _CreateNext<SensitiveRequest>(),
-            CancellationToken.None
-        );
+        await behavior.Handle(new SensitiveRequest(Password: "hunter2"), _CreateNext<SensitiveRequest>(), AbortToken);
 
         // then: the entry always names the message, and carries its content only when asked
         var entry = logger.Entries.Should().ContainSingle(e => e.EventId.Id == 1).Subject;
@@ -204,19 +206,11 @@ public sealed class LoggingBehaviorsTests
     public async Task should_log_response_payload_only_when_payloads_are_on(bool logPayloads)
     {
         // given
-        var logger = new CapturingLogger<ResponseLoggingBehavior<SensitiveRequest, TestResponse>>();
-        var behavior = new ResponseLoggingBehavior<SensitiveRequest, TestResponse>(
-            new NullCurrentUser(),
-            logger,
-            new MediatorPayloadLogging(logPayloads)
-        );
+        var logger = new CapturingLogger<ResponseLoggingBehavior>();
+        var behavior = new ResponseLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        await behavior.Handle(
-            new SensitiveRequest(Password: "hunter2"),
-            _CreateNext<SensitiveRequest>(),
-            CancellationToken.None
-        );
+        await behavior.Handle(new SensitiveRequest(Password: "hunter2"), _CreateNext<SensitiveRequest>(), AbortToken);
 
         // then
         var entry = logger.Entries.Should().ContainSingle(e => e.EventId.Id == 2).Subject;
@@ -233,9 +227,8 @@ public sealed class LoggingBehaviorsTests
         services.AddLogging(logging => logging.ClearProviders().SetMinimumLevel(LogLevel.Debug).AddProvider(sink));
         services.AddHeadlessRedaction();
         await using var provider = services.BuildServiceProvider();
-        var behavior = new RequestLoggingBehavior<ClassifiedRequest, TestResponse>(
-            new NullCurrentUser(),
-            provider.GetRequiredService<ILogger<RequestLoggingBehavior<ClassifiedRequest, TestResponse>>>(),
+        var behavior = new RequestLoggingBehavior(
+            provider.GetRequiredService<ILogger<RequestLoggingBehavior>>(),
             _PayloadsOn
         );
 
@@ -243,27 +236,30 @@ public sealed class LoggingBehaviorsTests
         await behavior.Handle(
             new ClassifiedRequest("jane@example.test", "gold"),
             _CreateNext<ClassifiedRequest>(),
-            CancellationToken.None
+            AbortToken
         );
 
         // then
         sink.Messages.Should().ContainSingle().Which.Should().Contain("ClassifiedRequest { Email = , Tier = gold }");
     }
 
-    private static MessageHandlerDelegate<TRequest, TestResponse> _CreateNext<TRequest>()
+    private static RequestNext<TRequest, TestResponse> _CreateNext<TRequest>()
         where TRequest : IRequest<TestResponse>
     {
-        return (_, _) => new ValueTask<TestResponse>(new TestResponse());
+        return new((_, _) => ValueTask.FromResult(new TestResponse()), _Services);
     }
 
-    private static MessageHandlerDelegate<TestRequest, TestResponse> _CreateNext(TestResponse response, Action onInvoke)
+    private static RequestNext<TestRequest, TestResponse> _CreateNext(TestResponse response, Action onInvoke)
     {
-        return (_, _) =>
-        {
-            onInvoke();
+        return new(
+            (_, _) =>
+            {
+                onInvoke();
 
-            return new ValueTask<TestResponse>(response);
-        };
+                return ValueTask.FromResult(response);
+            },
+            _Services
+        );
     }
 
     private sealed record TestRequest : IRequest<TestResponse>;

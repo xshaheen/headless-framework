@@ -195,7 +195,11 @@ public sealed class TraceCheckoutJob(IBus bus) : IJob<TraceCheckoutArgs>
 {
     public async ValueTask ExecuteAsync(JobContext<TraceCheckoutArgs> context, CancellationToken cancellationToken)
     {
-        await bus.PublishAsync(new SandboxCheckoutCompleted(context.Request.OrderId), cancellationToken);
+        await bus.PublishAsync(
+            SandboxCheckoutCompleted.Topic,
+            new SandboxCheckoutCompleted(context.Request.OrderId),
+            cancellationToken
+        );
     }
 }
 

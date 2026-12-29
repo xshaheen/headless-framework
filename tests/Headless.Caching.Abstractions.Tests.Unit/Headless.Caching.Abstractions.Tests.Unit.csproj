@@ -2,13 +2,23 @@
   <PropertyGroup>
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
+    <!-- The key allocation test measures optimized code. The first JIT tier boxes a struct key that release code does not. -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\ExtensionMembers.cs" Link="ExtensionMembers.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Caching.Abstractions\Headless.Caching.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
+    <ProjectReference
+      Include="..\..\src\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
 </Project>

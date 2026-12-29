@@ -13,16 +13,18 @@ packages:
 dotnet add package Headless.Notifications.Dashboard
 ```
 
-`AddNotifications()` adds the Notifications module under the id `notifications`, in the Platform product, with a Notifications sidebar entry whose count is the total number of stored sends. It reads through the `INotificationLedgerInspector` that `AddHeadlessNotifications(...)` registers, so a host without that call fails to start with a message naming it.
+`AddNotifications()` adds the Notifications module under the id `notifications`, in the Platform product, with a Notifications sidebar entry whose count is the total number of stored sends. It reads through the `INotificationLedgerInspector` that `AddHeadlessNotifications(...)` registers, so a host without that call fails to start with a message naming it. The recurring sweep is a job under either delivery, so the host also calls `AddHeadlessJobs(...)`, or it does not start. When another host runs the jobs, pass `jobs => jobs.DisableBackgroundServices()` here.
 
 ```csharp
 using Headless.Dashboard;
+using Headless.Jobs;
 using Headless.Notifications;
 
+builder.Services.AddHeadlessJobs(); // runs the deliveries and the recurring sweep
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
-    setup.UseMessagingDelivery();
+    setup.UseJobsDelivery();
 });
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => host.ViewPolicy = "ops.view")

@@ -12,7 +12,10 @@ namespace Tests.MultiTenancy;
 
 // ─── Message types & consumers ───────────────────────────────────────────────
 
-public sealed record TenantOrderEvent(string OrderId);
+public sealed record TenantOrderEvent(string OrderId)
+{
+    public static readonly SignalTopic<TenantOrderEvent> Topic = new("tenant-orders");
+}
 
 /// <summary>
 /// Captures both the typed <c>ConsumeContext&lt;TMessage&gt;.TenantId</c> and the ambient
@@ -29,7 +32,10 @@ public sealed class TenantCapturingConsumer(ICurrentTenant currentTenant, Tenant
     }
 }
 
-public sealed record TenantOrderUpstream(string OrderId);
+public sealed record TenantOrderUpstream(string OrderId)
+{
+    public static readonly SignalTopic<TenantOrderUpstream> Topic = new("upstream-orders");
+}
 
 /// <summary>
 /// Receives <see cref="TenantOrderUpstream"/> on one messageName and re-publishes a derived
@@ -44,6 +50,7 @@ public sealed class ChainedRepublishConsumer(IBus publisher) : IConsume<TenantOr
     )
     {
         await publisher.PublishAsync(
+            TenantOrderEvent.Topic,
             new TenantOrderEvent($"chained-{context.Message.OrderId}"),
             cancellationToken: cancellationToken
         );
@@ -133,7 +140,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -142,7 +149,11 @@ public sealed class TenantPropagationE2ETests : TestBase
         // when — publish under ambient tenant "acme"
         using (currentTenant.Change("acme"))
         {
-            await harness.Publisher.PublishAsync(new TenantOrderEvent("ORD-1"), cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(
+                TenantOrderEvent.Topic,
+                new TenantOrderEvent("ORD-1"),
+                cancellationToken: AbortToken
+            );
         }
 
         await harness.WaitForConsumedAsync<TenantOrderEvent>(TimeSpan.FromSeconds(5), AbortToken);
@@ -167,12 +178,16 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
         // when — no ambient tenant; publish without explicit options
-        await harness.Publisher.PublishAsync(new TenantOrderEvent("ORD-SYS"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            TenantOrderEvent.Topic,
+            new TenantOrderEvent("ORD-SYS"),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForConsumedAsync<TenantOrderEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — envelope carries no tenant; consumer observes no ambient tenant
@@ -192,7 +207,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -202,6 +217,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         using (currentTenant.Change("acme"))
         {
             await harness.Publisher.PublishAsync(
+                TenantOrderEvent.Topic,
                 new TenantOrderEvent("ORD-OVR"),
                 new PublishOptions { TenantId = "system" },
                 AbortToken
@@ -228,7 +244,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<FlakyTenantModule>();
             })
         );
@@ -237,7 +253,11 @@ public sealed class TenantPropagationE2ETests : TestBase
         // when — first attempt throws; the harness records it as faulted
         using (currentTenant.Change("acme"))
         {
-            await harness.Publisher.PublishAsync(new TenantOrderEvent("ORD-RETRY"), cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(
+                TenantOrderEvent.Topic,
+                new TenantOrderEvent("ORD-RETRY"),
+                cancellationToken: AbortToken
+            );
         }
 
         await harness.WaitForFaultedAsync<TenantOrderEvent>(TimeSpan.FromSeconds(5), AbortToken);
@@ -280,7 +300,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             });
             // Allow parallel subscriber execution to actually exercise concurrent dispatch
@@ -297,6 +317,7 @@ public sealed class TenantPropagationE2ETests : TestBase
                     using (currentTenant.Change(tenantId))
                     {
                         await harness.Publisher.PublishAsync(
+                            TenantOrderEvent.Topic,
                             new TenantOrderEvent(tenantId),
                             cancellationToken: AbortToken
                         );
@@ -344,12 +365,12 @@ public sealed class TenantPropagationE2ETests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderUpstream>("upstream-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderUpstream.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantRepublishModule>();
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             });
         });
@@ -358,7 +379,11 @@ public sealed class TenantPropagationE2ETests : TestBase
         // when — kick off the chain under ambient "tenant-x"
         using (currentTenant.Change("tenant-x"))
         {
-            await harness.Publisher.PublishAsync(new TenantOrderUpstream("HOP-1"), cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(
+                TenantOrderUpstream.Topic,
+                new TenantOrderUpstream("HOP-1"),
+                cancellationToken: AbortToken
+            );
         }
 
         await harness.WaitForConsumedAsync<TenantOrderEvent>(
@@ -385,7 +410,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
+                messaging.Message(TenantOrderEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -396,6 +421,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         using (currentTenant.Change("globex"))
         {
             await bus.PublishAsync(
+                TenantOrderEvent.Topic,
                 new TenantOrderEvent("ORD-OUTBOX"),
                 new PublishOptions { DeliveryMode = DeliveryMode.Durable },
                 AbortToken

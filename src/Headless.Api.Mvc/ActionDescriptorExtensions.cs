@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class ActionDescriptorExtensions
 {
     /// <summary>

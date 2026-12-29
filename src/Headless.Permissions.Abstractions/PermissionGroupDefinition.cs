@@ -10,14 +10,13 @@ namespace Headless.Permissions;
 /// <see cref="AddChild"/> and may themselves nest further children to form a tree. Instances are created through
 /// <see cref="IPermissionDefinitionContext.AddGroup"/> rather than constructed directly.
 /// </summary>
-[PublicAPI]
 public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtraProperties
 {
     private readonly List<PermissionDefinition> _permissions;
 
     internal PermissionGroupDefinition(string name, string? displayName = null)
     {
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? name;
         _permissions = [];
     }
@@ -30,7 +29,7 @@ public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtr
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Bag of custom properties for this permission group.</summary>
@@ -77,12 +76,12 @@ public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtr
     /// Adds a top-level permission to this group and returns it for chaining. Unlike
     /// <see cref="PermissionDefinition.AddChild"/>, the created permission has no <see cref="PermissionDefinition.Parent"/>.
     /// </summary>
-    public PermissionDefinition AddChild(string name, string? displayName = null, bool isEnabled = true)
+    public PermissionDefinition AddChild(Permission permission, string? displayName = null, bool isEnabled = true)
     {
-        var permission = new PermissionDefinition(name, displayName, isEnabled);
-        _permissions.Add(permission);
+        var definition = new PermissionDefinition(Argument.IsNotNull(permission).Name, displayName, isEnabled);
+        _permissions.Add(definition);
 
-        return permission;
+        return definition;
     }
 
     private static PermissionDefinition? _GetPermissionOrDefaultRecursively(

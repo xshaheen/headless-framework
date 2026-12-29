@@ -16,7 +16,6 @@ namespace Tests;
 /// the transport; a row reached in time is relayed as usual. Runs the production publisher, the provider's real
 /// storage, and the production outbox sender, so each storage proves the terminal write it persists.
 /// </summary>
-[PublicAPI]
 public abstract class DeliverWithinRelayConformanceTests : TestBase
 {
     /// <summary>Registers the storage provider under test on the messaging setup.</summary>
@@ -35,6 +34,7 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
         var receipt = await provider
             .GetRequiredService<IBus>()
             .PublishAsync(
+                SignalTopic.FromRuntimeName<DeliverWithinProbe>(name),
                 new DeliverWithinProbe("late"),
                 new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(1) },
                 AbortToken
@@ -69,6 +69,7 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
         var receipt = await provider
             .GetRequiredService<IBus>()
             .PublishAsync(
+                SignalTopic.FromRuntimeName<DeliverWithinProbe>(name),
                 new DeliverWithinProbe("on-time"),
                 new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(5) },
                 AbortToken
@@ -99,7 +100,9 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
             // row only after that lease has ended, and these tests send it as that relay would.
             setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(1);
         });
-        services.ConfigureMessaging(messaging => messaging.Message<DeliverWithinProbe>(messageName, MessageLanes.Bus));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<DeliverWithinProbe>(messageName), MessageLanes.Bus)
+        );
 
         // Registered last so the relay resolves it instead of the in-memory transport: the test observes every send.
         services.AddSingleton<IBusTransport>(transport);

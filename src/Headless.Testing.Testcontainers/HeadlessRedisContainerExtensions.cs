@@ -7,7 +7,6 @@ using Headless.Testing.Testcontainers;
 namespace Testcontainers.Redis;
 
 /// <summary>Readiness and destructive reset helpers for a Redis test container.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",
@@ -47,17 +46,28 @@ public static class HeadlessRedisContainerExtensions
         /// Runs <c>redis-cli FLUSHALL</c> inside the container, so it needs no client connection and no
         /// <c>allowAdmin</c> flag. The flush is synchronous: it returns after the keys are gone.
         /// </remarks>
-        /// <exception cref="InvalidOperationException"><c>redis-cli</c> exited with a non-zero code.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// <c>redis-cli</c> exited with a non-zero code or Redis returned a non-<c>OK</c> reply.
+        /// </exception>
         public async Task FlushAllAsync(CancellationToken cancellationToken = default)
         {
             var result = await container.ExecAsync(["redis-cli", "FLUSHALL"], cancellationToken).ConfigureAwait(false);
+            var stdout = result.Stdout.Trim();
 
-            if (result.ExitCode != 0)
+            // Non-TTY redis-cli exits with code 0 on Redis error replies (for example NOAUTH, LOADING, READONLY),
+            // printing the error on stdout, so the reply itself must be OK.
+            if (result.ExitCode != 0 || !string.Equals(stdout, "OK", StringComparison.Ordinal))
             {
+                var stderr = result.Stderr.Trim();
+                var details =
+                    string.IsNullOrEmpty(stderr) ? stdout
+                    : string.IsNullOrEmpty(stdout) ? stderr
+                    : $"{stdout} ({stderr})";
+
                 throw new InvalidOperationException(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"redis-cli FLUSHALL exited with code {result.ExitCode}: {result.Stderr.Trim()}"
+                        $"redis-cli FLUSHALL failed (exit code {result.ExitCode}): {details}"
                     )
                 );
             }

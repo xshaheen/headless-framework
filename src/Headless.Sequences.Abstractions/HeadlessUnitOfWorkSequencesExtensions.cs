@@ -8,7 +8,6 @@ namespace Headless.UnitOfWork;
 /// <summary>
 /// Exposes gap-free sequence accessors on <see cref="IUnitOfWork" /> to coordinate counter allocations with business transactions.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkSequencesExtensions
 {
     private const string _NotRegisteredMessage =

@@ -23,7 +23,7 @@ public static class PaymobRiskDeclineCodes
     public const int IpNotInWhitelist = 113;
 
     /// <summary>
-    /// you will receive 113 Risk decline if you are performing a transaction from "IP" which is in Blacklist. Kindly coordinate with Paymob support team for any further clarity.
+    /// You will receive 114 Risk decline if you are performing a transaction from an IP which is in Blacklist. Kindly coordinate with Paymob support team for any further clarity.
     /// </summary>
     public const int IpInBlacklist = 114;
 
@@ -38,12 +38,12 @@ public static class PaymobRiskDeclineCodes
     public const int BinCountryInBlacklist = 122;
 
     /// <summary>
-    /// This means that you are performing a transaction from the bank card number , which bin country is in black list in our FMS (Fraud Management System)
+    /// This means that you are performing a transaction from a bank card number whose BIN is not in the whitelist in Paymob's FMS (Fraud Management System).
     /// </summary>
     public const int BinNotInWhitelist = 123;
 
     /// <summary>
-    /// This transacton is getting declined due to Bin is not in whitelist.
+    /// This transaction is declined because the card BIN is in the blacklist in Paymob's FMS (Fraud Management System).
     /// </summary>
     public const int BinInBlacklist = 124;
 

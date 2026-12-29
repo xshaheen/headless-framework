@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Routing;
 namespace Microsoft.AspNetCore.Builder;
 
 /// <summary>Minimal API endpoint helpers for receiving notification delivery-status webhooks.</summary>
-[PublicAPI]
 public static class NotificationCallbackEndpointRouteBuilderExtensions
 {
     extension(IEndpointRouteBuilder endpoints)

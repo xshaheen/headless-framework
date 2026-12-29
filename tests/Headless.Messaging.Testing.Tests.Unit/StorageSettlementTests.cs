@@ -46,14 +46,18 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-OUT-1", 42m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-OUT-1", 42m),
+            cancellationToken: AbortToken
+        );
         var transition = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
             StatusName.Succeeded,
             cancellationToken: AbortToken
@@ -89,15 +93,23 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<LaneRecorder>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-BUS", 10m), cancellationToken: AbortToken);
-        await harness.Queue.EnqueueAsync(new OrderCreatedEvent("ORD-QUEUE", 20m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-BUS", 10m),
+            cancellationToken: AbortToken
+        );
+        await harness.Queue.EnqueueAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-QUEUE", 20m),
+            cancellationToken: AbortToken
+        );
 
         var byPredicate = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
             StatusName.Succeeded,
@@ -127,7 +139,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<TimeProvider>(clock);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -138,6 +150,7 @@ public sealed class StorageSettlementTests : TestBase
             async (_, unit) =>
             {
                 await unit.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<OrderCreatedEvent>(OrderCreatedEvent.Topic.Name),
                     new OrderCreatedEvent("ORD-EXPIRED", 1m),
                     new OutboxOptions { DeliverWithin = TimeSpan.FromSeconds(5) },
                     AbortToken
@@ -175,14 +188,18 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-IN-1", 55m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-IN-1", 55m),
+            cancellationToken: AbortToken
+        );
         var transition = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
 
         // then
@@ -212,15 +229,23 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<LaneRecorder>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-IN-BUS", 10m), cancellationToken: AbortToken);
-        await harness.Queue.EnqueueAsync(new OrderCreatedEvent("ORD-IN-QUEUE", 20m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-IN-BUS", 10m),
+            cancellationToken: AbortToken
+        );
+        await harness.Queue.EnqueueAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-IN-QUEUE", 20m),
+            cancellationToken: AbortToken
+        );
 
         var byPredicate = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
             m => string.Equals(m.OrderId, "ORD-IN-QUEUE", StringComparison.Ordinal),
@@ -247,7 +272,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<GatedOrderConsumer>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                     messaging.AddModule<GatedOrderModule>();
                 });
@@ -263,7 +288,11 @@ public sealed class StorageSettlementTests : TestBase
             cancellationToken: AbortToken
         );
 
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent(orderId, 42m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent(orderId, 42m),
+            cancellationToken: AbortToken
+        );
 
         RecordedStorageTransition fast;
         try
@@ -317,7 +346,7 @@ public sealed class StorageSettlementTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<AuditOrderModule>();
                     messaging.AddModule<BillingOrderModule>();
                 });
@@ -345,7 +374,11 @@ public sealed class StorageSettlementTests : TestBase
             cancellationToken: AbortToken
         );
 
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent(orderId, 42m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent(orderId, 42m),
+            cancellationToken: AbortToken
+        );
 
         RecordedStorageTransition audit;
         try
@@ -392,7 +425,7 @@ public sealed class StorageSettlementTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
                 services.AddMessagingTestHarness();
@@ -407,12 +440,17 @@ public sealed class StorageSettlementTests : TestBase
         if (enlisted)
         {
             await harness.RunInUnitOfWorkAsync(
-                (_, unit) => unit.Outbox.PublishAsync(message, cancellationToken: AbortToken)
+                (_, unit) =>
+                    unit.Outbox.PublishAsync(
+                        CommittedTopic.FromRuntimeName<OrderCreatedEvent>(OrderCreatedEvent.Topic.Name),
+                        message,
+                        cancellationToken: AbortToken
+                    )
             );
         }
         else
         {
-            await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(OrderCreatedEvent.Topic, message, cancellationToken: AbortToken);
         }
 
         var inbox = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
@@ -441,14 +479,18 @@ public sealed class StorageSettlementTests : TestBase
                 setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-FAIL", 99m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-FAIL", 99m),
+            cancellationToken: AbortToken
+        );
         var transition = await harness.WaitForInboxStatusAsync<OrderCreatedEvent>(
             StatusName.Failed,
             cancellationToken: AbortToken
@@ -494,7 +536,7 @@ public sealed class StorageSettlementTests : TestBase
                     services.AddSingleton<IInboxTransactionRunner>(runner);
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                        messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                         messaging.AddModule<OrderCreatedModule>();
                     });
                 });
@@ -526,7 +568,11 @@ public sealed class StorageSettlementTests : TestBase
 
         // when — start waiting for both Consumed and InboxCommitted before publishing
         var committedTask = harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-TX-1", 75m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-TX-1", 75m),
+            cancellationToken: AbortToken
+        );
 
         // WaitForConsumedAsync resolves as soon as the handler returns — BEFORE the transaction commits
         var consumed = await harness.WaitForConsumedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
@@ -560,13 +606,17 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-OK", 10m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-OK", 10m),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(StatusName.Succeeded, cancellationToken: AbortToken);
 
         // when — wait for Failed when only Succeeded was observed
@@ -597,7 +647,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -630,13 +680,17 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-RST", 10m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-RST", 10m),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(StatusName.Succeeded, cancellationToken: AbortToken);
         await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
 
@@ -724,6 +778,56 @@ public sealed class StorageSettlementTests : TestBase
         fallback.Message.Should().BeSameAs(badJsonMessage);
     }
 
+    [Fact]
+    public void recording_message_state_observer_preserves_string_payload_and_uses_injected_serializer_options()
+    {
+        // given: a serializer with snake_case naming and case-sensitive matching
+        var options = new MessagingOptions();
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+        options.JsonSerializerOptions.PropertyNameCaseInsensitive = false;
+        var serializer = new JsonUtf8Serializer(Options.Create(options));
+        var store = new MessageObservationStore();
+        var observer = new RecordingMessageStateObserver(
+            store,
+            serializer,
+            methodMatcherCache: null,
+            NullLogger<RecordingMessageStateObserver>.Instance
+        );
+
+        // when: observing a plain string-typed message
+        var plainStringMessage = _CreateMediumMessage(
+            "hello-plain-string",
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "str-1",
+                [Headers.Type] = typeof(string).AssemblyQualifiedName,
+            }
+        );
+        observer.OnStateWritten(MessageType.Publish, plainStringMessage, StatusName.Succeeded, isTerminal: true);
+
+        // and: observing a JSON string payload formatted with the host's custom naming policy
+        var snakeJsonMessage = _CreateMediumMessage(
+            """{"order_code":"SN-42"}""",
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "snake-1",
+                [Headers.Type] = typeof(SnakeCasePayload).AssemblyQualifiedName,
+            }
+        );
+        observer.OnStateWritten(MessageType.Subscribe, snakeJsonMessage, StatusName.Succeeded, isTerminal: true);
+
+        // then: the plain string stays typeof(string), and the JSON string uses the injected serializer options
+        var outbox = store.OutboxTransitions.Should().ContainSingle().Subject;
+        outbox.MessageType.Should().Be<string>();
+        outbox.Message.Should().Be("hello-plain-string");
+
+        var inbox = store.InboxTransitions.Should().ContainSingle().Subject;
+        inbox.MessageType.Should().Be<SnakeCasePayload>();
+        inbox.Message.Should().BeOfType<SnakeCasePayload>().Which.OrderCode.Should().Be("SN-42");
+    }
+
+    public sealed record SnakeCasePayload(string OrderCode);
+
     private static MediumMessage _CreateMediumMessage(object? value, Dictionary<string, string?> headers)
     {
         return new MediumMessage
@@ -759,12 +863,16 @@ public sealed class StorageSettlementTests : TestBase
     {
         public const string Identity = "tests.messaging-testing.gated-order";
 
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(OrderCreatedEvent.Topic);
+
             catalog.AddBusConsumer<GatedOrderConsumer, OrderCreatedEvent>(
                 Identity,
                 everyInstance: false,
                 TestDispatch.FromServices<GatedOrderConsumer, OrderCreatedEvent>()
             );
+        }
     }
 
     private sealed class AuditOrderConsumer : IConsume<OrderCreatedEvent>
@@ -777,12 +885,16 @@ public sealed class StorageSettlementTests : TestBase
     {
         public const string Identity = "tests.messaging-testing.orders.audit";
 
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(OrderCreatedEvent.Topic);
+
             catalog.AddBusConsumer<AuditOrderConsumer, OrderCreatedEvent>(
                 Identity,
                 everyInstance: false,
                 TestDispatch.FromServices<AuditOrderConsumer, OrderCreatedEvent>()
             );
+        }
     }
 
     private sealed class BillingOrderConsumer : IConsume<OrderCreatedEvent>
@@ -795,12 +907,16 @@ public sealed class StorageSettlementTests : TestBase
     {
         public const string Identity = "tests.messaging-testing.orders.billing";
 
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(OrderCreatedEvent.Topic);
+
             catalog.AddBusConsumer<BillingOrderConsumer, OrderCreatedEvent>(
                 Identity,
                 everyInstance: false,
                 TestDispatch.FromServices<BillingOrderConsumer, OrderCreatedEvent>()
             );
+        }
     }
 
     private sealed class GatedSubscribeInvoker(ISubscribeInvoker inner, string gatedConsumerIdentity, Task gate)
@@ -855,6 +971,12 @@ public sealed class StorageSettlementTests : TestBase
             await waitForCommitGate().ConfigureAwait(false);
             onCommitCompleted();
         }
+
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
 
         public Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,

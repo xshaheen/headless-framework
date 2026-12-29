@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Api;
 
 /// <summary>Options for <see cref="Headless.Api.IUserAgentParser"/>'s private in-process memoization.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class UserAgentParserOptions
 {

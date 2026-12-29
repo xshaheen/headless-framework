@@ -45,7 +45,9 @@ const optionClass =
  * and `Esc` closes the list and returns focus to the chip.
  */
 export function FilterSelect({ label, value, onChange, options, emptyLabel = 'Any', isRequired = false }: FilterSelectProps) {
-  const chosen = options.find((option) => option.value === value)
+  const listed =
+    value !== '' && !options.some((option) => option.value === value) ? [{ value, label: value }, ...options] : options
+  const chosen = listed.find((option) => option.value === value)
   const set = chosen !== undefined && (!isRequired || value !== '')
 
   function change(key: Key | null) {
@@ -84,7 +86,7 @@ export function FilterSelect({ label, value, onChange, options, emptyLabel = 'An
               {emptyLabel}
             </ListBoxItem>
           )}
-          {options.map((option) => (
+          {listed.map((option) => (
             <ListBoxItem key={option.value} id={option.value} className={optionClass} textValue={option.label}>
               {option.label}
             </ListBoxItem>

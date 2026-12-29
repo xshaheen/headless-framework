@@ -3,7 +3,6 @@
 namespace System.Reflection.Emit;
 
 /// <summary>Convenience extensions for emitting common IL sequences with an <see cref="ILGenerator"/>.</summary>
-[PublicAPI]
 public static class HeadlessIlGeneratorExtensions
 {
     /// <summary>Emits a <see cref="OpCodes.Ret"/> instruction that returns from the current method.</summary>

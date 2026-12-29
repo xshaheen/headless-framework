@@ -6,7 +6,6 @@ using MsgHeaders = Headless.Messaging.Headers;
 namespace Headless.Messaging.Testing;
 
 /// <summary>A message captured by the test harness.</summary>
-[PublicAPI]
 public sealed record RecordedMessage
 {
     /// <summary>The CLR type of the message payload.</summary>
@@ -106,7 +105,6 @@ public sealed record RecordedMessage
 /// Additional members may be added in future versions, so consumers that switch on this enum should
 /// include a default branch to handle values they do not recognize.
 /// </remarks>
-[PublicAPI]
 public enum MessageObservationType
 {
     /// <summary>Message was published.</summary>

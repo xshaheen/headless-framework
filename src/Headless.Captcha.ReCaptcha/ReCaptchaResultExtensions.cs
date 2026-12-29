@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Captcha;
 
 /// <summary>Provides extension methods for reading reCAPTCHA data from an <see cref="IReCaptchaVerifyResult"/>.</summary>
-[PublicAPI]
 public static class ReCaptchaResultExtensions
 {
     /// <summary>Parses <see cref="CaptchaVerifyResult.ErrorCodes"/> from the result into <see cref="ReCaptchaError"/> values.</summary>

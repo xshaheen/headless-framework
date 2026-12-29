@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// <param name="LogicalExpiresAt">The timestamp after which normal reads treat the entry as stale (UTC).</param>
 /// <param name="PhysicalExpiresAt">The timestamp after which the entry is no longer retained (UTC).</param>
 /// <param name="SlidingExpiration">The optional idle window used to extend logical expiration on value reads.</param>
-[PublicAPI]
 public readonly record struct CacheStoreEntry<T>(
     bool Found,
     bool IsNull,
@@ -87,7 +86,6 @@ public readonly record struct CacheStoreEntry<T>(
 }
 
 /// <summary>Shared expiration predicates over <see cref="CacheStoreEntry{T}"/> used by Core and providers.</summary>
-[PublicAPI]
 public static class CacheStoreEntryExtensions
 {
     /// <summary>Returns whether the entry is present and not past its logical (stale) expiration.</summary>

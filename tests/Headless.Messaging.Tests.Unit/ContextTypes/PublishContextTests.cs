@@ -23,6 +23,7 @@ public sealed class PublishContextTests : TestBase
                 : new QueueOptions { ScheduledAt = scheduledAt };
 
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             lane,
             options,
@@ -44,6 +45,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 MessageLane.Bus,
                 new PublishOptions { ScheduledAt = DateTimeOffset.UnixEpoch.AddHours(1) },
@@ -60,6 +62,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 MessageLane.Queue,
                 new QueueOptions
@@ -80,6 +83,7 @@ public sealed class PublishContextTests : TestBase
     {
         // given
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             new PublishOptions { CorrelationId = "corr-1", Delay = TimeSpan.FromSeconds(1) },
@@ -103,6 +107,7 @@ public sealed class PublishContextTests : TestBase
     {
         // given
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             new PublishOptions { TenantId = "tenant-1", Delay = TimeSpan.FromSeconds(1) },
@@ -130,6 +135,7 @@ public sealed class PublishContextTests : TestBase
         using var first = new CancellationTokenSource();
         using var second = new CancellationTokenSource();
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options: null,
@@ -157,13 +163,13 @@ public sealed class PublishContextTests : TestBase
         using var cts = new CancellationTokenSource();
         var options = new PublishOptions
         {
-            MessageName = "orders",
             TenantId = "tenant-1",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["x-feature"] = "enabled" },
         };
 
         // when
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options,
@@ -181,7 +187,7 @@ public sealed class PublishContextTests : TestBase
         baseContext.MessageType.Should().Be<OrderPlaced>();
         baseContext.CancellationToken.Should().Be(cts.Token);
         baseContext.Headers["x-feature"].Should().Be("enabled");
-        baseContext.MessageName.Should().Be("orders");
+        baseContext.MessageName.Should().Be("orders.placed");
     }
 
     [Fact]
@@ -193,6 +199,7 @@ public sealed class PublishContextTests : TestBase
 
         // when
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options,
@@ -260,10 +267,10 @@ public sealed class PublishContextTests : TestBase
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["x-test"] = "value" };
 
         // when
-        context.WithOptions(options with { MessageName = "orders", Headers = headers });
+        context.WithOptions(options with { CorrelationId = "corr-1", Headers = headers });
 
         // then
-        context.MessageName.Should().Be("orders");
+        context.Options!.CorrelationId.Should().Be("corr-1");
         context.Headers["x-test"].Should().Be("value");
         context.DelayTime.Should().Be(delay);
     }
@@ -280,6 +287,7 @@ public sealed class PublishContextTests : TestBase
     )
     {
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             nullOptions ? null : new PublishOptions(),
@@ -307,6 +315,7 @@ public sealed class PublishContextTests : TestBase
     )
     {
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Queue,
             new QueueOptions { DeliveryMode = requestedMode },
@@ -326,6 +335,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 MessageLane.Bus,
                 new PublishOptions(),
@@ -345,6 +355,7 @@ public sealed class PublishContextTests : TestBase
     public void should_resolve_the_coordinated_path_when_coordination_is_required_and_a_unit_is_active()
     {
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             new PublishOptions(),
@@ -362,6 +373,7 @@ public sealed class PublishContextTests : TestBase
     public void should_resolve_durable_standalone_with_the_default_storage_input()
     {
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Queue,
             new QueueOptions(),
@@ -385,6 +397,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 MessageLane.Bus,
                 new PublishOptions { DeliveryMode = requestedMode },
@@ -404,6 +417,7 @@ public sealed class PublishContextTests : TestBase
     public void should_resolve_direct_delivery_when_storage_is_explicitly_unsupported(bool isTransactional)
     {
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
@@ -430,6 +444,7 @@ public sealed class PublishContextTests : TestBase
         MessageOptions options =
             lane == MessageLane.Bus ? new PublishOptions { Delay = delay } : new QueueOptions { Delay = delay };
         var context = new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic,
             new OrderPlaced("order-1"),
             lane,
             options,
@@ -461,6 +476,7 @@ public sealed class PublishContextTests : TestBase
 
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 lane,
                 options,
@@ -481,6 +497,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 MessageLane.Bus,
                 new PublishOptions { Delay = TimeSpan.FromTicks(delayTicks) },
@@ -505,6 +522,7 @@ public sealed class PublishContextTests : TestBase
     {
         var act = () =>
             new PublishContext<OrderPlaced>(
+                OrderPlaced.Topic,
                 new OrderPlaced("order-1"),
                 lane,
                 new PublishOptions { DeliveryMode = requestedMode },
@@ -528,6 +546,7 @@ public sealed class PublishContextTests : TestBase
         );
 
         return new PublishContext<OrderPlaced>(
+            OrderPlaced.Topic.Name,
             new OrderPlaced("order-1"),
             MessageLane.Bus,
             options,
@@ -536,5 +555,8 @@ public sealed class PublishContextTests : TestBase
         );
     }
 
-    private sealed record OrderPlaced(string OrderId);
+    private sealed record OrderPlaced(string OrderId)
+    {
+        public static readonly SignalTopic<OrderPlaced> Topic = new("orders.placed");
+    }
 }

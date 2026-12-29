@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// Explicit numeric values leave room for future workflow transitions (deadlines, forward retries) without
 /// renumbering.
 /// </remarks>
-[PublicAPI]
 public enum JobWorkflowEventKind
 {
     /// <summary>The workflow instance was enqueued at revision 1.</summary>

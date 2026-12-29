@@ -29,7 +29,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// <c>GetTransactionAsync</c> shows that it did not apply. The client never retries a POST on its own.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashInBroker
 {
     /// <summary>
@@ -59,7 +58,7 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result with the refund transaction when Paymob accepted it, a rejected result when Paymob
-    /// declined it or answered 4xx, or an unknown result after a 5xx, a timeout, or a lost response. Resolve an
+    /// declined it or answered 4xx (other than 408), or an unknown result after a 5xx, a 408, a timeout, or a lost response. Resolve an
     /// unknown refund with the callback or <c>GetTransactionAsync</c> before you send it again: a resent refund can
     /// return the money twice.
     /// </returns>
@@ -80,7 +79,7 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result with the void transaction when Paymob accepted it, a rejected result when Paymob
-    /// declined it or answered 4xx, or an unknown result after a 5xx, a timeout, or a lost response. Resolve an
+    /// declined it or answered 4xx (other than 408), or an unknown result after a 5xx, a 408, a timeout, or a lost response. Resolve an
     /// unknown void with the callback or <c>GetTransactionAsync</c> before you send it again.
     /// </returns>
     /// <exception cref="ArgumentException">A required argument is <see langword="null"/> or empty.</exception>
@@ -147,8 +146,8 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result when Paymob accepted or is holding the payment (its <c>RedirectUrl</c> takes the
-    /// customer to the OTP page), a rejected result when Paymob declined it or answered 4xx, or an unknown
-    /// result after a 5xx, a timeout, or a lost response. Resolve an unknown payment with the callback or
+    /// customer to the OTP page), a rejected result when Paymob declined it or answered 4xx (other than 408), or an unknown
+    /// result after a 5xx, a 408, a timeout, or a lost response. Resolve an unknown payment with the callback or
     /// <c>GetOrderAsync</c> before you charge again.
     /// </returns>
     /// <exception cref="ArgumentException">A required argument is <see langword="null"/> or empty.</exception>
@@ -170,7 +169,7 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result with the bill reference in <c>Data.BillReference</c>, a rejected result when Paymob
-    /// declined it or answered 4xx, or an unknown result after a 5xx, a timeout, or a lost response. Resolve an
+    /// declined it or answered 4xx (other than 408), or an unknown result after a 5xx, a 408, a timeout, or a lost response. Resolve an
     /// unknown payment with the callback or <c>GetOrderAsync</c> before you issue another bill.
     /// </returns>
     /// <exception cref="ArgumentException">A required argument is <see langword="null"/> or empty.</exception>
@@ -190,7 +189,7 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result when Paymob accepted or is holding the collection, a rejected result when Paymob
-    /// declined it or answered 4xx, or an unknown result after a 5xx, a timeout, or a lost response. Resolve an
+    /// declined it or answered 4xx (other than 408), or an unknown result after a 5xx, a 408, a timeout, or a lost response. Resolve an
     /// unknown collection with the callback or <c>GetOrderAsync</c> before you request another courier.
     /// </returns>
     /// <exception cref="ArgumentException">A required argument is <see langword="null"/> or empty.</exception>
@@ -211,8 +210,8 @@ public interface IPaymobCashInBroker
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>
     /// A succeeded result when Paymob charged the card or is holding the charge for 3-D Secure (the redirect
-    /// URL is in <c>RedirectionUrl</c>), a rejected result when Paymob declined the card or answered 4xx, or an
-    /// unknown result after a 5xx, a timeout, or a lost response. Resolve an unknown charge with the callback or
+    /// URL is in <c>RedirectionUrl</c>), a rejected result when Paymob declined the card or answered 4xx (other than 408), or an
+    /// unknown result after a 5xx, a 408, a timeout, or a lost response. Resolve an unknown charge with the callback or
     /// <c>GetOrderAsync</c> before you charge again: a resent charge can take the money twice.
     /// </returns>
     /// <exception cref="ArgumentException">A required argument is <see langword="null"/> or empty.</exception>
@@ -293,7 +292,6 @@ public interface IPaymobCashInBroker
     /// </param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(string concatenatedString, string hmac);
 
     /// <summary>
@@ -301,7 +299,6 @@ public interface IPaymobCashInBroker
     /// </summary>
     /// <param name="queryParameters">The deserialized query parameters from the Paymob callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackQueryParameters queryParameters);
 
     /// <summary>
@@ -310,7 +307,6 @@ public interface IPaymobCashInBroker
     /// <param name="transaction">The transaction object from the callback body.</param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackTransaction transaction, string hmac);
 
     /// <summary>
@@ -319,7 +315,6 @@ public interface IPaymobCashInBroker
     /// <param name="token">The token object from the callback body.</param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackToken token, string hmac);
 
     /// <summary>
@@ -328,6 +323,5 @@ public interface IPaymobCashInBroker
     /// <param name="iframeId">The iframe integration ID configured in the Paymob dashboard.</param>
     /// <param name="token">The payment key obtained from <c>RequestPaymentKeyAsync</c>.</param>
     /// <returns>The full iframe embed URL to render in the browser.</returns>
-    [Pure]
     string CreateIframeSrc(string iframeId, string token);
 }

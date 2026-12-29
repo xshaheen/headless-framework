@@ -179,8 +179,8 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
             {
                 context.Fail(
                     isImpersonating
-                        ? AuthenticationErrors.ImpersonationInactive().Description
-                        : AuthenticationErrors.SessionInactive().Description
+                        ? AuthenticationErrors.ImpersonationInactive().Message
+                        : AuthenticationErrors.SessionInactive().Message
                 );
                 return;
             }
@@ -203,8 +203,8 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
                 {
                     context.Fail(
                         isImpersonating
-                            ? AuthenticationErrors.ImpersonationInactive().Description
-                            : AuthenticationErrors.SessionInactive().Description
+                            ? AuthenticationErrors.ImpersonationInactive().Message
+                            : AuthenticationErrors.SessionInactive().Message
                     );
                 }
             }
@@ -246,7 +246,6 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         if (!string.IsNullOrEmpty(name) && _registrations.TryGetValue(name, out var registration))
         {
             resolvedOptions = defaultOptions.Clone();
-            resolvedOptions.AuthenticationScheme = registration.Scheme;
 
             if (registration.Realm is not null)
             {

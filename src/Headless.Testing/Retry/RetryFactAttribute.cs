@@ -12,7 +12,6 @@ namespace Headless.Testing.Retry;
 /// Works just like <c>[Fact]</c> except that failures are retried — the test runs up to
 /// <see cref="MaxRetries"/> total attempts (default 3) before its last failure is reported.
 /// </summary>
-[PublicAPI]
 [XunitTestCaseDiscoverer(typeof(RetryFactDiscoverer))]
 public sealed class RetryFactAttribute(
     [CallerFilePath] string? sourceFilePath = null,

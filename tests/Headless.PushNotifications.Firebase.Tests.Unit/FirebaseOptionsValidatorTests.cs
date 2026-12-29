@@ -45,6 +45,19 @@ public sealed class FirebaseOptionsValidatorTests
         result.IsValid.Should().BeFalse();
     }
 
+    [Fact]
+    public void should_be_invalid_without_throwing_when_retry_is_null()
+    {
+        // when
+        var result = _Validator.Validate(new FirebaseOptions { Json = "{}", Retry = null! });
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .Contain(e => string.Equals(e.PropertyName, nameof(FirebaseOptions.Retry), StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(0, true)]
     [InlineData(5, true)]

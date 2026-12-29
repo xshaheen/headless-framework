@@ -15,7 +15,6 @@ namespace Headless.Emails;
 /// Registers Resend as the default (unkeyed) email provider on <see cref="HeadlessEmailsSetupBuilder"/>.
 /// Named instances are configured through <see cref="SetupResendNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupResend
 {
     internal const string HttpClientName = "Headless:ResendEmail";
@@ -202,7 +201,6 @@ public static class SetupResend
 /// <summary>
 /// Registers Resend as a named email sender on <see cref="HeadlessEmailInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupResendNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)

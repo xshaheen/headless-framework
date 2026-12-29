@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Notifications;
 
 /// <summary>Tri-state preference value for a channel or global notification preference.</summary>
-[PublicAPI]
 public enum NotificationPreferenceState
 {
     /// <summary>No explicit preference; falls through to the next lower-precedence layer.</summary>
@@ -19,7 +18,6 @@ public enum NotificationPreferenceState
 }
 
 /// <summary>One precedence layer of notification channel preferences.</summary>
-[PublicAPI]
 public sealed record NotificationPreferenceLayer
 {
     /// <summary>An empty layer where every channel and the global state are <see cref="NotificationPreferenceState.Unset"/>.</summary>
@@ -39,7 +37,6 @@ public sealed record NotificationPreferenceLayer
 /// then <see cref="SystemDefault"/>, and finally <see cref="DefaultEnabled"/>. When a notification is marked
 /// <see cref="NotificationRequest.IsCritical"/>, both user layers are skipped.
 /// </remarks>
-[PublicAPI]
 public sealed record NotificationPreferences
 {
     /// <summary>Default preferences with all layers unset and <see cref="DefaultEnabled"/> set to <see langword="true"/>.</summary>
@@ -59,7 +56,6 @@ public sealed record NotificationPreferences
 }
 
 /// <summary>Pure three-state preference merger supporting a critical bypass flag.</summary>
-[PublicAPI]
 public static class NotificationPreferenceMerger
 {
     /// <summary>
@@ -127,7 +123,6 @@ public static class NotificationPreferenceMerger
 /// <summary>
 /// Optional application-supplied provider that supplies layered recipient preferences to the default channel policy.
 /// </summary>
-[PublicAPI]
 public interface INotificationPreferenceProvider
 {
     /// <summary>Resolves the layered preferences for the recipient and notification described by <paramref name="context"/>.</summary>

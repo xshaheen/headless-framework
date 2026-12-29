@@ -4,7 +4,7 @@ using Headless.Tabular.Storage;
 
 namespace Headless.Tabular.Pipeline;
 
-/// <summary>Lock-free read API over persisted tabular import runs in the current tenant scope.</summary>
+/// <summary>Read-only inspection API over persisted tabular import runs in the current tenant scope.</summary>
 internal sealed class TabularImportInspector(ITabularImportStore store, TabularRequestResolver resolver)
     : ITabularImportInspector
 {
@@ -21,9 +21,19 @@ internal sealed class TabularImportInspector(ITabularImportStore store, TabularR
     {
         var tenantId = resolver.ResolveTenantId();
         var effective = query ?? new TabularImportQuery();
-        if (!string.IsNullOrWhiteSpace(effective.ImportType))
+        if (effective.ImportType is { Length: > 0 })
         {
             TabularRequestResolver.ValidateImportType(effective.ImportType);
+        }
+
+        if (effective.OwnerId is { Length: > 0 })
+        {
+            TabularRequestResolver.ValidatePortableKeyText(
+                effective.OwnerId,
+                TabularImportFieldLimits.OwnerIdMaxLength,
+                allowEmpty: false,
+                nameof(TabularImportQuery.OwnerId)
+            );
         }
 
         return store.ListAsync(tenantId, effective, cancellationToken);
@@ -45,7 +55,7 @@ internal sealed class TabularImportInspector(ITabularImportStore store, TabularR
     )
     {
         var tenantId = resolver.ResolveTenantId();
-        if (!string.IsNullOrWhiteSpace(importType))
+        if (importType is { Length: > 0 })
         {
             TabularRequestResolver.ValidateImportType(importType);
         }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.UnitOfWork;
 
 namespace Headless.Messaging.Testing.Internal;
 
@@ -20,5 +21,13 @@ internal static class RecordingHeaders
         return headers.TryGetValue(ResetGeneration, out var stamped)
             && long.TryParse(stamped, NumberStyles.None, CultureInfo.InvariantCulture, out var sentGeneration)
             && sentGeneration != currentGeneration;
+    }
+
+    /// <summary>
+    /// Whether the consumer runs on the unit of a rehearsal, which is rolled back before the consumer runs again.
+    /// </summary>
+    public static bool IsRehearsal(IUnitOfWork? unitOfWork)
+    {
+        return unitOfWork is UnitOfWorkHandle { IsRehearsal: true };
     }
 }

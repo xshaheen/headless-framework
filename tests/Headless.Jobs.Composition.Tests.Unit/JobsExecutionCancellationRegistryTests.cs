@@ -219,6 +219,49 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     }
 
     [Fact]
+    public async Task signalling_one_job_does_not_block_unrelated_registry_operations_while_callback_runs()
+    {
+        var registry = new JobsExecutionCancellationRegistry();
+        using var sourceA = new CancellationTokenSource();
+        using var sourceB = new CancellationTokenSource();
+        using var callbackEntered = new ManualResetEventSlim();
+        using var releaseCallback = new ManualResetEventSlim();
+        await using var callback = sourceA.Token.Register(() =>
+        {
+            callbackEntered.Set();
+            releaseCallback.Wait(AbortToken);
+        });
+        var regA = registry.Register(sourceA, _Context(Guid.NewGuid()));
+
+        var signalTask = Task.Run(() => registry.TrySignalDurableCancellation(regA), AbortToken);
+        callbackEntered.Wait(AbortToken);
+
+        try
+        {
+            // While job A's cancellation callback is blocked, unrelated job B must register, signal, and remove
+            // without waiting on a host-wide registry lock.
+            await Task.Run(
+                    () =>
+                    {
+                        var regB = registry.Register(sourceB, _Context(Guid.NewGuid()));
+                        registry.IsCurrent(regB).Should().BeTrue();
+                        registry.TrySignalDurableCancellation(regB).Should().BeTrue();
+                        registry.TryRemove(regB).Should().BeTrue();
+                    },
+                    AbortToken
+                )
+                .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+        finally
+        {
+            releaseCallback.Set();
+        }
+
+        (await signalTask).Should().BeTrue();
+        registry.TryRemove(regA).Should().BeTrue();
+    }
+
+    [Fact]
     public void a_replacement_cannot_cross_an_exact_handle_that_is_committing_a_terminal_result()
     {
         var registry = new JobsExecutionCancellationRegistry();

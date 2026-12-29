@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class KafkaFixture : HeadlessKafkaFixture
 {
     public ValueTask<TransportConsumerConformanceSession> CreateConformanceSessionAsync(

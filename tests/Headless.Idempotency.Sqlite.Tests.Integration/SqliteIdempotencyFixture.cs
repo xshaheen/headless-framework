@@ -16,7 +16,6 @@ namespace Tests;
 /// write transaction per file. Every collection gets its own instance of this fixture, and so its own file in a
 /// directory of its own, which lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteIdempotencyFixture
     : ICollectionFixture<SqliteIdempotencyFixture>,
@@ -49,6 +48,16 @@ public sealed class SqliteIdempotencyFixture
     public DbConnection CreateConnection()
     {
         return new SqliteConnection(ConnectionString);
+    }
+
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqliteConnection)connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

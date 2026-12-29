@@ -11,7 +11,6 @@ namespace Headless.Idempotency;
 /// The module is read-only, so only <see cref="DashboardModuleOptions.ViewPolicy"/> gates it: a principal that passes
 /// it reads any tenant's record metadata.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class IdempotencyDashboardOptions : DashboardModuleOptions
 {

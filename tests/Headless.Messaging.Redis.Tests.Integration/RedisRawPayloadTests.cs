@@ -91,7 +91,9 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawProbe>(name, MessageLanes.Queue).OnQueue(queue => queue.RawPayload());
+            messaging
+                .Message(SignalTopic.FromRuntimeName<RawProbe>(name), MessageLanes.Queue)
+                .OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawProbeModule>();
         });
 

@@ -10,7 +10,6 @@ namespace Headless.Fencing.SqlServer;
 /// <see cref="RelationalFencingOptions.ConnectionString" /> is the SqlClient connection string of the database that holds the leases; name the database explicitly (<c>Initial Catalog</c>). The schema that holds the lease table is
 /// shared by every fencing provider and configured through <see cref="FencingStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerFencingOptions : RelationalFencingOptions
 {

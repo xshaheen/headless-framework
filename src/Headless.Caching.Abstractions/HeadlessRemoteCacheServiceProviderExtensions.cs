@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// Chooses the cache a feature keeps shared state in when the state lives only in the shared tier: compare-and-swap
 /// records and atomic counters that are written and read through one call and never read back through a local tier.
 /// </summary>
-[PublicAPI]
 public static class HeadlessRemoteCacheServiceProviderExtensions
 {
     extension(IServiceProvider services)

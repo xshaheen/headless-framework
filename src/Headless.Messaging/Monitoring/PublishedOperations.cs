@@ -21,7 +21,6 @@ namespace Headless.Messaging;
 /// A replay matches the stored receipt on its operation type, row, actor, and reason;
 /// <paramref name="ExpectedChangedAt"/> is not stored, so it takes no part.
 /// </remarks>
-[PublicAPI]
 public sealed record PublishedOperationRequest(
     Guid OperationId,
     Guid StorageId,
@@ -69,7 +68,6 @@ public sealed record PublishedOperationRequest(
 }
 
 /// <summary>Durable result of an audited published-row mutation.</summary>
-[PublicAPI]
 public sealed record PublishedOperationResult(
     Guid OperationId,
     MessagingOperationType OperationType,

@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Tabular.Imports.SqlServer;
 
 /// <summary>Connection and command options for the SQL Server tabular import ledger provider.</summary>
-[PublicAPI]
 public sealed class SqlServerTabularOptions : RelationalTabularOptions;
 
 internal sealed class SqlServerTabularOptionsValidator()

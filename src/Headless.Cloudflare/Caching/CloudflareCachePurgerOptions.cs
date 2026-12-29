@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Cloudflare;
 
 /// <summary>Options of the cache purger of one Cloudflare zone.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CloudflareCachePurgerOptions
 {

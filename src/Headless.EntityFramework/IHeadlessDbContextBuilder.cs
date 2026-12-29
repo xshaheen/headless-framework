@@ -9,7 +9,6 @@ namespace Headless.EntityFramework;
 /// <c>services.AddHeadlessDbContextServices().AddDomainEvents().AddIntegrationEventOutbox()</c>.
 /// Satellite packages add discoverable <c>.AddX()</c> extension methods on this builder.
 /// </summary>
-[PublicAPI]
 public interface IHeadlessDbContextBuilder
 {
     /// <summary>The underlying service collection, for advanced registration.</summary>

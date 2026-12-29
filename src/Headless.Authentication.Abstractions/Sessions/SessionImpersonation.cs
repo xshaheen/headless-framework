@@ -6,7 +6,6 @@ namespace Headless.Authentication;
 /// Impersonation metadata recorded on a session. Binds to the administrator's session chain
 /// (<see cref="ImpersonatorSessionId"/>), not to any single refresh generation of that chain.
 /// </summary>
-[PublicAPI]
 public sealed record SessionImpersonation
 {
     /// <summary>The administrator's session chain identifier.</summary>

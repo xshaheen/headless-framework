@@ -24,7 +24,6 @@ namespace Headless.Coordination;
 /// allocation; they load in a warm-up after the host starts, so neither the start nor the first heartbeat waits for
 /// them.
 /// </remarks>
-[PublicAPI]
 public static class SetupCoordinationRedis
 {
     extension(HeadlessCoordinationSetupBuilder setup)

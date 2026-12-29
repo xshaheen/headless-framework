@@ -6,7 +6,6 @@ using Headless.Collections;
 namespace Headless.Emails;
 
 /// <summary>Waits for a single email captured by a development sender.</summary>
-[PublicAPI]
 public static class EmailCaptureStoreExtensions
 {
     extension(IEmailCaptureStore store)

@@ -55,7 +55,7 @@ public sealed class PhoneNumberValidatorsPhoneNumberTests
     {
         var result = _sut.TestValidate(new TestModel(CountryCode: 20, PhoneNumber: "invalid-phone-number"));
 
-        var error = result.Errors.ToErrorDescriptors()["phoneNumber"].Single();
+        var error = result.Errors.ToValidationErrors()["phoneNumber"].Single();
 
         error.Params.Should().BeNull();
     }

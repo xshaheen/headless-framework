@@ -19,7 +19,6 @@ namespace Headless.Messaging;
 /// defaults when they can do better.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IMessageSerializer
 {
     /// <summary>
@@ -119,4 +118,18 @@ public interface IMessageSerializer
     /// </code>
     /// </example>
     bool IsJsonType(object jsonObject);
+}
+
+internal static class StoredMessageSerializerExtensions
+{
+    extension(IMessageSerializer serializer)
+    {
+        /// <summary>
+        /// Deserializes a stored message envelope and throws <see cref="InvalidOperationException"/> when the
+        /// serializer returns <see langword="null"/> (for example, the JSON literal <c>"null"</c>).
+        /// </summary>
+        public Message DeserializeRequired(string content) =>
+            serializer.Deserialize(content)
+            ?? throw new InvalidOperationException("The stored content does not hold a message.");
+    }
 }

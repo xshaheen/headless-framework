@@ -225,4 +225,181 @@ public sealed class SetupMessagingTenancyTests : TestBase
         diagnostics.Should().BeEmpty();
         await Task.CompletedTask;
     }
+
+    [Fact]
+    public async Task should_emit_propagation_error_when_only_consumer_seams_are_recorded()
+    {
+        // given — consumer seams (EntityFramework, Jobs, Blobs, Authorization, Tus) and Http without claim resolution
+        // do not populate ICurrentTenant; propagation would still be a silent no-op.
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.Services.AddLogging();
+        builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
+        var manifest = builder.Services.GetOrAddTenantPostureManifest();
+        manifest.RecordSeam("EntityFramework", TenantPostureStatus.Enforcing, "guard-tenant-writes");
+        manifest.RecordSeam("Jobs", TenantPostureStatus.Propagating, "propagate-tenant");
+        manifest.RecordSeam("Blobs", TenantPostureStatus.Enforcing, "isolate-blobs");
+        manifest.RecordSeam("Http", TenantPostureStatus.Enforcing, "require-tenant");
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validator = provider
+            .GetServices<IHeadlessTenancyValidator>()
+            .Single(v =>
+                string.Equals(v.GetType().Name, "TenantPropagationStartupValidator", StringComparison.Ordinal)
+            );
+        var context = new HeadlessTenancyValidationContext(provider, manifest);
+
+        // when
+        var diagnostics = validator.Validate(context).ToArray();
+
+        // then
+        diagnostics.Should().ContainSingle();
+        diagnostics[0].Severity.Should().Be(HeadlessTenancyDiagnosticSeverity.Error);
+        diagnostics[0].Code.Should().Be("HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT");
+    }
+
+    [Fact]
+    public async Task should_emit_require_tenant_warning_when_only_consumer_seams_are_recorded()
+    {
+        // given — RequireTenantOnPublish with only consumer seams recorded (no Http claim resolution or custom ICurrentTenant)
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.Services.AddLogging();
+        builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.RequireTenantOnPublish()));
+        var manifest = builder.Services.GetOrAddTenantPostureManifest();
+        manifest.RecordSeam("EntityFramework", TenantPostureStatus.Enforcing, "guard-tenant-writes");
+        manifest.RecordSeam("Jobs", TenantPostureStatus.Propagating, "propagate-tenant");
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validator = provider
+            .GetServices<IHeadlessTenancyValidator>()
+            .Single(v =>
+                string.Equals(v.GetType().Name, "MessagingTenantRequiredCrossSeamValidator", StringComparison.Ordinal)
+            );
+        var context = new HeadlessTenancyValidationContext(provider, manifest);
+
+        // when
+        var diagnostics = validator.Validate(context).ToArray();
+
+        // then
+        diagnostics.Should().ContainSingle();
+        diagnostics[0].Severity.Should().Be(HeadlessTenancyDiagnosticSeverity.Warning);
+        diagnostics[0].Code.Should().Be("HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED");
+    }
+
+    [Fact]
+    public async Task should_emit_no_diagnostics_when_http_claim_resolution_seam_is_recorded()
+    {
+        // given — Http seam with resolve-from-claims supplies ambient tenant context
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.Services.AddLogging();
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.Messaging(messaging => messaging.PropagateTenant().RequireTenantOnPublish())
+        );
+        var manifest = builder.Services.GetOrAddTenantPostureManifest();
+        manifest.RecordSeam("Http", TenantPostureStatus.Enforcing, "resolve-from-claims");
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validators = provider
+            .GetServices<IHeadlessTenancyValidator>()
+            .Where(v =>
+                string.Equals(v.GetType().Name, "TenantPropagationStartupValidator", StringComparison.Ordinal)
+                || string.Equals(
+                    v.GetType().Name,
+                    "MessagingTenantRequiredCrossSeamValidator",
+                    StringComparison.Ordinal
+                )
+            )
+            .ToArray();
+        var context = new HeadlessTenancyValidationContext(provider, manifest);
+
+        // when
+        var diagnostics = validators.SelectMany(v => v.Validate(context)).ToArray();
+
+        // then
+        validators.Should().HaveCount(2);
+        diagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_emit_no_diagnostics_when_catalog_resolution_seam_is_recorded()
+    {
+        // given — Catalog seam with catalog-resolution supplies ambient tenant context
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.Services.AddLogging();
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.Messaging(messaging => messaging.PropagateTenant().RequireTenantOnPublish())
+        );
+        var manifest = builder.Services.GetOrAddTenantPostureManifest();
+        manifest.RecordSeam("Catalog", TenantPostureStatus.Enforcing, "catalog-resolution");
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validators = provider
+            .GetServices<IHeadlessTenancyValidator>()
+            .Where(v =>
+                string.Equals(v.GetType().Name, "TenantPropagationStartupValidator", StringComparison.Ordinal)
+                || string.Equals(
+                    v.GetType().Name,
+                    "MessagingTenantRequiredCrossSeamValidator",
+                    StringComparison.Ordinal
+                )
+            )
+            .ToArray();
+        var context = new HeadlessTenancyValidationContext(provider, manifest);
+
+        // when
+        var diagnostics = validators.SelectMany(v => v.Validate(context)).ToArray();
+
+        // then
+        validators.Should().HaveCount(2);
+        diagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_emit_diagnostics_when_only_catalog_accessor_is_recorded_without_resolution()
+    {
+        // given — catalog-accessor reads tenant metadata but does not populate ambient ICurrentTenant
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.Services.AddLogging();
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.Messaging(messaging => messaging.PropagateTenant().RequireTenantOnPublish())
+        );
+        var manifest = builder.Services.GetOrAddTenantPostureManifest();
+        manifest.RecordSeam("Catalog", TenantPostureStatus.Configured, "catalog-accessor");
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validators = provider
+            .GetServices<IHeadlessTenancyValidator>()
+            .Where(v =>
+                string.Equals(v.GetType().Name, "TenantPropagationStartupValidator", StringComparison.Ordinal)
+                || string.Equals(
+                    v.GetType().Name,
+                    "MessagingTenantRequiredCrossSeamValidator",
+                    StringComparison.Ordinal
+                )
+            )
+            .ToArray();
+        var context = new HeadlessTenancyValidationContext(provider, manifest);
+
+        // when
+        var diagnostics = validators.SelectMany(v => v.Validate(context)).ToArray();
+
+        // then
+        diagnostics.Should().HaveCount(2);
+        diagnostics
+            .Select(static d => d.Code)
+            .Should()
+            .BeEquivalentTo(
+                "HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT",
+                "HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED"
+            );
+    }
 }

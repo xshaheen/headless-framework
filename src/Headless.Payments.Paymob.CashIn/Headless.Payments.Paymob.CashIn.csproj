@@ -12,6 +12,7 @@
     <ProjectReference Include="..\Headless.Urls\Headless.Urls.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Payments.Paymob" />
     <InternalsVisibleTo Include="Headless.Payments.Paymob.CashIn.Tests.Unit" />
   </ItemGroup>
 </Project>

@@ -9,12 +9,15 @@ namespace Headless.Payments.Paymob.CashIn;
 internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<PaymobCashInService> logger)
     : IPaymobCashInService
 {
+    private const decimal _MaxAmount = long.MaxValue / 100m;
+
     public async Task<CashInResult<PaymobCardCashInResponse>> StartAsync(
         PaymobCardCashInRequest request,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.IframeSrc);
 
         var started = await _StartAsync(
                 request.Customer,
@@ -49,6 +52,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.WalletPhoneNumber);
 
         var started = await _StartAsync(
                 request.Customer,
@@ -159,6 +163,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.CardToken);
 
         var started = await _StartAsync(
                 request.Customer,
@@ -194,7 +199,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
                 OrderId = orderId.ToString(CultureInfo.InvariantCulture),
                 TransactionId = pay.Value.Id,
                 RedirectionUrl = pay.Value.RedirectionUrl,
-                Is3DSecure = pay.Value.Is3DSecure.Equals("true", StringComparison.OrdinalIgnoreCase),
+                Is3DSecure = string.Equals(pay.Value.Is3DSecure, "true", StringComparison.OrdinalIgnoreCase),
                 IsSuccess = pay.Value.IsSuccess(),
             }
         );
@@ -222,6 +227,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.TransactionId);
 
         var result = await broker
             .VoidTransactionAsync(new(request.TransactionId), cancellationToken)
@@ -236,8 +242,10 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
     )
     {
         Argument.IsNotNull(request);
-        // A zero or negative refund was sent to Paymob as is; refuse it here.
+        Argument.IsNotNullOrWhiteSpace(request.TransactionId);
+        // A zero, negative, or overflowing refund must be refused before calling Paymob.
         Argument.IsPositive(request.Amount);
+        Argument.IsLessThanOrEqualTo(request.Amount, _MaxAmount);
 
         // Refunds round a fraction of a cent down, so partial refunds of one charge never add up to more than it:
         // three refunds of 100/3 ask for 9999 cents, not 10002. Charges round up, so a full refund of a sub-cent
@@ -270,8 +278,19 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
         CancellationToken cancellationToken
     )
     {
-        // A zero or negative charge was sent to Paymob as is; refuse it here.
+        // Validate every step-1 and step-2 caller argument before creating an order on Paymob.
+        Argument.IsNotNull(customer);
         Argument.IsPositive(amount);
+        Argument.IsLessThanOrEqualTo(amount, _MaxAmount);
+        Argument.IsPositive(integrationId);
+        Argument.IsPositive(expirationSeconds);
+
+        var billingData = new CashInBillingData(
+            customer.FirstName,
+            customer.LastName,
+            customer.PhoneNumber,
+            customer.Email
+        );
 
         var amountCents = (long)Math.Ceiling(amount * 100);
         var orderRequest = CashInCreateOrderRequest.CreateOrder(amountCents, merchantOrderId: merchantOrderId);
@@ -284,12 +303,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
         }
 
-        var billingData = new CashInBillingData(
-            customer.FirstName,
-            customer.LastName,
-            customer.PhoneNumber,
-            customer.Email
-        );
+        var orderIdText = order.Value.Id.ToString(CultureInfo.InvariantCulture);
 
         var keyRequest = new CashInPaymentKeyRequest(
             integrationId: integrationId,
@@ -313,14 +327,14 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
                 keyRequest.AmountCents
             );
 
-            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
+            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed(), orderIdText);
         }
 
         if (string.IsNullOrWhiteSpace(key.Value.PaymentKey))
         {
             logger.LogEmptyPaymentKeyReceived();
 
-            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
+            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed(), orderIdText);
         }
 
         return CashInResult.Success((order.Value.Id, key.Value.PaymentKey));
@@ -354,7 +368,9 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
 
     private static CashInResult<T> _Forward<T>(CashInResult<(long OrderId, string PaymentKey)> result)
     {
-        return result.IsRejected ? CashInResult.Rejected<T>(result.Error) : CashInResult.Unknown<T>(result.Error!);
+        return result.IsRejected
+            ? CashInResult.Rejected<T>(result.Error, result.OrderId)
+            : CashInResult.Unknown<T>(result.Error!, result.OrderId);
     }
 
     #endregion
@@ -388,7 +404,6 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
 /// <c>IPaymobCashInBroker</c> and is itself scoped.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashInService
 {
     /// <summary>

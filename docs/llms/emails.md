@@ -50,7 +50,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Set `EmailRequestAttachment.ContentId` to the bare CID (for example `"logo"`, referenced in HTML as `<img src="cid:logo">`) for inline embedded images. Enclosing angle brackets (`<logo>`) are normalized automatically.
 - Check the provider capability matrix before relying on `Tags` or `IdempotencyKey`: unsupported providers silently ignore them so portable callers do not break when swapping providers.
 - For branded or RTL HTML email bodies, render a typed Razor template with `Headless.HtmlRendering` (`renderer.RenderEmailAsync<TTemplate, TModel>(...)`, [HTML Rendering](html-rendering.md#composing-with-headlessemails)) to populate both `MessageHtml` and `MessageText`, keeping `Subject` in `Headless.Generator.Resources` catalogs.
-- Check `response.Success` after every `SendAsync`. A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
+- Check `response.Success` after every `SendAsync`. A response nothing reads fails the build ([`HF3001`](diagnostics.md#hf3001)). A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
 - Keep an attachment's `File` memory unchanged until `SendAsync` returns. The providers read it during the send, without a copy.
 - With `Headless.Emails.Azure`, verify and link the sender domain in the Communication Services resource. An unverified sender returns a failed response at send time. Nothing checks it earlier.
 
@@ -582,7 +582,7 @@ while (!cancellationToken.IsCancellationRequested)
 // Program.cs
 builder.Services.AddHeadlessEmails(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // capture only, no file
     }
@@ -599,7 +599,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_welcome_email()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<IEmailCaptureStore>();
         var before = store.Version;
 
@@ -623,7 +623,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures the email, then appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. The file copy writes `MessageText` when present, else `MessageHtml`. Concurrent sends do not interleave.
 - A request with no body throws `InvalidOperationException`, as the real providers do, and a file that cannot be written throws its `IOException`. Both are captured first with `FailureError` set, so the inbox shows the failed attempt.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Emails.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development, as the setup above does.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `Emails.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development, as the setup above does.
 - `UseNoop()` discards every request and always returns `Succeeded()`. It never validates or captures the request.
 
 ---

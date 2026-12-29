@@ -51,9 +51,18 @@ public sealed class NatsStreamCatalogTests : TestBase
     [InlineData("gt>")]
     [InlineData("slash/")]
     [InlineData("headless-bus-orders")]
+    [InlineData("bad\u0001name")]
     public void should_reject_an_invalid_or_reserved_stream_name(string name)
     {
         var act = () => new NatsStreamCatalog().Bind(name, "orders.>");
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_reject_a_stream_name_longer_than_nats_limit()
+    {
+        var act = () => new NatsStreamCatalog().Bind(new string('A', 256), "orders.>");
 
         act.Should().Throw<ArgumentException>();
     }
@@ -93,11 +102,26 @@ public sealed class NatsStreamCatalogTests : TestBase
     [InlineData("orders..placed")]
     [InlineData(".orders")]
     [InlineData(" ")]
+    [InlineData("orders. placed")]
+    [InlineData("orders.placed\n")]
+    [InlineData("orders.>.placed")]
+    [InlineData("orders.foo*")]
     public void should_reject_a_malformed_subject(string subject)
     {
         var act = () => new NatsStreamCatalog().Bind("ORDERS", subject);
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("orders.*", "orders.placed")]
+    [InlineData("orders.>", "orders.placed")]
+    [InlineData("orders.placed", "orders.placed")]
+    public void should_reject_overlapping_subjects_within_the_same_stream(string first, string second)
+    {
+        var act = () => new NatsStreamCatalog().Own("ORDERS", stream => stream.Subjects(first, second));
+
+        act.Should().Throw<ArgumentException>().WithMessage("*overlap*");
     }
 
     [Fact]

@@ -19,5 +19,4 @@ namespace Headless.Messaging;
 /// that ships an <see cref="IBusTransport"/>. Misconfigurations are caught at host startup.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IBusTransport : ITransport;

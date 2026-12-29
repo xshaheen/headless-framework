@@ -2,21 +2,28 @@
 
 using Headless.Checks;
 using Headless.Primitives;
+using Headless.Serializer;
 
 namespace Headless.Features;
 
 /// <summary>Describes a logical group that organizes one or more related <see cref="FeatureDefinition"/> instances.</summary>
-[PublicAPI]
 public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraProperties
 {
     private readonly List<FeatureDefinition> _features;
+    private readonly JsonSerializerOptions _storageJsonOptions;
 
     /// <summary>Creates a new <see cref="FeatureGroupDefinition"/> with the specified name.</summary>
     /// <param name="name">Unique name of the group.</param>
     /// <param name="displayName">Human-readable display name. Defaults to <paramref name="name"/> when <see langword="null"/>.</param>
-    internal FeatureGroupDefinition(string name, string? displayName = null)
+    /// <param name="storageJsonOptions">The options that write a default value as stored text.</param>
+    internal FeatureGroupDefinition(
+        string name,
+        string? displayName = null,
+        JsonSerializerOptions? storageJsonOptions = null
+    )
     {
-        Name = name;
+        _storageJsonOptions = storageJsonOptions ?? JsonConstants.DefaultStorageJsonOptions;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? Name;
         _features = [];
     }
@@ -29,7 +36,7 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>List of features in this group.</summary>
@@ -51,25 +58,24 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     }
 
     /// <summary>Adds a top-level feature to this group.</summary>
-    /// <param name="options">The feature name and optional metadata.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="feature">The key, which gives the definition its name.</param>
+    /// <param name="defaultValue">
+    /// The value a read returns when no provider holds one. Only a nullable <typeparamref name="T"/> can have none.
+    /// </param>
+    /// <param name="options">The optional metadata.</param>
     /// <returns>The newly created <see cref="FeatureDefinition"/> added to this group.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
-    public FeatureDefinition AddChild(FeatureDefinitionCreateOptions options)
+    /// <exception cref="ArgumentNullException"><paramref name="feature"/> is <see langword="null"/>.</exception>
+    public FeatureDefinition AddChild<T>(
+        Feature<T> feature,
+        T defaultValue,
+        FeatureDefinitionCreateOptions? options = null
+    )
     {
-        Argument.IsNotNull(options);
+        var definition = FeatureDefinition.Create(feature, defaultValue, options, _storageJsonOptions);
+        _features.Add(definition);
 
-        var feature = new FeatureDefinition(
-            options.Name,
-            options.DefaultValue,
-            options.DisplayName,
-            options.Description,
-            options.IsVisibleToClients,
-            options.IsAvailableToHost
-        );
-
-        _features.Add(feature);
-
-        return feature;
+        return definition;
     }
 
     /// <summary>

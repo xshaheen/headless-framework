@@ -67,6 +67,7 @@ internal sealed class TabularImportRunTable
         CompletedAt = col("CompletedAt");
         ExpiresAt = col("ExpiresAt");
         BlobDeleted = col("BlobDeleted");
+        BlobDeleteAttempts = col("BlobDeleteAttempts");
         RowNumber = col("RowNumber");
         Outcome = col("Outcome");
         Code = col("Code");
@@ -137,6 +138,7 @@ internal sealed class TabularImportRunTable
     public string CompletedAt { get; }
     public string ExpiresAt { get; }
     public string BlobDeleted { get; }
+    public string BlobDeleteAttempts { get; }
 
     public string RowNumber { get; }
     public string Outcome { get; }

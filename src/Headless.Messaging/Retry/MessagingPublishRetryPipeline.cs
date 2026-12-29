@@ -85,6 +85,9 @@ internal sealed class MessagingPublishRetryPipeline
                 .ConfigureAwait(false);
         }
         catch (Exception strategyException)
+            when (strategyException is not OperationCanceledException
+                || !args.Context.CancellationToken.IsCancellationRequested
+            )
         {
             state.StrategyFailed = true;
             _logger.RetryStrategyThrew(strategyException, state.Context, strategyException.GetType().Name);
@@ -111,6 +114,9 @@ internal sealed class MessagingPublishRetryPipeline
                 .ConfigureAwait(false);
         }
         catch (Exception strategyException)
+            when (strategyException is not OperationCanceledException
+                || !args.Context.CancellationToken.IsCancellationRequested
+            )
         {
             var state = MessagingRetryEngine<Guid>.GetState(args.Context);
             state.StrategyFailed = true;
@@ -158,6 +164,14 @@ internal sealed class MessagingPublishRetryPipeline
         }
         catch (Exception observerException)
         {
+            if (
+                observerException is OperationCanceledException
+                && args.Context.CancellationToken.IsCancellationRequested
+            )
+            {
+                return;
+            }
+
             _logger.RetryStrategyThrew(observerException, state.Context, observerException.GetType().Name);
         }
     }

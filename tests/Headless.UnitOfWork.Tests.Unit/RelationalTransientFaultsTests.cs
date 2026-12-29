@@ -54,7 +54,7 @@ public sealed class RelationalTransientFaultsTests : TestBase
     [InlineData(547, false)] // constraint violation: only the tree delete retries it
     [InlineData(2627, false)] // unique constraint violation
     [InlineData(-2, false)] // client-side command timeout: the statement may have completed on the server
-    [InlineData(203, false)] // transient only under a Win32Exception, which a driver-free read cannot see
+    [InlineData(203, false)] // transient only over a Win32Exception
     public void should_classify_sql_server_faults_by_error_number(int number, bool expected)
     {
         var exception = new Microsoft.Data.SqlClient.SqlException(number);
@@ -148,6 +148,7 @@ public sealed class RelationalTransientFaultsTests : TestBase
 
     [Theory]
     [InlineData(53, true)] // the network path was not found
+    [InlineData(203, true)] // a leftover code that EF Core replays too
     [InlineData(258, true)] // no answer within the wait
     [InlineData(10051, true)] // the network is unreachable
     [InlineData(10061, true)] // the server refused the connection
@@ -162,7 +163,35 @@ public sealed class RelationalTransientFaultsTests : TestBase
         // severity 20 over that code's Win32Exception, a rejected certificate included.
         var exception = new Microsoft.Data.SqlClient.SqlException(code, severity: 20, inner: new Win32Exception(code));
 
-        RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().Be(expected);
+        SqlServerTransientFaults.IsConnectionFailure(exception, nativeNetworkLayer: true).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(2, (byte)20, true)] // ENOENT
+    [InlineData(11, (byte)20, true)] // EAGAIN
+    [InlineData(203, (byte)20, true)] // ERROR_ENVVAR_NOT_FOUND, the code a CI run met
+    [InlineData(-2, (byte)11, false)] // a command timeout does not close the connection
+    public void should_classify_a_connection_the_server_closed_whatever_code_was_left_on_the_thread(
+        int code,
+        byte severity,
+        bool expected
+    )
+    {
+        // Off Windows, SqlClient reports a connection the server closed under the last error code of the thread, which
+        // has nothing to do with the connection.
+        var exception = new Microsoft.Data.SqlClient.SqlException(code, severity, inner: new Win32Exception(code));
+
+        SqlServerTransientFaults.IsConnectionFailure(exception, nativeNetworkLayer: false).Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_classify_a_failed_session_recovery_over_a_leftover_error_code_as_transient()
+    {
+        var attempt = new Microsoft.Data.SqlClient.SqlException(203, severity: 20, inner: new Win32Exception(203));
+        var exception = new Microsoft.Data.SqlClient.SqlException(0, severity: 11, inner: attempt);
+
+        RelationalTransientFaults.IsTransient(attempt, CancellationToken.None).Should().BeTrue();
+        RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().BeTrue();
     }
 
     [Fact]

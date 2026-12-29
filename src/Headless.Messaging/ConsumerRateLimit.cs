@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// is this rate times the number of hosts. Every message and lane of one consumer identity draws from one shared
 /// limiter, which measures real time.
 /// </remarks>
-[PublicAPI]
 public sealed class ConsumerRateLimit
 {
     // A full queue fails the acquisition instead of waiting, which would turn throttling into a failed delivery. Only

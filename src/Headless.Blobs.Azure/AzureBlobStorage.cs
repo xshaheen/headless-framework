@@ -150,6 +150,7 @@ internal sealed class AzureBlobStorage(
     {
         Argument.IsNotNullOrWhiteSpace(container);
         Argument.IsNotNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (paths.Count == 0)
         {
@@ -239,14 +240,16 @@ internal sealed class AzureBlobStorage(
 
     private static (bool Deleted, RequestFailedException? Failure) _ReadDeleteResponse(Response response)
     {
-        if (!response.IsError)
-        {
-            return (Deleted: true, Failure: null);
-        }
-
+        // BlobBatchClient's DelayedResponse leaves Response.IsError false when throwOnAnyFailure is false, so inspect
+        // the HTTP status code as well as IsError.
         if (response.Status == 404)
         {
             return (Deleted: false, Failure: null);
+        }
+
+        if (!response.IsError && response.Status is >= 200 and < 300)
+        {
+            return (Deleted: true, Failure: null);
         }
 
         return (Deleted: false, new RequestFailedException(response.Status, response.ReasonPhrase));
@@ -254,20 +257,22 @@ internal sealed class AzureBlobStorage(
 
     // Deletes already-resolved container-relative keys directly via the batch API, bypassing BlobLocation
     // re-validation. Used by DeleteAllAsync, whose keys come from listing the backend and may legally include shapes
-    // BlobLocation rejects. Returns the number deleted; throws an AggregateException on any non-404 failure so the
-    // "DeleteAll throws on any per-key failure" contract holds.
+    // BlobLocation rejects. Returns the number deleted and appends per-entry or per-chunk failures to failures so the
+    // caller can keep attempting remaining pages before throwing one AggregateException.
     private async ValueTask<int> _DeleteResolvedKeysAsync(
         BlobContainerClient containerClient,
         IReadOnlyList<string> resolvedKeys,
+        List<Exception> failures,
         CancellationToken cancellationToken
     )
     {
         var batchClient = blobServiceClient.GetBlobBatchClient();
         var deleted = 0;
-        List<Exception>? failures = null;
 
         foreach (var chunk in resolvedKeys.Chunk(_MaxBlobBatchSize))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var batch = batchClient.CreateBatch();
             var responses = new List<Response>(chunk.Length);
 
@@ -277,9 +282,18 @@ internal sealed class AzureBlobStorage(
                 responses.Add(batch.DeleteBlob(uri, DeleteSnapshotsOption.IncludeSnapshots));
             }
 
-            await batchClient
-                .SubmitBatchAsync(batch, throwOnAnyFailure: false, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await batchClient
+                    .SubmitBatchAsync(batch, throwOnAnyFailure: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (RequestFailedException e)
+            {
+                failures.Add(e);
+
+                continue;
+            }
 
             foreach (var response in responses)
             {
@@ -287,18 +301,13 @@ internal sealed class AzureBlobStorage(
 
                 if (failure is not null)
                 {
-                    (failures ??= []).Add(failure);
+                    failures.Add(failure);
                 }
                 else if (wasDeleted)
                 {
                     deleted++;
                 }
             }
-        }
-
-        if (failures is { Count: > 0 })
-        {
-            throw new AggregateException($"DeleteAllAsync failed for {failures.Count} blob(s).", failures);
         }
 
         return deleted;
@@ -324,6 +333,7 @@ internal sealed class AzureBlobStorage(
             .AsPages(pageSizeHint: query.PageSize);
 
         var count = 0;
+        List<Exception> failures = [];
 
         await using var enumerator = pages.GetAsyncEnumerator(cancellationToken);
 
@@ -356,8 +366,13 @@ internal sealed class AzureBlobStorage(
                 // re-wrapping in new BlobLocation. A backend key whose shape BlobLocation rejects (an out-of-band
                 // reserved-suffix or traversal key written outside the framework) would otherwise hard-fail the
                 // re-validation and leave the container permanently un-clearable.
-                count += await _DeleteResolvedKeysAsync(containerClient, names, cancellationToken)
+                count += await _DeleteResolvedKeysAsync(containerClient, names, failures, cancellationToken)
                     .ConfigureAwait(false);
+            }
+
+            if (failures.Count > 0)
+            {
+                throw new AggregateException($"DeleteAllAsync failed with {failures.Count} failure(s).", failures);
             }
         }
         catch (Exception e)
@@ -383,6 +398,8 @@ internal sealed class AzureBlobStorage(
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (oldContainer, oldKey) = BlobLocationResolver.Resolve(source, normalizer);
         var (newContainer, newKey) = BlobLocationResolver.Resolve(destination, normalizer);
 
@@ -424,6 +441,8 @@ internal sealed class AzureBlobStorage(
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (sourceContainer, sourceKey) = BlobLocationResolver.Resolve(source, normalizer);
         var (destinationContainer, destinationKey) = BlobLocationResolver.Resolve(destination, normalizer);
 

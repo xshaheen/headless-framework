@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Reason a session chain was revoked.</summary>
-[PublicAPI]
 public enum SessionRevocationReason
 {
     /// <summary>No revocation reason.</summary>

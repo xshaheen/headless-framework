@@ -16,7 +16,6 @@ namespace Headless.Features;
 /// <see cref="FeatureChangedMessage" /> is published only after the unit commits; a rolled-back unit does neither.
 /// Application code reaches it through <c>unit.Features</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
 {
@@ -29,7 +28,10 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="values" /> is <see langword="null" />.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the write, or the target provider requires an active scope key (such as <c>"Edition"</c>
+    /// when no edition is active) and <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task SetAsync(
         IUnitOfWork unitOfWork,
@@ -65,7 +67,10 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// the unit back: the database may already have ended its transaction.
     /// </exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the write, or the target provider requires an active scope key (such as <c>"Edition"</c>
+    /// when no edition is active) and <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider or the configured storage cannot write a versioned group inside a unit of work, or more than one
     /// provider is registered under the name.

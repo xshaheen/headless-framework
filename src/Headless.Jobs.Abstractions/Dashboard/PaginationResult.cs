@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// A page of items from a larger result set, used by dashboard query endpoints.
 /// </summary>
 /// <typeparam name="T">The element type of the page.</typeparam>
-[PublicAPI]
 public sealed class PaginationResult<T>
 {
     /// <summary>The items on the current page.</summary>
@@ -21,8 +20,11 @@ public sealed class PaginationResult<T>
     /// <summary>Maximum number of items per page.</summary>
     public required int PageSize { get; init; }
 
-    /// <summary>Total number of pages, computed from <see cref="TotalCount"/> and <see cref="PageSize"/>.</summary>
-    public int TotalPages => (int)Math.Ceiling(TotalCount / (double)PageSize);
+    /// <summary>
+    /// Total number of pages, computed from <see cref="TotalCount"/> and <see cref="PageSize"/>, or <c>0</c> when
+    /// there are no items or <see cref="PageSize"/> is not positive.
+    /// </summary>
+    public int TotalPages => TotalCount <= 0 || PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 
     /// <summary><see langword="true"/> when there is a page before the current one.</summary>
     public bool HasPreviousPage => PageNumber > 1;
@@ -30,9 +32,21 @@ public sealed class PaginationResult<T>
     /// <summary><see langword="true"/> when there is a page after the current one.</summary>
     public bool HasNextPage => PageNumber < TotalPages;
 
-    /// <summary>1-based index of the first item on this page within the full result set.</summary>
-    public int FirstItemIndex => ((PageNumber - 1) * PageSize) + 1;
+    /// <summary>
+    /// 1-based index of the first item on this page within the full result set, or <c>0</c> when this page has no
+    /// items.
+    /// </summary>
+    public int FirstItemIndex =>
+        TotalCount <= 0 || PageSize <= 0 || PageNumber <= 0 || ((long)(PageNumber - 1) * PageSize) >= TotalCount
+            ? 0
+            : ((PageNumber - 1) * PageSize) + 1;
 
-    /// <summary>1-based index of the last item on this page within the full result set.</summary>
-    public int LastItemIndex => Math.Min(PageNumber * PageSize, TotalCount);
+    /// <summary>
+    /// 1-based index of the last item on this page within the full result set, or <c>0</c> when this page has no
+    /// items.
+    /// </summary>
+    public int LastItemIndex =>
+        TotalCount <= 0 || PageSize <= 0 || PageNumber <= 0 || ((long)(PageNumber - 1) * PageSize) >= TotalCount
+            ? 0
+            : (int)Math.Min((long)PageNumber * PageSize, TotalCount);
 }

@@ -33,6 +33,12 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private int _started;
     private int _manualStartConsumed;
 
+    // Held by a start and by a stop for their whole length, so a start that arrives while a stop still drains waits for
+    // it instead of being undone by the rest of that stop.
+#pragma warning disable CA2213 // Disposing the gate would fault a stop still running when a racing host disposes this service; its wait handle is never read, so it holds nothing to release.
+    private readonly SemaphoreSlim _startStopGate = new(1, 1);
+#pragma warning restore CA2213
+
     // Completed when a stop has finished draining and writing its releases. Null until the first start, so a host
     // whose scheduler never started has nothing to wait for; replaced on a start after a stop, so a restarted
     // scheduler is waited on again.
@@ -141,28 +147,59 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             ?? default;
     }
 
-    public override Task StartAsync(CancellationToken ct)
+    public override async Task StartAsync(CancellationToken ct)
     {
-        _ArmDrainSignal();
+        // Throws for a token that is already cancelled, before anything reports a loop that would never run.
+        await _startStopGate.WaitAsync(ct).ConfigureAwait(false);
 
-        // JobsStartMode.Manual is consumed exactly once, on the host's first start of this service: freeze the pool
-        // and return without running the loop, so nothing dispatches until an explicit IJobsHostScheduler.StartAsync.
-        // The mode is read from THIS service's own configuration rather than pushed in beforehand by
-        // JobsInitializationHostedService — a pushed flag only works when the initializer starts first, which
-        // HostOptions.ServicesStartConcurrently does not guarantee. Leaving the pool frozen also idles the fallback
-        // loop, which gates on pool state, so manual mode suppresses re-dispatch in every startup order.
-        if (
-            _schedulerOptions.StartMode == JobsStartMode.Manual
-            && Interlocked.CompareExchange(ref _manualStartConsumed, 1, 0) == 0
-        )
+        try
         {
-            _taskScheduler.Freeze();
+            // A stop whose deadline passed returns before its loop has ended. A second loop would share the execution
+            // context with that one, so it ends first.
+            if (_started == 0 && ExecuteTask is { IsCompleted: false })
+            {
+                await base.StopAsync(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+            }
 
-            return Task.CompletedTask;
+            if (Interlocked.Read(ref _hostStopStartedAt) != 0)
+            {
+                // The host stops this service once, and that stop may already be over, so nothing would end a loop
+                // started now.
+                throw new OperationCanceledException("The host is stopping, so the jobs scheduler does not start.");
+            }
+
+            _ArmDrainSignal();
+
+            // JobsStartMode.Manual is consumed exactly once, on the host's first start of this service: freeze the pool
+            // and return without running the loop, so nothing dispatches until an explicit IJobsHostScheduler.StartAsync.
+            // The mode is read from THIS service's own configuration rather than pushed in beforehand by
+            // JobsInitializationHostedService — a pushed flag only works when the initializer starts first, which
+            // HostOptions.ServicesStartConcurrently does not guarantee. Leaving the pool frozen also idles the fallback
+            // loop, which gates on pool state, so manual mode suppresses re-dispatch in every startup order.
+            if (
+                _schedulerOptions.StartMode == JobsStartMode.Manual
+                && Interlocked.CompareExchange(ref _manualStartConsumed, 1, 0) == 0
+            )
+            {
+                _taskScheduler.Freeze();
+
+                return;
+            }
+
+            _taskScheduler.Resume();
+
+            if (Interlocked.CompareExchange(ref _started, 1, 0) == 0)
+            {
+                // Not the caller's token: BackgroundService links its loop to the token it is started with for as long
+                // as the loop runs, and a dashboard request's token is cancelled when the request ends.
+                await base.StartAsync(CancellationToken.None).ConfigureAwait(false);
+            }
         }
-
-        _taskScheduler.Resume();
-        return Interlocked.CompareExchange(ref _started, 1, 0) != 0 ? Task.CompletedTask : base.StartAsync(ct);
+        finally
+        {
+            _startStopGate.Release();
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -348,41 +385,64 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
             if (_executionContext.Functions.Length != 0)
             {
+                var ordered = _executionContext.Functions.OrderBy(x => x.CachedPriority.DispatchRank()).ToArray();
+                var queued = 0;
                 var frozenMidDispatch = false;
 
-                foreach (var function in _executionContext.Functions.OrderBy(x => x.CachedPriority.DispatchRank()))
+                try
                 {
-                    var semaphore = _concurrencyGate.GetSemaphoreOrNull(
-                        function.FunctionName,
-                        function.CachedMaxConcurrency
-                    );
+                    for (; queued < ordered.Length; queued++)
+                    {
+                        var function = ordered[queued];
+                        var semaphore = _concurrencyGate.GetSemaphoreOrNull(
+                            function.FunctionName,
+                            function.CachedMaxConcurrency
+                        );
+                        // LongRunning admissions detach past QueueAsync's return; a restart ends this wake and cancels
+                        // and disposes cancellationToken, so binding to it would end the wait while the row stays
+                        // claimed, with nothing to start it, until its lease lapses.
+                        var capacityToken =
+                            function.CachedPriority == JobPriority.LongRunning ? stoppingToken : cancellationToken;
 
-                    try
-                    {
-                        await _taskScheduler
-                            .QueueAsync(
-                                JobsAdmissionWorkItem.Create(
-                                    _taskScheduler,
-                                    _internalJobsManager,
-                                    _taskHandler,
-                                    _logger,
-                                    function,
-                                    isDue: false
-                                ),
-                                function.CachedPriority,
-                                cancellationToken,
-                                stoppingToken,
-                                semaphore,
-                                claim: function
-                            )
-                            .ConfigureAwait(false);
+                        try
+                        {
+                            await _taskScheduler
+                                .QueueAsync(
+                                    JobsAdmissionWorkItem.Create(
+                                        _taskScheduler,
+                                        _internalJobsManager,
+                                        _taskHandler,
+                                        _logger,
+                                        function,
+                                        isDue: false
+                                    ),
+                                    function.CachedPriority,
+                                    capacityCancellationToken: capacityToken,
+                                    executionCancellationToken: stoppingToken,
+                                    concurrencyGate: semaphore,
+                                    notAdmitted: () => _ReleaseUnadmittedClaimAsync(function),
+                                    claim: function
+                                )
+                                .ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException) when (_taskScheduler.IsFrozen || _taskScheduler.IsDisposed)
+                        {
+                            // Freeze raced the pre-check; keep only the remaining unqueued tail in the context so the
+                            // guard above releases them on the next pass without touching already-queued claims.
+                            frozenMidDispatch = true;
+                            break;
+                        }
                     }
-                    catch (InvalidOperationException) when (_taskScheduler.IsFrozen || _taskScheduler.IsDisposed)
+                }
+                finally
+                {
+                    if (queued == ordered.Length)
                     {
-                        // Freeze raced the pre-check; keep the remaining functions in the context so the guard
-                        // above releases them on the next pass.
-                        frozenMidDispatch = true;
-                        break;
+                        _executionContext.ClearFunctions();
+                    }
+                    else if (queued > 0)
+                    {
+                        _executionContext.SetFunctions(ordered.AsSpan(queued), _functionRegistry);
                     }
                 }
 
@@ -390,8 +450,6 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 {
                     continue;
                 }
-
-                _executionContext.ClearFunctions();
             }
 
             // Taken before the poll, so a request that arrives while it runs is left for the next one. The first poll follows no sleep, so its lateness counts from now.
@@ -488,6 +546,18 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // instead of dropping them in finally with an active Queued lease.
         cancellationToken.ThrowIfCancellationRequested();
         stoppingToken.ThrowIfCancellationRequested();
+    }
+
+    private async Task _ReleaseUnadmittedClaimAsync(JobExecutionState claim)
+    {
+        try
+        {
+            await _internalJobsManager.ReleaseAcquiredResources([claim], CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogJobsSchedulerReleaseFailed(exception, 1);
+        }
     }
 
     private bool _IsCancelledPoll(Exception exception)
@@ -634,6 +704,18 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        // Read before the wait, so a stop that gives up waiting cannot reach the run of a later start.
+        var lifetime = _taskScheduler.Lifetime;
+
+        if (!await _TryEnterStartStopGateAsync(cancellationToken).ConfigureAwait(false))
+        {
+            // The deadline passed while another stop still lets jobs finish. Ending their run ends that wait, so the
+            // other stop cancels every job now, while they can still write their release.
+            await lifetime.CancelAsync().ConfigureAwait(false);
+
+            return;
+        }
+
         try
         {
             await _StopCoreAsync(cancellationToken).ConfigureAwait(false);
@@ -641,6 +723,27 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         finally
         {
             Volatile.Read(ref _drained)?.TrySetResult();
+            _startStopGate.Release();
+        }
+    }
+
+    // Returns false once the token is cancelled first: a stop never fails on its own deadline.
+    private async Task<bool> _TryEnterStartStopGateAsync(CancellationToken cancellationToken)
+    {
+        if (await _startStopGate.WaitAsync(TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        try
+        {
+            await _startStopGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -662,9 +765,17 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         var releaseWindow = halfBudget < _ReleaseWindow ? halfBudget : _ReleaseWindow;
 
         // In-flight jobs get the budget, less the release window, to finish and write their own outcome, so a routine
-        // deploy is not node death.
+        // deploy is not node death. A run that is already cancelled has no such window left.
         var finishWindow = budget - releaseWindow - _stopClock.GetElapsedTime(stopStarted);
-        await _WaitForRunningTasksAsync(finishWindow, cancellationToken).ConfigureAwait(false);
+        using (
+            var finishCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _taskScheduler.ExecutionCancellationToken
+            )
+        )
+        {
+            await _WaitForRunningTasksAsync(finishWindow, finishCts.Token).ConfigureAwait(false);
+        }
 
         // Immediate and fallback dispatch do not flow through this service's ExecuteAsync, so they cannot use its
         // stopping token. Cancel the task scheduler's execution lifetime they run on, then let base.StopAsync cancel
@@ -699,7 +810,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The host's own shutdown deadline arrived first.
+            // The caller's own deadline arrived first, or another stop's did.
         }
     }
 

@@ -182,5 +182,80 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
         return new ConsumerDbContext(options);
     }
 
+    [Fact]
+    public void standalone_jobs_db_context_maps_the_reservation_table_into_the_configured_schema()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions { Schema = _CustomSchema })
+            .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
+            .BuildServiceProvider();
+        using var context = _StandaloneContext(services);
+
+        var reservation = context.Model.FindEntityType(typeof(JobIdempotencyReservationEntity));
+
+        reservation.Should().NotBeNull("standalone JobsDbContext must map every Jobs table including reservations");
+        reservation!.GetSchema().Should().Be(_CustomSchema);
+        var auditAnnotation = reservation.FindAnnotation("Headless:AuditLog:EntityIsAudited");
+        auditAnnotation.Should().NotBeNull();
+        auditAnnotation!.Value.Should().Be(false);
+    }
+
+    [Fact]
+    public void finalize_jobs_model_backfills_ordinal_collation_on_workflow_step_and_result_columns()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions { Schema = _CustomSchema })
+            .AddSingleton(new JobsSqlDialect(SqlServerDialect.Instance))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder<ManualSqlServerDbContext>()
+            .UseSqlServer("Server=localhost;Database=model_only")
+            .UseApplicationServiceProvider(services)
+            .EnableServiceProviderCaching(false)
+            .Options;
+        using var context = new ManualSqlServerDbContext(options);
+
+        var model = context.GetService<Microsoft.EntityFrameworkCore.Metadata.IDesignTimeModel>().Model;
+        var entity = model.FindEntityType(typeof(TimeJobEntity))!;
+
+        foreach (
+            var propertyName in new[]
+            {
+                nameof(TimeJobEntity.StepName),
+                nameof(TimeJobEntity.ResultName),
+                nameof(TimeJobEntity.ResultVersion),
+                nameof(TimeJobEntity.DecisionPath),
+                nameof(TimeJobEntity.SelectedDecisionPath),
+                nameof(TimeJobEntity.SignalName),
+                nameof(TimeJobEntity.SignalVersion),
+                nameof(TimeJobEntity.SignalOccurrence),
+            }
+        )
+        {
+            entity
+                .FindProperty(propertyName)!
+                .GetCollation()
+                .Should()
+                .Be("Latin1_General_100_BIN2", "{0} must use ordinal collation on SQL Server", propertyName);
+        }
+    }
+
     private sealed class ConsumerDbContext(DbContextOptions<ConsumerDbContext> options) : DbContext(options);
+
+    private sealed class ManualSqlServerDbContext(DbContextOptions<ManualSqlServerDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(
+                new TimeJobConfigurations<TimeJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
+            );
+            modelBuilder.ApplyConfiguration(
+                new CronJobConfigurations<CronJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
+            );
+            modelBuilder.ApplyConfiguration(
+                new CronJobOccurrenceConfigurations<CronJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
+            );
+            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +11,10 @@ internal sealed class TabularImportHandlerRegistry(IEnumerable<ITabularImportHan
 {
     private readonly Dictionary<string, ITabularImportHandlerAdapter> _byType = _Build(adapters);
 
+    /// <summary>
+    /// Gets the handler of a stored run. The run was staged with a handler, so a missing one is this host's setup and not
+    /// a fault of the request.
+    /// </summary>
     public ITabularImportHandlerAdapter GetRequired(string importType)
     {
         if (_byType.TryGetValue(importType, out var adapter))
@@ -17,7 +22,9 @@ internal sealed class TabularImportHandlerRegistry(IEnumerable<ITabularImportHan
             return adapter;
         }
 
-        throw new TabularException(TabularImportsErrors.TabularImportHandlerNotFound(importType));
+        throw new InvalidOperationException(
+            $"The stored import has type '{importType}', and this host registers no tabular import handler for it."
+        );
     }
 
     public bool Contains(string importType) => _byType.ContainsKey(importType);
@@ -286,10 +293,10 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                 {
                     RowNumber = rowNumber,
                     Outcome = TabularRowOutcome.Invalid,
-                    Code =
-                        code.Length <= TabularImportFieldLimits.RowResultCodeMaxLength
-                            ? code
-                            : code[..TabularImportFieldLimits.RowResultCodeMaxLength],
+                    Code = TabularRequestResolver.SanitizeAndTruncateText(
+                        code,
+                        TabularImportFieldLimits.RowResultCodeMaxLength
+                    ),
                 }
             );
             lastRowInChunk = Math.Max(lastRowInChunk, rowNumber);
@@ -335,7 +342,10 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                             break;
                     }
 
-                    classified.Add(match with { Outcome = outcome });
+                    if (outcome != TabularRowOutcome.Invalid)
+                    {
+                        classified.Add(match with { Outcome = outcome });
+                    }
 
                     if (outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
                     {
@@ -363,10 +373,11 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
 
             await handler.CommitChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
 
-            // If the handler did not enlist the checkpoint inside its own IUnitOfWork, persist it autonomously now.
+            // If the handler did not enlist the checkpoint inside its own IUnitOfWork, persist it autonomously now
+            // with CancellationToken.None because the chunk's domain writes have already committed.
             if (!chunk.IsCheckpointCommitted)
             {
-                await commitCheckpoint(null, chunk.Checkpoint, cancellationToken).ConfigureAwait(false);
+                await commitCheckpoint(null, chunk.Checkpoint, CancellationToken.None).ConfigureAwait(false);
             }
             else if (chunk.HasUncommittedReports)
             {

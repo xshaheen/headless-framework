@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Caching;
 
 /// <summary>Shared store-level operations composed by providers on top of <see cref="IFactoryCacheStore"/>.</summary>
-[PublicAPI]
 public static class FactoryCacheStoreExtensions
 {
     /// <summary>

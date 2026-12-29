@@ -438,4 +438,42 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         var act = async () => await cache.RemoveByTagAsync(Faker.Random.AlphaNumeric(12), AbortToken);
         await act.Should().NotThrowAsync();
     }
+
+    [Fact]
+    public async Task should_exclude_invalidated_and_logically_expired_entries_from_get_by_prefix()
+    {
+        // given - live value, cached null, logically expired reserve, and tag-invalidated entry under one prefix
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache($"{Faker.Random.AlphaNumeric(8)}:", timeProvider: clock);
+        var prefix = $"{Faker.Random.AlphaNumeric(6)}:";
+
+        var shortReserve = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromSeconds(5),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+        };
+        var taggedOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(10), Tags = ["drop"] };
+
+        await cache.UpsertEntryAsync($"{prefix}expired", "stale", shortReserve, AbortToken);
+        await cache.UpsertEntryAsync($"{prefix}tagged", "gone", taggedOptions, AbortToken);
+        await cache.UpsertAsync($"{prefix}live", "ok", TimeSpan.FromMinutes(10), AbortToken);
+        await cache.UpsertAsync<string?>($"{prefix}null", null, TimeSpan.FromMinutes(10), AbortToken);
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await cache.RemoveByTagAsync("drop", AbortToken);
+
+        // when
+        var results = await cache.GetByPrefixAsync<string>($"{prefix}", AbortToken);
+
+        // then - only live hits (including cached null with HasValue == true) are returned; no NoValue entries
+        results.Should().HaveCount(2);
+        results[$"{prefix}live"].HasValue.Should().BeTrue();
+        results[$"{prefix}live"].Value.Should().Be("ok");
+        results[$"{prefix}null"].HasValue.Should().BeTrue();
+        results[$"{prefix}null"].IsNull.Should().BeTrue();
+        results.Should().NotContainKey($"{prefix}expired");
+        results.Should().NotContainKey($"{prefix}tagged");
+    }
 }

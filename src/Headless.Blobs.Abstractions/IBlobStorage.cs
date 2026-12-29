@@ -21,7 +21,6 @@ namespace Headless.Blobs;
 /// write a blob.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IBlobStorage : IAsyncDisposable
 {
     #region Capabilities
@@ -190,7 +189,6 @@ public interface IBlobStorage : IAsyncDisposable
     /// connections or SFTP pool slots depending on the provider.
     /// </returns>
     /// <remarks>Dispose the returned result with <c>await using</c> or in a <see langword="finally"/> block.</remarks>
-    [MustDisposeResource]
     ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
         BlobLocation location,
         CancellationToken cancellationToken = default

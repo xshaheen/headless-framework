@@ -66,16 +66,25 @@ internal sealed class AzureServiceBusTransport(
             return OperateResult.Failed(new ObjectDisposedException(nameof(AzureServiceBusTransport)));
         }
 
+        IServiceBusProducerDescriptor producer;
+        Azure.Messaging.ServiceBus.ServiceBusMessage message;
         try
         {
-            var producer = CreateProducerForMessage(transportMessage);
-            var message = AzureServiceBusMessageBuilder.Build(
+            producer = CreateProducerForMessage(transportMessage);
+            message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
                 MessageLane.Bus,
                 busOptions.Value.EnableSessions || producer.EnableSessions,
                 _timeProvider.GetUtcNow()
             );
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            return OperateResult.Permanent(new MessageSendFailedException(ex.Message, ex));
+        }
 
+        try
+        {
             var sender = clientPool.GetSender(producer.TopicPath);
             await sender.SendMessageAsync(message, cancellationToken).ConfigureAwait(false);
 

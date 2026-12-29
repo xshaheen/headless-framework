@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Tus;
 
-[PublicAPI]
 public static class SetupTusTenancy
 {
     /// <summary>Configures TUS upload tenant posture through the root Headless tenancy builder.</summary>
@@ -30,7 +29,6 @@ public static class SetupTusTenancy
 }
 
 /// <summary>Records tenant posture for Headless TUS uploads.</summary>
-[PublicAPI]
 public sealed class HeadlessTusTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>

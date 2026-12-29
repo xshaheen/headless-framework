@@ -11,7 +11,7 @@ namespace Headless.Messaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Declare a contract as <c>Message&lt;RawJson&gt;(name)</c> and consume it with <c>IConsume&lt;RawJson&gt;</c> when the
+/// Declare a topic of <see cref="RawJson"/> and consume it with <c>IConsume&lt;RawJson&gt;</c> when the
 /// producer's JSON does not fit the host's <c>MessagingOptions.JsonSerializerOptions</c>, such as a non-.NET producer
 /// on a <c>RawPayload()</c> lane that writes snake_case or a schema its own parser enforces. The serializer neither
 /// binds nor rewrites the body: <see cref="Utf8Json"/> holds the producer's bytes, escaping and whitespace included,
@@ -23,7 +23,6 @@ namespace Headless.Messaging;
 /// <see cref="Utf8Json"/> unchanged.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [JsonConverter(typeof(RawJsonConverter))]
 public sealed class RawJson
 {

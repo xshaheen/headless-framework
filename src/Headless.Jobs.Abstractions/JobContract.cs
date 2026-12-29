@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>Storage-independent identity rules for durable Jobs contracts.</summary>
-[PublicAPI]
 public static class JobContract
 {
     /// <summary>Maximum function-name length in UTF-16 code units.</summary>
@@ -244,6 +243,34 @@ public static class JobContract
             ? SafeAddOffsetStrict(storeNow, duration, durationParamName)
             : absoluteDeadlineAt?.ToUniversalTime();
 
+    /// <summary>
+    /// Returns whether <paramref name="value"/> has no leading or trailing white space, no control characters, and no
+    /// unpaired UTF-16 surrogates, so every database engine compares and stores it identically.
+    /// </summary>
+    internal static bool HasPortableCharacters(string value)
+    {
+        if (value.Length == 0 || char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1]))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (
+                char.IsControl(value[i])
+                || (
+                    char.IsSurrogate(value[i])
+                    && (!char.IsHighSurrogate(value[i]) || i + 1 == value.Length || !char.IsLowSurrogate(value[++i]))
+                )
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static string _Validate(string value, int maximumLength, string parameterName)
     {
         if (
@@ -262,21 +289,12 @@ public static class JobContract
             );
         }
 
-        for (var i = 0; i < value.Length; i++)
+        if (!HasPortableCharacters(value))
         {
-            if (
-                char.IsControl(value[i])
-                || (
-                    char.IsSurrogate(value[i])
-                    && (!char.IsHighSurrogate(value[i]) || i + 1 == value.Length || !char.IsLowSurrogate(value[++i]))
-                )
-            )
-            {
-                throw new ArgumentException(
-                    "Job contract identities cannot contain control characters or invalid Unicode.",
-                    parameterName
-                );
-            }
+            throw new ArgumentException(
+                "Job contract identities cannot contain control characters or invalid Unicode.",
+                parameterName
+            );
         }
 
         return value;

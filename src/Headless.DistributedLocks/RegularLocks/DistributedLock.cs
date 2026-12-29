@@ -158,6 +158,7 @@ public sealed class DistributedLock(
     )
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsLessThanOrEqualTo(resource.Length, _maxResourceNameLength, paramName: nameof(resource));
         options ??= new DistributedLockAcquireOptions();
         DistributedLockCoreHelpers.ValidateAcquireTimeout(options.AcquireTimeout);
@@ -303,7 +304,6 @@ public sealed class DistributedLock(
         }
 
         var timeWaitedForLock = timeProvider.GetElapsedTime(timestamp);
-        DistributedLockMetrics.LockWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
 
         if (!acquireResult.Acquired)
         {
@@ -315,13 +315,14 @@ public sealed class DistributedLock(
                 await _TryReleaseOrphanLockAsync(resource, leaseId).ConfigureAwait(false);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
+            DistributedLockMetrics.LockWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
             DistributedLockMetrics.LockFailed.Add(1, DistributedLockMetrics.ReasonContended);
 
             if (cts.IsCancellationRequested)
             {
                 logger.LogCancellationRequestedAfter(resource, leaseId, timeWaitedForLock);
-
-                cancellationToken.ThrowIfCancellationRequested();
             }
             else
             {
@@ -330,6 +331,8 @@ public sealed class DistributedLock(
 
             return null;
         }
+
+        DistributedLockMetrics.LockWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
 
         if (timeWaitedForLock > _LongLockWarningThreshold)
         {
@@ -604,6 +607,7 @@ public sealed class DistributedLock(
     internal async Task ReleaseCoreAsync(string resource, string leaseId, bool notifyWaiters)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
 
         logger.LogReleaseStarted(resource, leaseId);
@@ -624,29 +628,31 @@ public sealed class DistributedLock(
         // sustained storage unavailability. On timeout the pipeline continues in the background
         // and the storage's per-record TTL is the eventual consistency mechanism.
         bool removed;
+        var pendingRelease = _releasePipeline
+            .ExecuteAsync(
+                static async (state, ct) =>
+                {
+                    var (storage, resource, leaseId, latch) = state;
+                    var result = await storage.RemoveIfEqualAsync(resource, leaseId, ct).ConfigureAwait(false);
+
+                    if (result)
+                    {
+                        latch.Value = true;
+                    }
+
+                    return result;
+                },
+                state,
+                // Release is a terminal-state write: pass CancellationToken.None so caller
+                // cancellation cannot abandon a half-completed release and strand the lock until
+                // its TTL. Matches the reader-writer provider's release convention.
+                CancellationToken.None
+            )
+            .AsTask();
+
         try
         {
-            var lastResult = await _releasePipeline
-                .ExecuteAsync(
-                    static async (state, ct) =>
-                    {
-                        var (storage, resource, leaseId, latch) = state;
-                        var result = await storage.RemoveIfEqualAsync(resource, leaseId, ct).ConfigureAwait(false);
-
-                        if (result)
-                        {
-                            latch.Value = true;
-                        }
-
-                        return result;
-                    },
-                    state,
-                    // Release is a terminal-state write: pass CancellationToken.None so caller
-                    // cancellation cannot abandon a half-completed release and strand the lock until
-                    // its TTL. Matches the reader-writer provider's release convention.
-                    CancellationToken.None
-                )
-                .AsTask()
+            var lastResult = await pendingRelease
                 .WaitAsync(_disposeTimeout, timeProvider, CancellationToken.None)
                 .ConfigureAwait(false);
 
@@ -654,6 +660,7 @@ public sealed class DistributedLock(
         }
         catch (TimeoutException)
         {
+            DistributedLockCoreHelpers.ObserveAbandonedReleaseTask(pendingRelease, logger, resource, leaseId);
             logger.LogLockReleaseTimedOut(resource, leaseId, _disposeTimeout);
             // Background pipeline may still succeed and set observedAttemptSucceeded; treat the
             // caller's release as not-yet-confirmed so we skip the release signal (waiters will
@@ -707,6 +714,7 @@ public sealed class DistributedLock(
     )
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
 
         timeUntilExpires = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(
@@ -741,6 +749,7 @@ public sealed class DistributedLock(
     public Task<string?> GetLeaseIdAsync(string resource, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
 
         return _queryPipeline
             .ExecuteAsync(
@@ -762,6 +771,7 @@ public sealed class DistributedLock(
     public async Task<bool> IsLockedAsync(string resource, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
 
         return await _queryPipeline
             .ExecuteAsync(
@@ -783,6 +793,7 @@ public sealed class DistributedLock(
     public Task<TimeSpan?> GetExpirationAsync(string resource, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
 
         return _queryPipeline
             .ExecuteAsync(
@@ -804,6 +815,7 @@ public sealed class DistributedLock(
     )
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
 
         var leaseId = await _queryPipeline
             .ExecuteAsync(
@@ -818,7 +830,7 @@ public sealed class DistributedLock(
             return null;
         }
 
-        var ttl = await _storage.GetExpirationAsync(resource, cancellationToken).ConfigureAwait(false);
+        var ttl = await GetExpirationAsync(resource, cancellationToken).ConfigureAwait(false);
 
         return new DistributedLockInfo
         {

@@ -28,12 +28,13 @@ always enabled — the **Allocated** column is the headline metric for these all
 - **`ConsumeDispatchBenchmarks`** — full per-dispatch path via `ExecuteAsync`, parameterized by registered
   middleware count (0 / 1 / 5). Each call exercises the residual consume dispatch costs:
   - **F-2** middleware resolution (`_ResolveMiddleware`): `GetServices` + LINQ/array materialization per call.
-  - **F-14** header copy: `new MessageHeader(originHeaders)` clones the header dictionary per call.
+  - Headers: the message carries ten, as a delivered one does. The context reads them in place, so their count must not
+    move `Allocated`.
 - **`PublishDispatchBenchmarks`** — full per-publish path via `ExecuteAsync`, parameterized by middleware count
   (0 / 1 / 5) and header count (0 / 8). This isolates publish-context creation, header snapshotting, middleware
   service resolution, and delegate-chain construction without transport/storage work.
-- **`MessageHeaderBenchmarks`** — isolates **F-14**: `new MessageHeader(headers)` parameterized by header
-  count (4 / 8 / 16), so the copy cost can be read independently of the rest of the dispatch path.
+- **`MessageHeaderBenchmarks`** — isolates the header copy a publish makes: `new MessageHeader(headers)` parameterized by
+  header count (4 / 8 / 16), so it can be read independently of the rest of the publish path.
 
 ## Database scenarios
 

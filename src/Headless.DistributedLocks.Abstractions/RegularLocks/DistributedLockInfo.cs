@@ -3,7 +3,6 @@
 namespace Headless.DistributedLocks;
 
 /// <summary>Information about an active resource lock.</summary>
-[PublicAPI]
 public sealed record DistributedLockInfo
 {
     /// <summary>The resource name that is locked.</summary>

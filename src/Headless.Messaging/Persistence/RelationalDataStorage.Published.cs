@@ -139,13 +139,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
     {
         Argument.IsNotNull(request);
         request.Validate();
-
-        if (!_holdsReceived)
-        {
-            throw new NotSupportedException(
-                "An additional outbox's database holds no operator ledger, so it cannot record a published-message operation."
-            );
-        }
+        _EnsureOperatorLedger("a published-message");
 
         return await SqlAutonomousTransaction
             .RunAsync(
@@ -170,7 +164,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -214,7 +208,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -229,13 +223,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
         Argument.IsNotNullOrWhiteSpace(outbox);
         Argument.IsNotNull(applied);
         _EnsurePublishedOperationType(applied.OperationType);
-
-        if (!_holdsReceived)
-        {
-            throw new NotSupportedException(
-                "An additional outbox's database holds no operator ledger, so it cannot record a published-message operation."
-            );
-        }
+        _EnsureOperatorLedger("a published-message");
 
         var receipt = new RowOperationReceipt(
             applied.OperationId,
@@ -273,7 +261,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);

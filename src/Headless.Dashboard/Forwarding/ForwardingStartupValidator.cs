@@ -58,6 +58,8 @@ internal sealed class ForwardingStartupValidator(
         {
             config.Mode == DashboardAuthenticationMode.Host ? config.Host.ViewPolicy : null,
             config.Mode == DashboardAuthenticationMode.Host ? config.Host.OperatePolicy : null,
+            DashboardHostSession.ViewPolicyName(SetupDashboard.AuthenticationName),
+            DashboardHostSession.OperatePolicyName(SetupDashboard.AuthenticationName),
         };
 
         foreach (var module in registration.Modules)
@@ -72,7 +74,8 @@ internal sealed class ForwardingStartupValidator(
             }
         }
 
-        if (dashboardPolicies.Exists(policy => string.Equals(policy, name, StringComparison.Ordinal)))
+        // ASP.NET Core resolves authorization policy names ignoring case.
+        if (dashboardPolicies.Exists(policy => string.Equals(policy, name, StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException(
                 $"Forwarding.Policy '{name}' is also a view, operate, or payload policy of the dashboard. Name a policy that "
@@ -85,6 +88,38 @@ internal sealed class ForwardingStartupValidator(
                 $"Forwarding.Policy names the authorization policy '{name}', which the host does not register."
             );
 
+        foreach (var dashboardPolicyName in dashboardPolicies)
+        {
+            if (string.IsNullOrWhiteSpace(dashboardPolicyName))
+            {
+                continue;
+            }
+
+            var dashboardPolicy = await policies.GetPolicyAsync(dashboardPolicyName).ConfigureAwait(false);
+
+            if (ReferenceEquals(policy, dashboardPolicy))
+            {
+                throw new InvalidOperationException(
+                    $"Forwarding.Policy '{name}' resolves to the same policy instance as '{dashboardPolicyName}', "
+                        + "which is a view, operate, or payload policy of the dashboard. Name a dedicated policy that "
+                        + "admits only the deployment's service identity."
+                );
+            }
+        }
+
+        if (
+            config.Mode == DashboardAuthenticationMode.Host
+            && DashboardHostAuthorization.HostPolicyName(config.Host, operate: false) is null
+            && ReferenceEquals(policy, await policies.GetDefaultPolicyAsync().ConfigureAwait(false))
+        )
+        {
+            throw new InvalidOperationException(
+                $"Forwarding.Policy '{name}' is the host's default authorization policy, which the dashboard uses for "
+                    + "viewers when Host.ViewPolicy is unset. Name a dedicated policy that admits only the deployment's "
+                    + "service identity."
+            );
+        }
+
         // Without its own schemes the policy would judge whatever the request's default authentication signed in,
         // such as an operator's cookie, and the forwarding scheme itself would evaluate the policy forever.
         if (policy.AuthenticationSchemes.Count == 0)
@@ -95,11 +130,26 @@ internal sealed class ForwardingStartupValidator(
             );
         }
 
-        if (policy.AuthenticationSchemes.Contains(ForwardingProtocol.Scheme, StringComparer.Ordinal))
+        if (policy.AuthenticationSchemes.Contains(ForwardingProtocol.Scheme, StringComparer.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
                 $"Forwarding.Policy '{name}' authenticates through the '{ForwardingProtocol.Scheme}' scheme, which "
                     + "evaluates that policy. Name the host's own service-identity scheme instead."
+            );
+        }
+
+        var dashboardAuthScheme = SetupDashboard.AuthenticationName;
+        var dashboardSessionScheme = DashboardHostSession.SchemeName(SetupDashboard.AuthenticationName);
+
+        if (
+            policy.AuthenticationSchemes.Contains(dashboardAuthScheme, StringComparer.OrdinalIgnoreCase)
+            || policy.AuthenticationSchemes.Contains(dashboardSessionScheme, StringComparer.OrdinalIgnoreCase)
+        )
+        {
+            throw new InvalidOperationException(
+                $"Forwarding.Policy '{name}' authenticates through a dashboard scheme ('{dashboardAuthScheme}' or "
+                    + $"'{dashboardSessionScheme}'), which admits browser users. Name the host's own service-identity "
+                    + "scheme instead."
             );
         }
     }

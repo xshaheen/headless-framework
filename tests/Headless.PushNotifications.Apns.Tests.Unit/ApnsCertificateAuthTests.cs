@@ -241,7 +241,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
         // when
         var typed = provider.GetRequiredService<IApnsPushNotificationService>();
         var shared = provider.GetRequiredService<IPushNotificationService>();
-        await shared.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
+        _ = await shared.SendToDeviceAsync(_DeviceToken, PushNotificationRequests.Valid(), AbortToken);
 
         // then
         typed.Should().BeSameAs(shared);

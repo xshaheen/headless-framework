@@ -16,7 +16,6 @@ namespace Headless.Sql;
 /// Both overloads also contribute the <c>sql-sqlserver</c> readiness health check, which runs <c>SELECT 1</c> on a new
 /// connection each time health is checked. Remove it with <c>services.RemoveHealthChecks(...)</c>.
 /// </remarks>
-[PublicAPI]
 public static class SetupSqlSqlServer
 {
     extension(IServiceCollection services)

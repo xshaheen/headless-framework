@@ -48,7 +48,6 @@ namespace Headless.Messaging;
 /// </code>
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IConsumeBatch<TMessage>
     where TMessage : class
 {

@@ -12,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Cloudflare;
 
 /// <summary>Registers the Cloudflare proxy and adds it to the request pipeline.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",
@@ -160,7 +159,6 @@ public static class SetupCloudflareProxy
 }
 
 /// <summary>Registers <see cref="ICloudflareIpLocation"/> backed by the visitor location Cloudflare verified.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

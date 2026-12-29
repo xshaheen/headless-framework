@@ -5,7 +5,6 @@ using System.ComponentModel.DataAnnotations.Schema;
 namespace Headless.Primitives;
 
 /// <summary>A lightweight geographic location identified solely by its latitude and longitude.</summary>
-[PublicAPI]
 [ComplexType]
 public sealed class GeoCoordinate : IEquatable<GeoCoordinate>
 {

@@ -20,7 +20,6 @@ namespace Headless.Api;
 /// <see cref="TenantIdentifierSourceResult.Invalid"/>, which rejects the request immediately with the
 /// catalog's invalid-identifier outcome before any store call.
 /// </remarks>
-[PublicAPI]
 public interface ITenantIdentifierSource
 {
     /// <summary>Reads a raw tenant identifier from the current request, if present.</summary>

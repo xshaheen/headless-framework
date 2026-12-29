@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -9,6 +9,6 @@ namespace Headless.OpenApi;
 /// </summary>
 public sealed class UnauthorizedProblemDetails : HeadlessProblemDetails
 {
-    /// <summary>The stable descriptor identifying why authentication failed, when one was supplied.</summary>
-    public ErrorDescriptor? Error { get; init; }
+    /// <summary>The stable error identifying why authentication failed.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

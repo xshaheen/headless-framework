@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 
 /// <summary>Which rows <see cref="IMonitoringApi.GetCorrelatedMessagesAsync"/> reads.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageTraceQuery
 {
     /// <summary>
@@ -27,7 +26,6 @@ public sealed record MessageTraceQuery
 /// by storage identifier.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageTraceResult
 {
     /// <summary>Gets the published rows, at most <see cref="MessageTraceQuery.Limit"/> plus one.</summary>
@@ -47,7 +45,6 @@ public sealed record MessageTraceResult
 /// <see cref="StorageId"/>, because one message delivered to several consumers, or replayed, has one row per delivery.
 /// This record grows by <see langword="init"/> members.
 /// </remarks>
-[PublicAPI]
 public sealed record MessageTraceRow
 {
     /// <summary>Gets the internal storage row identifier.</summary>
@@ -64,7 +61,7 @@ public sealed record MessageTraceRow
 
     /// <summary>
     /// Gets the causation id the message carries (<see cref="Headers.CausationId"/>), or <see langword="null"/> when it
-    /// has none or one longer than the store keeps.
+    /// has none or one the store cannot keep in its column.
     /// </summary>
     public string? CausationId { get; init; }
 

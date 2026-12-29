@@ -15,17 +15,18 @@ namespace Headless.Features;
 public interface IFeatureValueRecordRepository
 {
     /// <summary>
-    /// Finds the single feature value record for the given feature <paramref name="name"/> and optional provider
-    /// scope, or returns <see langword="null"/> when absent.
+    /// Finds the single feature value record for the given feature <paramref name="name"/>,
+    /// <paramref name="providerName"/>, and optional <paramref name="providerKey"/>, or returns <see langword="null"/>
+    /// when absent.
     /// </summary>
     /// <param name="name">The feature name to look up.</param>
-    /// <param name="providerName">The value provider name to match, or <see langword="null"/> to match any.</param>
+    /// <param name="providerName">The value provider name to match.</param>
     /// <param name="providerKey">The provider-specific scope key to match, or <see langword="null"/> for provider-global values.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The matching <see cref="FeatureValueRecord"/>, or <see langword="null"/> when not found.</returns>
     Task<FeatureValueRecord?> FindAsync(
         string name,
-        string? providerName,
+        string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     );

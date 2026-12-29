@@ -60,7 +60,9 @@ internal sealed class DistributedLockCacheFactoryLockProvider(
     {
         // The instance name keeps two caches that hold the same key on separate locks: they store separate entries,
         // and a factory of one cache that reads the other under the same key would otherwise wait on its own lock.
-        var qualified = $"{cacheName}:{key}";
+        // Length-prefixing cacheName makes the boundary unambiguous when cacheName contains ':' and keeps readable
+        // resources (which start with a digit) disjoint from the "sha256:" digest form.
+        var qualified = string.Create(CultureInfo.InvariantCulture, $"{cacheName.Length}:{cacheName}:{key}");
 
         if (resourcePrefix.Length + qualified.Length <= MaxReadableResourceLength)
         {

@@ -14,7 +14,6 @@ namespace Headless.MultiTenancy;
 /// The id is checked, never encoded or normalized: a rewritten id could become another tenant's id. A feature
 /// that reserves further names inside its own layout checks those itself.
 /// </remarks>
-[PublicAPI]
 public static partial class TenantStorageSegment
 {
     /// <summary>Whether <paramref name="tenantId"/> can be used as one storage path segment.</summary>

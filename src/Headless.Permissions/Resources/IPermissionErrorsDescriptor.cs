@@ -5,27 +5,27 @@ using Headless.Primitives;
 namespace Headless.Permissions.Resources;
 
 /// <summary>
-/// Produces localized <see cref="ErrorDescriptor"/> instances for permission-related conflict errors.
+/// Produces localized <see cref="ConflictError"/> instances for permission-related conflict errors.
 /// Replace the default implementation via DI to customize error codes or messages.
 /// </summary>
 public interface IPermissionErrorsDescriptor
 {
-    ErrorDescriptor SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames);
+    ConflictError SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames);
 
-    ErrorDescriptor SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames);
+    ConflictError SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames);
 
-    ErrorDescriptor ProviderNotDefinedForSomePermissions(
+    ConflictError ProviderNotDefinedForSomePermissions(
         IReadOnlyCollection<string> permissionNames,
         string providerName
     );
 
-    ErrorDescriptor PermissionIsNotDefined(string permissionName);
+    ConflictError PermissionIsNotDefined(string permissionName);
 
-    ErrorDescriptor PermissionDisabled(string permissionName);
+    ConflictError PermissionDisabled(string permissionName);
 
-    ErrorDescriptor PermissionsProviderNotFound(string providerName);
+    ConflictError PermissionsProviderNotFound(string providerName);
 
-    ErrorDescriptor PermissionProviderNotDefined(string permissionName, string providerName);
+    ConflictError PermissionProviderNotDefined(string permissionName, string providerName);
 
     /// <summary>
     /// Returns the error for a versioned write whose grants changed after the caller read their version.
@@ -33,19 +33,19 @@ public interface IPermissionErrorsDescriptor
     /// <param name="providerName">The grant provider name the write targeted.</param>
     /// <returns>An error with the code <c>g:permission_version_mismatch</c>.</returns>
     /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
-    ErrorDescriptor VersionMismatch(string providerName) =>
+    ConflictError VersionMismatch(string providerName) =>
         DefaultPermissionErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
 internal sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescriptor
 {
-    public ErrorDescriptor SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames) =>
+    public ConflictError SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames) =>
         PermissionErrors.PermissionSomeNotDefined().WithParam("permissionNames", permissionNames);
 
-    public ErrorDescriptor SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames) =>
+    public ConflictError SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames) =>
         PermissionErrors.PermissionSomeDisabled().WithParam("permissionNames", permissionNames);
 
-    public ErrorDescriptor ProviderNotDefinedForSomePermissions(
+    public ConflictError ProviderNotDefinedForSomePermissions(
         IReadOnlyCollection<string> permissionNames,
         string providerName
     )
@@ -58,22 +58,22 @@ internal sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescr
             .WithParam("providerName", providerName);
     }
 
-    public ErrorDescriptor PermissionIsNotDefined(string permissionName) =>
+    public ConflictError PermissionIsNotDefined(string permissionName) =>
         PermissionErrors.PermissionNotDefined(permissionName, formatCulture: CultureInfo.InvariantCulture);
 
-    public ErrorDescriptor PermissionDisabled(string permissionName) =>
+    public ConflictError PermissionDisabled(string permissionName) =>
         PermissionErrors.PermissionDisabled(permissionName, formatCulture: CultureInfo.InvariantCulture);
 
-    public ErrorDescriptor PermissionsProviderNotFound(string providerName) =>
+    public ConflictError PermissionsProviderNotFound(string providerName) =>
         PermissionErrors.PermissionProviderNotFound(providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
+    public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
-    internal static ErrorDescriptor CreateVersionMismatch(string providerName) =>
+    internal static ConflictError CreateVersionMismatch(string providerName) =>
         PermissionErrors.PermissionVersionMismatch().WithParam("providerName", providerName);
 
-    public ErrorDescriptor PermissionProviderNotDefined(string permissionName, string providerName) =>
+    public ConflictError PermissionProviderNotDefined(string permissionName, string providerName) =>
         PermissionErrors.PermissionProviderNotAllowed(
             permissionName,
             providerName,

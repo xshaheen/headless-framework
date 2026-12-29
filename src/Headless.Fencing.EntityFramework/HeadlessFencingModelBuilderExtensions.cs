@@ -10,7 +10,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Maps a lease kept as columns on an entity's own row, and the database clock its candidate queries use.</summary>
-[PublicAPI]
 public static class HeadlessFencingModelBuilderExtensions
 {
     // Marks a complex property HasRowLease mapped, so the descriptor refuses a lease mapped by hand with other types.

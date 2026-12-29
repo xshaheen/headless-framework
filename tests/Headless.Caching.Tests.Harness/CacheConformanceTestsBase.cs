@@ -9,6 +9,9 @@ namespace Tests;
 
 public abstract class CacheConformanceTestsBase : TestBase
 {
+    private static readonly CacheEntry<int, CacheConformanceObject> _Orders = new("typed:orders");
+    private static readonly CacheEntry<CacheConformanceObject> _Latest = new("typed-latest");
+
     protected abstract ICache CreateCache(string keyPrefix);
 
     protected virtual ValueTask ResetAsync()
@@ -37,6 +40,47 @@ public abstract class CacheConformanceTestsBase : TestBase
     {
         return Task.CompletedTask;
     }
+
+    #region Typed keys
+
+    [Fact]
+    public virtual async Task should_reach_the_same_entry_by_its_typed_key_and_its_string()
+    {
+        // given
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var duration = TimeSpan.FromMinutes(5);
+        var first = new CacheConformanceObject(Guid.NewGuid(), "first");
+        var second = new CacheConformanceObject(Guid.NewGuid(), "second");
+
+        // when
+        var added = await cache.GetOrAddAsync(
+            _Orders,
+            7,
+            _ => new ValueTask<CacheConformanceObject?>(first),
+            new CacheEntryOptions { Duration = duration },
+            AbortToken
+        );
+        await cache.UpsertAsync("typed-latest", second, duration, AbortToken);
+
+        // then
+        added.Value.Should().Be(first);
+        (await cache.GetAsync<CacheConformanceObject>("typed:orders:7", AbortToken)).Value.Should().Be(first);
+        (await cache.GetAsync(_Orders, 7, AbortToken)).Value.Should().Be(first);
+        (await cache.GetAsync(_Latest, AbortToken)).Value.Should().Be(second);
+
+        // and a set of keys comes back under the keys the caller gave
+        await cache.UpsertAsync(_Orders, 8, second, duration, AbortToken);
+        var found = await cache.GetAllAsync(_Orders, [7, 8], AbortToken);
+        found[7].Value.Should().Be(first);
+        found[8].Value.Should().Be(second);
+
+        (await cache.RemoveAsync(_Orders, 7, AbortToken)).Should().BeTrue();
+        (await cache.ExistsAsync("typed:orders:7", AbortToken)).Should().BeFalse();
+        (await cache.ExistsAsync(_Orders, 8, AbortToken)).Should().BeTrue();
+    }
+
+    #endregion
 
     #region Events (cross-provider contract)
 
@@ -2400,6 +2444,31 @@ public abstract class CacheConformanceTestsBase : TestBase
     }
 
     #endregion
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public async Task should_reject_non_finite_double_values_on_numeric_mutations(double invalidValue)
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+
+        await FluentActions
+            .Awaiting(async () => await cache.IncrementAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await cache.SetIfHigherAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await cache.SetIfLowerAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+    }
 
     protected sealed record CacheConformanceObject(Guid Id, string Name);
 }

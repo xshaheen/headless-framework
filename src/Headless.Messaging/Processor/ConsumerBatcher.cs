@@ -251,9 +251,10 @@ internal sealed class ConsumerBatcher
     private bool _Buffer(ConsumerBuffer consumer, MediumMessage message, ConsumerExecutorDescriptor descriptor)
     {
         var key = new GroupKey(descriptor, TenantContextScope.ResolveTenantId(message.Origin.Headers, _logger));
-        var halfOpen = _circuitBreaker?.GetState(descriptor.CircuitBreakerKey) is CircuitBreakerState.HalfOpen;
+        var halfOpen = _circuitBreaker?.HoldsHalfOpenProbe(descriptor.CircuitBreakerKey, message.ProbeEpoch) == true;
         var row = new WaitingRow(message);
         WaitingRow? replaced = null;
+        WaitingRow? dropped = null;
         List<ClosedBatch>? starts;
         lock (consumer.Sync)
         {
@@ -289,17 +290,40 @@ internal sealed class ConsumerBatcher
                     );
                 }
 
-                // A row whose hold on the pickup failed can be claimed by this host's own pickup while its first
-                // delivery still waits here unleased. The claimed copy replaces it: one batch never holds a row twice,
-                // which the store refuses for the whole batch, and the unleased copy could not lease the row anyway.
-                var index =
-                    message.Lease.State is RowLeaseState.Active
-                        ? group.Rows.FindIndex(waiting => waiting.Message.StorageId == message.StorageId)
-                        : -1;
+                // One batch never holds a row twice, which the store refuses for the whole batch. A row whose hold on
+                // the pickup failed can be claimed while its first delivery waits here unleased, or a delayed first
+                // delivery or older claim can arrive after a newer claim is already buffered. Replace the held copy
+                // only when the incoming copy holds an active lease newer than it; otherwise drop the incoming copy
+                // and return its room and probe.
+                var index = -1;
+                for (var i = 0; i < group.Rows.Count; i++)
+                {
+                    if (group.Rows[i].Message.StorageId == message.StorageId)
+                    {
+                        index = i;
+                        break;
+                    }
+                }
+
                 if (index >= 0)
                 {
-                    replaced = group.Rows[index];
-                    group.Rows[index] = row;
+                    var existing = group.Rows[index];
+                    if (
+                        message.Lease.State is RowLeaseState.Active
+                        && (
+                            existing.Message.Lease.State is not RowLeaseState.Active
+                            || message.Lease.Generation > existing.Message.Lease.Generation
+                        )
+                    )
+                    {
+                        replaced = existing;
+                        group.Rows[index] = row;
+                    }
+                    else
+                    {
+                        dropped = row;
+                    }
+
                     consumer.Buffered--;
                 }
                 else
@@ -318,14 +342,18 @@ internal sealed class ConsumerBatcher
                 _waiting.Forget(replaced);
             }
 
-            _waiting.Add(row);
+            if (dropped is null)
+            {
+                _waiting.Add(row);
+            }
+
             starts = _PumpLocked(consumer);
         }
 
-        if (replaced is not null)
+        if ((replaced ?? dropped) is { } discarded)
         {
             consumer.Room.Release();
-            _ReleaseProbe(descriptor, replaced.Message);
+            _ReleaseProbe(descriptor, discarded.Message);
         }
 
         _Start(starts);
@@ -665,14 +693,20 @@ internal sealed class ConsumerBatcher
             catch (OperationCanceledException) when (_abort.IsCancellationRequested)
             {
                 // The deadline passed: every row the attempt did not settle falls due now, its lease let go if it
-                // holds one, fenced so a row another attempt took since is left alone.
-                await _PutBackAsync(descriptor, messages, TimeSpan.Zero).ConfigureAwait(false);
+                // holds one, fenced so a row another attempt took since is left alone. The executor already released
+                // every row's half-open probe in its own finally, so only the store put-back runs here.
+                await _DeferAsync(messages, TimeSpan.Zero, descriptor).ConfigureAwait(false);
             }
         }
 #pragma warning disable CA1031 // The slot outlives one batch: a fault here must not strand the batches waiting behind it.
         catch (Exception exception)
 #pragma warning restore CA1031
         {
+            foreach (var message in messages)
+            {
+                _ReleaseProbe(descriptor, message);
+            }
+
             _logger.ConsumeBatchDispatchFailed(exception, messages.Length, descriptor.ResolvedConsumerIdentity);
         }
         finally
@@ -753,7 +787,10 @@ internal sealed class ConsumerBatcher
     /// <summary>Gives back the half-open probe a message carried when it leaves without reaching the executor.</summary>
     private void _ReleaseProbe(ConsumerExecutorDescriptor descriptor, MediumMessage message)
     {
-        _circuitBreaker?.ReleaseHalfOpenProbe(descriptor.CircuitBreakerKey, message.ProbeEpoch);
+        if (_circuitBreaker is not null && message.TryClaimProbeRelease(out var epoch))
+        {
+            _circuitBreaker.ReleaseHalfOpenProbe(descriptor.CircuitBreakerKey, epoch);
+        }
     }
 
     /// <summary>A batch's grouping: one consumer descriptor (consumer and message type) and one tenant.</summary>

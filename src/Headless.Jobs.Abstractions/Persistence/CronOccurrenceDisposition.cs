@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// write the identical string <c>"Cron definition updated"</c> yet owe opposite answers, so string equality cannot
 /// express the rule and neither the compiler nor the schema can enforce it.
 /// </remarks>
-[PublicAPI]
 public enum CronOccurrenceDisposition
 {
     /// <summary>

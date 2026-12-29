@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public static class CashInOrderStatuses
 {
     public const string Paid = "paid";

@@ -11,7 +11,6 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerAuthenticationFixture
     : HeadlessSqlServerFixture,
@@ -24,6 +23,16 @@ public sealed class SqlServerAuthenticationFixture
     {
         await base.InitializeAsync();
         await CreateDatabaseAsync(DerivedDatabaseName("other"), CancellationToken.None);
+    }
+
+    public async Task RunUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await factory.RunAsync(connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>

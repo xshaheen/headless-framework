@@ -3,6 +3,7 @@
 using System.Data;
 using System.Data.Common;
 using Headless.Checks;
+using Headless.Internal;
 
 namespace Headless.DistributedLocks;
 
@@ -38,7 +39,8 @@ internal abstract class DatabaseConnection : IAsyncDisposable
         InnerConnection = Argument.IsNotNull(connection);
         IsExternallyOwned = isExternallyOwned;
         TimeProvider = Argument.IsNotNull(timeProvider);
-        ConnectionMonitor = new ConnectionMonitor(this, TimeProvider, monitoringCommandTimeoutSeconds);
+        CommandTimeoutSeconds = Argument.IsPositive(monitoringCommandTimeoutSeconds);
+        ConnectionMonitor = new ConnectionMonitor(this, TimeProvider, CommandTimeoutSeconds);
     }
 
     /// <summary>
@@ -68,6 +70,9 @@ internal abstract class DatabaseConnection : IAsyncDisposable
     {
         _transaction = transaction;
     }
+
+    /// <summary>The configured per-command timeout in whole seconds applied to commands created on this connection.</summary>
+    internal int CommandTimeoutSeconds { get; }
 
     /// <summary>The connection-death monitor and keepalive worker attached to this connection.</summary>
     internal ConnectionMonitor ConnectionMonitor { get; }
@@ -121,6 +126,7 @@ internal abstract class DatabaseConnection : IAsyncDisposable
         }
 
         command.Transaction = _transaction;
+        command.CommandTimeout = CommandTimeoutSeconds;
 
         return new DatabaseCommand(command, this);
     }
@@ -153,7 +159,12 @@ internal abstract class DatabaseConnection : IAsyncDisposable
     {
         try
         {
-            await InnerConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            // The lock outlives the caller's scope and shares this connection with other holders, so it must not join it.
+            await AmbientTransaction
+                .RunSuppressedAsync((InnerConnection, cancellationToken), static state =>
+                    state.InnerConnection.OpenAsync(state.cancellationToken)
+                )
+                .ConfigureAwait(false);
         }
         // some providers (for example Oracle) throw a provider-specific exception instead of OCE on cancel
         catch (Exception exception)

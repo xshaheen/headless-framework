@@ -7,9 +7,22 @@ namespace Headless.Tus;
 public sealed partial class TusFileSystemStore
 {
     /// <inheritdoc />
-    public Task SetExpirationAsync(string fileId, DateTimeOffset expires, CancellationToken cancellationToken)
+    public async Task SetExpirationAsync(string fileId, DateTimeOffset expires, CancellationToken cancellationToken)
     {
-        return _Current().SetExpirationAsync(fileId, expires, cancellationToken);
+        if (!await _fileIdProvider.ValidateId(fileId).ConfigureAwait(false))
+        {
+            throw new tusdotnet.Models.TusStoreException($"Invalid TUS file id: '{fileId}'.");
+        }
+
+        var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
+
+        if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        await store.SetExpirationAsync(fileId, expires, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -23,7 +36,15 @@ public sealed partial class TusFileSystemStore
             return null;
         }
 
-        return await _StoreFor(folder).GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await _StoreFor(folder).GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            // Tenant folders appear on the first write. A lookup before then has no expiration to return.
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -92,14 +113,12 @@ public sealed partial class TusFileSystemStore
     /// <summary>Every byte of the declared length is received, and none of them still awaits its checksum.</summary>
     private async Task<bool> _IsFinishedAsync(string folder, string fileId, CancellationToken cancellationToken)
     {
-        var store = _StoreFor(folder);
-
-        if (await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false) is not { } length)
+        if (await _GetUploadLengthAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is not { } length)
         {
             return false;
         }
 
-        var stored = await store.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var stored = await _StoreFor(folder).GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
 
         return length == await _ReadOffsetAsync(folder, fileId, stored, cancellationToken).ConfigureAwait(false);
     }
@@ -163,6 +182,6 @@ public sealed partial class TusFileSystemStore
 
         // Half-created: tusdotnet writes the data file, then the length, the metadata, and the expiration, so a
         // crash in between leaves an upload no request can resume and no expiration removes.
-        return new DateTimeOffset(data.LastWriteTimeUtc, TimeSpan.Zero) + _options.OrphanGracePeriod < now;
+        return now - new DateTimeOffset(data.LastWriteTimeUtc, TimeSpan.Zero) > _options.OrphanGracePeriod;
     }
 }

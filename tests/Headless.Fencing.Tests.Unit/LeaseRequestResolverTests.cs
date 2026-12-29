@@ -289,15 +289,13 @@ public sealed class LeaseRequestResolverTests : TestBase
     {
         var context = new FencingTestContext();
 
-        context
-            .Resolver.Invoking(r => r.ValidateDuration(TimeSpan.FromMilliseconds(999)))
-            .Should()
-            .Throw<ArgumentOutOfRangeException>();
-        context
-            .Resolver.Invoking(r => r.ValidateDuration(TimeSpan.FromDays(1) + TimeSpan.FromTicks(1)))
-            .Should()
-            .Throw<ArgumentOutOfRangeException>();
-        context.Resolver.Invoking(r => r.ValidateDuration(TimeSpan.Zero)).Should().Throw<ArgumentOutOfRangeException>();
+        var tooShort = () => context.Resolver.ValidateDuration(TimeSpan.FromMilliseconds(999));
+        var tooLong = () => context.Resolver.ValidateDuration(TimeSpan.FromDays(1) + TimeSpan.FromTicks(1));
+        var zero = () => context.Resolver.ValidateDuration(TimeSpan.Zero);
+
+        tooShort.Should().Throw<ArgumentOutOfRangeException>();
+        tooLong.Should().Throw<ArgumentOutOfRangeException>();
+        zero.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]

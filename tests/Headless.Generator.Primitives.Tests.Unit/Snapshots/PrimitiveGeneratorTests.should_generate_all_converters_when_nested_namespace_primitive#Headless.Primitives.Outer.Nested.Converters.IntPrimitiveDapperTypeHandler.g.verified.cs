@@ -10,29 +10,28 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives.Outer.Nested;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Outer.Nested.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "IntPrimitive"/></summary>
-public sealed class IntPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<IntPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.Outer.Nested.IntPrimitive"/></summary>
+public sealed class IntPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.Outer.Nested.IntPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, IntPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.Outer.Nested.IntPrimitive value)
     {
         parameter.Value = (int)value;
     }
 
-    public override IntPrimitive Parse(object value)
+    public override global::Headless.Primitives.Outer.Nested.IntPrimitive Parse(object value)
     {
         return value switch
         {
-            byte byteValue => new IntPrimitive(byteValue),
-            int intValue => new IntPrimitive(intValue),
-            short shortValue => new IntPrimitive(shortValue),
-            long longValue and <= int.MaxValue and >= int.MinValue => new IntPrimitive((int)longValue),
-            decimal decimalValue and <= int.MaxValue and >= int.MinValue => new IntPrimitive((int)decimalValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && int.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new IntPrimitive(result),
+            byte byteValue => new global::Headless.Primitives.Outer.Nested.IntPrimitive(byteValue),
+            int intValue => new global::Headless.Primitives.Outer.Nested.IntPrimitive(intValue),
+            short shortValue => new global::Headless.Primitives.Outer.Nested.IntPrimitive(shortValue),
+            long longValue and <= int.MaxValue and >= int.MinValue => new global::Headless.Primitives.Outer.Nested.IntPrimitive((int)longValue),
+            decimal decimalValue and <= int.MaxValue and >= int.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.Outer.Nested.IntPrimitive((int)decimalValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && int.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.Outer.Nested.IntPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to IntPrimitive"),
         };
     }

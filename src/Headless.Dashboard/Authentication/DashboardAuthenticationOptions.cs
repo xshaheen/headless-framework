@@ -12,7 +12,6 @@ namespace Headless.Dashboard;
 /// A chosen <see cref="Mode"/> and the credentials it needs are enforced by the internal FluentValidation validator
 /// registered in the options pipeline with validation on start by every <c>AddDashboardAuthentication</c> overload.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
 public sealed class DashboardAuthenticationOptions
 {
@@ -86,6 +85,13 @@ internal sealed class DashboardAuthenticationOptionsValidator : AbstractValidato
             .When(x => x.Mode == DashboardAuthenticationMode.Basic)
             .WithMessage("BasicCredentials is required for Basic authentication mode");
 
+        RuleFor(x => x.BasicCredentials)
+            .Must(_IsValidBasicCredentials)
+            .When(x => x.Mode == DashboardAuthenticationMode.Basic && !string.IsNullOrEmpty(x.BasicCredentials))
+            .WithMessage(
+                "BasicCredentials must be Base64-encoded UTF-8 in 'username:password' form with a non-empty username."
+            );
+
         RuleFor(x => x.ApiKey)
             .NotEmpty()
             .When(x => x.Mode == DashboardAuthenticationMode.ApiKey)
@@ -95,5 +101,28 @@ internal sealed class DashboardAuthenticationOptionsValidator : AbstractValidato
             .NotNull()
             .SetValidator(new DashboardHostAuthenticationOptionsValidator())
             .When(x => x.Mode == DashboardAuthenticationMode.Host);
+    }
+
+    private static bool _IsValidBasicCredentials(string? credentials)
+    {
+        if (string.IsNullOrEmpty(credentials))
+        {
+            return false;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(credentials);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        var decoded = Encoding.UTF8.GetString(bytes);
+        var separator = decoded.IndexOf(':', StringComparison.Ordinal);
+
+        return separator > 0;
     }
 }

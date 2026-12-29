@@ -90,13 +90,9 @@ internal sealed class StatusCodesRewriterMiddleware(IProblemDetailsCreator probl
             StatusCodes.Status401Unauthorized => problemDetailsCreator.Unauthorized(),
             StatusCodes.Status403Forbidden => problemDetailsCreator.Forbidden(),
             StatusCodes.Status404NotFound => problemDetailsCreator.EndpointNotFound(),
-            // A body over a size limit that a component answered itself (Kestrel's limit read by a Minimal API form
-            // binding): without this, ASP.NET Core's default writer titles it in its own wording, unlike the 413 the
-            // exception handler writes for the same body.
-            StatusCodes.Status413PayloadTooLarge => _Normalized(StatusCodes.Status413PayloadTooLarge),
-            // Everything else keeps the title and type ASP.NET Core gives its status; the problem-details service adds
-            // the framework's fields when it writes.
-            var statusCode => new ProblemDetails { Status = statusCode },
+            // Normalize before writing so Headless kebab-case titles/types/details (408, 412, 413, 428, 501, etc.)
+            // win over ASP.NET Core's DefaultProblemDetailsWriter Title Case defaults and cover minimal hosts too.
+            var statusCode => _Normalized(statusCode),
         };
 
         // WriteAsync assigns the status code it is handed before writing; the status already matches the one

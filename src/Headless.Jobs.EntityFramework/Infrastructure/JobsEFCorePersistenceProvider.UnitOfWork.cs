@@ -13,19 +13,31 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 {
     void ICoordinatedJobWriter<TTimeJob, TCronJob>.ValidateContext(
         IRelationalUnitOfWorkResource relationalResource,
-        bool requireSavepoints
-    ) => _ValidateRelationalResource(relationalResource, requireSavepoints);
+        CoordinatedContextValidation validation
+    ) => _ValidateRelationalResource(relationalResource, validation);
 
     private void _ValidateRelationalResource(
         IRelationalUnitOfWorkResource relationalResource,
-        bool requireSavepoints = false
+        CoordinatedContextValidation validation = CoordinatedContextValidation.None
     )
     {
         using var context = _CreateCoordinatedContext(relationalResource);
-        if (requireSavepoints)
+        switch (validation)
         {
-            _RequireKeyedSavepoints(context);
-            JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
+            case CoordinatedContextValidation.Keyed:
+                _RequireKeyedSavepoints(context);
+                JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
+                break;
+
+            case CoordinatedContextValidation.Idempotency:
+                _RequireKeyedSavepoints(context);
+                JobsIdempotencyModelConfiguration.ValidateOrdinalScope(context);
+                break;
+
+            case CoordinatedContextValidation.Signal:
+                _RequireSavepoints(context, "workflow signal write");
+                _ValidateSignalModelOrdinalIfSupported(context);
+                break;
         }
     }
 
@@ -33,7 +45,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         var connection = relationalResource.Connection;
         var transaction = relationalResource.Transaction;
-        if (connection.State != ConnectionState.Open || !ReferenceEquals(transaction.Connection, connection))
+        if (
+            connection.State != ConnectionState.Open
+            || !ReferenceEquals(transaction.Connection, connection)
+            || relationalResource.IsTransactionCompleted
+        )
         {
             throw new InvalidOperationException(
                 "Atomic Jobs enlistment requires the exact live, open caller connection and its active transaction."
@@ -73,15 +89,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             throw new NotSupportedException("Coordinated keyed Jobs writes require PostgreSQL or SQL Server.");
         }
 
+        _RequireSavepoints(context, "keyed Jobs write");
+    }
+
+    private static void _RequireSavepoints(TDbContext context, string operationLabel)
+    {
         if (context.Database.CurrentTransaction?.SupportsSavepoints != true)
         {
             throw new NotSupportedException(
-                "Coordinated keyed Jobs writes require operation savepoints. No keyed write was attempted; use a transaction configuration that supports savepoints."
+                $"The {operationLabel} requires operation savepoints. No write was attempted; use a transaction configuration that supports savepoints."
             );
         }
     }
 
-    async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteKeyedTimeJobAsync(
+    async Task<KeyedJobWriteResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteKeyedTimeJobAsync(
         JobKey key,
         TTimeJob job,
         long? expectedGeneration,
@@ -90,14 +111,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
-        var result = await _WithSavepointAsync(
+        _RequireKeyedSavepoints(context);
+        var writeResult = await _WithSavepointAsync(
                 context,
                 "keyed Jobs operation",
                 () => _ScheduleKeyedAsync(context, key, job, expectedGeneration, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return result with { IsProvisional = true };
+        return writeResult with { Result = writeResult.Result with { IsProvisional = true } };
     }
 
     async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.CancelKeyedTimeJobAsync(
@@ -109,6 +131,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
+        _RequireKeyedSavepoints(context);
         var result = await _WithSavepointAsync(
                 context,
                 "keyed Jobs operation",
@@ -129,6 +152,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
+        _RequireKeyedSavepoints(context);
         var result = await _WithSavepointAsync(
                 context,
                 "idempotent Jobs enqueue",
@@ -151,7 +175,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             return await _WithSavepointAsync(
                     context,
-                    "coordinated Jobs write",
+                    "workflow signal write",
                     () =>
                         _SendWorkflowSignalCoreAsync(
                             context,
@@ -167,7 +191,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             return await _WithSavepointAsync(
                     context,
-                    "coordinated Jobs write",
+                    "workflow signal write",
                     () =>
                         _SendWorkflowSignalCoreAsync(
                             context,
@@ -189,7 +213,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var transaction = context.Database.CurrentTransaction!;
-        _RequireKeyedSavepoints(context);
+        _RequireSavepoints(context, operationLabel);
 
         var savepoint = "jobs_" + Guid.NewGuid().ToString("N")[..24];
         // SaveChanges' automatic savepoint starts after any preceding ExecuteUpdate. Protect the entire kernel.

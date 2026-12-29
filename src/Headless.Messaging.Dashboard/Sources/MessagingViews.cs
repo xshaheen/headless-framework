@@ -36,6 +36,10 @@ internal static class MessagingViews
     /// <summary>A node serving the module, with its node name as the id; its retry back-pressure lives in its memory.</summary>
     public const string NodeKind = "node";
 
+    /// <summary>A consumer's object id: <c>{node}~{consumer}</c>. A node name never holds a <c>~</c>.</summary>
+    public static string ConsumerId(string node, string consumer) =>
+        node + MessagingObjectId.Separator.ToString() + consumer;
+
     public static string CircuitId(string node, string circuitKey) =>
         node + MessagingObjectId.Separator.ToString() + circuitKey;
 
@@ -321,6 +325,48 @@ internal static class MessagingViews
         return null;
     }
 
+    /// <summary>
+    /// Reads one stored row's list projection together with its stored failure text, returning <see langword="null"/>
+    /// when the row is not found.
+    /// </summary>
+    public static async Task<(MessageView View, string? ExceptionInfo)?> ReadViewWithExceptionAsync(
+        MessagingStore store,
+        MessageType type,
+        Guid storageId,
+        string? messageId,
+        CancellationToken cancellationToken
+    )
+    {
+        var monitoring = store.Monitoring;
+
+        if (monitoring is IStorageIdMonitoringApi exact)
+        {
+            var rows = await exact.GetMessageViewsAsync(type, [storageId], cancellationToken).ConfigureAwait(false);
+
+            return rows.Count > 0 ? (rows[0].View, rows[0].ExceptionInfo) : null;
+        }
+
+        var view = await ReadViewAsync(store, type, storageId, messageId, cancellationToken).ConfigureAwait(false);
+
+        if (view is null)
+        {
+            return null;
+        }
+
+        string? exceptionInfo = null;
+
+        if (view.StatusName == StatusName.Failed)
+        {
+            var details =
+                type == MessageType.Publish
+                    ? await monitoring.GetPublishedMessagesAsync([storageId], cancellationToken).ConfigureAwait(false)
+                    : await monitoring.GetReceivedMessagesAsync([storageId], cancellationToken).ConfigureAwait(false);
+            exceptionInfo = details.FirstOrDefault(row => row.StorageId == storageId)?.ExceptionInfo;
+        }
+
+        return (view, exceptionInfo);
+    }
+
     private const int _ViewPageSize = 100;
 
     private static string? _TraceIdOf(MediumMessage message)
@@ -425,7 +471,7 @@ internal sealed record MessagingRowView
     /// <summary>Whether the row failed for good: <see cref="StatusName.Failed"/> with no retry pending.</summary>
     public bool Terminal => Status == StatusName.Failed && NextRetryAt is null;
 
-    public static MessagingRowView From(MessagingObjectId id, MessageView view) =>
+    public static MessagingRowView From(MessagingObjectId id, MessageView view, string? exceptionInfo = null) =>
         new()
         {
             Id = id.ToString(),
@@ -444,6 +490,7 @@ internal sealed record MessagingRowView
             FailureFingerprint = view.FailureFingerprint,
             Transport = view.TransportName,
             TenantId = view.TenantId,
+            Reason = MessagingViews.ReasonOf(view.StatusName, exceptionInfo),
             IsHeld = view.IsHeld,
         };
 

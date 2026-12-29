@@ -514,6 +514,70 @@ public sealed class RedisDistributedLockStorageTests(RedisTestFixture fixture) :
         remainingTtl!.Value.Should().BePositive();
     }
 
+    [Fact]
+    public async Task should_honor_mid_flight_cancellation_on_non_scripted_reads()
+    {
+        // given — a mocked IDatabase whose non-scripted operations stay stalled in flight
+        var stalledTtl = new TaskCompletionSource<TimeSpan?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalledExists = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalledGet = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var db = Substitute.For<IDatabase>();
+        db.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(stalledTtl.Task);
+        db.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(stalledExists.Task);
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(stalledGet.Task);
+
+        var endpoint = new System.Net.DnsEndPoint("localhost", 6379);
+        var server = Substitute.For<IServer>();
+        server.IsReplica.Returns(false);
+        server.IsConnected.Returns(true);
+        var encodedKey = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes("cancel-prefix:item"));
+        server
+            .KeysAsync(
+                Arg.Any<int>(),
+                Arg.Any<RedisValue>(),
+                Arg.Any<int>(),
+                Arg.Any<long>(),
+                Arg.Any<int>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(_YieldSingleKey((RedisKey)("{hflock:" + encodedKey + "}:value")));
+
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(db);
+        multiplexer.GetEndPoints(Arg.Any<bool>()).Returns([endpoint]);
+        multiplexer.GetServer(endpoint, Arg.Any<object?>()).Returns(server);
+
+        var storage = new RedisDistributedLockStorage(multiplexer, fixture.ScriptsLoader);
+
+        // when / then — cancelling mid-flight preempts every non-scripted read instead of hanging
+        await _AssertCancelsMidFlightAsync(ct => storage.GetExpirationAsync("k", ct).AsTask());
+        await _AssertCancelsMidFlightAsync(ct => storage.ExistsAsync("k", ct).AsTask());
+        await _AssertCancelsMidFlightAsync(ct => storage.GetAsync("k", ct).AsTask());
+        await _AssertCancelsMidFlightAsync(ct => storage.GetAllByPrefixAsync("cancel-prefix:", ct).AsTask());
+        await _AssertCancelsMidFlightAsync(ct =>
+            storage.GetAllWithExpirationByPrefixAsync("cancel-prefix:", ct).AsTask()
+        );
+    }
+
+    private async Task _AssertCancelsMidFlightAsync<T>(Func<CancellationToken, Task<T>> operation)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var task = operation(cts.Token);
+        task.IsCompleted.Should().BeFalse();
+
+        await cts.CancelAsync();
+
+        var act = async () => await task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private static async IAsyncEnumerable<RedisKey> _YieldSingleKey(RedisKey key)
+    {
+        yield return key;
+        await Task.CompletedTask;
+    }
+
     #endregion
 
     private async Task<RedisKey> _GetSingleKeyAsync(string pattern)

@@ -151,6 +151,22 @@ internal sealed partial class ConsumerRegister
         {
             var name = transportMessage.Name;
             _selector.TryGetMessageNameExecutor(name, subscriptionKey, out var executor);
+            IRuntimeMessageHandlerInvoker? runtimeHandler = null;
+            if (
+                executor is { Dispatch: null, HandlerId: { Length: > 0 } handlerId }
+                && _runtimeConsumers is not null
+                && !_runtimeConsumers.TryGetInvoker(
+                    executor.MessageName,
+                    executor.SubscriptionName,
+                    handlerId,
+                    executor.Lane,
+                    out runtimeHandler
+                )
+            )
+            {
+                executor = null;
+            }
+
             consumerIdentity = executor?.ResolvedConsumerIdentity ?? consumerIdentity;
 
             // Replaces whatever the publisher sent, so the header always names the consumer that received it.
@@ -216,6 +232,7 @@ internal sealed partial class ConsumerRegister
                         client,
                         subscriptionKey,
                         executor,
+                        runtimeHandler,
                         transportMessage,
                         traceHandle,
                         hostShutdownToken
@@ -285,6 +302,7 @@ internal sealed partial class ConsumerRegister
         IConsumerClient client,
         ConsumerSubscriptionKey subscriptionKey,
         ConsumerExecutorDescriptor executor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
         TransportMessage transportMessage,
         MessagingTraceHandle traceHandle,
         CancellationToken hostShutdownToken
@@ -304,7 +322,7 @@ internal sealed partial class ConsumerRegister
                 )
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!RetryHelper.IsCancellation(ex, hostShutdownToken))
         {
             // A contract-version mismatch or a deserialization failure with no receive middleware to convert it.
             receiveOutcome = new ReceiveRingOutcome(ReceiveRingResult.Rejected, Exception: ex);
@@ -387,7 +405,7 @@ internal sealed partial class ConsumerRegister
             // The invoker opens a fresh scope and runs the consume middleware, then the generated dispatch or the
             // runtime handler, exactly as a durable delivery's final attempt would.
             await _subscribeInvoker
-                .InvokeAsync(new ConsumerContext(executor, delivery), hostShutdownToken)
+                .InvokeAsync(new ConsumerContext(executor, delivery, runtimeHandler: runtimeHandler), hostShutdownToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (hostShutdownToken.IsCancellationRequested)

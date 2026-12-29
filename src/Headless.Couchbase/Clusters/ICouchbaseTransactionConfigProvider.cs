@@ -10,7 +10,6 @@ namespace Headless.Couchbase.Clusters;
 /// Resolves a Couchbase <c>TransactionsConfigBuilder</c> for a named cluster key. Implement this
 /// interface to provide per-cluster transaction settings (durability, timeout, cleanup).
 /// </summary>
-[PublicAPI]
 public interface ICouchbaseTransactionConfigProvider
 {
     /// <summary>Returns the transaction config builder for the cluster identified by <paramref name="clusterKey"/>.</summary>
@@ -24,7 +23,6 @@ public interface ICouchbaseTransactionConfigProvider
 /// An <see cref="ICouchbaseTransactionConfigProvider"/> that returns the same
 /// <c>TransactionsConfigBuilder</c> for every cluster key, optionally configured via a callback.
 /// </summary>
-[PublicAPI]
 public sealed class CouchbaseTransactionConfigProvider : ICouchbaseTransactionConfigProvider
 {
     private readonly TransactionsConfigBuilder _builder;
@@ -51,9 +49,8 @@ public sealed class CouchbaseTransactionConfigProvider : ICouchbaseTransactionCo
 
 /// <summary>
 /// An <see cref="ICouchbaseTransactionConfigProvider"/> that builds environment-aware defaults:
-/// shorter expiration in development, majority durability, and cleanup enabled.
+/// longer expiration in development (500 s vs 100 s), majority durability, and cleanup enabled.
 /// </summary>
-[PublicAPI]
 public sealed class DefaultCouchbaseTransactionConfigProvider(IHostEnvironment environment)
     : ICouchbaseTransactionConfigProvider
 {

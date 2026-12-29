@@ -603,8 +603,8 @@ public sealed class XlsxWorkbookTests : TestBase
             var arEg = TabularErrors.TabularInvalidEncoding();
 
             en.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
-            ar.Description.Should().NotBe(en.Description);
-            arEg.Description.Should().NotBe(ar.Description);
+            ar.Message.Should().NotBe(en.Message);
+            arEg.Message.Should().NotBe(ar.Message);
         }
         finally
         {
@@ -1775,5 +1775,186 @@ public sealed class XlsxWorkbookTests : TestBase
         new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
 
         return spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!.Elements<MergeCells>().SingleOrDefault();
+    }
+
+    [Fact]
+    public async Task should_read_xlsx_and_classify_ole2_xls_on_seekable_stream_with_one_byte_reads()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbookReader = sp.GetRequiredService<ITabularWorkbookReader>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Rows = [XlsxRowDefinition.FromValues(["Code"]), XlsxRowDefinition.FromValues(["A-1"])],
+                },
+            ],
+        };
+
+        await using var xlsx = new MemoryStream();
+        await workbookWriter.WriteAsync(xlsx, doc, AbortToken);
+        xlsx.Position = 0;
+
+        await using (var slowXlsx = new OneBytePerReadSeekableStream(xlsx))
+        await using (var session = await workbookReader.OpenAsync(slowXlsx, cancellationToken: AbortToken))
+        {
+            session.WorksheetNames.Should().Equal("Data");
+            await using var reader = await session.OpenWorksheetAsync("Data", cancellationToken: AbortToken);
+            reader.Headers.Should().Equal("Code");
+        }
+
+        byte[] ole2Bytes = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00];
+        await using var ole2 = new MemoryStream(ole2Bytes);
+        await using var slowOle2 = new OneBytePerReadSeekableStream(ole2);
+
+        var act = async () =>
+        {
+            await using var _ = await workbookReader.OpenAsync(slowOle2, cancellationToken: AbortToken);
+        };
+
+        var ex = await act.Should().ThrowAsync<TabularException>();
+        ex.Which.Code.Should().Be(TabularErrors.Codes.TabularUnsupportedFormat);
+    }
+
+    [Fact]
+    public async Task should_reject_xlsx_when_central_directory_claims_more_compressed_bytes_than_archive_length()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbookReader = sp.GetRequiredService<ITabularWorkbookReader>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Rows = [XlsxRowDefinition.FromValues(["Code"]), XlsxRowDefinition.FromValues(["A-1"])],
+                },
+            ],
+        };
+
+        await using var baseStream = new MemoryStream();
+        await workbookWriter.WriteAsync(baseStream, doc, AbortToken);
+        var originalBytes = baseStream.ToArray();
+        var archiveLength = (uint)originalBytes.Length;
+
+        // Case 1: a single entry claims CompressedLength larger than the archive itself.
+        var singleEntryTooLarge = (byte[])originalBytes.Clone();
+        _PatchCentralDirectoryCompressedSizes(singleEntryTooLarge, (index, current) =>
+            index == 0 ? archiveLength + 1u : current
+        );
+
+        await using (var ms = new MemoryStream(singleEntryTooLarge))
+        {
+            var act = async () =>
+            {
+                await using var _ = await workbookReader.OpenAsync(ms, cancellationToken: AbortToken);
+            };
+
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+        }
+
+        // Case 2: each entry individually fits within archiveLength, but together they claim more bytes than the archive holds.
+        var sumExceedsArchive = (byte[])originalBytes.Clone();
+        var halfPlusOne = (archiveLength / 2u) + 1u;
+        _PatchCentralDirectoryCompressedSizes(sumExceedsArchive, (index, current) => index < 2 ? halfPlusOne : current);
+
+        await using (var ms = new MemoryStream(sumExceedsArchive))
+        {
+            var act = async () =>
+            {
+                await using var _ = await workbookReader.OpenAsync(ms, cancellationToken: AbortToken);
+            };
+
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+        }
+    }
+
+    private static void _PatchCentralDirectoryCompressedSizes(byte[] zipBytes, Func<int, uint, uint> computeSize)
+    {
+        // Locate End of Central Directory record (PK\x05\x06) from the end of the archive.
+        var eocdOffset = -1;
+        for (var i = zipBytes.Length - 22; i >= 0; i--)
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(zipBytes.AsSpan(i, 4)) == 0x06054B50u)
+            {
+                eocdOffset = i;
+                break;
+            }
+        }
+
+        eocdOffset.Should().BeGreaterThanOrEqualTo(0);
+
+        var entryCount = BinaryPrimitives.ReadUInt16LittleEndian(zipBytes.AsSpan(eocdOffset + 10, 2));
+        var offset = (int)BinaryPrimitives.ReadUInt32LittleEndian(zipBytes.AsSpan(eocdOffset + 16, 4));
+        entryCount.Should().BeGreaterThanOrEqualTo(2);
+
+        for (var i = 0; i < entryCount; i++)
+        {
+            BinaryPrimitives.ReadUInt32LittleEndian(zipBytes.AsSpan(offset, 4)).Should().Be(0x02014B50u);
+
+            var currentCompressed = BinaryPrimitives.ReadUInt32LittleEndian(zipBytes.AsSpan(offset + 20, 4));
+            var updatedCompressed = computeSize(i, currentCompressed);
+            BinaryPrimitives.WriteUInt32LittleEndian(zipBytes.AsSpan(offset + 20, 4), updatedCompressed);
+
+            var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(zipBytes.AsSpan(offset + 28, 2));
+            var extraLen = BinaryPrimitives.ReadUInt16LittleEndian(zipBytes.AsSpan(offset + 30, 2));
+            var commentLen = BinaryPrimitives.ReadUInt16LittleEndian(zipBytes.AsSpan(offset + 32, 2));
+            offset += 46 + nameLen + extraLen + commentLen;
+        }
+    }
+
+    [Fact]
+    public void should_throw_argument_null_when_row_definition_from_values_receives_null()
+    {
+        var act = () => XlsxRowDefinition.FromValues(null!);
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("values");
+    }
+
+    private sealed class OneBytePerReadSeekableStream(Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            inner.Read(buffer, offset, Math.Min(1, count));
+
+        public override int Read(Span<byte> buffer) => buffer.IsEmpty ? 0 : inner.Read(buffer[..1]);
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken
+        ) => inner.ReadAsync(buffer, offset, Math.Min(1, count), cancellationToken);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            buffer.IsEmpty ? ValueTask.FromResult(0) : inner.ReadAsync(buffer[..1], cancellationToken);
+
+        public override void Flush() => inner.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.ObjectModel;
+
 namespace Tests.Collections;
 
 public sealed class CollectionExtensionsTests
@@ -196,5 +198,103 @@ public sealed class CollectionExtensionsTests
         list.RemoveAll(itemsToRemove);
         // then
         list.Should().BeEquivalentTo([1, 4]);
+    }
+
+    [Fact]
+    public void should_evaluate_predicate_once_and_agree_across_list_and_collection_when_remove_all()
+    {
+        // given
+        ICollection<int> list = [1, 2, 3, 4, 5];
+        ICollection<int> collection = new Collection<int> { 1, 2, 3, 4, 5 };
+        var listRemaining = 2;
+        var collectionRemaining = 2;
+
+        // when
+        var listRemoved = list.RemoveAll(x => x % 2 == 0 && listRemaining-- > 0);
+        var collectionRemoved = collection.RemoveAll(x => x % 2 == 0 && collectionRemaining-- > 0);
+
+        // then
+        listRemoved.Should().Equal(2, 4);
+        list.Should().Equal(1, 3, 5);
+        collectionRemoved.Should().Equal(2, 4);
+        collection.Should().Equal(1, 3, 5);
+    }
+
+    [Fact]
+    public void should_leave_list_unchanged_when_remove_all_predicate_throws()
+    {
+        // given
+        ICollection<int> list = [1, 2, 3, 4];
+        ICollection<int> collection = new Collection<int> { 1, 2, 3, 4 };
+
+        // when
+        var listAct = () => list.RemoveAll(x => x == 3 ? throw new InvalidOperationException("boom") : x == 1);
+        var collectionAct = () =>
+            collection.RemoveAll(x => x == 3 ? throw new InvalidOperationException("boom") : x == 1);
+
+        // then
+        listAct.Should().Throw<InvalidOperationException>();
+        list.Should().Equal(1, 2, 3, 4);
+        collectionAct.Should().Throw<InvalidOperationException>();
+        collection.Should().Equal(1, 2, 3, 4);
+    }
+
+    [Fact]
+    public void should_remove_matched_element_when_equal_elements_exist_in_non_list_ilist()
+    {
+        // given
+        var first = new TaggedItem(1, "keep");
+        var second = new TaggedItem(1, "remove");
+        ICollection<TaggedItem> collection = new Collection<TaggedItem> { first, second };
+
+        // when
+        var removed = collection.RemoveAll(x => string.Equals(x.Tag, "remove", StringComparison.Ordinal));
+
+        // then
+        removed.Should().ContainSingle().Which.Should().BeSameAs(second);
+        collection.Should().ContainSingle().Which.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public void should_remove_items_when_remove_all_items_references_source()
+    {
+        // given
+        ICollection<int> filteredSource = [1, 2, 3, 4];
+        ICollection<int> selfSource = [1, 2, 3, 4];
+
+        // when
+        filteredSource.RemoveAll(filteredSource.Where(x => x % 2 == 0));
+        selfSource.RemoveAll(selfSource);
+
+        // then
+        filteredSource.Should().Equal(1, 3);
+        selfSource.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_when_remove_all_arguments_are_null()
+    {
+        // given
+        ICollection<int>? nullSource = null;
+        ICollection<int> source = [1, 2];
+
+        // when & then
+        FluentActions.Invoking(() => nullSource!.RemoveAll(_ => true)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => source.RemoveAll((Func<int, bool>)null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullSource!.RemoveAll([1])).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => source.RemoveAll((IEnumerable<int>)null!)).Should().Throw<ArgumentNullException>();
+    }
+
+    private sealed class TaggedItem(int id, string tag) : IEquatable<TaggedItem>
+    {
+        public int Id { get; } = id;
+
+        public string Tag { get; } = tag;
+
+        public bool Equals(TaggedItem? other) => other is not null && Id == other.Id;
+
+        public override bool Equals(object? obj) => obj is TaggedItem other && Equals(other);
+
+        public override int GetHashCode() => Id;
     }
 }

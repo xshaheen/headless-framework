@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInCallbackTransactionDataAcquirer
 {
     [JsonPropertyName("settlementDate")]
@@ -24,5 +23,5 @@ public sealed class CashInCallbackTransactionDataAcquirer
     public string? TransactionId { get; init; }
 
     [JsonPropertyName("batch")]
-    public int Batch { get; init; }
+    public int? Batch { get; init; }
 }

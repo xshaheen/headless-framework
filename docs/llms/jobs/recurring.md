@@ -25,21 +25,22 @@ The seed has two sources, reconciled as one set:
 - `SeedRecurringJob` on `JobsOptionsBuilder`: one definition per key, so one job can run on several schedules, with different arguments, or in different zones.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Reliability;
 
 public sealed record ReportRequest(string Region);
 
-[Job("reports.regional")]
+[Job("reports.regional", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class RegionalReportJob : IJob<ReportRequest>
 {
     public ValueTask ExecuteAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>
         ValueTask.CompletedTask;
 }
 
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<MyApp.JobsModule>();
-
     // A job with arguments: TArgs picks the job, and the request is stored with the definition.
     options.SeedRecurringJob(
         "reports.daily-eu",
@@ -97,7 +98,7 @@ The reconcile runs on every seed, even when the app declares nothing, so removin
 
 ### Seed owner
 
-`options.SeedOwner(owner)` names the owner every seeded row records. The default is `"default"`. The owner must not be blank or contain `:`.
+`options.SeedOwner(owner)` names the owner every seeded row records. The default is `"default"`. The owner must not be blank, have surrounding whitespace, or contain `:`, control characters, or invalid Unicode.
 
 - Apps that share one Jobs store must set distinct owners. Two apps under one owner treat each other's seeded rows as their own and remove or retire them.
 - Every host of one app must set the same owner, including an app split across executables with `RunOnly`. Hosts with different owners each create their own copy of every definition, and each copy fires.
@@ -138,6 +139,11 @@ using Headless.Messaging;
 
 public sealed record InvoiceRunDue(DateTimeOffset DueAt);
 
+public static class BillingTopics
+{
+    public static readonly SignalTopic<InvoiceRunDue> InvoiceRunDue = new("billing.invoice-run-due");
+}
+
 [Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
 public sealed class InvoiceRunJob(IBus bus) : IJob
 {
@@ -147,6 +153,7 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 
         // context.Id is the occurrence's row id: every attempt of this occurrence publishes under one message id.
         await bus.PublishAsync(
+            BillingTopics.InvoiceRunDue,
             message,
             new PublishOptions { MessageId = $"billing.invoice-run:{context.Id:N}" },
             cancellationToken
@@ -157,13 +164,13 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 
 - **What deduplicates.** The consumer's inbox, for a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, while the first copy's inbox row is retained (`InboxRetention`, 30 days by default). The outbox stores each attempt's publish as its own row. [When a publish throws](../messaging/publishing.md#when-a-publish-throws) lists the cases where the handler can still run twice, so keep it idempotent by business key.
 - **What shares an id.** `JobContext.Id` stays the same across retries, crash re-runs, and requeues of one occurrence. The next tick, and a misfire recovery run, are new occurrences with new ids, so each publishes a new message. When the message must be unique per period whichever occurrence sends it, build the id from `context.ScheduledFor` instead.
-- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
+- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, declare its topic as a `CommittedTopic<T>` and publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
 
 **Verify:** in an integration test on PostgreSQL or SQL Server messaging storage, give the job one retry and make it throw after the publish on its first attempt (`context.RetryCount == 0`). Assert that the job ran twice and the consumer's handler ran once. The dashboard's Published view shows two rows under one message id.
 
 ## Pause and resume
 
-`PauseCronAsync(cronJobId, ct)` and `ResumeCronAsync(cronJobId, ct)` on `IJobScheduler` control one durable definition by id.
+`PauseCronAsync(cronJobId, ct)` and `ResumeCronAsync(cronJobId, ct)` on `IJobScheduler` control one durable definition by id. Each commits at once and has no transactional form, so call it after a unit's block, not inside it.
 
 ```csharp
 public static async Task<bool> PauseThenResumeAsync(IJobScheduler scheduler, Guid recurringId, CancellationToken ct)

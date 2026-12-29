@@ -546,6 +546,88 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         reports.Contains(MqLogType.BrokerUnreachable).Should().Be(reported);
     }
 
+    [Theory]
+    [InlineData(ServiceBusFailureReason.MessagingEntityNotFound)]
+    [InlineData(ServiceBusFailureReason.MessagingEntityDisabled)]
+    [InlineData(ServiceBusFailureReason.QuotaExceeded)]
+    [InlineData(ServiceBusFailureReason.ServiceBusy)]
+    public async Task should_not_report_broker_unreachable_when_receive_fails_with_service_refusal(
+        ServiceBusFailureReason reason
+    )
+    {
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var reports = new List<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Add(log.LogType));
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("Entity refused", reason),
+            ServiceBusErrorSource.Receive
+        );
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("Session refused", reason),
+            ServiceBusErrorSource.AcceptSession
+        );
+
+        reports.Should().OnlyContain(static type => type == MqLogType.ExceptionReceived);
+        client.IsProbing.Should().BeFalse();
+        _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Fact]
+    public async Task should_not_report_broker_unreachable_when_receive_fails_with_unauthorized_access()
+    {
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var reports = new List<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Add(log.LogType));
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new UnauthorizedAccessException("Manage/Listen claim missing"),
+            ServiceBusErrorSource.Receive
+        );
+
+        reports.Should().OnlyContain(static type => type == MqLogType.ExceptionReceived);
+        client.IsProbing.Should().BeFalse();
+        _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Fact]
+    public async Task should_report_reachable_when_recovery_probe_receives_service_refusal()
+    {
+        var (client, receiver) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        receiver
+            .PeekMessageAsync(default, AbortToken)
+            .ReturnsForAnyArgs<Task<ServiceBusReceivedMessage?>>(_ =>
+                Task.FromException<ServiceBusReceivedMessage?>(
+                    new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound)
+                )
+            );
+        var recovered = _Tcs();
+        client.AttachCallbacks(
+            (_, _) => Task.CompletedTask,
+            log =>
+            {
+                if (log.LogType == MqLogType.BrokerReachable)
+                {
+                    recovered.TrySetResult();
+                }
+            }
+        );
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("The service is unreachable", ServiceBusFailureReason.ServiceCommunicationProblem),
+            ServiceBusErrorSource.Receive
+        );
+
+        await recovered.Task.Bounded(TimeSpan.FromSeconds(10));
+    }
+
     [Fact]
     public async Task should_log_processor_error_through_logger_when_no_log_callback_is_attached()
     {
@@ -629,6 +711,224 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         // wrongly started probe while the test still runs.
         client.IsProbing.Should().BeFalse();
         _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Fact]
+    public async Task should_complete_readiness_while_paused_at_startup_and_start_processor_on_resume()
+    {
+        await using var harness = await _CreateQueueClientWithProcessorAsync();
+        harness.Client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
+        await harness.Client.PauseAsync(AbortToken);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listenTask = harness.Client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token).AsTask();
+
+        await harness.Client.WaitUntilReadyAsync(AbortToken).AsTask().Bounded(TimeSpan.FromSeconds(5));
+        await harness.Processor.DidNotReceiveWithAnyArgs().StartProcessingAsync(AbortToken);
+
+        await harness.Client.ResumeAsync(AbortToken).Bounded(TimeSpan.FromSeconds(5));
+        await harness.Processor.ReceivedWithAnyArgs(1).StartProcessingAsync(AbortToken);
+
+        await cts.CancelAsync();
+        await listenTask.Bounded(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task should_serialize_initial_processor_start_behind_pending_pause_transition()
+    {
+        var stopGate = _Tcs();
+        await using var harness = await _CreateQueueClientWithProcessorAsync(stopGate);
+        harness.Client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
+
+        // First pause starts a stop that stays pending; resume clears the gate before ListeningAsync begins.
+        await harness.Client.PauseAsync(AbortToken).Bounded(TimeSpan.FromSeconds(5));
+        await harness.Client.ResumeAsync(AbortToken).Bounded(TimeSpan.FromSeconds(5));
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listenTask = harness.Client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token).AsTask();
+
+        // While the earlier stop is still pending, initial start must not overtake it.
+        await Task.Yield();
+        await harness.Processor.DidNotReceiveWithAnyArgs().StartProcessingAsync(AbortToken);
+
+        // Pausing again before the pending stop finishes prevents initial start from ever running.
+        await harness.Client.PauseAsync(AbortToken).Bounded(TimeSpan.FromSeconds(5));
+        stopGate.TrySetResult();
+
+        await harness.Client.WaitUntilReadyAsync(AbortToken).AsTask().Bounded(TimeSpan.FromSeconds(5));
+        await harness.Processor.DidNotReceiveWithAnyArgs().StartProcessingAsync(AbortToken);
+
+        await cts.CancelAsync();
+        await listenTask.Bounded(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task should_restart_recovery_probe_when_failure_arrives_while_probe_is_exiting()
+    {
+        var (client, receiver) = await _CreateConnectedQueueClientAsync();
+        await using var clientLifetime = client;
+        var outage = new ServiceBusException(
+            "The service is unreachable",
+            ServiceBusFailureReason.ServiceCommunicationProblem
+        );
+        var secondFailureRaised = false;
+        var firstRecovery = _Tcs();
+        var secondRecovery = _Tcs();
+        client.AttachCallbacks(
+            (_, _) => Task.CompletedTask,
+            log =>
+            {
+                if (log.LogType != MqLogType.BrokerReachable)
+                {
+                    return;
+                }
+
+                if (!secondFailureRaised)
+                {
+                    secondFailureRaised = true;
+                    firstRecovery.TrySetResult();
+                    // Raise a new failure synchronously while the probe's finally has not cleared _probing yet.
+                    _ = _RaiseProcessorErrorAsync(client, outage, ServiceBusErrorSource.Receive);
+                }
+                else
+                {
+                    secondRecovery.TrySetResult();
+                }
+            }
+        );
+
+        await _RaiseProcessorErrorAsync(client, outage, ServiceBusErrorSource.Receive);
+        await firstRecovery.Task.Bounded(TimeSpan.FromSeconds(10));
+
+        // The exiting probe must detect the newly arrived pending failure and restart probing.
+        await secondRecovery.Task.Bounded(TimeSpan.FromSeconds(10));
+        await receiver.ReceivedWithAnyArgs(2).PeekMessageAsync(default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_throw_object_disposed_exception_when_processor_error_arrives_after_dispose()
+    {
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
+        await client.DisposeAsync();
+
+        var outage = new ServiceBusException(
+            "The service is unreachable",
+            ServiceBusFailureReason.ServiceCommunicationProblem
+        );
+
+        var act = () => _RaiseProcessorErrorAsync(client, outage, ServiceBusErrorSource.Receive);
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_use_session_processor_when_custom_producer_enables_sessions_on_shared_topic()
+    {
+        var sessionProcessor = Substitute.For<ServiceBusSessionProcessor>();
+        var serviceBusClient = Substitute.For<ServiceBusClient>();
+        serviceBusClient
+            .CreateSessionProcessor(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ServiceBusSessionProcessorOptions>())
+            .Returns(sessionProcessor);
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        pool.GetClient().Returns(serviceBusClient);
+
+        var options = _Options(o =>
+        {
+            o.EnableSessions = false;
+            o.TopicPath = "shared-topic";
+            o.ConfigureCustomProducer<string>(b => b.UseTopic("shared-topic").WithSessions());
+        });
+
+        await using var client = _CreateClient(options: options, clientPool: pool, lane: MessageLane.Bus);
+        await client.ConnectAsync(AbortToken);
+
+        serviceBusClient
+            .Received(1)
+            .CreateSessionProcessor("shared-topic", "test-sub", Arg.Any<ServiceBusSessionProcessorOptions>());
+        serviceBusClient
+            .DidNotReceive()
+            .CreateProcessor(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>());
+    }
+
+    [Fact]
+    public async Task should_stop_started_processors_and_prevent_resume_when_initial_startup_fails()
+    {
+        var first = Substitute.For<ServiceBusProcessor>();
+        var second = Substitute.For<ServiceBusProcessor>();
+        var firstStopped = _Tcs();
+        first
+            .StopProcessingAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                firstStopped.TrySetResult();
+                return Task.CompletedTask;
+            });
+        second
+            .StartProcessingAsync(Arg.Any<CancellationToken>())
+            .Returns<Task>(_ => throw new InvalidOperationException("Second processor failed"));
+
+        var processors = new Queue<ServiceBusProcessor>([first, second]);
+        var serviceBusClient = Substitute.For<ServiceBusClient>();
+        serviceBusClient
+            .CreateProcessor(Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>())
+            .Returns(_ => processors.Dequeue());
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        pool.GetClient().Returns(serviceBusClient);
+
+        await using var client = _CreateClient(clientPool: pool, lane: MessageLane.Queue);
+        await client.SubscribeAsync(["queue-a", "queue-b"], AbortToken);
+
+        var act = () => client.ListeningAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Second processor failed");
+
+        await firstStopped.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.PauseAsync(AbortToken);
+        await client.ResumeAsync(AbortToken);
+
+        await first.Received(1).StartProcessingAsync(Arg.Any<CancellationToken>());
+        await second.Received(1).StartProcessingAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_cancel_listening_immediately_when_initial_start_is_queued_behind_pending_stop()
+    {
+        var stopEntered = _Tcs();
+        var releaseStop = _Tcs();
+        var processor = Substitute.For<ServiceBusProcessor>();
+        processor
+            .StopProcessingAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                stopEntered.TrySetResult();
+                return releaseStop.Task;
+            });
+
+        var serviceBusClient = Substitute.For<ServiceBusClient>();
+        serviceBusClient.CreateProcessor(Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>()).Returns(processor);
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        pool.GetClient().Returns(serviceBusClient);
+
+        await using var client = _CreateClient(clientPool: pool, lane: MessageLane.Queue);
+        await client.SubscribeAsync(["test-queue"], AbortToken);
+
+        // Queue a slow stop before ListeningAsync starts, then resume so initial startup would run once the stop ends.
+        await client.PauseAsync(AbortToken);
+        await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await client.ResumeAsync(AbortToken);
+
+        using var listenCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listenTask = client.ListeningAsync(TimeSpan.FromSeconds(5), listenCts.Token).AsTask();
+        await listenCts.CancelAsync();
+
+        // ListeningAsync must observe cancellation immediately instead of waiting on the queued stop.
+        await listenTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        releaseStop.TrySetResult();
+        await client.DisposeAsync();
+
+        await processor.DidNotReceive().StartProcessingAsync(Arg.Any<CancellationToken>());
     }
 
     private ServiceBusClient _probedClient = null!;

@@ -11,7 +11,6 @@ namespace Headless.Fencing;
 /// <param name="TenantId">The lease's tenant, or <see langword="null" /> for the host scope.</param>
 /// <param name="Kind">The lease kind.</param>
 /// <param name="Resource">The leased resource.</param>
-[PublicAPI]
 public sealed record FencedLeasePosition(string? TenantId, string Kind, string Resource)
 {
     /// <summary>Returns the position of <paramref name="snapshot" />.</summary>

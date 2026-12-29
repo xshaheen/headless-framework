@@ -6,7 +6,6 @@ using Headless.Hosting;
 namespace Headless.Encryption.PostgreSql;
 
 /// <summary>Connection, command, and table options for the PostgreSQL encryption key store.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlEncryptionKeyStoreOptions()
     : RelationalEncryptionKeyStoreOptions(DefaultTableName, DefaultScopesTableName)

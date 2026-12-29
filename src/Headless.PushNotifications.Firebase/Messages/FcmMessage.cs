@@ -17,7 +17,6 @@ namespace Headless.PushNotifications.Firebase;
 /// <see cref="FcmFailureKind.Payload"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record FcmMessage
 {
     /// <summary>The notification every platform shows; <see langword="null"/> for a data message.</summary>
@@ -52,7 +51,6 @@ public sealed record FcmMessage
 }
 
 /// <summary>The notification FCM shows on every platform unless a platform block overrides it.</summary>
-[PublicAPI]
 public sealed record FcmNotification
 {
     /// <summary>The notification title.</summary>

@@ -7,7 +7,6 @@ namespace Headless.Captcha;
 /// New members can be added when upstream error codes are introduced. Handle <see cref="Unknown"/> or the
 /// <see langword="default"/> case to accommodate unrecognized values.
 /// </remarks>
-[PublicAPI]
 public enum ReCaptchaError
 {
     /// <summary>An unknown or unrecognized error code was returned by the API. Represents the default sentinel value.</summary>
@@ -51,7 +50,6 @@ public enum ReCaptchaError
 }
 
 /// <summary>Provides extension methods for converting reCAPTCHA error code strings into <see cref="ReCaptchaError"/> values.</summary>
-[PublicAPI]
 public static class ReCaptchaErrorCodesExtensions
 {
     /// <summary>

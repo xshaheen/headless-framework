@@ -26,7 +26,6 @@ namespace FluentValidation;
 /// other systems.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessFormFileValidators
 {
     extension<T, TFormFile>(IRuleBuilder<T, TFormFile?> builder)
@@ -68,7 +67,8 @@ public static class HeadlessFormFileValidators
         /// </summary>
         /// <param name="contentTypes">
         /// The list of permitted MIME type strings (e.g. <c>"image/png"</c>, <c>"application/pdf"</c>).
-        /// Comparison is case-insensitive.
+        /// Comparison is case-insensitive on the parsed media type, ignoring optional parameters such as
+        /// <c>charset=utf-8</c>.
         /// </param>
         /// <returns>Rule builder options for further chaining.</returns>
         /// <remarks>

@@ -15,11 +15,13 @@ namespace Headless.Caching;
 /// from L1 (or a factory miss); both set reads neither tier (a miss, equivalent to
 /// <see cref="CacheEntryOptions.SkipCacheRead"/>).
 /// </remarks>
-[PublicAPI]
 public readonly record struct FactoryCacheReadOptions
 {
     /// <summary>Gets a value indicating whether the memory (L1) tier must not be read.</summary>
     public bool SkipMemoryRead { get; init; }
+
+    /// <summary>Gets a value indicating whether an L2 hit must not be promoted into the memory (L1) tier.</summary>
+    public bool SkipMemoryWrite { get; init; }
 
     /// <summary>Gets a value indicating whether the distributed (L2) tier must not be read.</summary>
     public bool SkipDistributedRead { get; init; }
@@ -40,12 +42,12 @@ public readonly record struct FactoryCacheReadOptions
     /// <see cref="FactoryCacheReadOptions"/> value.
     /// </summary>
     /// <param name="options">The cache entry options whose read-skip flags are read.</param>
-    [Pure]
     public static FactoryCacheReadOptions FromEntryOptions(CacheEntryOptions options)
     {
         return new()
         {
             SkipMemoryRead = options.SkipMemoryCacheRead,
+            SkipMemoryWrite = options.SkipMemoryCacheWrite,
             SkipDistributedRead = options.SkipDistributedCacheRead,
         };
     }

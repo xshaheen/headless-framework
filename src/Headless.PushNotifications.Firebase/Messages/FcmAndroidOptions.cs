@@ -10,7 +10,6 @@ namespace Headless.PushNotifications.Firebase;
 /// The notification fields are sent only when at least one is set, so a data message stays a data message on
 /// Android unless one of them turns it into a notification.
 /// </remarks>
-[PublicAPI]
 public sealed record FcmAndroidOptions
 {
     /// <summary>The delivery priority; <see langword="null"/> leaves FCM's default (normal).</summary>
@@ -59,7 +58,6 @@ public sealed record FcmAndroidOptions
 }
 
 /// <summary>The Android delivery priority of an FCM message.</summary>
-[PublicAPI]
 public enum FcmAndroidPriority
 {
     /// <summary>Delivered when the device is not in Doze; may be batched.</summary>
@@ -73,7 +71,6 @@ public enum FcmAndroidPriority
 }
 
 /// <summary>How an Android notification shows on a locked screen.</summary>
-[PublicAPI]
 public enum FcmAndroidVisibility
 {
     /// <summary>Shows only a redacted version on a secure lock screen. Android's default.</summary>

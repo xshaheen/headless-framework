@@ -80,6 +80,23 @@ public sealed class HttpCurrentUserTests : TestBase
     }
 
     [Fact]
+    public void should_return_authenticated_user_when_secondary_identity_is_authenticated()
+    {
+        // given: unauthenticated primary identity followed by an authenticated secondary identity
+        var principal = new ClaimsPrincipal([
+            new ClaimsIdentity(),
+            new ClaimsIdentity([new Claim(UserClaimTypes.UserId, "user-multi")], "TestAuth"),
+        ]);
+        var accessor = Substitute.For<ICurrentPrincipalAccessor>();
+        accessor.Principal.Returns(principal);
+        var sut = new HttpCurrentUser(accessor);
+
+        // then
+        sut.IsAuthenticated.Should().BeTrue();
+        sut.UserId.Should().Be(new UserId("user-multi"));
+    }
+
+    [Fact]
     public void should_return_false_when_principal_null()
     {
         // given

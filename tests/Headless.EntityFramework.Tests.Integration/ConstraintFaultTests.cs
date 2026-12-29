@@ -18,7 +18,7 @@ namespace Tests;
 public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IConstraintFaultFixture
 {
-    private static readonly ErrorDescriptor _CategoryInUse = new("catalog:category_in_use", "The category is in use.");
+    private static readonly ConflictError _CategoryInUse = new("catalog:category_in_use", "The category is in use.");
 
     [Fact]
     public async Task should_name_the_foreign_key_when_a_row_references_a_missing_row()
@@ -84,7 +84,7 @@ public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBas
             );
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Error.Should().Be(Error.Conflict(_CategoryInUse));
+        conflict.Error.Should().Be(_CategoryInUse);
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 
@@ -124,7 +124,7 @@ public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBas
         observed!.Kind.Should().Be(ConstraintViolationKind.Reference);
         observed.ConstraintName.Should().Be(ConstraintFaultDbContext.ProductCategoryKey);
         observed.Entries.Should().ContainSingle();
-        conflict.Error.Should().Be(Error.Conflict(_CategoryInUse));
+        conflict.Error.Should().Be(_CategoryInUse);
     }
 
     [Fact]
@@ -302,7 +302,6 @@ public sealed class ConstraintFaultDbContext(DbContextOptions<ConstraintFaultDbC
     }
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture, IConstraintFaultFixture
 {
     // btree_gist lets the GiST index compare the plain integer room with =, beside the range overlap.
@@ -330,7 +329,6 @@ public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerConstraintFaultFixture : HeadlessSqlServerFixture, IConstraintFaultFixture
 {
     public bool ReportsConstraintNames => true;
@@ -351,7 +349,6 @@ public sealed class SqlServerConstraintFaultFixture : HeadlessSqlServerFixture, 
 }
 
 /// <summary>An in-memory database kept alive by one open connection, which EF Core opens with foreign keys on.</summary>
-[UsedImplicitly]
 public sealed class SqliteConstraintFaultFixture : IConstraintFaultFixture, IAsyncLifetime
 {
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
@@ -382,7 +379,7 @@ public sealed class PostgreSqlConstraintFaultTests(PostgreSqlConstraintFaultFixt
     : ConstraintFaultTests<PostgreSqlConstraintFaultFixture>(fixture),
         IClassFixture<PostgreSqlConstraintFaultFixture>
 {
-    private static readonly ErrorDescriptor _RoomTaken = new("bookings:room_taken", "The room is already booked.");
+    private static readonly ConflictError _RoomTaken = new("bookings:room_taken", "The room is already booked.");
 
     [Fact]
     public async Task should_recognize_a_number_beyond_its_column_precision()
@@ -430,7 +427,7 @@ public sealed class PostgreSqlConstraintFaultTests(PostgreSqlConstraintFaultFixt
             );
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Error.Should().Be(Error.Conflict(_RoomTaken));
+        conflict.Error.Should().Be(_RoomTaken);
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 

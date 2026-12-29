@@ -3,7 +3,6 @@
 namespace Bogus;
 
 /// <summary>Extensions on <see cref="Faker"/> for generating nullable and tri-state values.</summary>
-[PublicAPI]
 public static class FakerExtensions
 {
     private static readonly bool?[] _Values = [true, false, null];

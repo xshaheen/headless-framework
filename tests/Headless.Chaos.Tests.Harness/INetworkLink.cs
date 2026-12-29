@@ -7,7 +7,6 @@ namespace Tests;
 /// keeps running. A Toxiproxy route implements it against a real server, and the messaging simulator by dropping its
 /// connection on cue.
 /// </summary>
-[PublicAPI]
 public interface INetworkLink
 {
     /// <summary>Cuts every open connection and refuses new ones until <see cref="RestoreAsync"/>.</summary>

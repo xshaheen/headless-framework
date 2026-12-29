@@ -155,6 +155,8 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
         // Decided here, on the caller's thread: after the first await, nothing tells a callback from other code.
         var isCalledFromLossCallback = _lossSignal?.IsRunningCaller == true;
 
+        Task disposeTask;
+
         lock (_disposeLock)
         {
             if (_disposeTask is null)
@@ -167,8 +169,23 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
                 return ValueTask.CompletedTask;
             }
 
-            return new ValueTask(_disposeTask);
+            disposeTask = _disposeTask;
         }
+
+        // If a loss callback initiated _disposeTask first, that run skipped draining the callback task to avoid
+        // self-deadlock. An external caller must still wait for running callbacks and dispose the signal source.
+        if (!isCalledFromLossCallback && _lossSignal is not null)
+        {
+            return _AwaitDisposeAndDrainLossSignalAsync(disposeTask, _lossSignal);
+        }
+
+        return new ValueTask(disposeTask);
+    }
+
+    private static async ValueTask _AwaitDisposeAndDrainLossSignalAsync(Task disposeTask, LossSignal lossSignal)
+    {
+        await disposeTask.ConfigureAwait(false);
+        await lossSignal.StopAsync(isCalledFromLossCallback: false).ConfigureAwait(false);
     }
 
     private async Task _ReleaseCoreAsync()
@@ -257,6 +274,8 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
         private readonly string _leaseId;
 
         private Task? _callbacks;
+        private int _registrationsDisposed;
+        private int _sourceDisposed;
 
         public LossSignal(CancellationToken[] childTokens, ILogger logger, string resource, string leaseId)
         {
@@ -276,12 +295,16 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
 
         /// <summary>
         /// Stops observing the children, then waits for the running callbacks unless the caller is one of them.
+        /// Idempotent across a callback-initiated stop followed by an external drain.
         /// </summary>
         public async ValueTask StopAsync(bool isCalledFromLossCallback)
         {
-            foreach (var registration in _registrations)
+            if (Interlocked.Exchange(ref _registrationsDisposed, 1) == 0)
             {
-                await registration.DisposeAsync().ConfigureAwait(false);
+                foreach (var registration in _registrations)
+                {
+                    await registration.DisposeAsync().ConfigureAwait(false);
+                }
             }
 
             if (isCalledFromLossCallback)
@@ -296,7 +319,10 @@ internal sealed class CompositeDistributedLease : IDistributedLease, ICompositeD
                 await callbacks.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 
-            _source.Dispose();
+            if (Interlocked.Exchange(ref _sourceDisposed, 1) == 0)
+            {
+                _source.Dispose();
+            }
         }
 
         /// <summary>Discards a signal whose token was never handed out, so no callback can be running.</summary>

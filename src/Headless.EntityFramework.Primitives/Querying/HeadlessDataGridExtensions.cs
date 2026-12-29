@@ -7,7 +7,6 @@ using Headless.Primitives;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension method for materializing a data-grid query result.</summary>
-[PublicAPI]
 public static class HeadlessDataGridExtensions
 {
     /// <summary>

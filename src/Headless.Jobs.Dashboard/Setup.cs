@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Coordination;
 using Headless.Dashboard;
 using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
@@ -117,6 +118,13 @@ public static class SetupJobsDashboard
         {
             var directory = provider.GetService<PeerDirectory>();
             var client = provider.GetService<ForwardingClient>();
+
+            if (directory is not null)
+            {
+                var membership = provider.GetService<INodeMembership>();
+                directory.AddLocalName(new CurrentNodeIdentity(() => membership?.Identity?.NodeId.Value));
+            }
+
             var forwarding = directory is not null && client is not null ? new JobsForwarding(directory, client) : null;
 
             return new JobsModule(

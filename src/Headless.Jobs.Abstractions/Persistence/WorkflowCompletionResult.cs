@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// Outcome of one fenced workflow-completion transaction executed by
 /// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.CompleteWorkflowAsync"/>.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowCompletionResult
 {

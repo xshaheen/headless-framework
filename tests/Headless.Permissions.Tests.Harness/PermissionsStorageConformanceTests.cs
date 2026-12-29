@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Hosting;
@@ -135,6 +136,39 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         storedPermission.IsSecurityCritical.Should().BeTrue();
         storedPermission.DependsOn.Should().Be("""["Users.View","Roles.View"]""");
         storedPermission.HasSameData(permission).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_keep_every_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var host = _CreateTenantHost(tenant);
+        await host.StartAsync(AbortToken);
+        var grants = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var definitions = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
+        var inserted = new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", "Role", "admin", true, "tenant-a");
+        var versioned = new PermissionGrantRecord(Guid.NewGuid(), "Users.Delete", "Role", "admin", true, "tenant-a");
+        var group = new PermissionGroupDefinitionRecord(Guid.NewGuid(), "Users", "Users");
+        var permission = new PermissionDefinitionRecord(Guid.NewGuid(), "Users", "Users.Create", null, "Create users");
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await grants.InsertAsync(inserted, AbortToken);
+            var read = await grants.GetListAsync(["Users.Delete"], "Role", "admin", AbortToken);
+            var version = PermissionGrantVersion.Compute("Role", "admin", "tenant-a", ["Users.Delete"], read);
+            await grants.SaveIfVersionAsync(["Users.Delete"], "Role", "admin", version, [versioned], [], AbortToken);
+            await definitions.SaveAsync([group], [], [], [permission], [], [], AbortToken);
+            (await definitions.GetGroupsListAsync(AbortToken)).Should().ContainSingle();
+            (await definitions.GetPermissionsListAsync(AbortToken)).Should().ContainSingle();
+        }
+
+        // then
+        var stored = await grants.GetListAsync("Role", "admin", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Users.Create", "Users.Delete");
+        (await definitions.GetPermissionsListAsync(AbortToken)).Should().ContainSingle(x => x.Name == "Users.Create");
     }
 
     [Theory]
@@ -606,8 +640,13 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // when
         var act = () => repository.InsertAsync(grant, AbortToken);
 
-        // then
-        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
+        // then the refusal names the option, which the database cannot do
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith(
+                "A key of 72 characters does not fit its column, which holds 64. Raise "
+                    + "`PermissionsStorageOptions.PermissionGrantsProviderKeyMaxLength`, and widen the column in a database that already has the table."
+            );
     }
 
     // Keys are lower-cased with underscores removed, so one expectation reads on either naming style.
@@ -778,6 +817,57 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         );
         var current = await store.GetVersionedAsync(["Users.Create", "Users.Delete"], "Role", "admin", AbortToken);
         restored.Should().Be(current.Version);
+    }
+
+    [Fact]
+    public async Task should_seed_ambient_tenant_role_and_refresh_cached_status()
+    {
+        // given — a role checked inside an active tenant scope caches "undefined" before seeding runs
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        var dynamicStore = Substitute.For<IDynamicPermissionDefinitionStore>();
+        dynamicStore.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSingleton<ICurrentTenant>(tenant);
+            services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
+            services.AddSingleton(dynamicStore);
+            services.AddPermissionDefinitionProvider<SeedConformancePermissionDefinitionProvider>();
+        });
+        await host.StartAsync(AbortToken);
+        var store = host.Services.GetRequiredService<IPermissionGrantStore>();
+        var seeder = host.Services.GetRequiredService<IGrantPermissionsSeedHelper>();
+        (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+
+        // when — seeding without a tenantId uses the ambient tenant and refreshes the cached statuses
+        await seeder.GrantAllPermissionsToRoleAsync("admin", tenantId: null, AbortToken);
+
+        // then — the ambient tenant's role is granted immediately, while the host's role remains undefined
+        (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Orders.Edit", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        using (tenant.Change(null))
+        {
+            (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+                .Should()
+                .Be(PermissionGrantStatus.Undefined);
+        }
+    }
+
+    private sealed class SeedConformancePermissionDefinitionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Orders", "Orders");
+            group.AddChild(Permission.FromRuntimeName("Orders.View"), "View");
+            group.AddChild(Permission.FromRuntimeName("Orders.Edit"), "Edit");
+        }
     }
 
     private IHost _CreateTenantHost(TestCurrentTenant tenant)

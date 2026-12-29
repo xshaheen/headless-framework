@@ -6,7 +6,6 @@ namespace Headless.DistributedLocks;
 /// An N-holder distributed semaphore for coordinating up to <see cref="MaxCount"/> concurrent
 /// holders of one resource.
 /// </summary>
-[PublicAPI]
 public interface IDistributedSemaphore
 {
     /// <summary>The resource guarded by this semaphore.</summary>

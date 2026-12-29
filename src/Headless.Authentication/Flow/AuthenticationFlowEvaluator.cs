@@ -65,10 +65,15 @@ internal sealed class AuthenticationFlowEvaluator(
         if (context.Requirement is { } requirement)
         {
             var maxAge = requirement.MaxAge ?? options.DefaultStepUpMaxAge;
-            var now = _timeProvider.GetUtcNow();
-            var cutoff = maxAge.HasValue ? now - maxAge.Value : (DateTimeOffset?)null;
 
-            var eligibleProofs = cutoff.HasValue ? proofs.Where(p => p.ProvedAt >= cutoff.Value).ToArray() : proofs;
+            Argument.IsPositive(maxAge, "A step-up maximum age must be positive.", nameof(context));
+
+            var now = _timeProvider.GetUtcNow();
+            var cutoff = maxAge.HasValue ? now.SafeAdd(-maxAge.Value) : (DateTimeOffset?)null;
+
+            var eligibleProofs = cutoff.HasValue
+                ? proofs.Where(p => p.ProvedAt > DateTimeOffset.MinValue && p.ProvedAt >= cutoff.Value).ToArray()
+                : proofs;
 
             var freshAssurance = VerifiedSubject.ComputeAssuranceLevel(eligibleProofs);
 

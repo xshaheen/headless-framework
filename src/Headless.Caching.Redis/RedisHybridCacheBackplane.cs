@@ -95,11 +95,17 @@ internal sealed class RedisHybridCacheBackplane : IHybridCacheBackplane, IAsyncD
         );
 
         // StackExchange.Redis takes no token, so the wait honours the caller's cancellation and the command runs on.
-        await _connection
-            .GetSubscriber()
-            .PublishAsync(Channel, payload)
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var publishTask = _connection.GetSubscriber().PublishAsync(Channel, payload);
+
+        try
+        {
+            await publishTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            publishTask.Forget();
+            throw;
+        }
     }
 
     /// <summary>Stops the establish loop and removes the subscription. The shared multiplexer is not disposed.</summary>
@@ -220,15 +226,35 @@ internal sealed class RedisHybridCacheBackplane : IHybridCacheBackplane, IAsyncD
                     // Dropped and made again rather than trusted to the multiplexer's own re-subscribe: the flush
                     // below must wait for a subscription Redis confirmed, or an invalidation sent between the flush
                     // and the re-subscribe would be lost with its L1 entry still cached.
-                    await previous.UnsubscribeAsync().WaitAsync(_stopping).ConfigureAwait(false);
+                    var unsubscribeTask = previous.UnsubscribeAsync();
+
+                    try
+                    {
+                        await unsubscribeTask.WaitAsync(_stopping).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+                    {
+                        unsubscribeTask.Forget();
+                        throw;
+                    }
+
                     _subscription = null;
                 }
 
-                var subscription = await _connection
-                    .GetSubscriber()
-                    .SubscribeAsync(Channel)
-                    .WaitAsync(_stopping)
-                    .ConfigureAwait(false);
+                var subscribeTask = _connection.GetSubscriber().SubscribeAsync(Channel);
+                ChannelMessageQueue subscription;
+
+                try
+                {
+                    subscription = await subscribeTask.WaitAsync(_stopping).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+                {
+                    // Dispose canceled while SubscribeAsync was still in flight: clean up the resulting subscription
+                    // once it settles on the shared multiplexer and observe any fault so nothing leaks.
+                    _UnsubscribeAbandonedAsync(subscribeTask).Forget();
+                    throw;
+                }
 
                 // Sequential, so one host applies invalidations in the order Redis delivered them.
                 subscription.OnMessage(message => OnMessageAsync(message.Message));
@@ -274,6 +300,21 @@ internal sealed class RedisHybridCacheBackplane : IHybridCacheBackplane, IAsyncD
         }
 
         Volatile.Write(ref _generation, generation);
+    }
+
+    private async Task _UnsubscribeAbandonedAsync(Task<ChannelMessageQueue> subscribeTask)
+    {
+        try
+        {
+            var abandoned = await subscribeTask.ConfigureAwait(false);
+            await abandoned.UnsubscribeAsync().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Shutdown path: log any late subscribe/unsubscribe fault and never surface unobserved.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            _logger.LogRedisBackplaneUnsubscribeFailed(exception);
+        }
     }
 }
 #pragma warning restore MA0134

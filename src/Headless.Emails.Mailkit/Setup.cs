@@ -14,7 +14,6 @@ namespace Headless.Emails;
 /// <summary>
 /// Registers MailKit SMTP as the default (unkeyed) email provider on <see cref="HeadlessEmailsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupMailkit
 {
     extension(HeadlessEmailsSetupBuilder setup)
@@ -173,7 +172,6 @@ public static class SetupMailkit
 /// <summary>
 /// Registers MailKit SMTP as a named email sender on <see cref="HeadlessEmailInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupMailkitNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)

@@ -20,7 +20,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.AuditLog;
 
 /// <summary>Extension methods for registering the audit log.</summary>
-[PublicAPI]
 public static class SetupAuditLog
 {
     /// <summary>The canonical configuration section path for <see cref="AuditLogOptions"/> (<c>Headless:AuditLog</c>).</summary>
@@ -37,8 +36,11 @@ public static class SetupAuditLog
         internal IServiceCollection AddHeadlessAuditLog(Action<AuditLogOptions>? configure = null)
         {
             services.AddOptions<AuditLogOptions, AuditLogOptionsValidator>();
+            services.AddOptions<AuditLogRetentionOptions, AuditLogRetentionOptionsValidator>();
             services.AddMetrics();
             services.TryAddSingleton<AuditLogMetrics>();
+            services.TryAddSingleton(TimeProvider.System);
+            services.AddRetentionTarget<AuditLogRetentionTarget>();
 
             if (configure is not null)
             {

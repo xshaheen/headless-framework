@@ -113,7 +113,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         // then
         problem.Status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Detail.Should().Be("The quota is used up.");
-        problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:quota");
+        problem.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Code.Should().Be("app:quota");
     }
 
     [Theory]
@@ -177,12 +177,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
     private sealed class QuotaException : Exception;
 
-    private record QuotaError : CustomError
-    {
-        public override string Code => "app:quota";
-
-        public override string Message => "The quota is used up.";
-    }
+    private record QuotaError() : CustomError("app:quota", "The quota is used up.");
 
     private sealed record DailyQuotaError : QuotaError;
 }

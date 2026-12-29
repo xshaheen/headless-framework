@@ -6,7 +6,6 @@ namespace Headless.Domain;
 /// Provides a base implementation for domain events that carry a reference to the source entity.
 /// </summary>
 /// <typeparam name="TEntity">The entity type.</typeparam>
-[PublicAPI]
 public abstract class EntityEventData<TEntity>(TEntity entity)
 {
     /// <summary>Gets the entity associated with this event.</summary>

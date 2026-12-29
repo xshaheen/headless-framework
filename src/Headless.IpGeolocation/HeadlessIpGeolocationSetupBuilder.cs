@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.IpGeolocation;
 
 /// <summary>Chooses the IP geolocation provider inside <c>AddHeadlessIpGeolocation</c>.</summary>
-[PublicAPI]
 public sealed class HeadlessIpGeolocationSetupBuilder
 {
     internal HeadlessIpGeolocationSetupBuilder(IServiceCollection services)

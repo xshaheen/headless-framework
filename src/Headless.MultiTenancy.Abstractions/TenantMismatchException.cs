@@ -15,10 +15,9 @@ namespace Headless.MultiTenancy;
 /// </remarks>
 /// <param name="requestedTenantId">The tenant the operation names.</param>
 /// <param name="currentTenantId">The ambient tenant.</param>
-[PublicAPI]
 public sealed class TenantMismatchException(string requestedTenantId, string currentTenantId)
     : ForbiddenException(
-        Error.Forbidden(TenancyErrors.TenantMismatch()),
+        TenancyErrors.TenantMismatch(),
         $"The operation is for tenant '{requestedTenantId}', but the current tenant is '{currentTenantId}'."
     )
 {

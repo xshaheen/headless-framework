@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// in the same schema whichever database backs it; a provider package contributes only the dialect rules used to
 /// validate it.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class IdempotencyStorageOptions
 {

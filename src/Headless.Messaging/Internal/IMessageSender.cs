@@ -136,18 +136,29 @@ internal sealed class MessageSender : IMessageSender
         {
             // Persisted envelopes may outlive their original topology configuration. Revalidate before reserving
             // an attempt or resolving a native client so a deployment cannot silently degrade keyed backlog.
-            // A row bound to a named transport is checked against that broker's mapping, not the default one's.
-            var capabilities = (
-                message.TransportName is { } transportName
-                && _transports.Value?.TryGet(transportName, out var named) == true
-                    ? named.Capabilities
-                    : null
-            )
-                ?? _serviceProvider.GetService<IMessageCapabilityGate>()
-                ?? throw new MessagingConfigurationException(
-                    "Stored routing affinity requires a frozen capability mapping."
-                );
-            capabilities.ValidateRoutingAffinityKey(message.Origin.Name, message.Lane, key, message.Origin.Headers);
+            // A row bound to a named transport is checked against that broker's mapping, not the default one's;
+            // a row naming a transport this host does not register skips this check so _ResolveNamedTransportAsync
+            // ends it as Failed with MessageTerminalReason.NoTransport.
+            if (message.TransportName is { } transportName)
+            {
+                if (_transports.Value?.TryGet(transportName, out var named) == true)
+                {
+                    named.Capabilities.ValidateRoutingAffinityKey(
+                        message.Origin.Name,
+                        message.Lane,
+                        key,
+                        message.Origin.Headers
+                    );
+                }
+            }
+            else
+            {
+                var capabilities = _serviceProvider.GetService<IMessageCapabilityGate>()
+                    ?? throw new MessagingConfigurationException(
+                        "Stored routing affinity requires a frozen capability mapping."
+                    );
+                capabilities.ValidateRoutingAffinityKey(message.Origin.Name, message.Lane, key, message.Origin.Headers);
+            }
         }
 
         using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, stoppingToken);
@@ -255,12 +266,14 @@ internal sealed class MessageSender : IMessageSender
                 .ConfigureAwait(false);
         }
 
-        var transportMsg = _TryReusePreparedTransport(message)
-            ?? ClaimCheckEnvelope.WithPlaceholder(
-                await _serializer
-                    .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
-                    .ConfigureAwait(false)
-            );
+        var transportMsg = _WithoutInternalHeaders(
+            _TryReusePreparedTransport(message)
+                ?? ClaimCheckEnvelope.WithPlaceholder(
+                    await _serializer
+                        .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+        );
         var selected = await _ResolveTransportAsync(message, dispatchServices, executionState, cancellationToken)
             .ConfigureAwait(false);
         if (selected.Result is { } failure)
@@ -308,7 +321,7 @@ internal sealed class MessageSender : IMessageSender
                 brokerAddress,
                 ex,
                 _telemetry.Masker,
-                traceHandle.ElapsedMs(_NowMs()),
+                traceHandle.ElapsedMs(_timeProvider),
                 message.Lane
             );
 
@@ -330,25 +343,25 @@ internal sealed class MessageSender : IMessageSender
                 brokerAddress,
                 ex,
                 _telemetry.Masker,
-                traceHandle.ElapsedMs(_NowMs()),
+                traceHandle.ElapsedMs(_timeProvider),
                 message.Lane
             );
 
-            // A publish timeout while the host keeps running is a slow broker, not a stop: rethrown, the retry engine
-            // would not classify it, so the attempt would record no failure and the row would wait out its lease
-            // (or be re-claimed every poll) with no back-off. As a failed attempt it takes the normal retry path.
-            // During shutdown the cancellation is rethrown instead: the attempt writes nothing, and the row is due for
-            // its next pickup once its lease runs out.
-            if (publishCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            // A publish timeout or a transport-initiated cancellation while the host keeps running is a failed attempt,
+            // not a stop: rethrown, the retry engine would not classify it, so the attempt would record no failure and
+            // the row would wait out its lease (or be re-claimed every poll) with no back-off. As a failed attempt it
+            // takes the normal retry path. During shutdown the cancellation is rethrown instead: the attempt writes
+            // nothing, and the row is due for its next pickup once its lease runs out.
+            if (!cancellationToken.IsCancellationRequested)
             {
-                return MessagingRetryAttempt.Retryable(
-                    OperateResult.Failed(
-                        new TimeoutException(
-                            $"The transport did not confirm the publish within {_options.TransportPublishTimeout}.",
-                            ex
-                        )
+                Exception sendFailure = publishCts.IsCancellationRequested
+                    ? new TimeoutException(
+                        $"The transport did not confirm the publish within {_options.TransportPublishTimeout}.",
+                        ex
                     )
-                );
+                    : new MessageSendFailedException("The transport cancelled the publish on its own.", ex);
+
+                return MessagingRetryAttempt.Retryable(OperateResult.Failed(sendFailure));
             }
 
             throw;
@@ -386,7 +399,7 @@ internal sealed class MessageSender : IMessageSender
                     brokerAddress,
                     ex,
                     _telemetry.Masker,
-                    traceHandle.ElapsedMs(_NowMs()),
+                    traceHandle.ElapsedMs(_timeProvider),
                     message.Lane
                 );
                 throw;
@@ -433,6 +446,20 @@ internal sealed class MessageSender : IMessageSender
             && ReferenceEquals(prepared.Transport.Headers, message.Origin.Headers)
             ? prepared.Transport
             : null;
+    }
+
+    // A failed attempt stamps Headers.Exception onto the stored Origin for diagnostics. Stripping it into a fresh
+    // header dictionary only when present keeps the hot path allocation-free and leaves Origin.Headers untouched.
+    private static TransportMessage _WithoutInternalHeaders(TransportMessage transport)
+    {
+        if (!transport.Headers.ContainsKey(Headers.Exception))
+        {
+            return transport;
+        }
+
+        var headers = new Dictionary<string, string?>(transport.Headers, StringComparer.Ordinal);
+        headers.Remove(Headers.Exception);
+        return new TransportMessage(headers, transport.Body);
     }
 
     // Returns the source that bounds a send already handed to the transport. Only the publish timeout cancels it, on the
@@ -1132,10 +1159,15 @@ internal sealed class MessageSender : IMessageSender
             return default;
         }
 
-        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var activity = _telemetry.PublishStart(message, lane, broker, now);
+        var startedAt = _timeProvider.GetTimestamp();
+        var activity = _telemetry.PublishStart(
+            message,
+            lane,
+            broker,
+            _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
+        );
 
-        return new MessagingTraceHandle(activity, now);
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private void _TracingAfter(
@@ -1150,8 +1182,14 @@ internal sealed class MessageSender : IMessageSender
             return;
         }
 
-        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        _telemetry.PublishStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now, lane);
+        _telemetry.PublishStop(
+            traceHandle.Activity,
+            message,
+            broker,
+            _timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(_timeProvider)!.Value,
+            lane
+        );
     }
 
     private void _TracingError(
@@ -1174,12 +1212,10 @@ internal sealed class MessageSender : IMessageSender
             broker,
             ex,
             _telemetry.Masker,
-            traceHandle.ElapsedMs(_NowMs()),
+            traceHandle.ElapsedMs(_timeProvider),
             lane
         );
     }
-
-    private long _NowMs() => _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
 
     #endregion
 }

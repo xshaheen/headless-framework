@@ -21,13 +21,17 @@ internal static class JobsAdmissionWorkItem
         bool runNow = false
     )
     {
+        // Read now, not when the work runs: a pool that was stopped and started again in between no longer reports the
+        // drain, but it gave this item up without its function's permit, so the item must not start a job.
+        var lifetime = taskScheduler.Lifetime;
+
         return async ct =>
         {
             // A graceful stop began after this item was queued: hand the Queued claim back instead of starting it,
             // so the drain waits only for jobs that were already running. The release fences on the claim owner, so
             // it still lands after this node left membership, and it ignores the item's token, which the stop may
             // already have cancelled.
-            if (taskScheduler.IsDraining)
+            if (lifetime.IsDraining)
             {
                 await internalJobsManager
                     .ReleaseAcquiredResources([function], CancellationToken.None)
@@ -41,7 +45,7 @@ internal static class JobsAdmissionWorkItem
             {
                 claimed = await internalJobsManager.SetTickersInProgress([function], ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 // The worker pool swallows delegate exceptions; without this log a failed claim write would
                 // leave the row Queued with zero operator signal until the fallback sweep re-claims it after

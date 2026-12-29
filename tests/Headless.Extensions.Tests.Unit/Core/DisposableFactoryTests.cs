@@ -97,6 +97,37 @@ public sealed class DisposableFactoryTests
     }
 
     [Fact]
+    public void should_throw_when_task_dispose_callback_is_null()
+    {
+        // when
+        var action = () => DisposableFactory.Create((Func<Task>)null!);
+
+        // then
+        action.Should().Throw<ArgumentNullException>().WithParameterName("action");
+    }
+
+    [Fact]
+    public void should_throw_when_value_task_dispose_callback_is_null()
+    {
+        // when
+        var action = () => DisposableFactory.Create((Func<ValueTask>)null!);
+
+        // then
+        action.Should().Throw<ArgumentNullException>().WithParameterName("dispose");
+    }
+
+    [Fact]
+    public void should_return_noop_when_sync_dispose_callback_is_null()
+    {
+        // when
+        using var disposable = DisposableFactory.Create((Action?)null);
+
+        // then
+        var act = disposable.Dispose;
+        act.Should().NotThrow();
+    }
+
+    [Fact]
     public void should_capture_struct_state_by_value_at_creation()
     {
         // given: the state is copied once at construction, so later mutations of the caller's local are

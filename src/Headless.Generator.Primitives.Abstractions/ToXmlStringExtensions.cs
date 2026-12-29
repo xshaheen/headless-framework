@@ -14,14 +14,14 @@ namespace Headless.Generator.Primitives;
 public static class ToXmlStringExtensions
 {
     /// <summary>
-    /// Converts a <see cref="DateTime" /> value to an XML string representation formatted as "yyyy-MM-ddTHH:mm:sszzz".
+    /// Converts a <see cref="DateTime" /> value to an XML string representation using the round-trip ("O") format.
     /// </summary>
     /// <param name="value">The date and time value to convert.</param>
     /// <returns>The formatted XML string representation.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string ToXmlString(this DateTime value)
     {
-        return value.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
+        return value.ToString("O", CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -36,14 +36,14 @@ public static class ToXmlStringExtensions
     }
 
     /// <summary>
-    /// Converts a <see cref="TimeOnly" /> value to an XML string representation formatted as "HH:mm:sszzz".
+    /// Converts a <see cref="TimeOnly" /> value to an XML string representation using the round-trip ("O") format.
     /// </summary>
     /// <param name="value">The time value to convert.</param>
     /// <returns>The formatted XML string representation.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string ToXmlString(this TimeOnly value)
     {
-        return value.ToString("HH:mm:sszzz", CultureInfo.InvariantCulture);
+        return value.ToString("O", CultureInfo.InvariantCulture);
     }
 
     /// <summary>

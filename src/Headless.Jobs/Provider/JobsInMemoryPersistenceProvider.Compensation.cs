@@ -944,8 +944,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 ChangedAt = _NextChangeMarker(),
             };
 
-            _timeJobs[undoJobId] = undoJob;
-            _AddWorkflowMemberIndex(instance.Id, undoJobId);
+            Ensure.True(_TryAddTimeJob(undoJobId, undoJob), "Expected new compensation undo job id to be unique.");
             _SyncReconcileCandidate(undoJob);
 
             descriptor.State = JobCompensationDescriptorState.Scheduled;
@@ -963,27 +962,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (fencedCompletionRow is { } fencedRow && completionJob is not null)
         {
-            while (_timeJobs.TryGetValue(completionJob.Id, out var current))
-            {
-                var released = RowLeaseRules.Release(current.Lease, fencedRow.Generation, now);
-                if (!released.Wrote)
-                {
-                    return;
-                }
-
-                var waitingRow = _CloneTicker(current);
-                waitingRow.Lease = released.Next;
-                waitingRow.Status = JobStatus.Idle;
-                waitingRow.ScheduledAt = now;
-                waitingRow.RetryCount = 0;
-                waitingRow.UpdatedAt = now;
-                waitingRow.ChangedAt = _NextChangeMarker();
-                if (_TryUpdateTimeJob(current.Id, waitingRow, current))
-                {
-                    _SyncReconcileCandidate(waitingRow);
-                    return;
-                }
-            }
+            _ReleaseAndRearmCompletionRowLocked(completionJob.Id, fencedRow.Generation, now);
         }
         else if (rearmForCompensation)
         {
@@ -992,6 +971,32 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         else
         {
             _BringFutureWorkflowCompletionForward(workflowId, now);
+        }
+    }
+
+    // Leaves a row whose lease is no longer the caller's alone: whoever claimed it since runs the completion again.
+    private void _ReleaseAndRearmCompletionRowLocked(Guid completionJobId, long generation, DateTimeOffset now)
+    {
+        while (_timeJobs.TryGetValue(completionJobId, out var current))
+        {
+            var released = RowLeaseRules.Release(current.Lease, generation, now);
+            if (!released.Wrote)
+            {
+                return;
+            }
+
+            var waitingRow = _CloneTicker(current);
+            waitingRow.Lease = released.Next;
+            waitingRow.Status = JobStatus.Idle;
+            waitingRow.ScheduledAt = now;
+            waitingRow.RetryCount = 0;
+            waitingRow.UpdatedAt = now;
+            waitingRow.ChangedAt = _NextChangeMarker();
+            if (_TryUpdateTimeJob(current.Id, waitingRow, current))
+            {
+                _SyncReconcileCandidate(waitingRow);
+                return;
+            }
         }
     }
 
@@ -1131,24 +1136,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     $"{undo.Id:D} ({undo.Function}): {undo.FailureFingerprint ?? undo.Status.ToString()}"
                 );
 
-                var reset = _CloneTicker(undo);
-                reset.Status = JobStatus.Idle;
-                reset.RetryCount = 0;
-                reset.ExceptionMessage = null;
-                reset.FailureFingerprint = null;
-                reset.SkippedReason = null;
-                reset.ExecutedAt = null;
-                reset.AttemptStartedAt = null;
-                reset.CancelRequested = false;
-                reset.CancelRequestedAt = null;
-                reset.IncompatibleBackoffUntil = null;
-                reset.Lease = _Revoked(undo.Lease);
-                reset.ScheduledAt = now;
-                reset.EligibleAt = now;
-                reset.UpdatedAt = now;
-                reset.ChangedAt = _NextChangeMarker();
-                _timeJobs[undo.Id] = reset;
-                _SyncReconcileCandidate(reset);
+                while (_timeJobs.TryGetValue(undo.Id, out var current) && _IsUndoFailed(current))
+                {
+                    var reset = _CloneTicker(current);
+                    reset.Status = JobStatus.Idle;
+                    reset.RetryCount = 0;
+                    reset.ExceptionMessage = null;
+                    reset.FailureFingerprint = null;
+                    reset.SkippedReason = null;
+                    reset.ExecutedAt = null;
+                    reset.AttemptStartedAt = null;
+                    reset.CancelRequested = false;
+                    reset.CancelRequestedAt = null;
+                    reset.IncompatibleBackoffUntil = null;
+                    reset.Lease = _Revoked(current.Lease);
+                    reset.ScheduledAt = now;
+                    reset.EligibleAt = now;
+                    reset.UpdatedAt = now;
+                    reset.ChangedAt = _NextChangeMarker();
+                    if (_TryUpdateTimeJob(current.Id, reset, current))
+                    {
+                        _SyncReconcileCandidate(reset);
+                        break;
+                    }
+                }
             }
 
             var updated = _CloneWorkflowInstance(instance);
@@ -1394,7 +1405,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var frontierSet = new HashSet<Guid>(plan.FrontierRootIds);
             var selectedSet = new HashSet<Guid>(plan.SelectedIds);
-            var stagedJobs = new List<TTimeJob>(plan.SelectedIds.Count + 2);
+            var stagedJobs = new List<(TTimeJob Original, TTimeJob Staged)>(plan.SelectedIds.Count + 2);
 
             for (var i = 0; i < plan.SelectedIds.Count; i++)
             {
@@ -1429,20 +1440,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     reset.EligibleAt = null;
                 }
 
-                stagedJobs.Add(reset);
+                stagedJobs.Add((original, reset));
             }
 
             // Advance the root change token even when the root step itself is untouched and outside the reset set.
             if (!selectedSet.Contains(workflowId) && forwardById.TryGetValue(workflowId, out var rootRow))
             {
-                stagedJobs.Add(_CloneTicker(rootRow));
+                stagedJobs.Add((rootRow, _CloneTicker(rootRow)));
             }
 
             var resetCompletion = _CloneTicker(completionJob);
             _ClearRuntimeFieldsForWorkflowRetry(resetCompletion, completionJob.Lease, now);
             resetCompletion.ScheduledAt = now;
             resetCompletion.EligibleAt = null;
-            stagedJobs.Add(resetCompletion);
+            stagedJobs.Add((completionJob, resetCompletion));
 
             var updatedInstance = _CloneWorkflowInstance(instance);
             updatedInstance.Status = JobWorkflowStatus.Running;
@@ -1461,10 +1472,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             stagedJobs.Sort(
                 (a, b) =>
                 {
-                    var depthA = _DepthInWorkflow(a, forwardById);
-                    var depthB = _DepthInWorkflow(b, forwardById);
+                    var depthA = _DepthInWorkflow(a.Staged, forwardById);
+                    var depthB = _DepthInWorkflow(b.Staged, forwardById);
                     var cmp = depthA.CompareTo(depthB);
-                    return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+                    return cmp != 0 ? cmp : a.Staged.Id.CompareTo(b.Staged.Id);
                 }
             );
 
@@ -1478,15 +1489,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             for (var i = 0; i < stagedJobs.Count; i++)
             {
-                var staged = stagedJobs[i];
+                var (original, staged) = stagedJobs[i];
                 staged.ChangedAt = _NextChangeMarker();
-                _timeJobs[staged.Id] = staged;
+                Ensure.True(
+                    _TryUpdateTimeJob(staged.Id, staged, original),
+                    "Expected workflow retry row to remain unchanged while holding _keyedOperations."
+                );
                 OnRetryWorkflowAfterRowPublish?.Invoke(staged.Id);
             }
 
             for (var i = 0; i < stagedJobs.Count; i++)
             {
-                _SyncReconcileCandidate(stagedJobs[i]);
+                _SyncReconcileCandidate(stagedJobs[i].Staged);
             }
 
             _RecordWorkflowEventLocked(
@@ -1785,39 +1799,46 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             var now = _timeProvider.GetUtcNow();
-            if (
-                !_timeJobs.TryGetValue(row.Key, out var job)
-                || job.WorkflowId is null
-                || job.CancelRequested
-                || !_IsCurrentRun(job.Status, job.Lease, row.Generation, now)
-            )
+
+            while (_timeJobs.TryGetValue(row.Key, out var job))
             {
-                return Task.FromResult(false);
+                if (
+                    job.WorkflowId is null
+                    || job.CancelRequested
+                    || !_IsCurrentRun(job.Status, job.Lease, row.Generation, now)
+                )
+                {
+                    return Task.FromResult(false);
+                }
+
+                var released = RowLeaseRules.Release(job.Lease, row.Generation, now);
+                if (!released.Wrote)
+                {
+                    return Task.FromResult(false);
+                }
+
+                var updated = _CloneTicker(job);
+                updated.Status = JobStatus.Idle;
+                updated.Lease = released.Next;
+                updated.AttemptStartedAt = null;
+                updated.IncompatibleBackoffUntil = JobContract.SafeAddOffset(now, backoff);
+                // Deliberately keep EligibleAt intact and do not charge RetryCount.
+                // If an untimed child was claimed with an incompatible root, stamp ScheduledAt and EligibleAt so the
+                // dispatch-grace sweep sees it.
+                updated.ScheduledAt ??= now;
+
+                updated.EligibleAt ??= now;
+                updated.UpdatedAt = now;
+                updated.ChangedAt = _NextChangeMarker();
+
+                if (_TryUpdateTimeJob(row.Key, updated, job))
+                {
+                    _SyncReconcileCandidate(updated);
+                    return Task.FromResult(true);
+                }
             }
 
-            var released = RowLeaseRules.Release(job.Lease, row.Generation, now);
-            if (!released.Wrote)
-            {
-                return Task.FromResult(false);
-            }
-
-            var updated = _CloneTicker(job);
-            updated.Status = JobStatus.Idle;
-            updated.Lease = released.Next;
-            updated.AttemptStartedAt = null;
-            updated.IncompatibleBackoffUntil = JobContract.SafeAddOffset(now, backoff);
-            // Deliberately keep EligibleAt intact and do not charge RetryCount.
-            // If an untimed child was claimed with an incompatible root, stamp ScheduledAt and EligibleAt so the
-            // dispatch-grace sweep sees it.
-            updated.ScheduledAt ??= now;
-
-            updated.EligibleAt ??= now;
-            updated.UpdatedAt = now;
-            updated.ChangedAt = _NextChangeMarker();
-
-            _timeJobs[row.Key] = updated;
-            _SyncReconcileCandidate(updated);
-            return Task.FromResult(true);
+            return Task.FromResult(false);
         }
     }
 
@@ -1898,54 +1919,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             foreach (var jobId in candidates)
             {
                 if (
-                    !_timeJobs.TryGetValue(jobId, out var job)
-                    || job.WorkflowId is not { } workflowId
-                    || job.EligibleAt is not { } eligibleAt
-                    || eligibleAt > cutoff
-                    || job.CancelRequested
-                    || job.Status is not (JobStatus.Idle or JobStatus.Queued)
-                    || JobContract.IsReservedWorkflowFunction(job.Function)
-                    || _IsLeaseLive(job.Lease, now)
-                    || _IsInRetryBackoff(job, now)
+                    _FailUnclaimedMemberLocked(jobId, dispatchGrace, cutoff, now)
+                    is not var (failed, workflowId, holder)
                 )
                 {
-                    if (_timeJobs.TryGetValue(jobId, out var current))
-                    {
-                        _SyncDispatchGraceIndex(current, jobId);
-                    }
-                    else
-                    {
-                        _SyncDispatchGraceIndex(job: null, jobId);
-                    }
-
                     continue;
                 }
 
-                var message =
-                    $"Workflow member '{job.Function}' was not claimed within the configured dispatch grace ({dispatchGrace}).";
-
-                var failed = _CloneTicker(job);
-                failed.Status = JobStatus.Failed;
-                failed.ExecutedAt = now;
-                failed.ExceptionMessage = message;
-                failed.FailureFingerprint = JobFailureFingerprints.DispatchGraceExpired;
-                failed.Lease = _Revoked(job.Lease);
-                failed.AttemptStartedAt = null;
-                failed.IncompatibleBackoffUntil = null;
-                failed.UpdatedAt = now;
-                failed.ChangedAt = _NextChangeMarker();
-
-                _timeJobs[jobId] = failed;
                 _SyncReconcileCandidate(failed);
                 (attemptsToClose ??= []).Add(
                     (
                         jobId,
-                        job.Lease.Holder,
+                        holder,
                         new JobAttemptEnd
                         {
                             Outcome = JobAttemptOutcome.Failed,
                             EndedAt = now,
-                            ExceptionMessage = message,
+                            ExceptionMessage = failed.ExceptionMessage,
                             FailureFingerprint = JobFailureFingerprints.DispatchGraceExpired,
                         }
                     )
@@ -1955,7 +1945,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 failedIds.Add(jobId);
                 workflowIds.Add(workflowId);
 
-                if (job is { JoinId: not null, ParentId: { } fanOutId })
+                if (failed is { JoinId: not null, ParentId: { } fanOutId })
                 {
                     joinFanOutIds.Add(fanOutId);
                 }
@@ -1980,6 +1970,55 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return Task.FromResult(result);
+    }
+
+    // Returns the failed row with its workflow and the holder its last lease had, or null for a member that no longer
+    // qualifies. A claim doesn't take _keyedOperations, so one can land between the read and the write: the row is then
+    // read again instead of overwritten.
+    private (TTimeJob Failed, Guid WorkflowId, string? Holder)? _FailUnclaimedMemberLocked(
+        Guid jobId,
+        TimeSpan dispatchGrace,
+        DateTimeOffset cutoff,
+        DateTimeOffset now
+    )
+    {
+        while (_timeJobs.TryGetValue(jobId, out var job))
+        {
+            if (
+                job.WorkflowId is not { } workflowId
+                || job.EligibleAt is not { } eligibleAt
+                || eligibleAt > cutoff
+                || job.CancelRequested
+                || job.Status is not (JobStatus.Idle or JobStatus.Queued)
+                || JobContract.IsReservedWorkflowFunction(job.Function)
+                || _IsLeaseLive(job.Lease, now)
+                || _IsInRetryBackoff(job, now)
+            )
+            {
+                _SyncDispatchGraceIndex(job, jobId);
+                return null;
+            }
+
+            var failed = _CloneTicker(job);
+            failed.Status = JobStatus.Failed;
+            failed.ExecutedAt = now;
+            failed.ExceptionMessage =
+                $"Workflow member '{job.Function}' was not claimed within the configured dispatch grace ({dispatchGrace}).";
+            failed.FailureFingerprint = JobFailureFingerprints.DispatchGraceExpired;
+            failed.Lease = _Revoked(job.Lease);
+            failed.AttemptStartedAt = null;
+            failed.IncompatibleBackoffUntil = null;
+            failed.UpdatedAt = now;
+            failed.ChangedAt = _NextChangeMarker();
+
+            if (_TryUpdateTimeJob(jobId, failed, job))
+            {
+                return (failed, workflowId, job.Lease.Holder);
+            }
+        }
+
+        _SyncDispatchGraceIndex(job: null, jobId);
+        return null;
     }
 
     public Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(

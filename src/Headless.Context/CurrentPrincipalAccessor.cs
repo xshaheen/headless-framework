@@ -32,7 +32,6 @@ public abstract class CurrentPrincipalAccessor : ICurrentPrincipalAccessor
     protected abstract ClaimsPrincipal? GetClaimsPrincipal();
 
     /// <inheritdoc/>
-    [MustDisposeResource]
     public virtual IDisposable Change(ClaimsPrincipal? principal)
     {
         return _currentPrincipal.Push(principal);

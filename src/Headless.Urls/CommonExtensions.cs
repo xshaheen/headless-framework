@@ -9,7 +9,6 @@ namespace Headless.Urls;
 /// Extension methods used by the URL builder for converting objects to query name/value pairs and for ordinal
 /// string comparisons.
 /// </summary>
-[PublicAPI]
 public static class CommonExtensions
 {
     /// <summary>

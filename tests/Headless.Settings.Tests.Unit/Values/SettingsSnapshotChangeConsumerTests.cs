@@ -123,10 +123,51 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         await harness.Publisher.PublishAsync(
+            SettingTopics.Changed,
             new SettingChangedMessage
             {
                 SettingNames = [_Theme],
                 ProviderName = SettingValueProviderNames.Global,
+                OriginHostName = "node-a",
+            },
+            cancellationToken: AbortToken
+        );
+        await harness.WaitForConsumedAsync<SettingChangedMessage>(cancellationToken: AbortToken);
+
+        // then
+        snapshot.TryGetCurrent(out var updated).Should().BeTrue();
+        updated.Should().Be("dark");
+        snapshot.Revision.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_update_the_snapshot_when_a_writable_provider_below_global_announces_a_change()
+    {
+        // given a custom writable provider registered below Global in the provider chain
+        var stored = new Dictionary<string, string?>(StringComparer.Ordinal) { [_Theme] = "light" };
+        var providerManager = Substitute.For<ISettingValueProviderManager>();
+        var user = Substitute.For<ISettingValueProvider>();
+        user.Name.Returns(SettingValueProviderNames.User);
+        var global = Substitute.For<ISettingValueProvider>();
+        global.Name.Returns(SettingValueProviderNames.Global);
+        var platform = Substitute.For<ISettingValueProvider>();
+        platform.Name.Returns("Platform");
+        var configuration = Substitute.For<ISettingValueReadProvider>();
+        configuration.Name.Returns(SettingValueProviderNames.Configuration);
+        providerManager.Providers.Returns([user, global, platform, configuration]);
+
+        await using var harness = await _CreateHarnessAsync(stored, registerSnapshot: true, providerManager);
+        var snapshot = harness.ServiceProvider.GetRequiredService<ISettingsSnapshot<string>>();
+        (await snapshot.GetAsync(AbortToken)).Should().Be("light");
+        stored[_Theme] = "dark";
+
+        // when
+        await harness.Publisher.PublishAsync(
+            SettingTopics.Changed,
+            new SettingChangedMessage
+            {
+                SettingNames = [_Theme],
+                ProviderName = "Platform",
                 OriginHostName = "node-a",
             },
             cancellationToken: AbortToken
@@ -156,13 +197,14 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
     private static async Task<MessagingTestHarness> _CreateHarnessAsync(
         Dictionary<string, string?> stored,
-        bool registerSnapshot
+        bool registerSnapshot,
+        ISettingValueProviderManager? providerManager = null
     )
     {
         var settingManager = Substitute.For<ISettingManager>();
         settingManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Setting>>(),
                 SettingValueProviderNames.Global,
                 null,
                 true,
@@ -183,14 +225,21 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
             {
                 services.AddSingleton(settingManager);
                 services.AddSingleton(definitionManager);
+
+                if (providerManager is not null)
+                {
+                    services.AddSingleton(providerManager);
+                }
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+                    messaging.Message(SettingTopics.Changed, MessageLanes.Bus, "1")
                 );
 
                 if (registerSnapshot)
                 {
                     services.AddSettingsSnapshot<string>(snapshot =>
-                        snapshot.Names(_Theme).Bind(values => values[_Theme] ?? "default")
+                        snapshot
+                            .Settings(Setting.FromRuntimeName<string?>(_Theme))
+                            .Bind(values => values[_Theme] ?? "default")
                     );
                 }
 

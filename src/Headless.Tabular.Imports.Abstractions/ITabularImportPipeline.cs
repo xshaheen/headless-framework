@@ -8,7 +8,6 @@ namespace Headless.Tabular;
 /// Framework-owned preview-then-confirm tabular import pipeline over Blobs staging, explicit <see cref="IUnitOfWork" />,
 /// fenced row leases, and Jobs or Messaging outbox confirm execution.
 /// </summary>
-[PublicAPI]
 public interface ITabularImportPipeline
 {
     /// <summary>Streams the upload into blob storage, computes its SHA-256 digest, and persists a staged import run.</summary>
@@ -29,7 +28,9 @@ public interface ITabularImportPipeline
 
     /// <summary>
     /// Confirms a previewed import run after verifying its SHA-256 digest and expiry. Repeating confirmation with the
-    /// same digest is idempotent.
+    /// same digest is idempotent: while the run is still <see cref="TabularImportStatus.Confirming" />, a repeated call
+    /// re-dispatches using the run's stored confirm mode (or continues inline execution if no lease is held), so callers
+    /// can retry after a dispatch failure without a unit of work.
     /// </summary>
     ValueTask<TabularImportConfirmResult> ConfirmAsync(
         string importId,

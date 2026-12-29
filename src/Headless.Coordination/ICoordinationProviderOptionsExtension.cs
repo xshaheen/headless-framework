@@ -11,7 +11,6 @@ namespace Headless.Coordination;
 /// registered per <c>AddHeadlessCoordination</c> call; the core setup validates this constraint and
 /// throws <see cref="InvalidOperationException"/> if zero or multiple providers are found.
 /// </remarks>
-[PublicAPI]
 public interface ICoordinationProviderOptionsExtension
 {
     /// <summary>

@@ -8,7 +8,6 @@ namespace Headless.PushNotifications.Firebase;
 /// <summary>
 /// Firebase configuration options.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class FirebaseOptions
 {
@@ -79,7 +78,6 @@ public sealed class FirebaseOptions
 /// is the single source of truth for the accepted ranges.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class FirebaseRetryOptions
 {
     /// <summary>
@@ -108,12 +106,20 @@ internal sealed class FirebaseOptionsValidator : AbstractValidator<FirebaseOptio
     {
         RuleFor(x => x.Json).NotEmpty().WithMessage("Firebase JSON credentials must be provided.");
 
-        RuleFor(x => x.Retry.MaxAttempts)
-            .InclusiveBetween(0, 5)
-            .WithMessage("Retry MaxAttempts must be between 0 and 5.");
+        RuleFor(x => x.Retry).NotNull().WithMessage("Firebase Retry options must be provided.");
 
-        RuleFor(x => x.Retry.MaxDelay)
-            .InclusiveBetween(TimeSpan.FromMinutes(1), TimeSpan.FromHours(1))
-            .WithMessage("Retry MaxDelay must be between 1 minute and 1 hour.");
+        When(
+            x => x.Retry is not null,
+            () =>
+            {
+                RuleFor(x => x.Retry.MaxAttempts)
+                    .InclusiveBetween(0, 5)
+                    .WithMessage("Retry MaxAttempts must be between 0 and 5.");
+
+                RuleFor(x => x.Retry.MaxDelay)
+                    .InclusiveBetween(TimeSpan.FromMinutes(1), TimeSpan.FromHours(1))
+                    .WithMessage("Retry MaxDelay must be between 1 minute and 1 hour.");
+            }
+        );
     }
 }

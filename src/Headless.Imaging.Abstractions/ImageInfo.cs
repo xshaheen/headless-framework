@@ -3,7 +3,6 @@
 namespace Headless.Imaging;
 
 /// <summary>What an image is, read from its headers.</summary>
-[PublicAPI]
 public sealed record ImageInfo
 {
     /// <summary>Gets the MIME type detected from the bytes (for example <c>image/jpeg</c>).</summary>

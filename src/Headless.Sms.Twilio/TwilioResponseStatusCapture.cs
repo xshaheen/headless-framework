@@ -19,7 +19,6 @@ internal sealed class TwilioResponseStatusCapture
     private readonly AmbientValue<Slot> _current = new();
 
     /// <summary>Opens a capture slot for the current async flow.</summary>
-    [MustDisposeResource]
     public Slot Begin()
     {
         var slot = new Slot();

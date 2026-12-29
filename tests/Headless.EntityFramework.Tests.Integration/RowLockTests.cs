@@ -618,7 +618,6 @@ public interface IRowLockFixture
     RowLockDbContext CreateContext(bool pooled = true);
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlRowLockFixture : HeadlessPostgreSqlFixture, IRowLockFixture
 {
     public bool UpdateLockAdmitsSharedReaders => false;
@@ -689,10 +688,8 @@ public abstract class SqlServerRowLockFixture(bool rowVersioning) : HeadlessSqlS
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerLockingRowLockFixture() : SqlServerRowLockFixture(rowVersioning: false);
 
-[UsedImplicitly]
 public sealed class SqlServerVersioningRowLockFixture() : SqlServerRowLockFixture(rowVersioning: true);
 
 public sealed class PostgreSqlRowLockTests(PostgreSqlRowLockFixture fixture)

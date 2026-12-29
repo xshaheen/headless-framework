@@ -12,7 +12,6 @@ namespace Headless.Tus;
 /// headers — otherwise clients like <c>tus-js-client</c> and Uppy cannot read
 /// <c>Location</c>/<c>Upload-Offset</c> and every upload fails on the first request.
 /// </summary>
-[PublicAPI]
 public static class TusCorsDefaults
 {
     /// <summary>
@@ -44,7 +43,6 @@ public static class TusCorsDefaults
 }
 
 /// <summary>CORS policy helpers for tus endpoints.</summary>
-[PublicAPI]
 public static class TusCorsPolicyBuilderExtensions
 {
     extension(CorsPolicyBuilder policy)

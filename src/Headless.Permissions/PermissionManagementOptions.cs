@@ -72,7 +72,9 @@ public sealed class PermissionManagementOptions
 
     /// <summary>
     /// How long an application instance may serve definitions from its in-memory cache before re-checking the
-    /// distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads. Default: 30 seconds.
+    /// distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads.
+    /// <see cref="TimeSpan.Zero"/> re-checks the stamp on every read; a negative value is refused at startup.
+    /// Default: 30 seconds.
     /// </summary>
     public TimeSpan DynamicDefinitionsMemoryCacheExpiration { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -112,6 +114,7 @@ internal sealed class PermissionManagementOptionsValidator : AbstractValidator<P
         RuleFor(x => x.PermissionsHashCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonPermissionsUpdatedStampCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonPermissionsUpdatedStampCacheKey).NotEmpty();
+        RuleFor(x => x.DynamicDefinitionsMemoryCacheExpiration).GreaterThanOrEqualTo(TimeSpan.Zero);
         RuleFor(x => x.GrantCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.PolicyNamePrefix).NotEmpty().When(x => x.PolicyNamePrefix is not null);
     }

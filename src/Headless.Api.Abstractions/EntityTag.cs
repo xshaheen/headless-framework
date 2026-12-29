@@ -3,7 +3,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
-using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -12,7 +11,6 @@ namespace Headless.Api;
 /// An entity tag identifies a selected HTTP representation. Its opaque value is deliberately independent from
 /// the database-specific concurrency token used to produce it.
 /// </remarks>
-[PublicAPI]
 public sealed record EntityTag
 {
     private EntityTag(string headerValue, string opaqueValue, bool isWeak)
@@ -84,18 +82,36 @@ public sealed record EntityTag
     {
         entityTag = null;
 
-        if (string.IsNullOrWhiteSpace(value) || !EntityTagHeaderValue.TryParse(value, out var parsed) || parsed is null)
+        if (string.IsNullOrEmpty(value))
         {
             return false;
         }
 
-        var tag = parsed.Tag.Value;
-        if (string.IsNullOrEmpty(tag) || tag.Length < 2 || tag[0] != '"' || tag[^1] != '"')
+        // Only HTTP optional whitespace (SP / HTAB) is stripped around the field value; CTLs such as CR/LF fail.
+        var trimmed = value.AsSpan().Trim(" \t");
+        var span = trimmed;
+        var isWeak = false;
+
+        if (span.StartsWith("W/", StringComparison.Ordinal))
+        {
+            isWeak = true;
+            span = span[2..];
+        }
+
+        if (span.Length < 2 || span[0] != '"' || span[^1] != '"')
         {
             return false;
         }
 
-        entityTag = new EntityTag(parsed.ToString(), tag[1..^1], parsed.IsWeak);
+        var opaque = span[1..^1];
+
+        if (!_IsValidOpaqueValue(opaque))
+        {
+            return false;
+        }
+
+        var headerValue = trimmed.Length == value.Length ? value : trimmed.ToString();
+        entityTag = new EntityTag(headerValue, opaque.ToString(), isWeak);
         return true;
     }
 
@@ -138,8 +154,7 @@ public sealed record EntityTag
     {
         Argument.IsNotNull(opaqueValue);
 
-        var headerValue = isWeak ? $"W/\"{opaqueValue}\"" : $"\"{opaqueValue}\"";
-        if (!TryParse(headerValue, out var entityTag) || entityTag.IsWeak != isWeak)
+        if (!_IsValidOpaqueValue(opaqueValue))
         {
             throw new ArgumentException(
                 "The value contains characters that are invalid in an HTTP entity tag.",
@@ -147,6 +162,22 @@ public sealed record EntityTag
             );
         }
 
-        return entityTag;
+        var headerValue = isWeak ? $"W/\"{opaqueValue}\"" : $"\"{opaqueValue}\"";
+        return new EntityTag(headerValue, opaqueValue, isWeak);
+    }
+
+    // RFC 9110 §8.8.3 visible ASCII etagc (%x21 / %x23-7E): rejects CTLs, whitespace, quotes, and non-ASCII
+    // characters that Kestrel refuses in ASCII-encoded HTTP response headers.
+    private static bool _IsValidOpaqueValue(ReadOnlySpan<char> value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch is not '\x21' and (< '\x23' or > '\x7E'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

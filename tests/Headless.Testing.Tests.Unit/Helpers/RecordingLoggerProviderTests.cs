@@ -279,6 +279,117 @@ public sealed class RecordingLoggerProviderTests : TestBase
 
     private sealed class NestedCategory;
 
+    private sealed class OuterGeneric<T>
+    {
+        public sealed class InnerNested;
+    }
+
+    [Fact]
+    public void should_keep_scopes_intact_on_double_dispose_and_out_of_order_dispose()
+    {
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger("MyApp.Scopes");
+
+        var first = logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { ["A"] = 1 })!;
+        var second = logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { ["B"] = 2 })!;
+
+        // Out-of-order dispose: disposing first must not wipe second, and disposing second must not resurrect first.
+        first.Dispose();
+        logger.LogInformation("after first disposed");
+
+        second.Dispose();
+        logger.LogInformation("after both disposed");
+
+        // Double dispose: disposing first again while a new scope is active must be a no-op.
+        using (logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { ["C"] = 3 }))
+        {
+            first.Dispose();
+            logger.LogInformation("inside third after repeat first dispose");
+        }
+
+        provider.Entries.Should().HaveCount(3);
+        provider.Entries[0].Scope("A").Should().BeNull();
+        provider.Entries[0].Scope("B").Should().Be(2);
+        provider.Entries[1].Scopes.Should().BeEmpty();
+        provider.Entries[2].Scope("C").Should().Be(3);
+    }
+
+    [Fact]
+    public void should_preserve_nested_type_names_inside_generic_types_in_typed_logger_category()
+    {
+        using var factoryProvider = new RecordingLoggerProvider();
+        using var factory = Microsoft.Extensions.Logging.LoggerFactory.Create(b =>
+        {
+            b.SetMinimumLevel(LogLevel.Trace);
+            b.AddProvider(factoryProvider);
+        });
+        factory.CreateLogger<OuterGeneric<int>.InnerNested>().LogInformation("from factory");
+        var expectedCategory = factoryProvider.Entries.Should().ContainSingle().Which.Category;
+
+        using var provider = new RecordingLoggerProvider(expectedCategory);
+        var logger = provider.CreateLogger<OuterGeneric<int>.InnerNested>();
+        logger.LogInformation("from typed helper");
+
+        provider.Entries.Should().ContainSingle().Which.Category.Should().Be(expectedCategory);
+    }
+
+    [Fact]
+    public async Task should_return_earliest_matching_entry_and_never_run_predicate_concurrently()
+    {
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger("MyApp.Order");
+        logger.LogInformation("entry-1-skip");
+        logger.LogInformation("entry-2-match-old");
+
+        var firstPredicateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFirstPredicate = new ManualResetEventSlim();
+        var concurrentInvocations = 0;
+        var inPredicate = 0;
+        var seenEntries = 0;
+
+        var wait = Task.Run(
+            () =>
+                provider.WaitForEntryAsync(
+                    entry =>
+                    {
+                        if (Interlocked.Increment(ref inPredicate) > 1)
+                        {
+                            Interlocked.Increment(ref concurrentInvocations);
+                        }
+
+                        try
+                        {
+                            if (Interlocked.Increment(ref seenEntries) == 1)
+                            {
+                                firstPredicateEntered.TrySetResult();
+                                releaseFirstPredicate.Wait(AbortToken);
+                            }
+
+                            return entry.Message.Contains("match", StringComparison.Ordinal);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref inPredicate);
+                        }
+                    },
+                    TimeSpan.FromSeconds(10),
+                    AbortToken
+                ),
+            AbortToken
+        );
+
+        await firstPredicateEntered.Task.Bounded();
+        var concurrentLog = Task.Run(() => logger.LogInformation("entry-3-match-new"), AbortToken);
+        await Task.Yield();
+        releaseFirstPredicate.Set();
+
+        var matched = await wait.Bounded();
+        await concurrentLog.Bounded();
+
+        matched.Message.Should().Be("entry-2-match-old");
+        concurrentInvocations.Should().Be(0);
+    }
+
     [Fact]
     public void should_reject_invalid_arguments()
     {

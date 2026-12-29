@@ -321,6 +321,20 @@ public sealed class HttpContextExtensionsTests : TestBase
     #region ApplyCacheProfile
 
     [Fact]
+    public void should_default_null_location_to_any_in_apply_cache_profile()
+    {
+        // given
+        var context = _CreateContext();
+        var cacheProfile = new CacheProfile { Duration = 60 };
+
+        // when
+        context.ApplyCacheProfile(cacheProfile);
+
+        // then
+        context.Response.Headers[HeaderNames.CacheControl].ToString().Should().Be("public,max-age=60");
+    }
+
+    [Fact]
     public void should_set_cache_headers_with_ttl()
     {
         // given

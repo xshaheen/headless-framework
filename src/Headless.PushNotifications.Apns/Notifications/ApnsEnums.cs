@@ -6,7 +6,6 @@ namespace Headless.PushNotifications.Apns;
 /// <summary>
 /// How urgently the system presents an alert notification, sent as the <c>interruption-level</c> key.
 /// </summary>
-[PublicAPI]
 public enum ApnsInterruptionLevel
 {
     /// <summary>Added to the notification list without lighting the screen or playing a sound.</summary>
@@ -30,7 +29,6 @@ public enum ApnsInterruptionLevel
 /// <summary>
 /// The Live Activity lifecycle event a Live Activity push carries, sent as the <c>"event"</c> key.
 /// </summary>
-[PublicAPI]
 public enum ApnsLiveActivityEvent
 {
     /// <summary>Starts a new Live Activity. Send it to the app's push-to-start token.</summary>
@@ -48,7 +46,6 @@ public enum ApnsLiveActivityEvent
 /// Each value applies the same topic, priority, size, and authentication rules as the typed notification of
 /// that push type.
 /// </summary>
-[PublicAPI]
 public enum ApnsNotificationType
 {
     /// <summary>

@@ -13,7 +13,6 @@ namespace Microsoft.EntityFrameworkCore.ChangeTracking;
 /// Extension methods for <see cref="EntityEntry"/> that set the actor the save pipeline records on one entity, in
 /// place of <see cref="ICurrentStampActor.Actor"/>.
 /// </summary>
-[PublicAPI]
 public static class HeadlessEntityEntryExtensions
 {
     /// <summary>

@@ -15,9 +15,12 @@ using Npgsql;
 
 namespace Tests;
 
+#pragma warning disable HF2003 // The tests take a session lock on purpose while a unit is open, to prove that it contends with the transaction lock.
+
 [Collection<PostgreSqlDistributedLockFixture>]
 public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
 {
+    private static readonly LockKey<Guid> _Wallet = new("wallet");
     private readonly string _connectionString;
     private readonly ServiceProvider _services;
     private readonly IUnitOfWorkFactory _factory;
@@ -116,20 +119,27 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
             .NotBeNull();
 
         // and the lock_timeout did not leak past the acquire: a later statement in the same unit is unbounded
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
     }
 
     [Fact]
     public async Task should_not_leak_the_lock_timeout_after_a_bounded_acquire_succeeds()
     {
         // given
-        await using var scope = await _BeginUnitAsync();
+        await using var connection = new NpgsqlConnection(_connectionString);
 
-        // when
-        await scope.Locks.AcquireAsync(_CreateResourceName(), TimeSpan.FromSeconds(5), AbortToken);
+        await _factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when
+                await unit.TransactionLocks.AcquireAsync(_CreateResourceName(), TimeSpan.FromSeconds(5), AbortToken);
 
-        // then — a later statement in the unit runs under the unit's own lock_timeout, not the acquire's
-        (await _CurrentLockTimeoutAsync(scope)).Should().Be("0");
+                // then — a later statement in the unit runs under the unit's own lock_timeout, not the acquire's
+                (await _CurrentLockTimeoutAsync(connection, unit)).Should().Be("0");
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -153,7 +163,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await contender.Locks.TryAcquireAsync(_CreateResourceName(), cancellationToken: AbortToken))
             .Should()
             .NotBeNull();
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
         await contender.Unit.CompleteAsync(AbortToken);
     }
 
@@ -163,20 +173,31 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         // given
         var resource = _CreateResourceName();
         var key = _KeyFor(resource);
-        await using var scope = await _BeginUnitAsync();
-        await scope.Locks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // when — the unit's transaction is the owner, so acquiring again is granted on every wait shape
-        var bounded = await scope.Locks.AcquireAsync(resource, TimeSpan.FromSeconds(5), AbortToken);
-        var unbounded = await scope.Locks.AcquireAsync(resource, Timeout.InfiniteTimeSpan, AbortToken);
-        var tryOnce = await scope.Locks.TryAcquireAsync(resource, cancellationToken: AbortToken);
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await _factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
-        bounded.Should().Be(new TransactionLockHandle(resource));
-        unbounded.Should().Be(bounded);
-        tryOnce.Should().Be(bounded);
+                // when — the unit's transaction is the owner, so acquiring again is granted on every wait shape
+                var bounded = await unit.TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(5), AbortToken);
+                var unbounded = await unit.TransactionLocks.AcquireAsync(
+                    resource,
+                    Timeout.InfiniteTimeSpan,
+                    AbortToken
+                );
+                var tryOnce = await unit.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken);
 
-        await scope.Unit.CompleteAsync(AbortToken);
+                // then
+                bounded.Should().Be(new TransactionLockHandle(resource));
+                unbounded.Should().Be(bounded);
+                tryOnce.Should().Be(bounded);
+            },
+            AbortToken
+        );
+
         (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
@@ -226,14 +247,19 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     public async Task should_refuse_a_unit_with_no_relational_resource()
     {
         // given
-        await using var unit = await _factory.BeginAsync(cancellationToken: AbortToken);
 
-        // when
-        var act = async () =>
-            await unit.TransactionLocks.AcquireAsync(_CreateResourceName(), cancellationToken: AbortToken);
+        await _factory.RunAsync(
+            async (unit, _) =>
+            {
+                // when
+                var act = async () =>
+                    await unit.TransactionLocks.AcquireAsync(_CreateResourceName(), cancellationToken: AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no relational resource*");
+                // then
+                await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no relational resource*");
+            },
+            AbortToken
+        );
     }
 
     [Theory]
@@ -264,17 +290,25 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     {
         // given
         var (first, second) = _CreateOrderedPair();
-        await using var scope = await _BeginUnitAsync();
 
-        // when — unsorted, with a duplicate
-        var handles = await scope.Locks.AcquireAllAsync([second, first, second], cancellationToken: AbortToken);
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await _factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when — unsorted, with a duplicate
+                var handles = await unit.TransactionLocks.AcquireAllAsync(
+                    [second, first, second],
+                    cancellationToken: AbortToken
+                );
 
-        // then
-        handles.Should().Equal(new TransactionLockHandle(first), new TransactionLockHandle(second));
-        (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().BePositive();
-        (await _CountAdvisoryLocksAsync(_KeyFor(second))).Should().BePositive();
-
-        await scope.Unit.CompleteAsync(AbortToken);
+                // then
+                handles.Should().Equal(new TransactionLockHandle(first), new TransactionLockHandle(second));
+                (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().BePositive();
+                (await _CountAdvisoryLocksAsync(_KeyFor(second))).Should().BePositive();
+            },
+            AbortToken
+        );
 
         (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().Be(0);
         (await _CountAdvisoryLocksAsync(_KeyFor(second))).Should().Be(0);
@@ -305,7 +339,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         handles.Should().BeNull();
         (await _CountAdvisoryLocksAsync(_KeyFor(free))).Should().Be(0);
         (await _CountAdvisoryLocksAsync(_KeyFor(earlier))).Should().BePositive();
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
 
         // and the unit's transaction is still usable
         (await contender.Locks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
@@ -332,7 +366,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await act.Should().ThrowAsync<LockAcquisitionTimeoutException>())
             .Which.Resource.Should()
             .Be(first + "+" + second);
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
     }
 
     [Fact]
@@ -415,7 +449,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
         (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().Be(0);
         (await contender.Locks.TryAcquireAsync(first, cancellationToken: AbortToken)).Should().NotBeNull();
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
         await contender.Unit.CompleteAsync(AbortToken);
     }
 
@@ -446,7 +480,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(250));
         throwing.Should().Throw<LockAcquisitionTimeoutException>();
         (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().BePositive();
-        (await _CurrentLockTimeoutAsync(scope)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(scope.Connection, scope.Unit)).Should().Be("0");
 
         await scope.Unit.CompleteAsync(AbortToken);
         (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().Be(0);
@@ -457,19 +491,30 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     public async Task should_contend_with_a_session_lock_on_a_typed_key()
     {
         // given
-        var resource = LockKey.For<PostgresUnitOfWorkTransactionLockTests>(Guid.NewGuid());
-        await using var scope = await _BeginUnitAsync();
+        var id = Guid.NewGuid();
 
-        // when
-        await scope.Locks.AcquireAsync(resource, cancellationToken: AbortToken);
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await _factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when
+                var handle = await unit.TransactionLocks.AcquireAsync(_Wallet, id, cancellationToken: AbortToken);
 
-        // then — the session provider derives the same advisory key from the same typed name
-        var lease = await _lockProvider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                // then
+                handle.Resource.Should().Be($"wallet:{id}");
+
+                // the session provider derives the same advisory key from the same typed name
+                var lease = await _lockProvider.TryAcquireAsync(
+                    _Wallet,
+                    id,
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                    AbortToken
+                );
+                lease.Should().BeNull();
+            },
             AbortToken
         );
-        lease.Should().BeNull();
     }
 
     [Fact]
@@ -547,7 +592,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     public async Task should_make_shared_and_exclusive_acquires_contend_on_the_same_resource()
     {
         // given — a unit holds a shared transaction lock
-        var resource = LockKey.For<PostgresUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var resource = _Wallet.GetResource(Guid.NewGuid());
         await using var sharedHolder = await _BeginUnitAsync();
         await sharedHolder.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
 
@@ -617,7 +662,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await _CountAdvisoryLocksAsync(_KeyFor(freeExclusive))).Should().Be(0);
         (await _CountAdvisoryLocksAsync(_KeyFor(earlierShared))).Should().Be(1);
         (await _CountAdvisoryLocksAsync(_KeyFor(earlierExclusive))).Should().Be(1);
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
 
         await using (var probe = await _BeginUnitAsync())
         {
@@ -649,7 +694,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
             .Which.Resource.Should()
             .Be($"r:{freeShared}+w:{blocked}");
         (await _CountAdvisoryLocksAsync(_KeyFor(freeShared))).Should().Be(0);
-        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(contender.Connection, contender.Unit)).Should().Be("0");
         (await contender.Locks.TryAcquireSharedAsync(freeShared, cancellationToken: AbortToken)).Should().NotBeNull();
         await contender.Unit.CompleteAsync(AbortToken);
     }
@@ -776,7 +821,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         contendedShared.Should().BeNull();
         contendedSharedSet.Should().BeNull();
         contendedMixed.Should().BeNull();
-        (await _CurrentLockTimeoutAsync(scope)).Should().Be("0");
+        (await _CurrentLockTimeoutAsync(scope.Connection, scope.Unit)).Should().Be("0");
 
         await scope.Unit.CompleteAsync(AbortToken);
         (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().Be(0);
@@ -913,14 +958,20 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
 
         // when
         await using var connection = new NpgsqlConnection(_connectionString);
-        await using var unit = await provider
-            .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(connection, AbortToken);
-        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
-        (await _CountAdvisoryLocksAsync(_KeyFor(resource))).Should().BePositive();
-        await unit.CompleteAsync(AbortToken);
+        await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                connection,
+                async (unit, _) =>
+                {
+                    await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+                    // then
+                    (await _CountAdvisoryLocksAsync(_KeyFor(resource))).Should().BePositive();
+                },
+                AbortToken
+            );
     }
 
     private async Task<UnitScope> _BeginUnitAsync()
@@ -977,10 +1028,10 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
             allowHashing: true
         );
 
-    private async Task<string?> _CurrentLockTimeoutAsync(UnitScope scope)
+    private async Task<string?> _CurrentLockTimeoutAsync(NpgsqlConnection connection, IUnitOfWork unit)
     {
-        var transaction = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)scope.Unit.Resource!).Transaction;
-        await using var command = scope.Connection.CreateCommand();
+        var transaction = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit.Resource!).Transaction;
+        await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "SELECT current_setting('lock_timeout')";
 

@@ -3,7 +3,6 @@
 namespace Headless.EntityFramework.Testing;
 
 /// <summary>Where a fault-injecting test interceptor throws relative to the operation it intercepts.</summary>
-[PublicAPI]
 public enum DbFaultPoint
 {
     /// <summary>

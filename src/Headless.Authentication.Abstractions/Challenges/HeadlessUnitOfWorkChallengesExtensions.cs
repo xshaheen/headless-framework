@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted challenge accessor to <see cref="IUnitOfWork" />, so issuing or revoking a challenge commits or rolls back with the
 /// business writes of the unit that makes it.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkChallengesExtensions
 {
     private const string _NotRegisteredMessage =

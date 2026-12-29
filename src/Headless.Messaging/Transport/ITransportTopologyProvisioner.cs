@@ -30,7 +30,6 @@ namespace Headless.Messaging.Transport;
 /// facts arrive as properties of <see cref="MessagingTopology"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITransportTopologyProvisioner
 {
     /// <summary>Gets the broker's name, such as <c>RabbitMQ</c>: the resource's kind.</summary>

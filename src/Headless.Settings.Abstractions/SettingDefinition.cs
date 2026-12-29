@@ -7,10 +7,9 @@ namespace Headless.Settings;
 
 /// <summary>Describes a named application setting, including its defaults, visibility, and storage options.</summary>
 /// <remarks>
-/// Instances are minted through <see cref="ISettingDefinitionContext.Add(SettingDefinitionCreateOptions)"/>;
+/// Instances are minted through <see cref="ISettingDefinitionContext.Add{T}(Setting{T}, T, SettingDefinitionCreateOptions)"/>;
 /// the constructor is <see langword="internal"/> so the definition registry owns creation.
 /// </remarks>
-[PublicAPI]
 public sealed class SettingDefinition : IHasExtraProperties
 {
     /// <summary>Initializes a new <see cref="SettingDefinition"/>.</summary>
@@ -29,6 +28,7 @@ public sealed class SettingDefinition : IHasExtraProperties
     /// <param name="isEncrypted">
     /// Whether the value is stored encrypted in the data source. Defaults to <see langword="false"/>.
     /// </param>
+    /// <param name="scope">The narrowest level that may hold a value.</param>
     internal SettingDefinition(
         string name,
         string? defaultValue = null,
@@ -36,33 +36,35 @@ public sealed class SettingDefinition : IHasExtraProperties
         string? description = null,
         bool isVisibleToClients = false,
         bool isInherited = true,
-        bool isEncrypted = false
+        bool isEncrypted = false,
+        SettingScope scope = SettingScope.User
     )
     {
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DefaultValue = defaultValue;
         DisplayName = displayName ?? name;
         Description = description;
         IsVisibleToClients = isVisibleToClients;
         IsInherited = isInherited;
         IsEncrypted = isEncrypted;
+        Scope = scope;
     }
 
     /// <summary>Unique name of the setting.</summary>
     public string Name { get; }
 
-    /// <summary>Display name of the setting. Never <see langword="null"/>.</summary>
+    /// <summary>Display name of the setting. Never <see langword="null"/>, empty, or white space.</summary>
     [field: AllowNull, MaybeNull]
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Setting description.</summary>
     public string? Description { get; set; }
 
-    /// <summary>Default value of the setting.</summary>
+    /// <summary>The default value as stored text.</summary>
     public string? DefaultValue { get; set; }
 
     /// <summary>
@@ -79,6 +81,12 @@ public sealed class SettingDefinition : IHasExtraProperties
 
     /// <summary>Is this setting stored as encrypted in the data source. Default: False.</summary>
     public bool IsEncrypted { get; set; }
+
+    /// <summary>
+    /// Gets the narrowest level that may hold a value. A read skips the value of a narrower level, and a write there is
+    /// refused.
+    /// </summary>
+    public SettingScope Scope { get; }
 
     /// <summary>
     /// A list of allowed providers to get/set value of this setting.

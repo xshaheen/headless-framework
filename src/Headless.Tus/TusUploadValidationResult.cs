@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Tus;
 
 /// <summary>What an <see cref="ITusUploadValidator"/> decided about an upload: let it start, or refuse it.</summary>
-[PublicAPI]
 public sealed class TusUploadValidationResult
 {
     private TusUploadValidationResult(int? statusCode, string? message)

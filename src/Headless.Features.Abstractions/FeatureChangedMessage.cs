@@ -19,7 +19,6 @@ namespace Headless.Features;
 /// message exists for state the framework cannot see: a value a consumer copied into a field of its own.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record FeatureChangedMessage
 {
     /// <summary>

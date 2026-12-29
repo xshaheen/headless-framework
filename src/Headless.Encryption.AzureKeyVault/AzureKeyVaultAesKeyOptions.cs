@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Encryption.AzureKeyVault;
 
 /// <summary>Chooses the AES key, in a Key Vault Premium vault or a Managed HSM, that wraps data keys.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class AzureKeyVaultAesKeyOptions
 {

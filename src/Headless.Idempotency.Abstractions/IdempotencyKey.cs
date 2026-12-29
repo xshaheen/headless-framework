@@ -11,6 +11,5 @@ namespace Headless.Idempotency;
 /// </remarks>
 /// <param name="TenantId">The owning tenant, or <see langword="null" /> for the host scope.</param>
 /// <param name="Key">The caller-supplied idempotency key.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct IdempotencyKey(string? TenantId, string Key);

@@ -61,6 +61,7 @@ function useProbeAnnouncer() {
 }
 
 export default function HealthView() {
+  const client = useQueryClient()
   const format = useFormat()
   const module = useModule()
   const summary = useSummary()
@@ -149,7 +150,10 @@ export default function HealthView() {
     >
       <StaleNotice
         what="these checks"
-        onRefresh={() => void checks.refetch()}
+        onRefresh={() => {
+          void client.invalidateQueries({ queryKey: queryKeys.health })
+          void client.invalidateQueries({ queryKey: queryKeys.summary })
+        }}
         failed={checks.isError || health.isError || summary.isError}
       />
       <Announcer message={announcer.said.text} id={announcer.said.round} />

@@ -18,7 +18,6 @@ namespace Headless.HtmlRendering.Testing;
 /// <c>hsla()</c>, <c>oklch()</c>, <c>oklab()</c>), missing <c>&lt;img alt&gt;</c> attributes, unsafe or insecure URLs,
 /// external stylesheets, and missing <c>dir</c>/<c>lang</c> attributes on full HTML documents.
 /// </remarks>
-[PublicAPI]
 public static class EmailCompatibilityValidator
 {
     private static readonly FrozenSet<string> _UnsupportedElements = FrozenSet.ToFrozenSet(
@@ -27,7 +26,18 @@ public static class EmailCompatibilityValidator
     );
 
     private static readonly FrozenSet<string> _UnsupportedDisplayValues = FrozenSet.ToFrozenSet(
-        ["flex", "grid", "inline-flex", "inline-grid"],
+        [
+            "flex",
+            "grid",
+            "inline-flex",
+            "inline-grid",
+            "-webkit-flex",
+            "-webkit-inline-flex",
+            "-ms-flexbox",
+            "-ms-inline-flexbox",
+            "-ms-grid",
+            "-ms-inline-grid",
+        ],
         StringComparer.OrdinalIgnoreCase
     );
 
@@ -45,7 +55,6 @@ public static class EmailCompatibilityValidator
     /// <param name="options">Optional validation settings; defaults to <see cref="EmailCompatibilityOptions.Default"/>.</param>
     /// <returns>An <see cref="EmailCompatibilityReport"/> detailing any errors and warnings.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="html"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static EmailCompatibilityReport Validate(string html, EmailCompatibilityOptions? options = null)
     {
         Argument.IsNotNull(html);
@@ -59,7 +68,6 @@ public static class EmailCompatibilityValidator
         var tokens = HtmlTokenizer.Tokenize(html);
         HtmlToken? htmlTag = null;
         var inStyleElement = false;
-        var styleLine = 1;
 
         foreach (var token in tokens)
         {
@@ -74,7 +82,6 @@ public static class EmailCompatibilityValidator
                     if (token.Value is "style" && !token.IsSelfClosing)
                     {
                         inStyleElement = true;
-                        styleLine = token.Line;
                     }
 
                     _ValidateStartTag(token, resolvedOptions, issues);
@@ -90,7 +97,7 @@ public static class EmailCompatibilityValidator
                 case HtmlTokenKind.Text:
                     if (inStyleElement)
                     {
-                        _ValidateStylesheet(token.Value, styleLine, resolvedOptions, issues);
+                        _ValidateStylesheet(token.Value, token.Line, resolvedOptions, issues);
                     }
                     break;
 
@@ -377,6 +384,18 @@ public static class EmailCompatibilityValidator
                         _TruncateSnippet(src)
                     );
                 }
+                else if (src.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase))
+                {
+                    _AddIssue(
+                        issues,
+                        options,
+                        "EMAIL005",
+                        EmailCompatibilitySeverity.Error,
+                        "Image 'src' uses an unsafe 'data:image/svg' URI, which can contain embedded scripts.",
+                        token.Line,
+                        _TruncateSnippet(src)
+                    );
+                }
                 else
                 {
                     _AddIssue(
@@ -492,31 +511,9 @@ public static class EmailCompatibilityValidator
         List<EmailCompatibilityIssue> issues
     )
     {
-        var stripped = _StripCssComments(css);
-        var blockStart = -1;
-        var blockLine = baseLine;
-        var currentLine = baseLine;
-
-        for (var i = 0; i < stripped.Length; i++)
+        foreach (var declaration in CssScanner.ParseStylesheetDeclarations(css, baseLine))
         {
-            var ch = stripped[i];
-            if (ch == '\n')
-            {
-                currentLine++;
-                continue;
-            }
-
-            if (ch == '{')
-            {
-                blockStart = i + 1;
-                blockLine = currentLine;
-            }
-            else if (ch == '}' && blockStart >= 0)
-            {
-                var blockContent = stripped[blockStart..i];
-                _ValidateCssDeclarations(blockContent, blockLine, options, issues);
-                blockStart = -1;
-            }
+            _ValidateCssDeclaration(declaration, options, issues);
         }
     }
 
@@ -527,161 +524,143 @@ public static class EmailCompatibilityValidator
         List<EmailCompatibilityIssue> issues
     )
     {
-        var stripped = _StripCssComments(declarations);
-
-        foreach (var raw in stripped.Split(';'))
+        foreach (var declaration in CssScanner.ParseDeclarations(declarations, line))
         {
-            var colon = raw.IndexOf(':', StringComparison.Ordinal);
-            if (colon <= 0)
-            {
-                continue;
-            }
-
-            var property = raw[..colon].Trim();
-            var value = raw[(colon + 1)..].Trim();
-
-            if (property.Length == 0 || value.Length == 0)
-            {
-                continue;
-            }
-
-            if (property.StartsWith("--", StringComparison.Ordinal))
-            {
-                _AddIssue(
-                    issues,
-                    options,
-                    "EMAIL010",
-                    EmailCompatibilitySeverity.Error,
-                    $"CSS custom property '{property}' is unsupported in Outlook and stripped by Gmail.",
-                    line,
-                    _TruncateSnippet($"{property}: {value}")
-                );
-                continue;
-            }
-
-            if (string.Equals(property, "display", StringComparison.OrdinalIgnoreCase))
-            {
-                var keyword = _ExtractFirstCssToken(value);
-                if (_UnsupportedDisplayValues.Contains(keyword))
-                {
-                    _AddIssue(
-                        issues,
-                        options,
-                        "EMAIL009",
-                        EmailCompatibilitySeverity.Error,
-                        $"CSS 'display: {keyword}' is unsupported in Outlook and breaks across email clients; use table-based layout instead.",
-                        line,
-                        _TruncateSnippet($"{property}: {value}")
-                    );
-                }
-            }
-            else if (string.Equals(property, "position", StringComparison.OrdinalIgnoreCase))
-            {
-                var keyword = _ExtractFirstCssToken(value);
-                if (_UnsupportedPositionValues.Contains(keyword))
-                {
-                    _AddIssue(
-                        issues,
-                        options,
-                        "EMAIL009",
-                        EmailCompatibilitySeverity.Error,
-                        $"CSS 'position: {keyword}' is stripped or ignored by Gmail and Outlook.",
-                        line,
-                        _TruncateSnippet($"{property}: {value}")
-                    );
-                }
-            }
-
-            if (_ContainsCssFunction(value, "var("))
-            {
-                _AddIssue(
-                    issues,
-                    options,
-                    "EMAIL010",
-                    EmailCompatibilitySeverity.Error,
-                    "CSS 'var(...)' custom property references are unsupported in Outlook and stripped by Gmail.",
-                    line,
-                    _TruncateSnippet($"{property}: {value}")
-                );
-            }
-
-            foreach (var colorFunction in _UnsupportedColorFunctions)
-            {
-                if (_ContainsCssFunction(value, colorFunction))
-                {
-                    _AddIssue(
-                        issues,
-                        options,
-                        "EMAIL011",
-                        EmailCompatibilitySeverity.Warning,
-                        $"CSS color function '{colorFunction})' is silently dropped by Windows Outlook; prefer hex or 'rgb()'.",
-                        line,
-                        _TruncateSnippet($"{property}: {value}")
-                    );
-                    break;
-                }
-            }
+            _ValidateCssDeclaration(declaration, options, issues);
         }
     }
 
-    private static string _StripCssComments(string css)
+    private static void _ValidateCssDeclaration(
+        CssScanner.Declaration declaration,
+        EmailCompatibilityOptions options,
+        List<EmailCompatibilityIssue> issues
+    )
     {
-        if (!css.Contains("/*", StringComparison.Ordinal))
+        var property = declaration.Property;
+        var value = declaration.Value;
+        var line = declaration.Line;
+
+        if (property.StartsWith("--", StringComparison.Ordinal))
         {
-            return css;
+            _AddIssue(
+                issues,
+                options,
+                "EMAIL010",
+                EmailCompatibilitySeverity.Error,
+                $"CSS custom property '{property}' is unsupported in Outlook and stripped by Gmail.",
+                line,
+                _TruncateSnippet($"{property}: {value}")
+            );
+            return;
         }
 
-        var sb = new StringBuilder(css.Length);
-        var i = 0;
-
-        while (i < css.Length)
+        if (string.Equals(property, "display", StringComparison.OrdinalIgnoreCase))
         {
-            if (i + 1 < css.Length && css[i] == '/' && css[i + 1] == '*')
+            if (_FindMatchingCssKeyword(value, _UnsupportedDisplayValues) is { } keyword)
             {
-                var end = css.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                if (end < 0)
-                {
-                    break;
-                }
-
-                // Preserve line breaks inside removed comments so reported line numbers stay accurate.
-                for (var j = i + 2; j < end; j++)
-                {
-                    if (css[j] == '\n')
-                    {
-                        sb.Append('\n');
-                    }
-                }
-
-                i = end + 2;
-                continue;
+                _AddIssue(
+                    issues,
+                    options,
+                    "EMAIL009",
+                    EmailCompatibilitySeverity.Error,
+                    $"CSS 'display: {keyword}' is unsupported in Outlook and breaks across email clients; use table-based layout instead.",
+                    line,
+                    _TruncateSnippet($"{property}: {value}")
+                );
             }
-
-            sb.Append(css[i]);
-            i++;
+        }
+        else if (string.Equals(property, "position", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_FindMatchingCssKeyword(value, _UnsupportedPositionValues) is { } keyword)
+            {
+                _AddIssue(
+                    issues,
+                    options,
+                    "EMAIL009",
+                    EmailCompatibilitySeverity.Error,
+                    $"CSS 'position: {keyword}' is stripped or ignored by Gmail and Outlook.",
+                    line,
+                    _TruncateSnippet($"{property}: {value}")
+                );
+            }
         }
 
-        return sb.ToString();
+        if (_ContainsCssFunction(value, "var("))
+        {
+            _AddIssue(
+                issues,
+                options,
+                "EMAIL010",
+                EmailCompatibilitySeverity.Error,
+                "CSS 'var(...)' custom property references are unsupported in Outlook and stripped by Gmail.",
+                line,
+                _TruncateSnippet($"{property}: {value}")
+            );
+        }
+
+        foreach (var colorFunction in _UnsupportedColorFunctions)
+        {
+            if (_ContainsCssFunction(value, colorFunction))
+            {
+                _AddIssue(
+                    issues,
+                    options,
+                    "EMAIL011",
+                    EmailCompatibilitySeverity.Warning,
+                    $"CSS color function '{colorFunction})' is silently dropped by Windows Outlook; prefer hex or 'rgb()'.",
+                    line,
+                    _TruncateSnippet($"{property}: {value}")
+                );
+                break;
+            }
+        }
     }
 
     private static bool _ContainsCssFunction(string value, string functionPrefix)
     {
-        var searchIndex = 0;
+        var inQuote = '\0';
 
-        while (searchIndex < value.Length)
+        for (var i = 0; i < value.Length; i++)
         {
-            var found = value.IndexOf(functionPrefix, searchIndex, StringComparison.OrdinalIgnoreCase);
-            if (found < 0)
+            var ch = value[i];
+            if (inQuote != '\0')
             {
-                return false;
+                if (ch == '\\' && i + 1 < value.Length)
+                {
+                    i++;
+                    continue;
+                }
+
+                if (ch == inQuote)
+                {
+                    inQuote = '\0';
+                }
+
+                continue;
             }
 
-            if (found == 0 || !_IsCssIdentifierChar(value[found - 1]))
+            if (ch == '\\' && i + 1 < value.Length)
+            {
+                i++;
+                continue;
+            }
+
+            if (ch is '\'' or '"')
+            {
+                inQuote = ch;
+                continue;
+            }
+
+            if (
+                i + functionPrefix.Length <= value.Length
+                && value
+                    .AsSpan(i, functionPrefix.Length)
+                    .Equals(functionPrefix.AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && (i == 0 || !_IsCssIdentifierChar(value[i - 1]))
+            )
             {
                 return true;
             }
-
-            searchIndex = found + functionPrefix.Length;
         }
 
         return false;
@@ -690,15 +669,35 @@ public static class EmailCompatibilityValidator
     private static bool _IsCssIdentifierChar(char ch) =>
         ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '-' or '_';
 
-    private static string _ExtractFirstCssToken(string value)
+    private static string? _FindMatchingCssKeyword(string value, FrozenSet<string> keywords)
     {
-        var end = 0;
-        while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] != '!')
+        var i = 0;
+        while (i < value.Length)
         {
-            end++;
+            while (i < value.Length && char.IsWhiteSpace(value[i]))
+            {
+                i++;
+            }
+
+            if (i >= value.Length || value[i] == '!')
+            {
+                break;
+            }
+
+            var start = i;
+            while (i < value.Length && !char.IsWhiteSpace(value[i]) && value[i] != '!')
+            {
+                i++;
+            }
+
+            var token = value[start..i];
+            if (keywords.Contains(token))
+            {
+                return token;
+            }
         }
 
-        return value[..end];
+        return null;
     }
 
     private static bool _HasAttribute(IReadOnlyList<HtmlAttribute> attributes, string name)

@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Testing.AspNetCore;
 
 /// <summary>Extension methods that let a disposed test host leave memory when the application uses the rate limiter.</summary>
-[PublicAPI]
 public static class RateLimiterReleaseExtensions
 {
     /// <summary>

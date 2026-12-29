@@ -348,6 +348,106 @@ public sealed class ConnectionMonitorTests : TestBase
         handle.ConnectionLostToken.IsCancellationRequested.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_handle_keepalive_cadence_above_timer_max_without_faulting_on_stop()
+    {
+        // given — 50 days exceeds Timer.MaxSupportedTimeout (~49.71 days)
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+        var cadence = TimeSpan.FromDays(50);
+
+        // when
+        connection.SetKeepaliveCadence(cadence);
+
+        try
+        {
+            await _timeProvider.WaitForTimerAsync(_ => true, AbortToken).WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+        }
+        catch (TimeoutException)
+        {
+            // Worker faulted before arming a timer; StopAsync below will surface the worker exception.
+        }
+
+        // then — StopAsync drains the worker without rethrowing ArgumentOutOfRangeException
+        var act = async () => await connection.ConnectionMonitor.StopAsync();
+        await act.Should().NotThrowAsync();
+        fake.ExecuteNonQueryCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_honor_caller_cancellation_while_waiting_for_connection_lock_during_stalled_probe()
+    {
+        // given — stall the monitoring probe while it holds _connectionLock
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+        var probeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.ExecuteNonQueryHandler = async (_, _) =>
+        {
+            await probeGate.Task.ConfigureAwait(false);
+            return 0;
+        };
+
+        using var handle = connection.GetConnectionMonitoringHandle();
+        await fake.FirstProbe.Bounded();
+
+        using var command = connection.CreateCommand();
+        command.SetCommandText("SELECT 1");
+        using var cts = new CancellationTokenSource();
+
+        try
+        {
+            // when — start a command that must wait on _connectionLock, then cancel caller token
+            var executeTask = command.ExecuteNonQueryAsync(cts.Token).AsTask();
+            await cts.CancelAsync();
+
+            // then — command must cancel immediately while the probe is still stalled
+            var act = async () => await executeTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        finally
+        {
+            probeGate.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_apply_configured_command_timeout_to_created_commands_and_set_timeout()
+    {
+        // given — configured timeout is 7s, while the underlying driver defaults CommandTimeout to 0 (unbounded)
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+
+        var observedTimeouts = new List<int>();
+        fake.ExecuteNonQueryHandler = (cmd, _) =>
+        {
+            observedTimeouts.Add(cmd.CommandTimeout);
+            return Task.FromResult(0);
+        };
+
+        // when — CreateCommand() without SetTimeout, then SetTimeout(Zero), SetTimeout(5s), SetTimeout(Infinite)
+        using var defaultCmd = connection.CreateCommand();
+        defaultCmd.SetCommandText("SELECT 1");
+        await defaultCmd.ExecuteNonQueryAsync(AbortToken);
+
+        using var tryCmd = connection.CreateCommand();
+        tryCmd.SetCommandText("SELECT 1");
+        tryCmd.SetTimeout(TimeSpan.Zero);
+        await tryCmd.ExecuteNonQueryAsync(AbortToken);
+
+        using var boundedCmd = connection.CreateCommand();
+        boundedCmd.SetCommandText("SELECT 1");
+        boundedCmd.SetTimeout(TimeSpan.FromSeconds(5));
+        await boundedCmd.ExecuteNonQueryAsync(AbortToken);
+
+        using var infiniteCmd = connection.CreateCommand();
+        infiniteCmd.SetCommandText("SELECT 1");
+        infiniteCmd.SetTimeout(Timeout.InfiniteTimeSpan);
+        await infiniteCmd.ExecuteNonQueryAsync(AbortToken);
+
+        // then
+        observedTimeouts.Should().Equal(_CommandTimeoutSeconds, _CommandTimeoutSeconds, 5 + _CommandTimeoutSeconds, 0);
+    }
+
     private (TestDatabaseConnection Connection, FakeDbConnection Fake) _CreateConnection()
     {
         var fake = new FakeDbConnection();

@@ -179,11 +179,33 @@ public sealed class TusS3StoreOptionsTests : TestBase
     }
 
     [Fact]
+    public void should_reject_a_persist_timeout_above_timer_limit()
+    {
+        // given - CancellationTokenSource.CancelAfter rejects delays above uint.MaxValue - 1 ms (~49.7 days)
+        var options = _Valid();
+        options.PersistTimeout = TimeSpan.FromDays(60);
+
+        // when / then
+        _validator.TestValidate(options).ShouldHaveValidationErrorFor(x => x.PersistTimeout);
+    }
+
+    [Fact]
     public void should_reject_a_non_positive_multipart_upload_lifetime()
     {
         // given
         var options = _Valid();
         options.MultipartUploadLifetime = TimeSpan.Zero;
+
+        // when / then
+        _validator.TestValidate(options).ShouldHaveValidationErrorFor(x => x.MultipartUploadLifetime);
+    }
+
+    [Fact]
+    public void should_reject_an_excessive_multipart_upload_lifetime()
+    {
+        // given
+        var options = _Valid();
+        options.MultipartUploadLifetime = TimeSpan.MaxValue;
 
         // when / then
         _validator.TestValidate(options).ShouldHaveValidationErrorFor(x => x.MultipartUploadLifetime);

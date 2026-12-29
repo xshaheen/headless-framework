@@ -16,7 +16,6 @@ namespace Headless.Search.PostgreSql;
 /// word-similarity threshold and verifying that a database has <c>pg_trgm</c> (with a UTF-8-aware <c>LC_CTYPE</c>)
 /// and any configured search normalization functions ready.
 /// </summary>
-[PublicAPI]
 public static partial class PostgreSqlSearch
 {
     /// <summary>
@@ -251,6 +250,25 @@ public static partial class PostgreSqlSearch
                 command.Parameters.Add(trgmParameter);
             }
 
+            if (!opened && connection is NpgsqlConnection)
+            {
+                // On a caller-supplied open connection, probe catalog existence before calling the functions so a
+                // missing schema, function, or extension never aborts an active PostgreSQL transaction.
+                var missing = await _CheckCatalogExistenceAsync(
+                        connection,
+                        resolved,
+                        plan.RequireTrigrams,
+                        exception: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (missing is not null)
+                {
+                    return missing;
+                }
+            }
+
             try
             {
 #pragma warning disable CA2100 // Schema and function identifiers are identifier-quoted by PostgreSqlDialect; all probe inputs are bound as SQL parameters.
@@ -381,10 +399,46 @@ public static partial class PostgreSqlSearch
             );
         }
 
+        try
+        {
+            var missing = await _CheckCatalogExistenceAsync(
+                    connection,
+                    resolved,
+                    requireTrigrams,
+                    exception,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (missing is not null)
+            {
+                return missing.Value;
+            }
+        }
+        catch (PostgresException diagnosticEx)
+            when (string.Equals(diagnosticEx.SqlState, "25P02", StringComparison.Ordinal))
+        {
+            // The caller's transaction was aborted by the failed probe; keep the original missing-object exception.
+        }
+
+        return new ReadinessFailure(
+            $"PostgreSQL search readiness check failed for {string.Join(", ", resolved.Select(static r => r.QualifiedName))}.",
+            exception
+        );
+    }
+
+    private static async Task<ReadinessFailure?> _CheckCatalogExistenceAsync(
+        DbConnection connection,
+        List<ResolvedFunctionProbe> resolved,
+        bool requireTrigrams,
+        PostgresException? exception,
+        CancellationToken cancellationToken
+    )
+    {
         // Locale-independent lookup: avoids parsing localized PostgreSQL error messages and handles missing schemas
         // without throwing (to_regprocedure / to_regnamespace return NULL when the object or schema does not exist).
         await using var lookup = connection.CreateCommand();
-        var checks = new List<string>((resolved.Count * 2) + 1);
+        var checks = new List<string>((resolved.Count * 2) + (requireTrigrams ? 1 : 0));
 
         for (var i = 0; i < resolved.Count; i++)
         {
@@ -406,7 +460,10 @@ public static partial class PostgreSqlSearch
             lookup.Parameters.Add(nsParam);
         }
 
-        checks.Add("to_regprocedure('show_trgm(text)') IS NOT NULL");
+        if (requireTrigrams)
+        {
+            checks.Add("to_regprocedure('show_trgm(text)') IS NOT NULL");
+        }
 
 #pragma warning disable CA2100 // Projection list contains only internally generated parameter placeholders.
         lookup.CommandText = $"SELECT {string.Join(", ", checks)}";
@@ -444,25 +501,25 @@ public static partial class PostgreSqlSearch
                 }
             }
 
-            var trgmOrdinal = resolved.Count * 2;
-            var hasTrgm =
-                !await reader.IsDBNullAsync(trgmOrdinal, cancellationToken).ConfigureAwait(false)
-                && reader.GetBoolean(trgmOrdinal);
-
-            if (requireTrigrams && !hasTrgm)
+            if (requireTrigrams)
             {
-                return new ReadinessFailure(
-                    "PostgreSQL extension 'pg_trgm' is not installed on the search_path. "
-                        + "Install it with 'CREATE EXTENSION pg_trgm' or apply the database migrations.",
-                    exception
-                );
+                var trgmOrdinal = resolved.Count * 2;
+                var hasTrgm =
+                    !await reader.IsDBNullAsync(trgmOrdinal, cancellationToken).ConfigureAwait(false)
+                    && reader.GetBoolean(trgmOrdinal);
+
+                if (!hasTrgm)
+                {
+                    return new ReadinessFailure(
+                        "PostgreSQL extension 'pg_trgm' is not installed on the search_path. "
+                            + "Install it with 'CREATE EXTENSION pg_trgm' or apply the database migrations.",
+                        exception
+                    );
+                }
             }
         }
 
-        return new ReadinessFailure(
-            $"PostgreSQL search readiness check failed for {string.Join(", ", resolved.Select(static r => r.QualifiedName))}.",
-            exception
-        );
+        return null;
     }
 
     [GeneratedRegex(

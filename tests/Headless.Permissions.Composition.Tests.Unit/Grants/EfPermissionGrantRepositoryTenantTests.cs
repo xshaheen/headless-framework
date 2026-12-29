@@ -102,20 +102,26 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         var factory = _services.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        await using var unit = await factory.BeginAsync(owner, AbortToken);
-        using var _ = CurrentTenant.Change("tenant-b");
-        var byTarget = await Repository.GetListEnlistedAsync(unit, _ProviderName, _ProviderKey, AbortToken);
-        var byNames = await Repository.GetListEnlistedAsync(
-            unit,
-            [_Permission],
-            _ProviderName,
-            _ProviderKey,
+        await factory.RunAsync(
+            owner,
+            async (unit, ct) =>
+            {
+                using var _ = CurrentTenant.Change("tenant-b");
+                var byTarget = await Repository.GetListEnlistedAsync(unit, _ProviderName, _ProviderKey, AbortToken);
+                var byNames = await Repository.GetListEnlistedAsync(
+                    unit,
+                    [_Permission],
+                    _ProviderName,
+                    _ProviderKey,
+                    AbortToken
+                );
+
+                // then
+                byTarget.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+                byNames.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+            },
             AbortToken
         );
-
-        // then
-        byTarget.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
-        byNames.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
     }
 
     [Fact]
@@ -176,22 +182,38 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         // when & then — enlisted reads see only tenant-b
         await using var owner = await _CreateOwnerAsync();
         var factory = _services.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(owner, AbortToken);
-        using (CurrentTenant.Change("tenant-b"))
-        {
-            var empty = await Repository.GetListEnlistedAsync(unit, _ProviderName, Array.Empty<string>(), AbortToken);
-            var byKeys = await Repository.GetListEnlistedAsync(unit, _ProviderName, ["ws_a:u1", "ws_a:u2"], AbortToken);
-            var byPrefix = await Repository.GetListByProviderKeyPrefixEnlistedAsync(
-                unit,
-                _ProviderName,
-                "ws_a:",
-                AbortToken
-            );
+        await factory.RunAsync(
+            owner,
+            async (unit, ct) =>
+            {
+                using (CurrentTenant.Change("tenant-b"))
+                {
+                    var empty = await Repository.GetListEnlistedAsync(
+                        unit,
+                        _ProviderName,
+                        Array.Empty<string>(),
+                        AbortToken
+                    );
+                    var byKeys = await Repository.GetListEnlistedAsync(
+                        unit,
+                        _ProviderName,
+                        ["ws_a:u1", "ws_a:u2"],
+                        AbortToken
+                    );
+                    var byPrefix = await Repository.GetListByProviderKeyPrefixEnlistedAsync(
+                        unit,
+                        _ProviderName,
+                        "ws_a:",
+                        AbortToken
+                    );
 
-            empty.Should().BeEmpty();
-            byKeys.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
-            byPrefix.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
-        }
+                    empty.Should().BeEmpty();
+                    byKeys.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+                    byPrefix.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+                }
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -367,15 +389,17 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         var factory = _services.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        await using (var unit = await factory.BeginAsync(owner, AbortToken))
-        {
-            using (CurrentTenant.Change("tenant-a"))
+        await factory.RunAsync(
+            owner,
+            async (unit, _) =>
             {
-                await Repository.DeleteManyEnlistedAsync(unit, [other], AbortToken);
-            }
-
-            await unit.CompleteAsync(AbortToken);
-        }
+                using (CurrentTenant.Change("tenant-a"))
+                {
+                    await Repository.DeleteManyEnlistedAsync(unit, [other], AbortToken);
+                }
+            },
+            AbortToken
+        );
 
         // then
         (await _RowsAsync("tenant-b")).Should().ContainSingle();
@@ -492,7 +516,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Users").AddChild(_Permission);
+            context.AddGroup("Users").AddChild(Permission.FromRuntimeName(_Permission));
         }
     }
 }

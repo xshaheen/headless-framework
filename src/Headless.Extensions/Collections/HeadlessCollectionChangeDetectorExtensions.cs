@@ -2,7 +2,6 @@
 
 namespace System.Collections.Generic;
 
-[PublicAPI]
 public static class HeadlessCollectionChangeDetectorExtensions
 {
     /// <summary>
@@ -23,7 +22,6 @@ public static class HeadlessCollectionChangeDetectorExtensions
     /// <paramref name="oldItems"/> (<c>RemovedItems</c>), and the matched old/new pairs present in both
     /// (<c>ExistItems</c>). Input order is preserved; on duplicate keys the first occurrence wins.
     /// </returns>
-    [MustUseReturnValue]
     public static (
         IReadOnlyList<TNew> AddedItems,
         IReadOnlyList<TOld> RemovedItems,
@@ -94,7 +92,6 @@ public static class HeadlessCollectionChangeDetectorExtensions
     /// <paramref name="oldItems"/> (<c>RemovedItems</c>), the matched pairs reported as changed (<c>UpdatedItems</c>),
     /// and the matched pairs reported as unchanged (<c>SameItems</c>). Input order is preserved.
     /// </returns>
-    [MustUseReturnValue]
     public static (
         IReadOnlyList<TNew> AddedItems,
         IReadOnlyList<TOld> RemovedItems,
@@ -163,7 +160,6 @@ public static class HeadlessCollectionChangeDetectorExtensions
     /// The pairs reported as changed by <paramref name="hasChange"/> (<c>UpdatedItems</c>) and the pairs reported as
     /// unchanged (<c>SameItems</c>).
     /// </returns>
-    [MustUseReturnValue]
     public static (
         IReadOnlyList<(TOld Old, TNew New)> UpdatedItems,
         IReadOnlyList<(TOld Old, TNew New)> SameItems

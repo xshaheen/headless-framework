@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// or falls back to the generic <c>byte[]</c> path on <see cref="ICache"/>. Enables callers to use the
 /// zero-copy path without repeating feature detection at each call site.
 /// </summary>
-[PublicAPI]
 public static class BufferCacheExtensions
 {
     /// <summary>

@@ -11,7 +11,6 @@ namespace Headless.EntityFramework;
 /// Provides dependency-injection setup helpers for <see cref="HeadlessIdentityDbContext{TUser,TRole,TKey,TUserClaim,TUserRole,TUserLogin,TRoleClaim,TUserToken}"/>
 /// and its nine-type-parameter variant.
 /// </summary>
-[PublicAPI]
 public static class SetupIdentityEntityFramework
 {
     extension(IServiceCollection services)

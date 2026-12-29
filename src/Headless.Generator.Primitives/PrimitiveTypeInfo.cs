@@ -17,6 +17,8 @@ internal readonly record struct PrimitiveTypeInfo(
     string ClassName,
     bool IsValueType,
     bool IsRecord,
+    bool IsSealed,
+    bool IsPublic,
     string Modifiers,
     PrimitiveUnderlyingType UnderlyingType,
     string UnderlyingTypeFriendlyName,
@@ -49,6 +51,7 @@ internal readonly record struct PrimitiveTypeInfo(
 /// found while reading it. Diagnostics travel beside the model so reporting them never forces source to be re-emitted.
 /// </summary>
 internal sealed record PrimitiveParseResult(
+    string TypeKey,
     PrimitiveTypeInfo? Info,
     EquatableArray<DiagnosticInfo> Diagnostics,
     IdPrefixDeclaration? IdPrefix = null
@@ -65,7 +68,11 @@ internal sealed record IdPrefixDeclaration(string TypeName, string Prefix, Locat
 /// written into source.
 /// </summary>
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct ParentPrimitiveInfo(string Name, string Namespace, bool IsValueType);
+internal readonly record struct ParentPrimitiveInfo(string Name, string Namespace, bool IsValueType)
+{
+    /// <summary>The parent's full name without the <c>global::</c> alias.</summary>
+    public string FullyQualifiedName => Namespace.Length == 0 ? Name : $"{Namespace}.{Name}";
+}
 
 /// <summary>String length validation info.</summary>
 [StructLayout(LayoutKind.Auto)]

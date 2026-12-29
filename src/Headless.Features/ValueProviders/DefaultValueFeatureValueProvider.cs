@@ -6,7 +6,6 @@ namespace Headless.Features;
 /// Read-only provider that returns a feature's statically defined <see cref="FeatureDefinition.DefaultValue"/>.
 /// Registered last so it acts as the lowest-priority fallback in the provider chain.
 /// </summary>
-[PublicAPI]
 public sealed class DefaultValueFeatureValueProvider : IFeatureValueReadProvider
 {
     /// <summary>The well-known name used to identify this provider in the provider chain.</summary>

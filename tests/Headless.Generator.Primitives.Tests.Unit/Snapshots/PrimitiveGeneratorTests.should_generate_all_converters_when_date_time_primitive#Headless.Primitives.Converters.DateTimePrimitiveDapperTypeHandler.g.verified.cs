@@ -10,26 +10,25 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "DateTimePrimitive"/></summary>
-public sealed class DateTimePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<DateTimePrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.DateTimePrimitive"/></summary>
+public sealed class DateTimePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.DateTimePrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, DateTimePrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.DateTimePrimitive value)
     {
         parameter.Value = (DateTime)value;
     }
 
-    public override DateTimePrimitive Parse(object value)
+    public override global::Headless.Primitives.DateTimePrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.DateTime dateOnly => new DateTimePrimitive(dateOnly),
-            global::System.DateTimeOffset dateTimeOffset => new DateTimePrimitive(dateTimeOffset.DateTime),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateTime.TryParseExact(stringValue, "o", global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.AssumeLocal, out var result) => new DateTimePrimitive(result),
+            global::System.DateTime dateOnly => new global::Headless.Primitives.DateTimePrimitive(dateOnly),
+            global::System.DateTimeOffset dateTimeOffset => new global::Headless.Primitives.DateTimePrimitive(dateTimeOffset.DateTime),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateTime.TryParseExact(stringValue, "o", global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.RoundtripKind, out var result) => new global::Headless.Primitives.DateTimePrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to DateTimePrimitive"),
         };
     }

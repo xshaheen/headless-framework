@@ -9,7 +9,6 @@ namespace Headless.Emails.Testing;
 
 /// <summary>Records email sends in memory and returns scripted responses without delivering messages.</summary>
 /// <remarks>Each email consumes one response per distinct address in To, Cc, Bcc order. The first refusal wins, otherwise the first scripted success wins.</remarks>
-[PublicAPI]
 public sealed class RecordingEmailSender : IEmailSender, IBatchEmailSender
 {
     private readonly SendRecorder<
@@ -130,7 +129,6 @@ public sealed class RecordingEmailSender : IEmailSender, IBatchEmailSender
 }
 
 /// <summary>One email attempt and the response returned for it.</summary>
-[PublicAPI]
 public sealed record RecordedEmailAttempt
 {
     /// <summary>Gets the request captured at send time.</summary>

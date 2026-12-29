@@ -52,7 +52,7 @@
             "DynamicDefinitionsMemoryCacheExpiration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "How long an application instance may serve definitions from its in-memory cache before re-checking the distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads. Default: 30 seconds.",
+              "description": "How long an application instance may serve definitions from its in-memory cache before re-checking the distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads. TimeSpan.Zero re-checks the stamp on every read; a negative value is refused at startup. Default: 30 seconds.",
               "default": "00:00:30"
             },
             "GrantCacheExpiration": {

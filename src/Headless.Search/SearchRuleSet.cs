@@ -21,7 +21,6 @@ namespace Headless.Search;
 /// <see cref="SearchRuleSetBuilder" />, or use built-in presets such as <see cref="ArabicSearchRuleSet.V1" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SearchRuleSet
 {
     private const char _SeparatorAction = '\0';

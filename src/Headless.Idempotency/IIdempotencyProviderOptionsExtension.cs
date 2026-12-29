@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// <see cref="HeadlessIdempotencySetupBuilder.RegisterExtension" />; <c>AddHeadlessIdempotency</c> calls
 /// <see cref="AddServices" /> once, after checking that exactly one provider was chosen.
 /// </remarks>
-[PublicAPI]
 public interface IIdempotencyProviderOptionsExtension
 {
     /// <summary>Registers the provider's record store, options, storage initializer, and unit-of-work support.</summary>

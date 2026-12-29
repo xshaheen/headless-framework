@@ -18,7 +18,6 @@ using Extension = Headless.Idempotency.RelationalIdempotencyProviderExtension<
 namespace Headless.Idempotency;
 
 /// <summary>Chooses SQLite as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencySqlite
 {
     extension(HeadlessIdempotencySetupBuilder setup)

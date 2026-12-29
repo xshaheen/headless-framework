@@ -14,7 +14,6 @@ namespace Headless.Authentication;
 /// For Minimal API endpoints or route groups, call <c>RequireSameOrigin()</c> instead; attributes alone are metadata
 /// on Minimal API handlers and do not run as filters.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class RequireSameOriginAttribute : Attribute, IAuthorizationFilter
 {

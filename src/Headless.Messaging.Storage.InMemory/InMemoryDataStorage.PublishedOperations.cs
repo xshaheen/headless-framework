@@ -73,6 +73,7 @@ internal sealed partial class InMemoryDataStorage : IAdditionalOutboxOperations
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(scope.Query);
+        InMemoryMessageFilter.Validate(scope.Query);
 
         if (scope.Query.MessageType != MessageType.Publish)
         {

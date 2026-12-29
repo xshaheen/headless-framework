@@ -38,12 +38,18 @@ internal static class ForwardingHost
         HttpRequestMessage request,
         TimeProvider time,
         CancellationToken cancellationToken,
-        string? key = null
+        string? key = null,
+        string? to = "node-b"
     )
     {
         if (request.RequestUri is { IsAbsoluteUri: false } relative)
         {
             request.RequestUri = new Uri(_TestServerAddress, relative);
+        }
+
+        if (to is not null && !request.Headers.Contains("X-Headless-Forwarded-To"))
+        {
+            request.Headers.TryAddWithoutValidation("X-Headless-Forwarded-To", Uri.EscapeDataString(to));
         }
 
         return ForwardingSignature.SignAsync(request, key ?? Key, time, cancellationToken);
@@ -59,7 +65,8 @@ internal static class ForwardingHost
         Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null,
         Action<MessagingSetupBuilder>? messaging = null,
-        Action<MessagingDashboardOptions>? moduleOptions = null
+        Action<MessagingDashboardOptions>? moduleOptions = null,
+        Action<HeadlessDashboardSetupBuilder>? configureDashboard = null
     )
     {
         return MessagingCommandHost.StartAsync(
@@ -87,7 +94,8 @@ internal static class ForwardingHost
                     .ConfigurePrimaryHttpMessageHandler(() => network.ForCaller(nodeName));
                 configure?.Invoke(services);
             },
-            messaging: messaging
+            messaging: messaging,
+            configureDashboard: configureDashboard
         );
     }
 

@@ -13,7 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Seeds permission grants for integration tests through a <see cref="DbContext"/>.</summary>
-[PublicAPI]
 public static class HeadlessPermissionsTestingDbContextExtensions
 {
     // SQL Server allows 1,000 rows in one VALUES list and 2,100 parameters in one command. A row binds two values of

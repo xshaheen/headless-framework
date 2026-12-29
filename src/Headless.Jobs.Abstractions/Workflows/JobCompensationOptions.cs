@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// overrides, enqueue deduplication, and incompatible node-death policies are intentionally unsupported. This record
 /// grows by <see langword="init"/> properties.
 /// </remarks>
-[PublicAPI]
 public sealed record JobCompensationOptions
 {
     /// <summary>Optional human-readable description displayed by operational tooling.</summary>

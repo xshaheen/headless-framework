@@ -11,7 +11,6 @@ namespace Headless.Primitives;
 /// An ordinal-keyed string-to-object dictionary for storing arbitrary extra properties on a model
 /// (for example, dynamic or extensible fields not represented by first-class properties).
 /// </summary>
-[PublicAPI]
 public sealed class ExtraProperties : Dictionary<string, object?>
 {
     /// <summary>Initializes an empty <see cref="ExtraProperties"/> using ordinal key comparison.</summary>
@@ -25,7 +24,6 @@ public sealed class ExtraProperties : Dictionary<string, object?>
 }
 
 /// <summary>Extension members for reading and comparing <see cref="ExtraProperties"/> values.</summary>
-[PublicAPI]
 public static class ExtraPropertyExtensions
 {
     extension(ExtraProperties extraProperties)
@@ -110,7 +108,6 @@ public static class ExtraPropertyExtensions
 }
 
 /// <summary>Marks a type that carries a bag of arbitrary <see cref="ExtraProperties"/>.</summary>
-[PublicAPI]
 public interface IHasExtraProperties
 {
     /// <summary>The bag of arbitrary extra properties associated with this instance.</summary>
@@ -118,7 +115,6 @@ public interface IHasExtraProperties
 }
 
 /// <summary>Extension members for reading, writing, and comparing the <see cref="ExtraProperties"/> of an <see cref="IHasExtraProperties"/>.</summary>
-[PublicAPI]
 public static class HasExtraPropertiesExtensions
 {
     extension(IHasExtraProperties source)
@@ -330,7 +326,6 @@ public static class HasExtraPropertiesExtensions
 /// A <c>System.Text.Json</c> type-info modifier that makes the otherwise read-only
 /// <see cref="IHasExtraProperties.ExtraProperties"/> property settable during deserialization.
 /// </summary>
-[PublicAPI]
 public static class IncludeExtraPropertiesModifiers
 {
     /// <summary>

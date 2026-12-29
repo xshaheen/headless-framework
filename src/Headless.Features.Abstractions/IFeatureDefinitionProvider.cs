@@ -4,7 +4,7 @@ namespace Headless.Features;
 
 /// <summary>Contributes feature definitions to the feature system during startup.</summary>
 /// <remarks>
-/// Implement this interface and register it with DI to declare the features your module provides.
+/// Implement this interface to declare the features your project provides. The module generated for it registers the class.
 /// The framework collects all registered providers and merges their definitions via <see cref="IFeatureDefinitionManager"/>.
 /// </remarks>
 public interface IFeatureDefinitionProvider

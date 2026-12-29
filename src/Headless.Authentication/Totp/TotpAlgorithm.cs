@@ -12,7 +12,6 @@ namespace Headless.Authentication;
 /// 30-second time steps, unpadded RFC 4648 Base32 secrets, constant-time drift verification, and subject-bound
 /// SHA-256 recovery-code digests.
 /// </summary>
-[PublicAPI]
 public static class TotpAlgorithm
 {
     /// <summary>Number of decimal digits produced per TOTP code (6).</summary>
@@ -20,6 +19,8 @@ public static class TotpAlgorithm
 
     /// <summary>Duration of each TOTP time step (30 seconds).</summary>
     public static readonly TimeSpan Step = TimeSpan.FromSeconds(30);
+
+    internal const int MaxAllowedDriftSteps = 3;
 
     // 160 bits matches the HMAC-SHA1 block size recommended by RFC 4226 / RFC 6238 and standard authenticator apps.
     private const int _KeyBytes = 20;
@@ -53,10 +54,12 @@ public static class TotpAlgorithm
     /// <c>[-<paramref name="allowedDriftSteps"/>, +<paramref name="allowedDriftSteps"/>]</c> in constant time.
     /// Returns the matching time step (highest on rare collision), or <see langword="null"/> when no step matches.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="allowedDriftSteps"/> is outside 0–3.</exception>
     public static long? Verify(string sharedKey, string code, DateTimeOffset now, int allowedDriftSteps = 1)
     {
         Argument.IsNotNullOrWhiteSpace(sharedKey);
         Argument.IsPositiveOrZero(allowedDriftSteps);
+        Argument.IsLessThanOrEqualTo(allowedDriftSteps, MaxAllowedDriftSteps);
 
         if (string.IsNullOrWhiteSpace(code))
         {
@@ -249,6 +252,11 @@ public static class TotpAlgorithm
                 output.Add((byte)((buffer >> (bits - 8)) & 0xFF));
                 bits -= 8;
             }
+        }
+
+        if (output.Count == 0)
+        {
+            throw new FormatException("The TOTP shared key is not valid RFC 4648 Base32.");
         }
 
         return [.. output];

@@ -15,7 +15,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// Maps Arabic search into an EF Core model on PostgreSQL: the query function, and stored search keys with their
 /// trigram indexes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessArabicSearchModelBuilderExtensions
 {
     private const string _VersionAnnotation = "Headless:ArabicSearch:Version";
@@ -194,6 +193,11 @@ public static class HeadlessArabicSearchModelBuilderExtensions
             Argument.IsNotNullOrWhiteSpace(localizedFunctionSchema);
         }
 
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var (version, schema) = _RequireArabicSearchAnnotations(builder);
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         var flattenCall = PostgreSqlLocalizedTextSearchFunction.Call(localizedFunctionSchema ?? schema, column);
@@ -234,6 +238,11 @@ public static class HeadlessArabicSearchModelBuilderExtensions
     )
         where TEntity : class
     {
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var (version, schema) = _RequireArabicSearchAnnotations(builder);
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         key.HasComputedColumnSql(PostgreSqlArabicSearchFunction.Call(schema, version, column), stored: true);

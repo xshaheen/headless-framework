@@ -5,8 +5,10 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
+using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -306,8 +308,8 @@ public sealed class JobCulturePropagationTests : TestBase
     [Fact]
     public void scheduling_policy_rejects_culture_and_ui_culture_as_startup_defaults()
     {
-        var withCulture = () => JobSchedulingPolicies.Snapshot(new JobOptions { Culture = "fr-FR" });
-        var withUICulture = () => JobSchedulingPolicies.Snapshot(new JobOptions { UICulture = "ar-EG" });
+        var withCulture = () => JobOptionsRules.Snapshot(new JobOptions { Culture = "fr-FR" });
+        var withUICulture = () => JobOptionsRules.Snapshot(new JobOptions { UICulture = "ar-EG" });
 
         withCulture.Should().Throw<ArgumentException>();
         withUICulture.Should().Throw<ArgumentException>();
@@ -937,6 +939,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     ["culture.wired"] = new()
                     {
                         CronExpression = "",
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (sp, ctx, ct) =>
                             ActivatorUtilities.CreateInstance<WiredCultureJob>(sp).ExecuteAsync(ctx, ct).AsTask(),
@@ -1031,6 +1034,7 @@ public sealed class JobCulturePropagationTests : TestBase
                         new JobFunctionRegistration
                         {
                             CronExpression = "",
+                            FailurePolicy = static () => new NoRetryFailurePolicy(),
                             Priority = JobPriority.Normal,
                             Delegate = (_, _, _) => Task.CompletedTask,
                             MaxConcurrency = 0,

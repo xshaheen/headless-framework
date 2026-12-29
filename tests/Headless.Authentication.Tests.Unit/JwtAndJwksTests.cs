@@ -7,6 +7,7 @@ using Headless.Authentication;
 using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -417,6 +418,344 @@ public sealed class JwtAndJwksTests : TestBase
             algorithm: "RS256"
         );
         validator.Validate(wrongKindAlg).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_reject_public_only_active_asymmetric_keys_and_allow_public_only_inactive_verification_keys()
+    {
+        using var rsa = RSA.Create(2048);
+        var rsaPrivatePem = rsa.ExportPkcs8PrivateKeyPem();
+        var rsaPublicPem = rsa.ExportSubjectPublicKeyInfoPem();
+
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var ecPublicPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+
+        // Active RSA public-only PEM must fail options validation and name the key id without leaking key material.
+        var rsaServices = new ServiceCollection();
+        rsaServices.AddLogging();
+        rsaServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddRsaPemKey("rsa-pub-active", rsaPublicPem, "RS256", isActive: true);
+            });
+        });
+
+        await using (var rsaSp = rsaServices.BuildServiceProvider())
+        {
+            var act = () => rsaSp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            var ex = act.Should().Throw<OptionsValidationException>().Which;
+            ex.Message.Should().Contain("rsa-pub-active");
+            ex.Message.Should().NotContain("BEGIN PUBLIC KEY");
+            ex.Message.Should().NotContain(rsaPublicPem);
+        }
+
+        // Active ECDSA public-only PEM must also fail options validation and name the key id without leaking key material.
+        var ecServices = new ServiceCollection();
+        ecServices.AddLogging();
+        ecServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddECDsaPemKey("ec-pub-active", ecPublicPem, "ES256", isActive: true);
+            });
+        });
+
+        await using (var ecSp = ecServices.BuildServiceProvider())
+        {
+            var act = () => ecSp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            var ex = act.Should().Throw<OptionsValidationException>().Which;
+            ex.Message.Should().Contain("ec-pub-active");
+            ex.Message.Should().NotContain("BEGIN PUBLIC KEY");
+            ex.Message.Should().NotContain(ecPublicPem);
+        }
+
+        // Inactive public-only RSA and ECDSA keys remain valid for verification alongside an active private key.
+        var verifyOnlyServices = new ServiceCollection();
+        verifyOnlyServices.AddLogging();
+        verifyOnlyServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddRsaPemKey("rsa-priv-active", rsaPrivatePem, "RS256", isActive: true);
+                j.AddRsaPemKey("rsa-pub-verify", rsaPublicPem, "PS256", isActive: false);
+                j.AddECDsaPemKey("ec-pub-verify", ecPublicPem, "ES256", isActive: false);
+            });
+        });
+
+        await using var verifySp = verifyOnlyServices.BuildServiceProvider();
+        var options = verifySp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+        options.SigningKeys.Should().HaveCount(3);
+
+        var jwks = await verifySp.GetRequiredService<IJwksProvider>().GetJwksAsync(cancellationToken: AbortToken);
+        jwks.Keys.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task should_report_validation_failures_instead_of_throwing_on_null_option_collections_or_entries()
+    {
+        static async Task AssertJwtValidationFailsAsync(Action<JwtTokenOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.AddJwtTokens(j =>
+                {
+                    j.Issuer = "https://auth.example.test";
+                    j.Audiences = ["api"];
+                    j.AddSymmetricKey("k1", "symmetric-signing-key-at-least-32-characters-long-001");
+                    mutate(j);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        static async Task AssertSessionValidationFailsAsync(Action<SessionOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddSessions(s =>
+                {
+                    s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                    mutate(s);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<SessionOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        static async Task AssertChallengeValidationFailsAsync(Action<ChallengeOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddChallenges(c =>
+                {
+                    c.Pepper = "challenge-pepper-at-least-32-characters-long-001";
+                    mutate(c);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<ChallengeOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        await AssertJwtValidationFailsAsync(static j => j.Audiences = null!);
+        await AssertJwtValidationFailsAsync(static j => j.SigningKeys = null!);
+        await AssertJwtValidationFailsAsync(static j => j.SigningKeys = [null!]);
+        await AssertJwtValidationFailsAsync(static j => j.AccountTypeAccessTokenLifetimes = null!);
+
+        await AssertSessionValidationFailsAsync(static s => s.AccountTypeLifetimes = null!);
+        await AssertSessionValidationFailsAsync(static s => s.AccountTypeLifetimes["admin"] = null!);
+        await AssertSessionValidationFailsAsync(static s =>
+            s.AccountTypeLifetimes["admin"] = new Dictionary<SessionLifetimeClass, SessionLifetimePolicy>
+            {
+                [SessionLifetimeClass.Standard] = null!,
+            }
+        );
+        await AssertSessionValidationFailsAsync(static s => s.PreviousPeppers = null!);
+
+        await AssertChallengeValidationFailsAsync(static c => c.PreviousPeppers = null!);
+    }
+
+    [Fact]
+    public async Task should_clamp_max_value_access_token_lifetime_without_overflow_and_reject_non_positive_before_store_write()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "session-pepper-at-least-32-characters-long-001");
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddSymmetricKey("k1", "symmetric-signing-key-at-least-32-characters-long-001");
+            });
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var issuer = scope.ServiceProvider.GetRequiredService<IAccessTokenIssuer>();
+
+        var subject = new VerifiedSubject
+        {
+            SubjectId = "overflow-user",
+            Proofs =
+            [
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Password,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = clock.GetUtcNow(),
+                },
+            ],
+        };
+
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = subject, AccessTokenLifetime = TimeSpan.MaxValue },
+            AbortToken
+        );
+        issued.AccessToken.ExpiresAt.Should().Be(issued.Session.AbsoluteExpiresAt);
+
+        var directMax = await issuer.IssueAsync(
+            new AccessTokenIssueRequest { Session = issued.Session, AccessTokenLifetime = TimeSpan.MaxValue },
+            AbortToken
+        );
+        directMax.ExpiresAt.Should().Be(issued.Session.AbsoluteExpiresAt);
+
+        // Non-positive AccessTokenLifetime must throw before committing any session creation, rotation, or mutation.
+        var badIssue = () =>
+            sessions.IssueAsync(
+                new SessionIssueRequest
+                {
+                    Subject = subject with { SubjectId = "bad-issue" },
+                    AccessTokenLifetime = TimeSpan.Zero,
+                },
+                AbortToken
+            );
+        await badIssue.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await sessions.ListActiveForSubjectAsync("bad-issue", cancellationToken: AbortToken)).Should().BeEmpty();
+
+        var badRefresh = () =>
+            sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = issued.RefreshToken, AccessTokenLifetime = TimeSpan.Zero },
+                AbortToken
+            );
+        await badRefresh.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.Generation.Should().Be(1);
+
+        var badStepUp = () =>
+            sessions.StepUpAsync(
+                new SessionStepUpRequest
+                {
+                    SessionId = issued.Session.SessionId,
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Totp,
+                            AssuranceLevel = AssuranceLevel.Aal2,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
+                    AccessTokenLifetime = TimeSpan.FromSeconds(-1),
+                },
+                AbortToken
+            );
+        await badStepUp.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!
+            .FactorProofs.Should()
+            .NotContain(p => p.Method == AuthenticationMethodNames.Totp);
+
+        var badScope = () =>
+            sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = issued.Session.SessionId,
+                    UpdateTenantId = true,
+                    TenantId = "t-bad",
+                    AccessTokenLifetime = TimeSpan.Zero,
+                },
+                AbortToken
+            );
+        await badScope.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.TenantId.Should().BeNull();
+
+        var badImp = () =>
+            impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = issued.Session.SessionId,
+                    TargetSubject = subject with { SubjectId = "bad-imp-target" },
+                    Reason = "Support",
+                    AccessTokenLifetime = TimeSpan.Zero,
+                },
+                AbortToken
+            );
+        await badImp.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await sessions.ListActiveForSubjectAsync("bad-imp-target", cancellationToken: AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_cache_stale_signing_key_set_when_options_reload_races_with_get_realm()
+    {
+        var v1 = new JwtTokenOptions { Issuer = "https://auth.example.test", Audiences = ["api"] };
+        v1.AddSymmetricKey("k1", "symmetric-signing-key-v1-at-least-32-bytes-long-001");
+
+        var v2 = new JwtTokenOptions { Issuer = "https://auth.example.test", Audiences = ["api"] };
+        v2.AddSymmetricKey("k2", "symmetric-signing-key-v2-at-least-32-bytes-long-002");
+
+        var monitor = new RacingJwtOptionsMonitor(v1, v2);
+        using var registry = new JwtSigningKeyRegistry(monitor);
+
+        // First GetRealm triggers OnChange(v2) right after monitor.Get returns v1; the stale v1 must not be cached.
+        var first = registry.GetRealm(null);
+        var second = registry.GetRealm(null);
+
+        first.KeySet.ActiveKeyId.Should().Be("k2");
+        second.KeySet.ActiveKeyId.Should().Be("k2");
+        second.Options.SigningKeys.Should().ContainSingle(k => k.KeyId == "k2");
+    }
+
+    private sealed class RacingJwtOptionsMonitor(JwtTokenOptions initial, JwtTokenOptions rotated)
+        : IOptionsMonitor<JwtTokenOptions>
+    {
+        private readonly List<Action<JwtTokenOptions, string?>> _listeners = [];
+        private int _getCalls;
+
+        public JwtTokenOptions CurrentValue { get; private set; } = initial;
+
+        public JwtTokenOptions Get(string? name)
+        {
+            var snapshot = CurrentValue;
+
+            if (Interlocked.Increment(ref _getCalls) == 1)
+            {
+                CurrentValue = rotated;
+
+                foreach (var listener in _listeners.ToArray())
+                {
+                    listener(rotated, name);
+                }
+            }
+
+            return snapshot;
+        }
+
+        public IDisposable OnChange(Action<JwtTokenOptions, string?> listener)
+        {
+            _listeners.Add(listener);
+            return new Subscription(() => _listeners.Remove(listener));
+        }
+
+        private sealed class Subscription(Action dispose) : IDisposable
+        {
+            public void Dispose() => dispose();
+        }
     }
 
     private sealed class SpoofingTestClaimsEnricher : IClaimsEnricher

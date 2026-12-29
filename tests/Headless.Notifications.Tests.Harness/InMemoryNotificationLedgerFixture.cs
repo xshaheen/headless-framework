@@ -24,14 +24,13 @@ public sealed class InMemoryNotificationLedgerFixture : INotificationLedgerFixtu
 
     public DbConnection? CreateConnection() => null;
 
-    public async ValueTask<(IUnitOfWork Unit, DbConnection? Connection)> BeginEnlistableUnitAsync(
+    public Task RunEnlistableAsync(
         IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     )
     {
-        var unit = await factory.BeginAsync(cancellationToken);
-
-        return (unit, null);
+        return factory.RunAsync((unit, _) => operation(unit), cancellationToken);
     }
 
     public Task ShiftLeaseIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)

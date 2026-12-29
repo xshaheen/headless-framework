@@ -27,7 +27,6 @@ namespace Headless.Testing.Database;
 /// <c>CreateAsync</c> and <see cref="ResetAsync"/> must already be open.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class DatabaseReset
 {
     internal const string EfMigrationsHistoryTableName = "__EFMigrationsHistory";
@@ -242,8 +241,11 @@ public sealed class DatabaseReset
             .RunAsync(
                 async token => await _ExecuteWithCancellationTranslationAsync(connection, token).ConfigureAwait(false),
                 ex =>
-                    DatabaseResetSupport.IsRetryableLockFault(ex)
-                    || _additionalTransientExceptionFilter?.Invoke(ex) == true,
+                    connection.State == ConnectionState.Open
+                    && (
+                        DatabaseResetSupport.IsRetryableLockFault(ex)
+                        || _additionalTransientExceptionFilter?.Invoke(ex) == true
+                    ),
                 _maxAttempts,
                 failedAttempt =>
                     Argument.IsPositiveOrZero(_retryDelay(failedAttempt), nameof(DatabaseResetOptions.RetryDelay)),

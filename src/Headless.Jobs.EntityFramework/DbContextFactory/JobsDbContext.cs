@@ -30,6 +30,7 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
         modelBuilder.ApplyConfiguration(
             new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation)
         );
+        JobsIdempotencyModelConfiguration.Configure(modelBuilder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(modelBuilder, schema, style, contractCollation);
         JobSignalKeyConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);

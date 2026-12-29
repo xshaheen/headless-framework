@@ -17,7 +17,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// callback or <c>IPaymobCashOutBroker.GetTransactionsAsync</c> shows that the first one did not apply.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PaymobCashOutResult<T>
 {
     internal PaymobCashOutResult(PaymobCashOutOutcome outcome, T? value, PaymobCashOutResultError? error)
@@ -94,7 +93,6 @@ public sealed class PaymobCashOutResult<T>
 }
 
 /// <summary>Creates <see cref="PaymobCashOutResult{T}"/> values, for example to fake the broker in a test.</summary>
-[PublicAPI]
 public static class PaymobCashOutResult
 {
     /// <summary>Creates a result for a request Paymob accepted.</summary>

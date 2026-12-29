@@ -7,7 +7,6 @@ namespace Headless.DataProtection;
 /// keys to blob storage. A dedicated enum (rather than a <see langword="bool"/> flag) so the acknowledgment can never
 /// collide with the <c>object serviceKey</c> overload of <c>PersistKeysToBlobStorage</c> during overload resolution.
 /// </summary>
-[PublicAPI]
 public enum BlobContainerProvisioning
 {
     /// <summary>

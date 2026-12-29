@@ -12,8 +12,8 @@ namespace Headless.Testing;
 internal static class HttpAssertionSupport
 {
     /// <summary>
-    /// Reads the three places the framework puts error codes: a single <c>error</c> descriptor, a conflict's
-    /// <c>errors</c> list, and a validation problem's <c>errors</c> map from field to its descriptors.
+    /// Reads the two places the framework puts error codes: the single <c>error</c>, and a validation problem's
+    /// <c>errors</c> map from field to its errors.
     /// </summary>
     public static List<ProblemError> ReadErrors(JsonObject problem)
     {
@@ -24,21 +24,15 @@ internal static class HttpAssertionSupport
             errors.Add(new ProblemError(Field: null, singleCode));
         }
 
-        switch (problem["errors"])
+        if (problem["errors"] is JsonObject byField)
         {
-            case JsonArray list:
-                errors.AddRange(_Codes(list).Select(code => new ProblemError(Field: null, code)));
-                break;
-            case JsonObject byField:
-                foreach (var (field, entries) in byField)
+            foreach (var (field, entries) in byField)
+            {
+                if (entries is JsonArray fieldErrors)
                 {
-                    if (entries is JsonArray fieldErrors)
-                    {
-                        errors.AddRange(_Codes(fieldErrors).Select(code => new ProblemError(field, code)));
-                    }
+                    errors.AddRange(_Codes(fieldErrors).Select(code => new ProblemError(field, code)));
                 }
-
-                break;
+            }
         }
 
         return errors;
@@ -72,13 +66,13 @@ internal static class HttpAssertionSupport
     {
         foreach (var entry in entries)
         {
-            if (entry is JsonObject descriptor && _Code(descriptor) is { } code)
+            if (entry is JsonObject error && _Code(error) is { } code)
             {
                 yield return code;
             }
         }
     }
 
-    private static string? _Code(JsonObject descriptor) =>
-        descriptor["code"] is JsonValue value && value.TryGetValue<string>(out var code) ? code : null;
+    private static string? _Code(JsonObject error) =>
+        error["code"] is JsonValue value && value.TryGetValue<string>(out var code) ? code : null;
 }

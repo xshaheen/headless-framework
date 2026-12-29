@@ -109,9 +109,9 @@ public sealed class SetupAwsSesNamedEmailTests : TestBase
         services.AddKeyedSingleton("plain", ses);
         await using var provider = services.BuildServiceProvider();
 
-        await provider.GetRequiredService<IEmailSender>().SendAsync(_Request(), AbortToken);
-        await provider.GetRequiredKeyedService<IEmailSender>("marketing").SendAsync(_Request(), AbortToken);
-        await provider.GetRequiredKeyedService<IEmailSender>("plain").SendAsync(_Request(), AbortToken);
+        _ = await provider.GetRequiredService<IEmailSender>().SendAsync(_Request(), AbortToken);
+        _ = await provider.GetRequiredKeyedService<IEmailSender>("marketing").SendAsync(_Request(), AbortToken);
+        _ = await provider.GetRequiredKeyedService<IEmailSender>("plain").SendAsync(_Request(), AbortToken);
 
         names.Should().Equal("default-set", "marketing-set", null);
     }

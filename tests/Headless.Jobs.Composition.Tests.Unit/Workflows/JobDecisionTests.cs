@@ -3,6 +3,7 @@
 using System.Reflection;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -700,6 +701,7 @@ public sealed class JobDecisionTests : TestBase
                     ["unit.decision.decide"] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,
@@ -707,6 +709,7 @@ public sealed class JobDecisionTests : TestBase
                     ["unit.decision.step"] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,
@@ -714,6 +717,7 @@ public sealed class JobDecisionTests : TestBase
                     ["unit.decision.fallback"] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,

@@ -8,7 +8,6 @@ namespace Headless;
 /// Convenience helpers for launching an external process from a file name and arguments, consuming its output either
 /// as a task that completes when the process exits or as an asynchronous stream of output lines.
 /// </summary>
-[PublicAPI]
 public static class ProcessHelper
 {
     /// <summary>
@@ -45,6 +44,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -76,6 +76,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -130,6 +131,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -161,6 +163,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,

@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInCreateOrderRequestShippingData
 {
     [JsonPropertyName("first_name")]

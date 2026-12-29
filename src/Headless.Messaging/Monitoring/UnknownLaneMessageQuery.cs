@@ -5,7 +5,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Selects a bounded page of rows whose persisted lane value is not recognized by this runtime.
 /// </summary>
-[PublicAPI]
 public sealed class UnknownLaneMessageQuery
 {
     /// <summary>Gets or sets whether to inspect the published or received message table.</summary>

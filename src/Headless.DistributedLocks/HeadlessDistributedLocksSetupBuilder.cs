@@ -16,7 +16,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="SetupDistributedLocks"/> completes; zero or multiple registrations throw
 /// <see cref="InvalidOperationException"/> at setup time.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDistributedLocksSetupBuilder
 {
     internal HeadlessDistributedLocksSetupBuilder(IServiceCollection services)
@@ -27,6 +26,8 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     internal IServiceCollection Services { get; }
 
     internal IList<IDistributedLocksOptionsExtension> Extensions { get; } = [];
+
+    internal Action<IServiceCollection>? ReleaseSignal { get; private set; }
 
     internal List<Action<IServiceCollection>> CrossCuttingExtensions { get; } = [];
 
@@ -178,9 +179,25 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     }
 
     /// <summary>
-    /// Queues a cross-cutting contribution (e.g. the messaging release signal) applied after the provider, so it can
-    /// replace a default the provider registered. Unlike <see cref="RegisterExtension"/>, it does not count as a
-    /// provider.
+    /// Queues the signal that announces a release to the waiters on other hosts. A later call replaces an earlier one, and
+    /// only the last one's action runs, after the provider and before the cross-cutting extensions, so a replaced signal
+    /// leaves nothing registered.
+    /// </summary>
+    /// <param name="action">
+    /// The deferred action that replaces the default <see cref="IDistributedLockReleaseSignal"/> and registers what the
+    /// new one needs.
+    /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="action"/> is <see langword="null"/>.
+    /// </exception>
+    public void RegisterReleaseSignal(Action<IServiceCollection> action)
+    {
+        ReleaseSignal = Argument.IsNotNull(action);
+    }
+
+    /// <summary>
+    /// Queues a cross-cutting contribution applied after the provider, so it can replace a default the provider
+    /// registered. Unlike <see cref="RegisterExtension"/>, it does not count as a provider.
     /// </summary>
     /// <param name="action">The deferred service registration action.</param>
     /// <exception cref="ArgumentNullException">

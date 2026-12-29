@@ -13,7 +13,6 @@ namespace Headless.Hashing;
 /// the configured algorithm or cost never invalidates existing records: <see cref="Verify" /> still accepts them and
 /// returns an upgraded hash for the caller to persist.
 /// </remarks>
-[PublicAPI]
 public interface ISecretHasher
 {
     /// <summary>Hashes <paramref name="secret" /> with the configured algorithm and a new random salt.</summary>

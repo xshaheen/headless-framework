@@ -6,13 +6,12 @@ namespace Headless.Authentication;
 /// Manages RFC 6238 TOTP authenticator enrollment (encrypted at rest via <c>IFieldEncryptor</c> bound to the subject)
 /// and hashed single-use recovery codes. Works independently of sessions and ASP.NET Core Identity.
 /// </summary>
-[PublicAPI]
 public interface ITotpService
 {
     /// <summary>
     /// Starts a new pending TOTP enrollment or resumes an active pending enrollment created by the same
-    /// <see cref="TotpSetupRequest.SessionId"/>. Throws <see cref="InvalidOperationException"/> if the subject already
-    /// has a confirmed authenticator.
+    /// <see cref="TotpSetupRequest.SessionId"/> and <see cref="TotpSetupRequest.TenantId"/>. Throws
+    /// <see cref="InvalidOperationException"/> if the subject already has a confirmed authenticator.
     /// </summary>
     Task<TotpSetupResult> BeginSetupAsync(TotpSetupRequest request, CancellationToken cancellationToken = default);
 

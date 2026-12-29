@@ -191,15 +191,19 @@ public sealed class BlobsTenancySetupTests : TestBase
         diagnostics.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_reject_an_invalid_container_prefix_at_options_validation()
+    [Theory]
+    [InlineData("App_")]
+    [InlineData("app-\n")]
+    public async Task should_reject_an_invalid_container_prefix_at_options_validation(string containerPrefix)
     {
         // given
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Services.AddHeadlessBlobs(blobs =>
             blobs.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()))
         );
-        builder.AddHeadlessTenancy(tenancy => tenancy.Blobs(b => b.ScopeByTenant(o => o.ContainerPrefix = "App_")));
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.Blobs(b => b.ScopeByTenant(o => o.ContainerPrefix = containerPrefix))
+        );
 
         await using var provider = builder.Services.BuildServiceProvider();
 

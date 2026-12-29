@@ -33,7 +33,6 @@ namespace Headless.Testing.Testcontainers;
 /// lost port after a restart; verify it with <c>allowRestart: false</c> unless it advertises an address of its own.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PublishedPortCheck
 {
     // A start that keeps landing on lost ports means something holds a whole run of them; give up and say so.

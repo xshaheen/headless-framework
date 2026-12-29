@@ -19,7 +19,6 @@ namespace Headless.Hashing;
 /// untrusted input.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ISecretHashAlgorithm
 {
     /// <summary>Gets the PHC identifier this algorithm produces and verifies, such as <c>argon2id</c>.</summary>

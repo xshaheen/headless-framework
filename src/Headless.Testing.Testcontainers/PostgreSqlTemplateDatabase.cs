@@ -116,10 +116,21 @@ internal static class PostgreSqlTemplateDatabase
             await provision(templateConnectionString, cancellationToken).ConfigureAwait(false);
             await _SealAsync(lockConnection, name, templateConnectionString, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (Exception primaryFailure)
         {
-            // A half-provisioned template must never be marked ready; the next fixture builds it again.
-            await _DropAsync(lockConnection, name, CancellationToken.None).ConfigureAwait(false);
+            // A half-provisioned template must never be marked ready; the next fixture builds it again. Cleanup is
+            // best-effort so a broken lockConnection never masks the primary provision or cancellation failure.
+            try
+            {
+                await _DropAsync(lockConnection, name, CancellationToken.None).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Preserve the primary provision/seal failure when cleanup fails on a broken connection.
+            catch (Exception cleanupFailure)
+#pragma warning restore CA1031
+            {
+                primaryFailure.Data["TemplateCleanupException"] = cleanupFailure;
+            }
+
             throw;
         }
 
@@ -129,8 +140,9 @@ internal static class PostgreSqlTemplateDatabase
     }
 
     /// <summary>
-    /// Runs <c>CREATE DATABASE <paramref name="database"/> TEMPLATE <paramref name="template"/></c>, retrying while a
-    /// session the template's seal is ending still counts as connected.
+    /// Runs <c>CREATE DATABASE <paramref name="database"/> TEMPLATE <paramref name="template"/></c>, holding a shared
+    /// advisory lock on <paramref name="template"/> so stale-template eviction skips templates being cloned, and
+    /// retrying while a session the template's seal is ending still counts as connected.
     /// </summary>
     public static async Task CloneAsync(
         NpgsqlConnection connection,
@@ -139,25 +151,43 @@ internal static class PostgreSqlTemplateDatabase
         CancellationToken cancellationToken
     )
     {
-        for (var attempt = 1; ; attempt++)
+        await _LockSharedAsync(connection, template, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await _ExecuteAsync(
+                            connection,
+                            $"CREATE DATABASE \"{database}\" TEMPLATE \"{template}\";",
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+                catch (PostgresException e)
+                    when (string.Equals(e.SqlState, PostgresErrorCodes.ObjectInUse, StringComparison.Ordinal)
+                        && attempt < _MaxCloneAttempts
+                    )
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
         {
             try
             {
-                await _ExecuteAsync(
-                        connection,
-                        $"CREATE DATABASE \"{database}\" TEMPLATE \"{template}\";",
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                return;
+                await _UnlockSharedAsync(connection, template, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (PostgresException e)
-                when (string.Equals(e.SqlState, PostgresErrorCodes.ObjectInUse, StringComparison.Ordinal)
-                    && attempt < _MaxCloneAttempts
-                )
+#pragma warning disable CA1031, ERP022 // Best-effort unlock: the connection itself closes right after CloneAsync and releases session locks.
+            catch (Exception)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), cancellationToken).ConfigureAwait(false);
+                // Preserve any clone failure.
             }
+#pragma warning restore CA1031, ERP022
         }
     }
 
@@ -222,10 +252,39 @@ internal static class PostgreSqlTemplateDatabase
 
         foreach (var name in stale.Where(name => !string.Equals(name, current, StringComparison.Ordinal)))
         {
-            // A held lock means another process is building or rebuilding that template right now.
-            if (await _TryLockAsync(connection, name, cancellationToken).ConfigureAwait(false))
+            var locked = false;
+
+            try
             {
-                await _DropAsync(connection, name, cancellationToken).ConfigureAwait(false);
+                // A held exclusive or shared lock means another process is building or cloning that template right now.
+                locked = await _TryLockAsync(connection, name, cancellationToken).ConfigureAwait(false);
+
+                if (locked)
+                {
+                    await _DropAsync(connection, name, cancellationToken).ConfigureAwait(false);
+                }
+            }
+#pragma warning disable CA1031 // Best-effort housekeeping: one un-droppable stale template must not fail EnsureAsync or abort remaining evictions.
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                // Left for a later eviction pass.
+            }
+            finally
+            {
+                if (locked)
+                {
+                    try
+                    {
+                        await _UnlockAsync(connection, name, CancellationToken.None).ConfigureAwait(false);
+                    }
+#pragma warning disable CA1031, ERP022 // Session locks are released when lockConnection closes anyway.
+                    catch (Exception)
+                    {
+                        // Ignore unlock failure on a broken connection.
+                    }
+#pragma warning restore CA1031, ERP022
+                }
             }
         }
     }
@@ -305,6 +364,46 @@ internal static class PostgreSqlTemplateDatabase
         command.Parameters.AddWithValue("name", _LockName(name));
 
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }
+
+    private static async Task _UnlockAsync(
+        NpgsqlConnection connection,
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        var command = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended(@name, 0));", connection);
+        await using var _ = command.ConfigureAwait(false);
+        command.Parameters.AddWithValue("name", _LockName(name));
+
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task _LockSharedAsync(
+        NpgsqlConnection connection,
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        var command = new NpgsqlCommand("SELECT pg_advisory_lock_shared(hashtextextended(@name, 0));", connection);
+        await using var _ = command.ConfigureAwait(false);
+        command.Parameters.AddWithValue("name", _LockName(name));
+        command.CommandTimeout = _BuildLockTimeoutSeconds;
+
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task _UnlockSharedAsync(
+        NpgsqlConnection connection,
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        var command = new NpgsqlCommand("SELECT pg_advisory_unlock_shared(hashtextextended(@name, 0));", connection);
+        await using var _ = command.ConfigureAwait(false);
+        command.Parameters.AddWithValue("name", _LockName(name));
+
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task _ExecuteAsync(

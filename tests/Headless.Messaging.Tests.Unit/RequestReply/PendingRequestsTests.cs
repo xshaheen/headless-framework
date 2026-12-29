@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.RequestReply;
 using Headless.Testing.Tests;
@@ -37,6 +38,66 @@ public sealed class PendingRequestsTests : TestBase
         registered.Should().Be(PendingRegistration.Registered);
         await call.Awaiting(x => x.Outcome).Should().ThrowExactlyAsync<RequestAbortedException>();
         clock.LiveTimeoutTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_dispose_timeout_timer_and_cancellation_registration_when_timeout_fires_synchronously_during_arm()
+    {
+        // given — a clock whose CreateTimer fires the timeout callback synchronously before returning the timer
+        var pending = new PendingRequests();
+        var clock = new ImmediateTimeoutTimeProvider();
+        var call = new PendingRequest(
+            "request-immediate-timeout",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromSeconds(30),
+            clock
+        );
+        using var callerCts = new CancellationTokenSource();
+
+        // when
+        var registered = pending.TryRegister(call, TimeSpan.FromTicks(1), callerCts.Token);
+
+        // then — neither the timeout timer nor the cancellation registration leaks after Arm returns
+        registered.Should().Be(PendingRegistration.Registered);
+        await call.Awaiting(x => x.Outcome).Should().ThrowExactlyAsync<RequestTimeoutException>();
+        clock.LiveTimeoutTimers.Should().Be(0, "the timer created during Arm must be disposed when it fired early");
+        var cancellationField = typeof(PendingRequest).GetField(
+            "_cancellation",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+        var storedRegistration = (CancellationTokenRegistration)cancellationField.GetValue(call)!;
+        storedRegistration
+            .Should()
+            .Be(default(CancellationTokenRegistration), "Arm must not leave a live registration on an ended call");
+    }
+
+    [Fact]
+    public void should_dispose_retention_timer_when_discard_runs_synchronously_during_retire()
+    {
+        // given — a clock that calls Discard on the entry while Retire is creating the retention timer
+        var pending = new PendingRequests();
+        PendingRequest? call = null;
+        var clock = new DiscardingDuringRetireTimeProvider(() => pending.Discard(call!));
+        call = new PendingRequest(
+            "request-discard-during-retire",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromSeconds(30),
+            clock
+        );
+        pending
+            .TryRegister(call, TimeSpan.FromSeconds(30), CancellationToken.None)
+            .Should()
+            .Be(PendingRegistration.Registered);
+
+        // when — ending the call enters Retire, which races with Discard
+        call.TryEnd(new RequestAbortedException(call.RequestId)).Should().BeTrue();
+
+        // then — the retention timer created during Retire must not leak after Discard stopped retention
+        clock.LiveRetentionTimers.Should().Be(0);
     }
 
     [Fact]
@@ -351,6 +412,50 @@ public sealed class PendingRequestsTests : TestBase
         {
             Dispose();
             return ValueTask.CompletedTask;
+        }
+    }
+
+    // create-timer: fires the timeout callback synchronously inside CreateTimer to exercise the Arm race
+    private sealed class ImmediateTimeoutTimeProvider : TimeProvider
+    {
+        private int _liveTimeoutTimers;
+
+        public int LiveTimeoutTimers => Volatile.Read(ref _liveTimeoutTimers);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (state is not PendingRequest)
+            {
+                return timer;
+            }
+
+            Interlocked.Increment(ref _liveTimeoutTimers);
+            var counted = new CountedTimer(timer, () => Interlocked.Decrement(ref _liveTimeoutTimers));
+            callback(state);
+            return counted;
+        }
+    }
+
+    // create-timer: triggers Discard synchronously inside Retire's CreateTimer to exercise the retention timer race
+    private sealed class DiscardingDuringRetireTimeProvider(Action onRetireTimerCreating) : TimeProvider
+    {
+        private int _liveRetentionTimers;
+
+        public int LiveRetentionTimers => Volatile.Read(ref _liveRetentionTimers);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (state is not PendingRequestEntry)
+            {
+                return timer;
+            }
+
+            Interlocked.Increment(ref _liveRetentionTimers);
+            var counted = new CountedTimer(timer, () => Interlocked.Decrement(ref _liveRetentionTimers));
+            onRetireTimerCreating();
+            return counted;
         }
     }
 }

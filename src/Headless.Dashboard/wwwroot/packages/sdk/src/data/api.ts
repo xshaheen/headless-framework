@@ -4,6 +4,7 @@ export interface ApiRequest {
   path: string
   query?: Readonly<Record<string, string | readonly string[]>>
   body?: unknown
+  signal?: AbortSignal
 }
 
 /** A failed API call: the HTTP status and the problem details the server answered with. */
@@ -18,6 +19,11 @@ export class DashboardApiError extends Error {
     this.status = status
     this.errors = errors
   }
+}
+
+/** Whether an API failure means the server may already have applied the write before the reply was lost. */
+export function isUnknownOutcome(error: unknown): boolean {
+  return error instanceof DashboardApiError && (error.status === 0 || error.status === 502 || error.status === 504)
 }
 
 /** The dashboard's API client. Every call goes through `request`, so tests replace only that. */
@@ -106,26 +112,50 @@ export function createDashboardApi(options: DashboardApiOptions): DashboardApi {
         headers['X-Headless-Dashboard-Channel'] = 'ui'
       }
 
+      const isAbort = (error: unknown) =>
+        request.signal?.aborted === true || (error instanceof Error && error.name === 'AbortError')
+
       // A request that never reaches the server rejects with the browser's own words (`Failed to fetch`).
       const response = await fetcher(apiUrl(options.apiBase, request.path, request.query), {
         method: request.method,
         headers,
         credentials: 'same-origin',
+        signal: request.signal,
         body: request.method === 'GET' ? undefined : JSON.stringify(request.body ?? {}),
-      }).catch(() => {
+      }).catch((error: unknown) => {
+        if (isAbort(error)) {
+          throw error
+        }
+
         throw new DashboardApiError(0, 'The dashboard did not answer. Check the connection, then try again.')
       })
-      const text = await response.text()
-      let body: unknown = text
+      const text = await response.text().catch((error: unknown) => {
+        if (isAbort(error)) {
+          throw error
+        }
 
-      try {
-        body = text ? (JSON.parse(text) as unknown) : undefined
-      } catch {
-        // A plain-text answer stays text, such as the integrity filter's 400.
+        throw new DashboardApiError(0, 'The dashboard did not answer. Check the connection, then try again.')
+      })
+      let body: unknown = text
+      let invalidJson = false
+
+      if (text) {
+        try {
+          body = JSON.parse(text) as unknown
+        } catch {
+          invalidJson = true
+          // A plain-text error body stays text, such as the integrity filter's 400.
+        }
+      } else {
+        body = undefined
       }
 
       if (!response.ok) {
         throw toApiError(response.status, body)
+      }
+
+      if (invalidJson) {
+        throw new DashboardApiError(response.status, 'The dashboard returned an unexpected response. Try again.')
       }
 
       return body as T

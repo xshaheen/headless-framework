@@ -13,7 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Microsoft.EntityFrameworkCore;
 
-[PublicAPI]
 public static class HeadlessDbContextOptionsBuilderExtensions
 {
     /// <summary>

@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupAwsSnsNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAwsSns
 {
     extension(HeadlessSmsSetupBuilder setup)
@@ -191,7 +190,6 @@ public static class SetupAwsSns
 /// <see cref="IAmazonSimpleNotificationService"/> client, and keyed sender; it never shares them with the
 /// default sender or other named instances.
 /// </summary>
-[PublicAPI]
 public static class SetupAwsSnsNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

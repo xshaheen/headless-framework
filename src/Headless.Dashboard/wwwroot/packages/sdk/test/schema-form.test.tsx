@@ -61,4 +61,59 @@ describe('schema form', () => {
       errors: { attempts: 'Attempts must be a whole number.', priority: 'Choose one of the listed values for Priority.' },
     })
   })
+
+  it('refuses unsafe integers, non-decimal or scientific numbers, and boolean values outside enum', () => {
+    const strict: ArgumentSchema = {
+      type: 'object',
+      required: [],
+      properties: {
+        big: { type: 'integer', title: 'Big' },
+        hex: { type: 'integer', title: 'Hex' },
+        sci: { type: 'number', title: 'Sci' },
+        confirm: { type: 'boolean', title: 'Confirm', enum: [true] },
+      },
+    }
+
+    const result = checkArguments(strict, {
+      big: '9007199254740993',
+      hex: '0x10',
+      sci: '1e30',
+      confirm: false,
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      errors: {
+        big: 'Big must be a whole number.',
+        hex: 'Hex must be a whole number.',
+        sci: 'Sci must be a number.',
+        confirm: 'Choose one of the listed values for Confirm.',
+      },
+    })
+  })
+
+  it('preserves surrounding whitespace on text arguments and counts maxLength in Unicode code points', async () => {
+    const unicodeSchema: ArgumentSchema = {
+      type: 'object',
+      required: ['tag'],
+      properties: {
+        tag: { type: 'string', title: 'Tag', maxLength: 3 },
+        padded: { type: 'string', title: 'Padded', maxLength: 10 },
+      },
+    }
+
+    expect(checkArguments(unicodeSchema, { tag: 'a😀b', padded: '  hi  ' })).toEqual({
+      ok: true,
+      arguments: { tag: 'a😀b', padded: '  hi  ' },
+    })
+
+    expect(checkArguments(unicodeSchema, { tag: 'a😀bc' })).toEqual({
+      ok: false,
+      errors: { tag: 'Tag must be at most 3 characters.' },
+    })
+
+    // The input itself must not carry a UTF-16 HTML maxlength attribute that blocks a 3-rune string.
+    render(<SchemaForm schema={unicodeSchema} submitLabel="Save" onSubmit={vi.fn()} />)
+    expect(screen.getByRole('textbox', { name: /Tag/ }).getAttribute('maxlength')).toBeNull()
+  })
 })

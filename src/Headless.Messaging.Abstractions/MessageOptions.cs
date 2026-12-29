@@ -4,7 +4,7 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// Shared base for outbound message option records. Carries the intent-agnostic metadata fields
-/// (message name, identifiers, tenancy, headers, delay, scheduling, callback) that every send path accepts.
+/// (identifiers, tenancy, headers, delay, scheduling, callback) that every send path accepts.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +20,6 @@ namespace Headless.Messaging;
 /// (key/value sequence with <see cref="StringComparer.Ordinal"/> on keys).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public abstract record MessageOptions
 {
     /// <summary>
@@ -99,11 +98,6 @@ public abstract record MessageOptions
     /// </para>
     /// </remarks>
     public TimeSpan? DeliverWithin { get; init; }
-
-    /// <summary>
-    /// Gets the explicit message name override. When <see langword="null"/>, the message name is resolved from mappings or conventions.
-    /// </summary>
-    public string? MessageName { get; init; }
 
     /// <summary>Gets the explicit message contract schema version override.</summary>
     public string? ContractVersion { get; init; }
@@ -262,7 +256,6 @@ public abstract record MessageOptions
         return Nullable.Equals(Delay, other.Delay)
             && Nullable.Equals(ScheduledAt, other.ScheduledAt)
             && Nullable.Equals(DeliverWithin, other.DeliverWithin)
-            && string.Equals(MessageName, other.MessageName, StringComparison.Ordinal)
             && string.Equals(ContractVersion, other.ContractVersion, StringComparison.Ordinal)
             && string.Equals(RoutingAffinityKey, other.RoutingAffinityKey, StringComparison.Ordinal)
             && string.Equals(MessageId, other.MessageId, StringComparison.Ordinal)
@@ -290,7 +283,6 @@ public abstract record MessageOptions
         hash.Add(Delay);
         hash.Add(ScheduledAt);
         hash.Add(DeliverWithin);
-        hash.Add(MessageName, StringComparer.Ordinal);
         hash.Add(ContractVersion, StringComparer.Ordinal);
         hash.Add(RoutingAffinityKey, StringComparer.Ordinal);
         hash.Add(MessageId, StringComparer.Ordinal);

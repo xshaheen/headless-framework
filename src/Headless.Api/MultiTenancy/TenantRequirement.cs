@@ -23,7 +23,6 @@ namespace Headless.Api;
 /// Named-policy placement (<c>options.AddPolicy("name", ...)</c>) is NOT detected by the startup
 /// validator and does NOT satisfy the framework enforcement guarantee.
 /// </remarks>
-[PublicAPI]
 public sealed class TenantRequirement : IAuthorizationRequirement
 {
     /// <summary>

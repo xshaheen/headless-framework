@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Billing.Money;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Billing.Money.Converters;
 
-/// <summary>TypeConverter for <see cref = "Amount"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Billing.Money.Amount"/></summary>
 public sealed class AmountTypeConverter : DecimalConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class AmountTypeConverter : DecimalConverter
             return null;
         }
 
+        if (result is global::Billing.Money.Amount)
+        {
+            return result;
+        }
+
         try
         {
-            return new Amount((decimal)result);
+            return new global::Billing.Money.Amount((decimal)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse Amount", ex);
+            throw new global::System.FormatException("Cannot parse Amount", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Billing.Money.Amount primitive)
+        {
+            return base.ConvertTo(context, culture, (decimal)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

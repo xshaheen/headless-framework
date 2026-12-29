@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Messaging.Testing;
 
 /// <summary>Extension methods for <see cref="MessagingTestHarness"/>.</summary>
-[PublicAPI]
 public static class MessagingTestHarnessExtensions
 {
     /// <summary>Registers the primary storage inspector without changing the transport or starting a harness.</summary>
@@ -65,6 +64,8 @@ public static class MessagingTestHarnessExtensions
     public static TestConsumer<TMessage> GetTestConsumer<TMessage>(this MessagingTestHarness harness)
         where TMessage : class
     {
+        Argument.IsNotNull(harness);
+
         return harness.GetRequiredService<TestConsumer<TMessage>>();
     }
 
@@ -108,6 +109,8 @@ public static class MessagingTestHarnessExtensions
     /// </exception>
     public static IServiceCollection AddMessagingTestHarness(this IServiceCollection services)
     {
+        Argument.IsNotNull(services);
+
         MessagingTestHarness.ConfigureServices(services);
         return services;
     }

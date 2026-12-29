@@ -4,7 +4,6 @@ using Headless.Testing.Testcontainers;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlAuditLogFixture
     : HeadlessPostgreSqlFixture,

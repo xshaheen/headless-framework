@@ -39,6 +39,8 @@ dotnet add package Headless.Caching.Hybrid
 ```
 
 ```csharp
+using StackExchange.Redis;
+
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
 services.AddSingleton<IConnectionMultiplexer>(redis);
@@ -60,12 +62,18 @@ public interface IProductRepository
     ValueTask<Product?> GetByIdAsync(string id, CancellationToken cancellationToken);
 }
 
+public static class ProductCache
+{
+    public static readonly CacheEntry<string, Product> ById = new("product");
+}
+
 public sealed class ProductService(ICache cache, IProductRepository repository)
 {
     public async Task<Product?> GetProductAsync(string id, CancellationToken ct)
     {
         var cached = await cache.GetOrAddAsync(
-            $"product:{id}",
+            ProductCache.ById,
+            id,
             token => repository.GetByIdAsync(id, token),
             new CacheEntryOptions
             {
@@ -118,10 +126,10 @@ Canonical section `Headless:Caching:Hybrid` (`HybridCacheOptions.SectionPath`; n
 | `EnableAutoRecovery` | `false` | Queue failed single-key L2 writes and removes, failed tag, clear, and flush marker writes, and failed invalidation publishes, and replay them when L2 or the backplane recovers. See [Auto-recovery](#auto-recovery). |
 | `AutoRecoveryMaxItems` | 128 | Most pending recovery items, one per key. On overflow the item expiring soonest goes, which may be the incoming one. |
 | `AutoRecoveryMaxRetries` | 8 | Failed replays before an item is dropped with a warning. |
-| `AutoRecoveryDelay` | 5 seconds | How often the recovery loop runs, and the back-off after a failed replay. |
+| `AutoRecoveryDelay` | 5 seconds | How often the recovery loop runs, and the back-off after a failed replay. Must be positive and at most `uint.MaxValue - 1` ms (~49.7 days). |
 | `AllowBackgroundDistributedCacheOperations` | `false` | Fire and forget the L2 write and the backplane publish of additive writes: the `GetOrAddAsync` factory write, `UpsertAsync`, and `UpsertAllAsync`. The caller returns after the L1 write, so L2 and peers briefly lag L1. A failed background write is queued for replay under `EnableAutoRecovery`, else logged. Removes, `Try*`, atomic and set operations, and reads stay synchronous, because their result is the L2 answer. |
-| `DistributedCacheSoftTimeout` | `Timeout.InfiniteTimeSpan` | Longest wait for an L2 read that can fall back to an L1 stale reserve or a miss. |
-| `DistributedCacheHardTimeout` | `Timeout.InfiniteTimeSpan` | Longest wait for an L2 read with no local reserve. Must exceed `DistributedCacheSoftTimeout` when both are finite. |
+| `DistributedCacheSoftTimeout` | `Timeout.InfiniteTimeSpan` | Longest wait for an L2 read that can fall back to an L1 stale reserve or a miss. Finite values must be positive and at most `uint.MaxValue - 1` ms (~49.7 days). |
+| `DistributedCacheHardTimeout` | `Timeout.InfiniteTimeSpan` | Longest wait for an L2 read with no local reserve. Finite values must be positive, at most `uint.MaxValue - 1` ms (~49.7 days), and greater than `DistributedCacheSoftTimeout` when both are finite. |
 | `DistributedCacheCircuitBreakerDuration` | `TimeSpan.Zero` | How long to skip L2 after a failure other than cancellation. Zero turns the breaker off. |
 | `ReThrowDistributedCacheExceptions` | `false` | Rethrow an L2 read or factory-write failure (other than cancellation) instead of degrading. Direct reads and the factory and `UpsertEntryAsync` writes surface it. Timeouts and an open circuit still degrade, a sliding re-arm stays best-effort, and a failed store read inside `GetOrAddAsync` still falls through to the factory. |
 | `ReThrowBackplaneExceptions` | `false` | Rethrow a backplane publish failure (other than cancellation) after logging and any recovery queueing. It surfaces on synchronous writes; a background publish only logs it. |
@@ -164,7 +172,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 `EnableAutoRecovery = true` is degraded-mode behavior, not a guarantee. A failing single-key L2 write succeeds against L1, logs a warning, and is replayed later, so L2 and other hosts lag L1 until the replay lands. A removal by key or prefix from another host that is older than a queued write leaves that write in L1 and in the queue. Bulk, atomic, and set operations are never queued and still surface failures.
 
 - **One pending item per key.** A newer set or remove replaces a queued item. A publish never replaces a queued set or remove, because a successful replay of the set or remove publishes the invalidation itself, stamped with the original write time. When that publish fails, a publish is queued in its place under the same retry limit.
-- **L1 decides.** A queued set replays only while the L1 entry still carries the stamp that write produced; otherwise it is dropped as obsolete. A successful `UpsertAsync`, `UpsertEntryAsync`, factory write, `RemoveAsync`, or `ExpireAsync` of the key clears its pending item, and so does a `SetAddAsync` that stores a member.
+- **L1 decides.** A queued set replays only while the L1 entry still carries the live stamp that write produced; otherwise it is dropped as obsolete. Writes that did not land in L1 (`SkipMemoryCacheWrite` or an L1 size/capacity decline) still queue and replay unless a clear, flush, or newer write supersedes them. A backplane reconnect flush or an older peer `FlushAll` preserves pending auto-recovery writes in L1 so they still replay once L2 recovers. A successful `UpsertAsync`, `UpsertEntryAsync`, factory write, `RemoveAsync`, or `ExpireAsync` of the key clears its pending item, and so does a `SetAddAsync` that stores a member.
 - **Invalidations win.** A replayed set keeps its original birth time and expiry, so a tag or clear issued on another node between the write and its replay still invalidates it. An invalidation from another host drops older queued items for that key, and a single-key invalidation older than a pending local item is ignored. Under an outage, concurrent writers converge on the last writer's value once every node has replayed. A message without a timestamp counts as newer. Tag invalidations do not drop queued items.
 - **Custom L2.** An L2 that does not implement `IFactoryCacheStore` gets a plain upsert on replay, born at replay time, so only invalidations this node has already seen stop the replay.
 - **Back-off.** Items with no expiry of their own (removes, publishes) are kept for `AutoRecoveryDelay × AutoRecoveryMaxRetries`. A replay pass tries every pending item once, in no fixed order. After a failed replay the next pass waits `AutoRecoveryDelay`, so a long outage does not become a retry storm.
@@ -173,7 +181,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 ### Custom L2 and custom backplane
 
 - **Custom L2.** An `IRemoteCache` that does not implement `IFactoryCacheStore` fills L1 without tags or birth time on a cold read. Such L1 entries ignore `RemoveByTagAsync` and serve until their physical TTL; key invalidation and `ClearAsync` still reach them. Implement `IFactoryCacheStore` and `ISeedableTagMarkerCache` on the custom L2; see [Custom cache providers](custom-provider.md).
-- **Custom backplane.** Implement `IHybridCacheBackplane` and register it:
+- **Custom backplane.** Implement `IHybridCacheBackplane` and register it before or after `AddHeadlessCaching`, or from `setup.RegisterBackplane(services => services.Replace(ServiceDescriptor.Singleton<IHybridCacheBackplane, MyBackplane>()))`. The last `RegisterBackplane` or `Use*Backplane()` call wins, and a replaced one registers nothing. The backplane has four duties:
   - **Publish.** Send the `CacheInvalidationMessage` unchanged and complete only once the transport accepted it; throw otherwise. Bound the send with a timeout of your own: once L2 has taken a write, the cache passes `CancellationToken.None` and the writer waits for this call. The cache logs the failure (`FailedToPublishCacheInvalidation`), queues a single-key invalidation for replay under `EnableAutoRecovery`, and rethrows under `ReThrowBackplaneExceptions`.
   - **Deliver.** Hand every delivered message to each registered `IHybridCacheInvalidationListener` through `OnInvalidationAsync`. Delivering the sender's own messages is fine: a receiver drops a message whose `InstanceId` is its own.
   - **Flush after a gap.** Call `OnSubscriptionEstablishedAsync` on each listener every time the subscription is established: the first time (L1 can warm before the subscription is live) and after every reconnect, once the new subscription is confirmed. The listener flushes the L1 of every hybrid; the flush publishes nothing.
@@ -222,12 +230,12 @@ services.AddHeadlessCaching(setup =>
 
 ### Runtime behavior
 
-- **Wire contract.** Invalidations travel as `CacheInvalidationMessage`, named `headless.caching.hybrid.invalidation` (`CacheInvalidationMessage.MessageName`), contract version `1`, consumed under the identity `headless.caching.hybrid.invalidation` (`HybridCacheInvalidationConsumer.Identity`). The host's naming conventions (`UseConventions`) do not rename it; only `MessagingOptions.MessageNamePrefix` applies, as to every message. A host on an older build that registered the consumer through `UseHybrid` interoperates with a host on `UseMessagingBackplane()`.
+- **Wire contract.** Invalidations travel as `CacheInvalidationMessage`, named `headless.caching.hybrid.invalidation` (`CacheInvalidationMessage.MessageName`), contract version `1`, consumed under the identity `headless.caching.hybrid.invalidation` (`HybridCacheInvalidationConsumer.Identity`). Only `MessagingOptions.MessageNamePrefix` applies, as to every message. A host on an older build that registered the consumer through `UseHybrid` interoperates with a host on `UseMessagingBackplane()`.
 - **Every-instance delivery.** Each process opens its own subscription, named from the identity and the host's instance id, and the broker removes it when the process stops. See [every-instance Bus consumers](../messaging/consumers.md#every-instance-bus-delivery).
 - **At most once.** A process receives only invalidations published while it is subscribed. Nothing is stored or retried: a failure to apply one is logged and the message is committed. Invalidations publish with `DeliveryMode.Direct` as system messages (`IsSystemMessage = true`), so an open unit of work neither captures nor delays them. On Redis Streams the invalidation stream keeps entries only for `RedisMessagingOptions.EveryInstanceStreamMaxAge` (5 minutes by default), not the 7-day `StreamMaxAge`.
 - **L1 flush on every establishment.** Each time the subscription is established, the first time included, and again whenever it is re-established (`IsReconnect = true`: the transport recovered, or the host rebuilt its consumer clients after a broker failure or a topology change), every hybrid's L1 is flushed. A clean start flushes an empty L1, which costs nothing.
 - **Transports.** InMemory, NATS, RabbitMQ, Redis, and Azure Service Bus support every-instance delivery. AWS SNS/SQS does not; use `UseRedisBackplane()` there.
 - **`ConsumeOnly` hosts** still run the invalidation consumer, because `ConsumeOnly` never filters every-instance consumers.
-- **Registration order.** Caching and messaging may be registered in either order; the contribution stays inert until messaging starts. Do not register the consumer yourself. Tune it by identity, for example `services.ConfigureMessaging(m => m.Tune(HybridCacheInvalidationConsumer.Identity, c => c.Concurrency(4)))`.
-- Replaces the `IHybridCacheBackplane` registration (`services.Replace`); a later `Use*Backplane` call replaces it in turn.
+- **Registration order.** Caching and messaging may be registered in either order; a host that never calls `AddHeadlessMessaging` fails to start. Do not register the consumer yourself. Tune it by identity, for example `services.ConfigureMessaging(m => m.Tune(HybridCacheInvalidationConsumer.Identity, c => c.Concurrency(4)))`.
+- Replaces the `IHybridCacheBackplane` registration; a later `Use*Backplane` call replaces it in turn, and then this one registers nothing and the host needs no messaging for it.
 - A publish awaits the bus, so a broker failure reaches the hybrid's auto-recovery and `ReThrowBackplaneExceptions`.

@@ -23,7 +23,6 @@ namespace Headless.EntityFramework;
 /// The tracked entries reported by <see cref="Microsoft.EntityFrameworkCore.DbUpdateException.Entries" />, or empty
 /// when the provider surfaced the fault outside a <see cref="Microsoft.EntityFrameworkCore.DbUpdateException" />.
 /// </param>
-[PublicAPI]
 public sealed record ConstraintViolation(
     string? ConstraintName,
     ConstraintViolationKind Kind,

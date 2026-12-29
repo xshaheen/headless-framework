@@ -13,7 +13,6 @@ namespace Tests;
 /// One PostgreSQL container. The parity suite shares one database whose function is provisioned once; tests that
 /// prove provisioning or migration order each create a database of their own, so they start without the function.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class PostgreSqlSearchFixture : HeadlessPostgreSqlFixture, ICollectionFixture<PostgreSqlSearchFixture>
 {

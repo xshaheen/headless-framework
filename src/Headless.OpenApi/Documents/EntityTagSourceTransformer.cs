@@ -71,7 +71,8 @@ internal sealed class EntityTagSourceTransformer : IOpenApiOperationTransformer,
         }
 
         var readIds = new HashSet<string>(StringComparer.Ordinal);
-        var readsByTemplate = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // A null value marks a template shared by multiple distinct GET paths returning an ETag, so inference never guesses.
+        var readsByTemplate = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var readsByMethodName = new Dictionary<ActionKey, List<MatchedRead>>();
         var readsByActionName = new Dictionary<ActionKey, List<MatchedRead>>();
 
@@ -90,7 +91,10 @@ internal sealed class EntityTagSourceTransformer : IOpenApiOperationTransformer,
 
             if (_ReturnsEntityTag(read))
             {
-                readsByTemplate[template] = read.OperationId;
+                if (!readsByTemplate.TryAdd(template, read.OperationId))
+                {
+                    readsByTemplate[template] = null;
+                }
             }
 
             if (
@@ -138,7 +142,12 @@ internal sealed class EntityTagSourceTransformer : IOpenApiOperationTransformer,
             }
 
             var writeTemplate = _Template(path);
-            var inferredSource = readsByTemplate.GetValueOrDefault(writeTemplate);
+            var inferredSource =
+                item.Operations.TryGetValue(HttpMethod.Get, out var exactRead)
+                && !string.IsNullOrEmpty(exactRead.OperationId)
+                && _ReturnsEntityTag(exactRead)
+                    ? exactRead.OperationId
+                    : readsByTemplate.GetValueOrDefault(writeTemplate);
 
             foreach (var (method, operation) in item.Operations)
             {

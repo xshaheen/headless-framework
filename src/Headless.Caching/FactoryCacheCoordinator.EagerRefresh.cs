@@ -116,6 +116,8 @@ public sealed partial class FactoryCacheCoordinator
                 // Gate write is a restamp of the still-fresh entry — preserve its original birth time.
                 CreatedAt = entry.CreatedAt,
                 TagTimestampResolutionTicks = entry.TagTimestampResolutionTicks,
+                SkipMemoryCacheWrite = options.SkipMemoryCacheWrite,
+                SkipDistributedCacheWrite = options.SkipDistributedCacheWrite,
                 IsRestamp = true,
                 IsFactoryWrite = true,
             };

@@ -3,7 +3,6 @@
 namespace Headless.Payments.Paymob.CashIn;
 
 /// <summary>Request payload for the Paymob Intention API (<c>IPaymobCashInBroker.CreateIntentionAsync</c>).</summary>
-[PublicAPI]
 public sealed class CashInCreateIntentionRequest
 {
     /// <summary>The total amount in the smallest currency unit (integer cents), e.g. <c>10000</c> for 100.00 EGP.</summary>

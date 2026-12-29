@@ -18,7 +18,8 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
     private long _trackedOwedBytes;
     private int _seedState; // 0 = unseeded, 1 = seeding, 2 = seeded
     private int _owedScanCount;
-    private long _lastScanUtcTicks;
+    private long _lastScanTimestamp;
+    private int _hasScanTimestamp;
 
     /// <summary>Number of full directory/sidecar scans performed to seed owed bytes (test hook).</summary>
     internal int OwedScanCount => Volatile.Read(ref _owedScanCount);
@@ -146,9 +147,12 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
     private bool _IsReconcileCooldownElapsed()
     {
-        var lastTicks = Volatile.Read(ref _lastScanUtcTicks);
+        if (Volatile.Read(ref _hasScanTimestamp) == 0)
+        {
+            return true;
+        }
 
-        return lastTicks == 0 || (_timeProvider.GetUtcNow().UtcTicks - lastTicks) >= _RefusalReconcileCooldown.Ticks;
+        return _timeProvider.GetElapsedTime(Volatile.Read(ref _lastScanTimestamp)) >= _RefusalReconcileCooldown;
     }
 
     /// <summary>
@@ -494,7 +498,8 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
                         _trackedOwedBytes = totalOwed;
                         _mutatedDuringSeed = null;
-                        Volatile.Write(ref _lastScanUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
+                        Volatile.Write(ref _lastScanTimestamp, _timeProvider.GetTimestamp());
+                        Volatile.Write(ref _hasScanTimestamp, 1);
                         Volatile.Write(ref _seedState, 2);
 
                         return;

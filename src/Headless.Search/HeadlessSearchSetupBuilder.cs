@@ -9,7 +9,6 @@ namespace Headless.Search;
 /// Configures search during <c>AddHeadlessSearch(setup =&gt; …)</c>: exactly one provider, chosen through a
 /// <c>Use…</c> call such as <c>UsePostgreSql</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessSearchSetupBuilder
 {
     internal HeadlessSearchSetupBuilder(IServiceCollection services)

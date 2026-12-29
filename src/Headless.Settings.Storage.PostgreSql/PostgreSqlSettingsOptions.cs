@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Settings.PostgreSql;
 
 /// <summary>Options for the PostgreSQL settings storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlSettingsOptions : RelationalSettingsOptions
 {

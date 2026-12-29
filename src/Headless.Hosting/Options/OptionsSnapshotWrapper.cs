@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// <see cref="Value"/>. Use it only when a single, name-independent options value is intended.
 /// </remarks>
 /// <typeparam name="TOptions">Options type.</typeparam>
-[PublicAPI]
 public sealed class OptionsSnapshotWrapper<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions
 >(TOptions options) : IOptionsSnapshot<TOptions>

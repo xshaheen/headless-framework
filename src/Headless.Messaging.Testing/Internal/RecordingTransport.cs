@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
-using System.Reflection;
+using Headless.Messaging.Transport;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Testing.Internal;
@@ -25,7 +24,9 @@ internal sealed class RecordingBusTransport(
     IBusTransport inner,
     MessageObservationStore store,
     IMessageSerializer serializer,
-    ILogger<RecordingBusTransport>? logger = null
+    ILogger<RecordingBusTransport>? logger = null,
+    IMessageMetadataRegistry? metadata = null,
+    IConsumerRegistry? consumers = null
 ) : IBusTransport
 {
     public BrokerAddress BrokerAddress => inner.BrokerAddress;
@@ -33,14 +34,24 @@ internal sealed class RecordingBusTransport(
     public async Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
     {
         OperateResult result;
-        RecordingTransportRecorder.StampResetGeneration(message, store);
+        var generation = RecordingTransportRecorder.StampResetGeneration(message, store);
         using (RecordingTransportRecorder.SuppressNestedRecording())
         {
             result = await inner.SendAsync(message, cancellationToken).ConfigureAwait(false);
         }
 
         await RecordingTransportRecorder
-            .RecordPublishedAsync(result, message, MessageLane.Bus, store, serializer, logger)
+            .RecordPublishedAsync(
+                result,
+                message,
+                MessageLane.Bus,
+                store,
+                serializer,
+                generation,
+                logger,
+                metadata,
+                consumers
+            )
             .ConfigureAwait(false);
         return result;
     }
@@ -55,7 +66,9 @@ internal sealed class RecordingQueueTransport(
     IQueueTransport inner,
     MessageObservationStore store,
     IMessageSerializer serializer,
-    ILogger<RecordingQueueTransport>? logger = null
+    ILogger<RecordingQueueTransport>? logger = null,
+    IMessageMetadataRegistry? metadata = null,
+    IConsumerRegistry? consumers = null
 ) : IQueueTransport
 {
     public BrokerAddress BrokerAddress => inner.BrokerAddress;
@@ -63,14 +76,24 @@ internal sealed class RecordingQueueTransport(
     public async Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
     {
         OperateResult result;
-        RecordingTransportRecorder.StampResetGeneration(message, store);
+        var generation = RecordingTransportRecorder.StampResetGeneration(message, store);
         using (RecordingTransportRecorder.SuppressNestedRecording())
         {
             result = await inner.SendAsync(message, cancellationToken).ConfigureAwait(false);
         }
 
         await RecordingTransportRecorder
-            .RecordPublishedAsync(result, message, MessageLane.Queue, store, serializer, logger)
+            .RecordPublishedAsync(
+                result,
+                message,
+                MessageLane.Queue,
+                store,
+                serializer,
+                generation,
+                logger,
+                metadata,
+                consumers
+            )
             .ConfigureAwait(false);
         return result;
     }
@@ -84,17 +107,19 @@ internal sealed class RecordingQueueTransport(
 internal static class RecordingTransportRecorder
 {
     /// <summary>
-    /// Stamps the store's current reset generation on the outgoing message so the recording consume pipeline can
-    /// recognise a message that a reset has since cleared and neither wait for its Published record nor record it.
+    /// Stamps the store's current reset generation on the outgoing message so the recording consume pipeline and
+    /// publisher recorder can recognise a message that a reset has since cleared and avoid recording it into the next
+    /// round.
     /// </summary>
-    public static void StampResetGeneration(TransportMessage message, MessageObservationStore store)
+    public static long StampResetGeneration(TransportMessage message, MessageObservationStore store)
     {
-        message.Headers[RecordingHeaders.ResetGeneration] = store.Generation.ToString(
+        var generation = store.Generation;
+        message.Headers[RecordingHeaders.ResetGeneration] = generation.ToString(
             System.Globalization.CultureInfo.InvariantCulture
         );
+        return generation;
     }
 
-    private static readonly ConcurrentDictionary<string, Type?> _TypeCache = new(StringComparer.Ordinal);
     private static readonly AsyncLocal<int> _NestedRecordingSuppression = new();
 
     public static IDisposable SuppressNestedRecording()
@@ -109,7 +134,10 @@ internal static class RecordingTransportRecorder
         MessageLane lane,
         MessageObservationStore store,
         IMessageSerializer serializer,
-        ILogger? logger
+        long expectedGeneration,
+        ILogger? logger,
+        IMessageMetadataRegistry? metadata = null,
+        IConsumerRegistry? consumers = null
     )
     {
         if (_NestedRecordingSuppression.Value > 0)
@@ -122,17 +150,21 @@ internal static class RecordingTransportRecorder
             return;
         }
 
+        if (store.Generation != expectedGeneration)
+        {
+            return;
+        }
+
         var headers = message.Headers;
-        var messageTypeName = headers.TryGetValue(Headers.Type, out var typeName) ? typeName : null;
 
         object messageObj = message;
         var messageType = typeof(TransportMessage);
 
-        if (message.Body.Length > 0 && messageTypeName != null)
+        if (message.Body.Length > 0)
         {
-            var resolvedType = ResolveType(messageTypeName);
+            var resolvedType = ObservedPayloadResolver.ResolveType(headers, lane, metadata, consumers);
 
-            if (resolvedType != null)
+            if (resolvedType is not null)
             {
                 try
                 {
@@ -142,7 +174,7 @@ internal static class RecordingTransportRecorder
                         .DeserializeAsync(message, resolvedType, CancellationToken.None)
                         .ConfigureAwait(false);
 
-                    if (deserialized.Value != null)
+                    if (deserialized.Value is not null)
                     {
                         messageObj = deserialized.Value;
                         messageType = resolvedType;
@@ -156,48 +188,10 @@ internal static class RecordingTransportRecorder
         }
 
         var recorded = RecordedMessage.FromHeaders(headers, messageObj, messageType, store.GetUtcNow(), lane);
-        store.Record(recorded, MessageObservationType.Published);
+        store.Record(recorded, MessageObservationType.Published, expectedGeneration);
     }
 
-    internal static Type? ResolveType(string typeName)
-    {
-        return _TypeCache.GetOrAdd(typeName, static name =>
-        {
-            var type = Type.GetType(name);
-            if (type != null)
-            {
-                return type;
-            }
-
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (assembly.IsDynamic)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    foreach (var candidate in assembly.GetExportedTypes())
-                    {
-                        if (
-                            string.Equals(candidate.FullName, name, StringComparison.Ordinal)
-                            || string.Equals(candidate.Name, name, StringComparison.Ordinal)
-                        )
-                        {
-                            return candidate;
-                        }
-                    }
-                }
-                catch (ReflectionTypeLoadException)
-                {
-                    // Some assemblies may fail to load types — skip them
-                }
-            }
-
-            return null;
-        });
-    }
+    internal static Type? ResolveType(string typeName) => ObservedPayloadResolver.ResolveTypeName(typeName);
 
     private sealed class SuppressionScope : IDisposable
     {

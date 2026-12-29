@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Sql;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Headless.AuditLog;
 
@@ -15,7 +18,10 @@ namespace Headless.AuditLog;
 internal sealed class RelationalAuditLogRetention<TContext>(
     RelationalAuditLogTable table,
     AuditLogPurgeStatements statements,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    AuditLogMetrics metrics,
+    RelationalAuditLogStorageKind storageKind,
+    ILogger<RelationalAuditLogRetention<TContext>>? logger = null
 ) : IAuditLogRetention<TContext>
 {
     public async Task<int> PurgeAsync(TimeSpan olderThan, int limit, CancellationToken cancellationToken = default)
@@ -27,13 +33,14 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         var dialect = table.Dialect;
 
         await using var connection = dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         if (statements.Enable is not null)
         {
             await using var enable = connection.CreateCommand();
             enable.Transaction = transaction;
+            enable.CommandTimeout = table.Options.CommandTimeoutSeconds;
             enable.CommandText = statements.Enable;
             await enable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -43,6 +50,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         await using (var delete = connection.CreateCommand())
         {
             delete.Transaction = transaction;
+            delete.CommandTimeout = table.Options.CommandTimeoutSeconds;
             delete.CommandText = statements.Delete;
             table.BindCreatedAt(delete, "Cutoff", cutoff);
             dialect.AddParameter(delete, "Limit", SqlColumnType.Int32, limit);
@@ -56,11 +64,21 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         {
             await using var disable = connection.CreateCommand();
             disable.Transaction = transaction;
+            disable.CommandTimeout = table.Options.CommandTimeoutSeconds;
             disable.CommandText = statements.Disable;
             await disable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (deleted > 0)
+        {
+            metrics.RowsPurged(storageKind.Tag, deleted);
+            (logger ?? NullLogger<RelationalAuditLogRetention<TContext>>.Instance).PurgedEntries(
+                deleted,
+                storageKind.Tag
+            );
+        }
 
         return deleted;
     }
@@ -73,3 +91,5 @@ internal sealed class RelationalAuditLogRetention<TContext>(
 /// setting, and <see cref="Disable"/> when the setting ends with the transaction.
 /// </summary>
 internal sealed record AuditLogPurgeStatements(string? Enable, string Delete, string? Disable);
+
+internal sealed record RelationalAuditLogStorageKind(string Tag);

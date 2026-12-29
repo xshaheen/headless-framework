@@ -93,7 +93,7 @@ public sealed class MessagingModuleSourcesTests : TestBase
             .Subject;
         declined.Count.Should().Be(2);
         declined.Severity.Should().Be(DashboardAttentionSeverity.Critical);
-        declined.Target!.Id.Should().Be(MessagingRows.Consumer);
+        declined.Target!.Id.Should().Be($"node-a~{MessagingRows.Consumer}");
         declined.GroupFilter!.Value.GetProperty("fingerprint").GetString().Should().Be("v1:declined");
         declined.GroupFilter!.Value.GetProperty("store").GetString().Should().Be("primary");
     }
@@ -275,6 +275,33 @@ public sealed class MessagingModuleSourcesTests : TestBase
             .ContainSingle()
             .Subject;
         change.Version.Should().Be(stored.ChangedAt!.Value.UtcTicks.ToString("D19", CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task should_publish_a_failed_row_live_with_its_reason()
+    {
+        var primary = _MainStore();
+        var stored = await primary.StoreReceivedMessageAsync(
+            MessagingRows.Name,
+            MessagingRows.Consumer,
+            MessagingRows.Medium("r-reason"),
+            AbortToken
+        );
+        stored.FailureFingerprint = "v1:card-declined";
+        stored.ExceptionInfo = "InvalidOperationException: Card declined\n   at Orders.Charge()";
+        (await primary.ChangeReceiveStateAsync(stored, StatusName.Failed, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        var events = new NotifyingEventPublisher();
+        await using var publisher = _CreatePublisher(primary, events);
+
+        publisher.OnStateWritten(MessageType.Subscribe, stored);
+
+        var change = await events.WaitForAsync(stored.StorageId).Bounded();
+        var projection = change.Projection!.Value;
+        projection.GetProperty("status").GetString().Should().Be("Failed");
+        projection.TryGetProperty("reason", out var reason).Should().BeTrue();
+        reason.GetString().Should().Be("InvalidOperationException: Card declined");
     }
 
     [Fact]

@@ -80,7 +80,7 @@ internal sealed class AuthorizationFailureReasonRejection(string detail) : IStat
             return false;
         }
 
-        context.Response.Clear();
+        TenantCatalogRejectionWriter.ClearResponsePreservingNegotiationHeaders(context.Response);
 
         var problemDetails = context.RequestServices.GetRequiredService<IProblemDetailsCreator>().Forbidden(detail);
 
