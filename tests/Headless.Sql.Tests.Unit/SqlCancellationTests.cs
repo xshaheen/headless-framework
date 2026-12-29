@@ -95,11 +95,34 @@ public sealed class SqlCancellationTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_bare_invalid_operation_exception_raised_after_the_cancel_as_the_cancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var fault = new InvalidOperationException("Operation cancelled by user.");
+
+        SqlCancellation.IsCancellation(fault, cancellation.Token).Should().BeTrue();
+        SqlCancellation.IsCancellation(fault, AbortToken).Should().BeFalse();
+        SqlCancellation
+            .IsCancellation(new ObjectDisposedException("connection"), cancellation.Token)
+            .Should()
+            .BeFalse();
+
+        var thrown = await FluentActions
+            .Awaiting(() => SqlCancellation.ObserveAsync(Task.FromException<int>(fault), cancellation.Token))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        thrown.Which.InnerException.Should().BeSameAs(fault);
+        thrown.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Fact]
     public async Task should_leave_a_fault_that_carries_no_database_exception_unchanged_after_the_cancel()
     {
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
-        var fault = new InvalidOperationException("not a database fault");
+        var fault = new FormatException("not a database fault");
 
         (
             await FluentActions
@@ -107,7 +130,7 @@ public sealed class SqlCancellationTests : TestBase
                     SqlCancellation.ObserveAsync(new ValueTask(Task.FromException(fault)), cancellation.Token).AsTask()
                 )
                 .Should()
-                .ThrowAsync<InvalidOperationException>()
+                .ThrowAsync<FormatException>()
         )
             .Which.Should()
             .BeSameAs(fault);

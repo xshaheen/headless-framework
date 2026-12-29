@@ -215,6 +215,21 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     /// </summary>
     internal static async ValueTask DrainFailedAsync(UnitOfWorkTerminalClaim claim, UnitOfWorkFailure failure)
     {
+        foreach (var state in claim.ScopeState)
+        {
+            if (state is IUnitOfWorkFailureCleanup cleanup)
+            {
+                try
+                {
+                    cleanup.ReleaseBeforeFailureDrain();
+                }
+                catch (Exception ex)
+                {
+                    LogFailureCallbackFaulted(claim.Unit._logger, ex.Message, ex);
+                }
+            }
+        }
+
         foreach (var registration in claim.FailedCallbacks)
         {
             try

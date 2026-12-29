@@ -13,7 +13,7 @@ namespace Headless.UnitOfWork.Internal;
 /// A key the unit already holds is not locked again, so one unit can fence and then settle, or lock and then admit, the
 /// same key. Reads inside the unit see its own uncommitted writes first.
 /// </remarks>
-internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
+internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkFailureCleanup
     where TKey : notnull
     where TRow : class
 {
@@ -29,8 +29,15 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
         Table = table;
 
         // Registered when the unit first touches this table, the same shape as the in-memory outbox buffer: the
-        // writes join the table only once the unit completes, and a failed unit never runs this.
+        // writes join the table only once the unit completes, and a failed unit releases its locks before OnFailed
+        // callbacks run (matching relational rollback).
         unitOfWork.OnCompleted(_CommitAsync);
+        unitOfWork.OnFailed(_ =>
+        {
+            Dispose();
+
+            return ValueTask.CompletedTask;
+        });
     }
 
     public InMemoryRowTable<TKey, TRow> Table { get; }
@@ -39,6 +46,8 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
     /// <exception cref="InvalidOperationException">The unit ended while the call waited.</exception>
     public async ValueTask LockAsync(TKey key, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         while (true)
         {
             Task? existing;
@@ -242,6 +251,8 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
             _ReleaseAll();
         }
     }
+
+    void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => Dispose();
 
     private ValueTask _CommitAsync()
     {

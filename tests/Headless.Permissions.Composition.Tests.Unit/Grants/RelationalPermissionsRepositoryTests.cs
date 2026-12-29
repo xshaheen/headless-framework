@@ -119,6 +119,28 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
         await act.Should().ThrowAsync<SimulatedSqlCancelException>();
     }
 
+    [Fact]
+    public async Task should_translate_bare_invalid_operation_exception_after_cancel_in_relational_sql_cancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var fault = new InvalidOperationException("Operation cancelled by user.");
+
+        RelationalSqlCancellation.IsCancellation(fault, cts.Token).Should().BeTrue();
+        RelationalSqlCancellation.IsCancellation(fault, AbortToken).Should().BeFalse();
+        RelationalSqlCancellation
+            .IsCancellation(new ObjectDisposedException("connection"), cts.Token)
+            .Should()
+            .BeFalse();
+
+        var thrown = await FluentActions
+            .Awaiting(() => RelationalSqlCancellation.ObserveAsync(Task.FromException<int>(fault), cts.Token))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        thrown.Which.InnerException.Should().BeSameAs(fault);
+    }
+
     private static ISqlDialect _CreateDialect(Func<DbConnection> createConnection)
     {
         var dialect = Substitute.For<ISqlDialect>();

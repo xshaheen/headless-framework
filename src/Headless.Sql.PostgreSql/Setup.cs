@@ -38,7 +38,7 @@ public static class SetupSqlPostgreSql
             Argument.IsNotNull(services);
             Argument.IsNotNullOrWhiteSpace(connectionString);
 
-            services.AddSingleton<ISqlConnectionFactory>(new NpgsqlConnectionFactory(connectionString));
+            services.AddSingleton(new NpgsqlConnectionFactory(connectionString));
 
             return _AddPostgreSqlSqlCore(services);
         }
@@ -59,9 +59,7 @@ public static class SetupSqlPostgreSql
             Argument.IsNotNull(services);
             Argument.IsNotNull(connectionStringFactory);
 
-            services.AddSingleton<ISqlConnectionFactory>(sp => new NpgsqlConnectionFactory(
-                connectionStringFactory(sp)
-            ));
+            services.AddSingleton(sp => new NpgsqlConnectionFactory(connectionStringFactory(sp)));
 
             return _AddPostgreSqlSqlCore(services);
         }
@@ -81,7 +79,7 @@ public static class SetupSqlPostgreSql
             Argument.IsNotNull(services);
             Argument.IsNotNull(dataSource);
 
-            services.AddSingleton<ISqlConnectionFactory>(new NpgsqlConnectionFactory(dataSource));
+            services.AddSingleton(new NpgsqlConnectionFactory(dataSource));
 
             return _AddPostgreSqlSqlCore(services);
         }
@@ -101,7 +99,7 @@ public static class SetupSqlPostgreSql
             Argument.IsNotNull(services);
             Argument.IsNotNull(dataSourceFactory);
 
-            services.AddSingleton<ISqlConnectionFactory>(sp => new NpgsqlConnectionFactory(dataSourceFactory(sp)));
+            services.AddSingleton(sp => new NpgsqlConnectionFactory(dataSourceFactory(sp)));
 
             return _AddPostgreSqlSqlCore(services);
         }
@@ -120,7 +118,7 @@ public static class SetupSqlPostgreSql
         {
             Argument.IsNotNull(services);
 
-            services.AddSingleton<ISqlConnectionFactory>(static sp =>
+            services.AddSingleton(static sp =>
             {
                 var dataSource = sp.GetService<NpgsqlDataSource>()
                     ?? throw new InvalidOperationException(
@@ -139,6 +137,7 @@ public static class SetupSqlPostgreSql
 
     private static IServiceCollection _AddPostgreSqlSqlCore(IServiceCollection services)
     {
+        services.AddSingleton<ISqlConnectionFactory>(static sp => sp.GetRequiredService<NpgsqlConnectionFactory>());
         services.TryAddSingleton<IConnectionStringChecker, NpgsqlConnectionStringChecker>();
         services.TryAddScoped<ISqlCurrentConnection, DefaultSqlCurrentConnection>();
         services.AddHeadlessHealthCheck(

@@ -2086,6 +2086,85 @@ public abstract class SqlDialectConformanceTests : TestBase
         rows[3].NonNull.Should().BeSameAs(LocalizedText.Empty);
     }
 
+    private static readonly System.Text.Json.JsonSerializerOptions _RelaxedJsonOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    [Fact]
+    public async Task should_extract_json_text_for_keys_with_quotes_backslashes_slashes_and_control_characters()
+    {
+        var table = await _CreateTableAsync();
+        var keyCol = _Column("Key");
+        var valueCol = _Column("Value");
+        var payloadCol = _Column("Payload");
+
+        var entries = new (string Key, string Value)[]
+        {
+            ("a\tb", "tab"),
+            ("a\nb", "newline"),
+            ("a\rb", "carriage-return"),
+            ("a\bb", "backspace"),
+            ("a\fb", "formfeed"),
+            ("a\"b", "quote"),
+            ("a\\b", "backslash"),
+            ("a/b", "slash"),
+            ("a\\/b", "backslash-slash"),
+            ("a\uFF3C\uFF0Fb", "fullwidth-backslash-slash"),
+            ("a\\\uFF0Fb", "backslash-fullwidth-slash"),
+            ("a\u0001b", "soh"),
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            entries.ToDictionary(static e => e.Key, static e => e.Value, StringComparer.Ordinal),
+            _RelaxedJsonOptions
+        );
+
+        await using var conn = await _OpenAsync();
+        await using (var insert = conn.CreateCommand())
+        {
+#pragma warning disable CA2100 // Table and column names come from the dialect's identifier quoting.
+            insert.CommandText = $"INSERT INTO {table} ({keyCol}, {valueCol}, {payloadCol}) VALUES (@k, @v, @p)";
+#pragma warning restore CA2100
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), "row1");
+            Dialect.AddParameter(insert, "v", SqlColumnType.Int64, 1L);
+            Dialect.AddParameter(insert, "p", SqlColumnType.Json, json);
+            await insert.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var expr = Dialect.JsonText(payloadCol, "jsonKey");
+        var results = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        foreach (var (jsonKey, _) in entries)
+        {
+            await using var query = conn.CreateCommand();
+#pragma warning disable CA2100 // Table, column, and JSON expression come from the dialect.
+            query.CommandText = $"SELECT {expr} FROM {table} WHERE {keyCol} = @k";
+#pragma warning restore CA2100
+            Dialect.AddParameter(query, "k", SqlColumnType.KeyText(64), "row1");
+            Dialect.AddParameter(query, "jsonKey", SqlColumnType.Text(64), jsonKey);
+
+            var actual = await query.ExecuteScalarAsync(AbortToken);
+            results[jsonKey] = actual is DBNull ? null : actual;
+        }
+
+        results
+            .Should()
+            .Equal(entries.ToDictionary(static e => e.Key, static e => (object?)e.Value, StringComparer.Ordinal));
+
+        await using (var missing = conn.CreateCommand())
+        {
+#pragma warning disable CA2100 // Table, column, and JSON expression come from the dialect.
+            missing.CommandText = $"SELECT {expr} FROM {table} WHERE {keyCol} = @k";
+#pragma warning restore CA2100
+            Dialect.AddParameter(missing, "k", SqlColumnType.KeyText(64), "row1");
+            Dialect.AddParameter(missing, "jsonKey", SqlColumnType.Text(64), "missing\tkey\n");
+
+            var actual = await missing.ExecuteScalarAsync(AbortToken);
+            (actual is null or DBNull).Should().BeTrue();
+        }
+    }
+
     private async Task<long?> _ReadValueAsync(string table, string key)
     {
         await using var connection = await _OpenAsync();

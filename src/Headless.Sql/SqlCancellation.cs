@@ -10,15 +10,15 @@ namespace Headless.Sql;
 /// </summary>
 /// <remarks>
 /// <para>
-/// SqlClient reports a cancel that interrupts a running command as a <c>SqlException</c> ("Operation cancelled by
-/// user"), where Npgsql and Microsoft.Data.Sqlite throw <see cref="OperationCanceledException" />. A fault that already
-/// is an <see cref="OperationCanceledException" /> passes through unchanged, so the PostgreSQL and SQLite paths are
-/// never wrapped twice.
+/// SqlClient reports a cancel that interrupts a running command as a <c>SqlException</c> or bare
+/// <see cref="InvalidOperationException" /> ("Operation cancelled by user"), where Npgsql and Microsoft.Data.Sqlite
+/// throw <see cref="OperationCanceledException" />. A fault that already is an <see cref="OperationCanceledException" />
+/// passes through unchanged, so the PostgreSQL and SQLite paths are never wrapped twice.
 /// </para>
 /// <para>
-/// The translation keys on the caller's token: a database fault raised after the token was cancelled is reported as the
-/// cancel, with the driver's fault as its <see cref="Exception.InnerException" />. A fault raised while the token is
-/// still live surfaces unchanged.
+/// The translation keys on the caller's token: a database fault or bare <see cref="InvalidOperationException" /> raised
+/// after the token was cancelled is reported as the cancel, with the driver's fault as its
+/// <see cref="Exception.InnerException" />. A fault raised while the token is still live surfaces unchanged.
 /// </para>
 /// <para>
 /// <see cref="SqlAutonomousTransaction" /> and <see cref="SqlAutonomousRead" /> apply it to every attempt already. Wrap
@@ -32,7 +32,8 @@ public static class SqlCancellation
     /// <param name="cancellationToken">The caller's token.</param>
     /// <returns>
     /// <see langword="true" /> when <paramref name="cancellationToken" /> is cancelled and the failure carries a
-    /// <see cref="System.Data.Common.DbException" />, unless it already is an <see cref="OperationCanceledException" />.
+    /// <see cref="System.Data.Common.DbException" /> or is a bare <see cref="InvalidOperationException" />, unless it
+    /// already is an <see cref="OperationCanceledException" />.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
     public static bool IsCancellation(Exception exception, CancellationToken cancellationToken)
@@ -41,7 +42,10 @@ public static class SqlCancellation
 
         return cancellationToken.IsCancellationRequested
             && exception is not OperationCanceledException
-            && RelationalFaults.FindDatabaseException(exception) is not null;
+            && (
+                exception.GetType() == typeof(InvalidOperationException)
+                || RelationalFaults.FindDatabaseException(exception) is not null
+            );
     }
 
     /// <summary>Creates the <see cref="OperationCanceledException" /> that reports <paramref name="exception" />.</summary>

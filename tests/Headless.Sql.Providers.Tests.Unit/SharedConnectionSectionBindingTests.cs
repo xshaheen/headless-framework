@@ -361,4 +361,23 @@ public sealed class SharedConnectionSectionBindingTests
             act.Should().Throw<InvalidOperationException>().WithMessage("*SqliteConnectionFactory*");
         }
     }
+
+    [Fact]
+    public async Task should_register_concrete_sqlite_connection_factory_for_every_add_sqlite_sql_overload()
+    {
+        const string cs = "Data Source=shared.db";
+
+        var registrations = new Action<IServiceCollection>[] { s => s.AddSqliteSql(cs), s => s.AddSqliteSql(_ => cs) };
+
+        foreach (var register in registrations)
+        {
+            var services = new ServiceCollection();
+            register(services);
+            await using var provider = services.BuildServiceProvider();
+
+            var concrete = provider.GetRequiredService<Headless.Sql.Sqlite.SqliteConnectionFactory>();
+            var abstraction = provider.GetRequiredService<ISqlConnectionFactory>();
+            abstraction.Should().BeSameAs(concrete);
+        }
+    }
 }

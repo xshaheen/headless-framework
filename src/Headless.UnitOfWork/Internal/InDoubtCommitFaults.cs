@@ -26,14 +26,23 @@ namespace Headless.UnitOfWork.Internal;
 /// </remarks>
 internal static class InDoubtCommitFaults
 {
-    internal static UnitOfWorkInDoubtException? Classify(Exception exception, bool cancelledBeforeCommit) =>
+    internal static UnitOfWorkInDoubtException? Classify(
+        Exception exception,
+        bool cancelledBeforeCommit,
+        bool cancelledDuringCommit = false
+    ) =>
         exception as UnitOfWorkInDoubtException
-        ?? (IsInDoubt(exception, cancelledBeforeCommit) ? new UnitOfWorkInDoubtException(exception) : null);
+        ?? (
+            IsInDoubt(exception, cancelledBeforeCommit, cancelledDuringCommit)
+                ? new UnitOfWorkInDoubtException(exception)
+                : null
+        );
 
     /// <summary>Returns whether a fault raised by the commit leaves the transaction's outcome unknown.</summary>
     /// <param name="exception">The fault the resource's commit raised.</param>
     /// <param name="cancelledBeforeCommit">Whether the caller's token was already cancelled when the commit began.</param>
-    public static bool IsInDoubt(Exception exception, bool cancelledBeforeCommit)
+    /// <param name="cancelledDuringCommit">Whether the caller's token became cancelled while the commit was in flight.</param>
+    public static bool IsInDoubt(Exception exception, bool cancelledBeforeCommit, bool cancelledDuringCommit = false)
     {
         // Drivers check the token before sending, so a token cancelled up front sends nothing; one cancelled while
         // the commit was in flight may have been too late to stop it.
@@ -42,7 +51,20 @@ internal static class InDoubtCommitFaults
             return !cancelledBeforeCommit;
         }
 
-        if (RelationalFaults.FindDatabaseException(exception) is not { } databaseException)
+        var databaseException = RelationalFaults.FindDatabaseException(exception);
+
+        // SqlClient reports a mid-flight commit cancel as SqlException(Number = 0, Class = 11) or bare
+        // InvalidOperationException ("Operation cancelled by user.") rather than OperationCanceledException.
+        if (
+            !cancelledBeforeCommit
+            && cancelledDuringCommit
+            && (databaseException is not null || exception.GetType() == typeof(InvalidOperationException))
+        )
+        {
+            return true;
+        }
+
+        if (databaseException is null)
         {
             return _HasTransportFault(exception);
         }

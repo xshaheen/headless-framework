@@ -400,8 +400,12 @@ internal static partial class UnitOfWorkRunner
         catch (Exception ex)
         {
             // Read before the rollback below makes the unit terminal: a block that ended its own unit and then
-            // threw may have committed, and a replay would apply that work twice.
-            var endedByBlock = !commitStarted && unitOfWork is { State: not UnitOfWorkState.Active };
+            // threw may have committed, and a replay would apply that work twice. A rehearsal rollback never commits,
+            // so a transient rollback fault on an uncommitted rehearsal pass remains replayable.
+            var endedByBlock =
+                !commitStarted
+                && unitOfWork is { State: not UnitOfWorkState.Active }
+                && unitOfWork.Failure?.Reason is not UnitOfWorkFailureReason.Rehearsed;
 
             if (
                 !commitStarted

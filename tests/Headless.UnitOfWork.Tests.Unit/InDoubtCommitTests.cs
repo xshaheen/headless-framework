@@ -291,6 +291,70 @@ public sealed class InDoubtCommitTests : TestBase
             .BeOfType<UnitOfWorkInDoubtException>("a database fault is classified by its content, not the token");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_classify_mid_commit_sql_client_cancellation_as_in_doubt(bool throwSqlException)
+    {
+        var factory = new UnitOfWorkFactory();
+        using var cts = new CancellationTokenSource();
+        Exception fault = throwSqlException
+            ? new Microsoft.Data.SqlClient.SqlException(number: 0, severity: 11)
+            : new InvalidOperationException("Operation cancelled by user.");
+        var resource = new CallbackCommitResource(async _ =>
+        {
+            await cts.CancelAsync();
+
+            throw fault;
+        });
+        await using var unit = factory.Enlist(resource);
+        UnitOfWorkFailure? observed = null;
+        unit.OnFailed(failure =>
+        {
+            observed = failure;
+
+            return ValueTask.CompletedTask;
+        });
+
+        var act = () => unit.CompleteAsync(cts.Token).AsTask();
+
+        var thrown = (await act.Should().ThrowAsync<UnitOfWorkInDoubtException>()).Which;
+        thrown.InnerException.Should().BeSameAs(fault);
+        unit.Failure!.Reason.Should().Be(UnitOfWorkFailureReason.InDoubt);
+        observed.Should().BeSameAs(unit.Failure);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_classify_pre_commit_sql_client_cancellation_as_definite_failure(bool throwSqlException)
+    {
+        var factory = new UnitOfWorkFactory();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        Exception fault = throwSqlException
+            ? new Microsoft.Data.SqlClient.SqlException(number: 0, severity: 11)
+            : new InvalidOperationException("Operation cancelled by user.");
+        var resource = new CallbackCommitResource(_ => throw fault);
+        await using var unit = factory.Enlist(resource);
+
+        var act = () => unit.CompleteAsync(cts.Token).AsTask();
+
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(fault);
+        unit.Failure!.Reason.Should().Be(UnitOfWorkFailureReason.Faulted);
+    }
+
+    private sealed class CallbackCommitResource(Func<CancellationToken, ValueTask> onCommit) : IUnitOfWorkResource
+    {
+        public bool IsOwned => true;
+
+        public bool IsTransactionCompleted => false;
+
+        public ValueTask CommitAsync(CancellationToken cancellationToken) => onCommit(cancellationToken);
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
     private sealed class DisposableProbe : IAsyncDisposable
     {
         public ValueTask DisposeAsync()

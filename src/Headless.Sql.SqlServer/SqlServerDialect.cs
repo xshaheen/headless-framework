@@ -131,7 +131,10 @@ public sealed class SqlServerDialect : ISqlDialect
         Argument.IsNotNullOrWhiteSpace(jsonExpression);
         Argument.IsNotNullOrWhiteSpace(keyParameter);
 
-        return $"JSON_VALUE({jsonExpression}, N'$.\"' + REPLACE(REPLACE(@{keyParameter}, N'\\', N'\\\\'), N'\"', N'\\\"') + N'\"')";
+        // STRING_ESCAPE(..., 'json') escapes quotes, backslashes, and all 0x00-0x1F control characters so
+        // JSON_VALUE never raises error 13607, while COLLATE forces binary width-sensitive matching in REPLACE
+        // so restoring '\/' to '/' never folds fullwidth Unicode lookalikes (e.g. U+FF3C / U+FF0F).
+        return $"JSON_VALUE({jsonExpression}, N'$.\"' + REPLACE(STRING_ESCAPE(@{keyParameter}, 'json') COLLATE {_KeyCollation}, N'\\/', N'/') + N'\"')";
     }
 
     public string ReadWithoutWaiting(string table)

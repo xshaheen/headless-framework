@@ -313,6 +313,59 @@ public sealed class EfUnitOfWorkPooledContextGuardTests : TestBase
         await nonPooledUnit.DisposeAsync();
     }
 
+    [Fact]
+    public async Task should_ignore_re_leased_pooled_sibling_context_in_shared_connection_contexts_replay_check_and_dispose()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        await using var ownerDb = new ProbeDbContext(
+            new DbContextOptionsBuilder<ProbeDbContext>().UseSqlite(connection).Options
+        );
+        await ownerDb.Database.EnsureCreatedAsync(AbortToken);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddUnitOfWork();
+        services.AddEntityFrameworkUnitOfWork();
+        services.AddDbContextPool<ProbeDbContext>(options => options.UseSqlite(connection));
+
+        await using var root = services.BuildServiceProvider();
+        var factory = root.GetRequiredService<IUnitOfWorkFactory>();
+
+        // Owner begins a unit on the shared connection.
+        await using var ownerUnit = await factory.BeginAsync(ownerDb, AbortToken);
+
+        ProbeDbContext siblingLease1;
+        DbContextId lease1Id;
+
+        // Plain pooled sibling joins the owner's unit on lease 1, tracks nothing, then returns to the pool without Unbind.
+        await using (var scope1 = root.CreateAsyncScope())
+        {
+            siblingLease1 = scope1.ServiceProvider.GetRequiredService<ProbeDbContext>();
+            lease1Id = siblingLease1.ContextId;
+            siblingLease1.UnitOfWork().Should().BeSameAs(ownerUnit);
+            siblingLease1.Database.CurrentTransaction.Should().NotBeNull();
+        }
+
+        // Another request leases the exact same pooled DbContext instance under a new ContextId and tracks an entity.
+        await using var scope2 = root.CreateAsyncScope();
+        var siblingLease2 = scope2.ServiceProvider.GetRequiredService<ProbeDbContext>();
+        ReferenceEquals(siblingLease2, siblingLease1).Should().BeTrue();
+        siblingLease2.ContextId.Should().NotBe(lease1Id);
+        siblingLease2.Probes.Add(new ProbeRow { Name = "other-request-lease-2" });
+
+        // Replay check on ownerUnit must ignore siblingLease2 because its ContextId lease has rolled over.
+        DbContextUnitOfWorkBinding
+            .HasSiblingContextWithTrackedEntities(ownerUnit)
+            .Should()
+            .BeFalse("a re-leased pooled sibling context belongs to another request and must not be inspected");
+
+        // Disposing ownerUnit (which disposes SharedConnectionContexts) must also skip siblingLease2 cleanly.
+        await ownerUnit.RollbackAsync();
+        siblingLease2.ChangeTracker.Entries().Should().ContainSingle();
+    }
+
     private sealed class SpyDbContextTransaction(IDbContextTransaction inner)
         : IDbContextTransaction,
             IInfrastructure<DbTransaction>

@@ -141,4 +141,35 @@ public sealed class PostgreSqlSharedConnectionStringTests : TestBase
         var act = () => provider.GetRequiredService<ISqlConnectionFactory>();
         act.Should().Throw<InvalidOperationException>().WithMessage("*NpgsqlDataSource*");
     }
+
+    [Fact]
+    public async Task should_register_concrete_npgsql_connection_factory_for_every_add_postgresql_sql_overload()
+    {
+        const string cs = "Host=localhost;Database=shared";
+        await using var dataSource = NpgsqlDataSource.Create(cs);
+
+        var registrations = new Action<IServiceCollection>[]
+        {
+            s => s.AddPostgreSqlSql(cs),
+            s => s.AddPostgreSqlSql(_ => cs),
+            s => s.AddPostgreSqlSql(dataSource),
+            s => s.AddPostgreSqlSql(_ => dataSource),
+            s =>
+            {
+                s.AddSingleton(dataSource);
+                s.AddPostgreSqlSqlFromContainer();
+            },
+        };
+
+        foreach (var register in registrations)
+        {
+            var services = new ServiceCollection();
+            register(services);
+            await using var provider = services.BuildServiceProvider();
+
+            var concrete = provider.GetRequiredService<NpgsqlConnectionFactory>();
+            var abstraction = provider.GetRequiredService<ISqlConnectionFactory>();
+            abstraction.Should().BeSameAs(concrete);
+        }
+    }
 }

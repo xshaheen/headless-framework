@@ -89,11 +89,15 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
     }
 
     /// <inheritdoc cref="UnitOfWorkFactory.FailObservedCommitAsync"/>
-    internal ValueTask<Exception> FailObservedCommitAsync(Exception commitFault, bool cancelledBeforeCommit)
+    internal ValueTask<Exception> FailObservedCommitAsync(
+        Exception commitFault,
+        bool cancelledBeforeCommit,
+        bool cancelledDuringCommit = false
+    )
     {
         _ThrowIfDisposed();
 
-        return factory.FailObservedCommitAsync(unit, commitFault, cancelledBeforeCommit);
+        return factory.FailObservedCommitAsync(unit, commitFault, cancelledBeforeCommit, cancelledDuringCommit);
     }
 
     // The failure reason is published before the provider rolls back. A second (no-op) rollback

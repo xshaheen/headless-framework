@@ -381,10 +381,37 @@ public sealed class SqlAutonomousTransactionTests : TestBase
     }
 
     [Fact]
+    public async Task should_surface_a_bare_invalid_operation_exception_raised_after_the_caller_cancelled_as_the_cancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var connections = new List<FakeConnection>();
+        var fault = new InvalidOperationException("Operation cancelled by user.");
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RunAsync<int>(
+                "test.call",
+                () => SqlAutonomousFakes.Track(connections),
+                async (_, _, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    throw fault;
+                },
+                TimeProvider.System,
+                cancellation.Token
+            );
+
+        var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        canceled.CancellationToken.Should().Be(cancellation.Token);
+        canceled.InnerException.Should().BeSameAs(fault);
+        connections.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task should_keep_a_fault_that_is_not_a_database_fault_when_the_caller_cancelled()
     {
         using var cancellation = new CancellationTokenSource();
-        var fault = new InvalidOperationException("not a database fault");
+        var fault = new FormatException("not a database fault");
 
         var act = async () =>
             await SqlAutonomousTransaction.RunAsync<int>(
@@ -400,7 +427,7 @@ public sealed class SqlAutonomousTransactionTests : TestBase
                 cancellation.Token
             );
 
-        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(fault);
+        (await act.Should().ThrowAsync<FormatException>()).Which.Should().BeSameAs(fault);
     }
 
     [Fact]
