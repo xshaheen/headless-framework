@@ -436,12 +436,16 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
-        var started = _timeProvider.GetTimestamp();
+        // A substitute TimeProvider can report a zero timestamp frequency, which makes GetElapsedTime throw, so such a
+        // clock is measured by its UTC time instead.
+        var useTimestamps = _timeProvider.TimestampFrequency > 0;
+        var started = useTimestamps ? _timeProvider.GetTimestamp() : 0;
+        var startedAt = useTimestamps ? default : _timeProvider.GetUtcNow();
         Exception? lastBusyException = null;
 
         while (true)
         {
-            var remaining = _lockTimeout - _timeProvider.GetElapsedTime(started);
+            var remaining = _lockTimeout - elapsed();
 
             await using var command = _CreateCommand(connection);
 
@@ -484,7 +488,7 @@ public sealed partial class SchemaRunner(
                 return;
             }
 
-            remaining = _lockTimeout - _timeProvider.GetElapsedTime(started);
+            remaining = _lockTimeout - elapsed();
 
             if (remaining <= TimeSpan.Zero)
             {
@@ -505,6 +509,9 @@ public sealed partial class SchemaRunner(
             var delay = remaining < _LockPollInterval ? remaining : _LockPollInterval;
             await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
+
+        TimeSpan elapsed() =>
+            useTimestamps ? _timeProvider.GetElapsedTime(started) : _timeProvider.GetUtcNow() - startedAt;
     }
 
     private async Task _ReleaseLockAsync(DbConnection connection, ISchemaDialect dialect, string lockResource)

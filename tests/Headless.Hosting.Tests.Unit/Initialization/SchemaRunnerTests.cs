@@ -407,6 +407,49 @@ public sealed class SchemaRunnerTests : TestBase
         attempts.Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_bound_the_lock_wait_by_utc_time_when_the_clock_has_no_timestamp_frequency(bool lockIsFree)
+    {
+        // A bare substitute reports a zero timestamp frequency. Its timer fires at once and moves UTC time forward.
+        var now = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = Substitute.For<TimeProvider>();
+        clock.GetUtcNow().Returns(_ => now);
+        clock
+            .CreateTimer(default!, default, default, default)
+            .ReturnsForAnyArgs(call =>
+            {
+                now += call.ArgAt<TimeSpan>(2);
+                call.Arg<TimerCallback>().Invoke(call.ArgAt<object?>(1));
+
+                return Substitute.For<ITimer>();
+            });
+        var attempts = 0;
+        var runner = _LockRunner(
+            _ =>
+            {
+                attempts++;
+                return lockIsFree;
+            },
+            TimeSpan.FromMilliseconds(250),
+            clock
+        );
+
+        var act = () => runner.ApplyAsync(AbortToken);
+
+        if (lockIsFree)
+        {
+            (await act()).AppliedSteps.Should().ContainSingle();
+            attempts.Should().Be(1);
+        }
+        else
+        {
+            await act.Should().ThrowAsync<SchemaRunnerException>().WithMessage("*timed out*");
+            attempts.Should().Be(4);
+        }
+    }
+
     private static SchemaRunner _LockRunner(
         Func<DbCommand, bool> tryLock,
         TimeSpan lockTimeout,
