@@ -354,15 +354,18 @@ public sealed class SchemaRunnerTests : TestBase
         clock.TimersCreated.Should().Be(0);
     }
 
-    [Fact]
-    public async Task should_poll_a_busy_lock_until_the_timeout_and_keep_the_last_busy_error()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_poll_a_busy_lock_until_the_timeout_and_keep_the_last_busy_error(bool wrapped)
     {
         var clock = new TimerSignalingFakeTimeProvider();
-        var errors = new List<FakeBusyDbException>();
+        var errors = new List<Exception>();
         var runner = _LockRunner(
             _ =>
             {
-                errors.Add(new FakeBusyDbException());
+                var busy = new FakeBusyDbException();
+                errors.Add(wrapped ? new InvalidOperationException("Simulated wrapper", busy) : busy);
                 throw errors[^1];
             },
             TimeSpan.FromMilliseconds(250),
@@ -526,7 +529,8 @@ public sealed class SchemaRunnerTests : TestBase
 
         public bool IsObjectNotFound(Exception exception) => false;
 
-        public bool IsLockBusy(Exception exception) => exception is FakeBusyDbException;
+        public bool IsLockBusy(Exception exception) =>
+            exception is FakeBusyDbException or InvalidOperationException { InnerException: FakeBusyDbException };
 
         public string DeleteRowsSql(string schema, string table) => "DELETE_ROWS";
 

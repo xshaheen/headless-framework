@@ -437,7 +437,7 @@ public sealed partial class SchemaRunner(
     )
     {
         var started = _timeProvider.GetTimestamp();
-        DbException? lastBusyException = null;
+        Exception? lastBusyException = null;
 
         while (true)
         {
@@ -465,7 +465,7 @@ public sealed partial class SchemaRunner(
                     cancellationToken
                 );
             }
-            catch (DbException ex) when (dialect.IsLockBusy(ex))
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && dialect.IsLockBusy(ex))
             {
                 lastBusyException = ex;
             }
