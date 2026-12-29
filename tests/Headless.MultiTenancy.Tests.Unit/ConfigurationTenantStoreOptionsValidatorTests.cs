@@ -176,4 +176,48 @@ public sealed class ConfigurationTenantStoreOptionsValidatorTests
                 error.ErrorMessage.Contains("share the same canonical tenant id", StringComparison.Ordinal)
             );
     }
+
+    [Fact]
+    public void should_reject_null_seed_null_identifier_and_null_extra_properties_without_throwing()
+    {
+        // given
+        var nullSeed = new ConfigurationTenantStoreOptions { Tenants = [null!] };
+        var nullIdentifier = new ConfigurationTenantStoreOptions
+        {
+            Tenants = [new ConfigurationTenantSeed { Id = "ten_1", Identifier = null! }],
+        };
+        var nullExtraProperties = new ConfigurationTenantStoreOptions
+        {
+            Tenants =
+            [
+                new ConfigurationTenantSeed
+                {
+                    Id = "ten_1",
+                    Identifier = "acme",
+                    ExtraProperties = null!,
+                },
+            ],
+        };
+
+        // when / then
+        _sut.TestValidate(nullSeed).ShouldHaveValidationErrorFor("Tenants[0]");
+        _sut.TestValidate(nullIdentifier).ShouldHaveValidationErrorFor("Tenants[0].Identifier");
+        _sut.TestValidate(nullExtraProperties).ShouldHaveValidationErrorFor("Tenants[0].ExtraProperties");
+    }
+
+    [Fact]
+    public void should_reject_null_tenant_and_null_extra_properties_in_in_memory_store_options_without_throwing()
+    {
+        // given
+        var validator = new InMemoryTenantStoreOptionsValidator();
+        var nullTenant = new InMemoryTenantStoreOptions { Tenants = [null!] };
+        var nullExtraProperties = new InMemoryTenantStoreOptions
+        {
+            Tenants = [new TenantInfo("ten_1", "acme", "Acme", isEnabled: true) { ExtraProperties = null! }],
+        };
+
+        // when / then
+        validator.TestValidate(nullTenant).ShouldHaveValidationErrorFor("Tenants[0]");
+        validator.TestValidate(nullExtraProperties).ShouldHaveValidationErrorFor("Tenants[0].ExtraProperties");
+    }
 }

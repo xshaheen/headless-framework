@@ -199,6 +199,38 @@ public sealed class SetupTenantScopedCacheTests : TestBase
             .ContainSingle(missing => missing.ServiceType == typeof(ICurrentTenant));
     }
 
+    [Theory]
+    [InlineData(ServiceLifetime.Scoped)]
+    [InlineData(ServiceLifetime.Transient)]
+    public async Task should_fail_startup_when_current_tenant_is_not_registered_as_singleton(ServiceLifetime lifetime)
+    {
+        // given - a scoped or transient ICurrentTenant would be captured by the singleton ICache<T>
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+        builder.Services.Add(
+            new ServiceDescriptor(typeof(ICurrentTenant), _ => Substitute.For<ICurrentTenant>(), lifetime)
+        );
+        builder.Services.AddTenantScopedCache<UserProfile>();
+
+        await using var provider = builder.Services.BuildServiceProvider();
+
+        // when
+        var act = async () =>
+        {
+            foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
+            {
+                await service.StartingAsync(AbortToken);
+            }
+        };
+
+        // then
+        (await act.Should().ThrowAsync<InvalidServiceLifetimeException>())
+            .Which.Violations.Should()
+            .ContainSingle(violation =>
+                violation.Requirement.ServiceType == typeof(ICurrentTenant) && violation.Lifetime == lifetime
+            );
+    }
+
     private static ServiceProvider _Build()
     {
         var services = new ServiceCollection();

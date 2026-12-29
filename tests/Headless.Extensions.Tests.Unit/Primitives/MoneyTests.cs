@@ -200,6 +200,63 @@ public sealed class MoneyTests
         (100m <= money).Should().BeTrue();
     }
 
+    [Fact]
+    public void should_handle_null_operands_consistently_with_compare_to_in_comparison_operators()
+    {
+        var money = new Money(100m, "USD");
+        Money? absentLeft = null;
+        Money? absentRight = null;
+
+        (absentLeft < money).Should().BeTrue();
+        (absentLeft <= money).Should().BeTrue();
+        (absentLeft > money).Should().BeFalse();
+        (absentLeft >= money).Should().BeFalse();
+        (money > absentRight).Should().BeTrue();
+        (money >= absentRight).Should().BeTrue();
+        (money < absentRight).Should().BeFalse();
+        (money <= absentRight).Should().BeFalse();
+        (absentLeft < absentRight).Should().BeFalse();
+        (absentLeft <= absentRight).Should().BeTrue();
+        (absentLeft > absentRight).Should().BeFalse();
+        (absentLeft >= absentRight).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_exception_for_null_operands_in_math_operators()
+    {
+        var money = new Money(100m, "USD");
+
+        FluentActions.Invoking(() => money + null!).Should().Throw<ArgumentNullException>().WithParameterName("right");
+        FluentActions.Invoking(() => null! + money).Should().Throw<ArgumentNullException>().WithParameterName("left");
+        FluentActions.Invoking(() => money - null!).Should().Throw<ArgumentNullException>().WithParameterName("right");
+        FluentActions.Invoking(() => null! - money).Should().Throw<ArgumentNullException>().WithParameterName("left");
+        FluentActions
+            .Invoking(() => (Money)null! * 2m)
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("left");
+        FluentActions
+            .Invoking(() => 2m * (Money)null!)
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("right");
+        FluentActions
+            .Invoking(() => (Money)null! / 2m)
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("left");
+        FluentActions
+            .Invoking(() => Money.Multiply(null!, 2m))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("currency");
+        FluentActions
+            .Invoking(() => Money.Divide(null!, 2m))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("currency");
+    }
+
     #endregion
 
     #region Math Operators

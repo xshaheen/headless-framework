@@ -129,7 +129,7 @@ public static partial class Argument
     )
         where T : IComparable, IComparable<T>
     {
-        if (minimumValue.CompareTo(maximumValue) > 0)
+        if (_IsUnordered(minimumValue, maximumValue) || minimumValue.CompareTo(maximumValue) > 0)
         {
             _ThrowForRange(message, minimumValueParamName, maximumValueParamName);
         }
@@ -164,7 +164,11 @@ public static partial class Argument
     {
         Range(minimumValue, maximumValue, message: null, minimumValueParamName, maximumValueParamName);
 
-        if (argument.CompareTo(minimumValue) < 0 || argument.CompareTo(maximumValue) > 0)
+        if (
+            _IsUnordered(argument, minimumValue)
+            || argument.CompareTo(minimumValue) < 0
+            || argument.CompareTo(maximumValue) > 0
+        )
         {
             _ThrowForIsInclusiveBetween(argument, minimumValue, maximumValue, message, argumentParamName);
         }
@@ -201,7 +205,11 @@ public static partial class Argument
     {
         Range(minimumValue, maximumValue, message: null, minimumValueParamName, maximumValueParamName);
 
-        if (argument.CompareTo(minimumValue) <= 0 || argument.CompareTo(maximumValue) >= 0)
+        if (
+            _IsUnordered(argument, minimumValue)
+            || argument.CompareTo(minimumValue) <= 0
+            || argument.CompareTo(maximumValue) >= 0
+        )
         {
             _ThrowForIsExclusiveBetween(argument, minimumValue, maximumValue, message, argumentParamName);
         }
@@ -211,7 +219,7 @@ public static partial class Argument
 
     /// <summary>
     /// Throws an <see cref="ArgumentOutOfRangeException" /> if <paramref name="argument"/>
-    /// is less than <paramref name="minimumValue"/> or greater than or equal to <paramref name="maximumValue"/>.
+    /// is less than or equal to <paramref name="minimumValue"/> or greater than <paramref name="maximumValue"/>.
     /// </summary>
     /// <param name="argument">The argument to check.</param>
     /// <param name="minimumValue">The minimum valid value of the range.</param>
@@ -238,7 +246,11 @@ public static partial class Argument
     {
         Range(minimumValue, maximumValue, message: null, minimumValueParamName, maximumValueParamName);
 
-        if (argument.CompareTo(minimumValue) <= 0 || argument.CompareTo(maximumValue) > 0)
+        if (
+            _IsUnordered(argument, minimumValue)
+            || argument.CompareTo(minimumValue) <= 0
+            || argument.CompareTo(maximumValue) > 0
+        )
         {
             _ThrowForIsLeftOpenedBetween(argument, minimumValue, maximumValue, message, argumentParamName);
         }
@@ -248,7 +260,7 @@ public static partial class Argument
 
     /// <summary>
     /// Throws an <see cref="ArgumentOutOfRangeException" /> if <paramref name="argument"/>
-    /// is less than or equal to <paramref name="minimumValue"/> or greater than <paramref name="maximumValue"/>.
+    /// is less than <paramref name="minimumValue"/> or greater than or equal to <paramref name="maximumValue"/>.
     /// </summary>
     /// <param name="argument">The argument to check.</param>
     /// <param name="minimumValue">The minimum valid value of the range.</param>
@@ -275,7 +287,11 @@ public static partial class Argument
     {
         Range(minimumValue, maximumValue, message: null, minimumValueParamName, maximumValueParamName);
 
-        if (argument.CompareTo(minimumValue) < 0 || argument.CompareTo(maximumValue) >= 0)
+        if (
+            _IsUnordered(argument, minimumValue)
+            || argument.CompareTo(minimumValue) < 0
+            || argument.CompareTo(maximumValue) >= 0
+        )
         {
             _ThrowForIsRightOpenedBetween(argument, minimumValue, maximumValue, message, argumentParamName);
         }
@@ -284,7 +300,7 @@ public static partial class Argument
     }
 
     /// <summary>
-    /// Throws an <see cref="ArgumentOutOfRangeException" /> if  any <paramref name="argument"/>'s item is less than
+    /// Throws an <see cref="ArgumentOutOfRangeException" /> if any <paramref name="argument"/>'s item is less than
     /// <paramref name="minimumValue"/> or greater than <paramref name="maximumValue"/>.
     /// </summary>
     /// <param name="argument">The argument to check.</param>
@@ -295,6 +311,7 @@ public static partial class Argument
     /// <param name="minimumValueParamName">The name of the parameter for <paramref name="minimumValue"/>. Captured automatically by the compiler.</param>
     /// <param name="maximumValueParamName">The name of the parameter for <paramref name="maximumValue"/>. Captured automatically by the compiler.</param>
     /// <returns><paramref name="argument" /> when every item is within range.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="minimumValue"/> is greater than <paramref name="maximumValue"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Any item in <paramref name="argument" /> is out of range.</exception>
     [DebuggerStepThrough]
@@ -310,9 +327,14 @@ public static partial class Argument
     )
         where T : IComparable, IComparable<T>
     {
+        IsNotNull(argument, message, argumentParamName);
         Range(minimumValue, maximumValue, message: null, minimumValueParamName, maximumValueParamName);
 
-        if (argument.Any(x => x.CompareTo(minimumValue) < 0 || x.CompareTo(maximumValue) > 0))
+        if (
+            argument.Any(x =>
+                _IsUnordered(x, minimumValue) || x.CompareTo(minimumValue) < 0 || x.CompareTo(maximumValue) > 0
+            )
+        )
         {
             _ThrowForHaveAllItemsInRange(minimumValue, maximumValue, message, argumentParamName);
         }

@@ -84,8 +84,8 @@ public sealed class PhoneNumberExtensionsTests
     [Fact]
     public void should_return_null_for_invalid_number_when_get_international_and_national_format()
     {
-        // given
-        var phoneNumber = new PhoneNumber(1, "invalid-number");
+        // given - a digits-only value that is not a valid national number for calling code +1
+        var phoneNumber = new PhoneNumber(1, "1");
 
         // when
         var resultGetInternationalFormat = phoneNumber.GetInternationalFormat();

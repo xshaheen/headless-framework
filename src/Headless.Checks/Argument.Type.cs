@@ -13,6 +13,7 @@ public static partial class Argument
     /// <param name="argument">The input <see cref="object"/> to test.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> is not of type <typeparamref name="T"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -22,6 +23,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+
         var type = typeof(T);
 
         if (argument.GetType() == type)
@@ -37,6 +40,7 @@ public static partial class Argument
     /// <param name="type">The type to look for.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> or <paramref name="type"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The type of <paramref name="argument"/> is not the same as <paramref name="type"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -47,6 +51,9 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+        IsNotNull(type);
+
         if (argument.GetType() == type)
         {
             return;
@@ -60,6 +67,7 @@ public static partial class Argument
     /// <param name="argument">The input <see cref="object"/> to test.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> is of type <typeparamref name="T"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -69,6 +77,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+
         var type = typeof(T);
 
         if (argument.GetType() != type)
@@ -84,6 +94,7 @@ public static partial class Argument
     /// <param name="type">The type to look for.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> or <paramref name="type"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The type of <paramref name="argument"/> is the same as <paramref name="type"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -94,6 +105,9 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+        IsNotNull(type);
+
         if (argument.GetType() != type)
         {
             return;
@@ -107,6 +121,7 @@ public static partial class Argument
     /// <param name="argument">The input <see cref="object"/> to test.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> cannot be assigned to type <typeparamref name="T"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -116,6 +131,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+
         if (argument is T)
         {
             return;
@@ -129,6 +146,7 @@ public static partial class Argument
     /// <param name="type">The type to look for.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> or <paramref name="type"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> cannot be assigned to <paramref name="type"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -139,6 +157,9 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+        IsNotNull(type);
+
         if (type.IsInstanceOfType(argument))
         {
             return;
@@ -152,6 +173,7 @@ public static partial class Argument
     /// <param name="argument">The input <see cref="object"/> to test.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> can be assigned to type <typeparamref name="T"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -161,6 +183,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+
         if (argument is not T)
         {
             return;
@@ -174,6 +198,7 @@ public static partial class Argument
     /// <param name="type">The type to look for.</param>
     /// <param name="message">A custom error message, or <see langword="null"/> to use the default error message.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="argument"/> or <paramref name="type"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="argument"/> can be assigned to <paramref name="type"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -184,6 +209,9 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(argument, message, paramName);
+        IsNotNull(type);
+
         if (!type.IsInstanceOfType(argument))
         {
             return;

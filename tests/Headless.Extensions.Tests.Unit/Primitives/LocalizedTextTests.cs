@@ -226,6 +226,38 @@ public sealed class LocalizedTextTests : TestBase
         blankValue.Should().BeNull();
     }
 
+    [Fact]
+    public void should_not_populate_process_culture_cache_for_synthetic_tags()
+    {
+        // given - unique synthetic BCP-47 tags not known to the runtime
+        const string parseTag = "aa-Qaaa-x1";
+        const string chainTag = "aa-Qaaa-x2";
+
+        // when
+        var parsed = LocalizedText.Parse($$"""{"{{parseTag}}":"value"}""");
+        var chain = LocalizedText.GetFallbackChain(chainTag);
+
+        // then - CultureInfo's global cache must not gain entries for synthetic tags
+        _ = CultureInfo.GetCultureInfo("en");
+        var cacheField = typeof(CultureInfo).GetField(
+            "s_cachedCulturesByName",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic
+        );
+        cacheField.Should().NotBeNull();
+        var cache = cacheField!.GetValue(null) as Dictionary<string, CultureInfo>;
+        cache.Should().NotBeNull();
+
+        lock (cache!)
+        {
+            cache.Should().NotContainKey(parseTag.ToLowerInvariant());
+            cache.Should().NotContainKey(chainTag.ToLowerInvariant());
+        }
+
+        // structural canonicalization and fallback still work
+        parsed.Keys.Should().Equal("aa-Qaaa-x1");
+        chain.Should().Equal("aa-Qaaa-x2", "aa-Qaaa", "aa");
+    }
+
     private sealed class SampleDto
     {
         public LocalizedText? Name { get; set; }

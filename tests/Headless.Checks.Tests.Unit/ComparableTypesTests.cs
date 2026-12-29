@@ -217,6 +217,50 @@ public sealed class ComparableTypesTests
         ((Action)(() => Argument.IsGreaterThan(5.0, double.NaN))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
+    [Fact]
+    public void should_throw_when_range_or_between_guards_receive_nan_values_or_bounds()
+    {
+        ((Action)(() => Argument.Range(double.NaN, 10.0))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.Range(double.NaN, double.NaN))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.Range(1.0f, float.NaN))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.Range(Half.NaN, Half.One))).Should().ThrowExactly<ArgumentException>();
+
+        ((Action)(() => Argument.IsInclusiveBetween(double.NaN, 0.0, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsInclusiveBetween(double.NaN, double.NaN, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsInclusiveBetween(5.0, double.NaN, 10.0))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsExclusiveBetween(5.0, double.NaN, 10.0))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsLeftOpenedBetween(5.0, double.NaN, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsRightOpenedBetween(double.NaN, double.NaN, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsRightOpenedBetween(double.NaN, 0.0, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.HaveAllItemsInRange([double.NaN], 0.0, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.HaveAllItemsInRange([double.NaN], double.NaN, 10.0)))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_exception_with_caller_param_name_when_have_all_items_in_range_is_null()
+    {
+        IEnumerable<int>? items = null;
+
+        ((Action)(() => Argument.HaveAllItemsInRange(items!, 0, 10)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(items));
+    }
+
     private static void _AssertThrows<TException>(
         Action defaultCall,
         Action customCall,

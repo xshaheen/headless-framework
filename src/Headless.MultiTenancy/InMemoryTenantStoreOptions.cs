@@ -21,6 +21,13 @@ internal sealed class InMemoryTenantStoreOptionsValidator : AbstractValidator<In
     {
         RuleFor(x => x.Tenants).NotNull();
 
+        RuleForEach(x => x.Tenants)
+            .NotNull()
+            .ChildRules(seed =>
+            {
+                seed.RuleFor(s => s.ExtraProperties).NotNull();
+            });
+
         RuleFor(x => x.Tenants)
             .Must(_HaveUniqueNormalizedIdentifiers)
             .When(x => x.Tenants is not null)
@@ -40,12 +47,14 @@ internal sealed class InMemoryTenantStoreOptionsValidator : AbstractValidator<In
     private static bool _HaveUniqueNormalizedIdentifiers(IList<TenantInfo> tenants)
     {
         return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
-            tenant.Identifier.Trim().ToLowerInvariant()
+            string.IsNullOrWhiteSpace(tenant.Identifier) ? null : tenant.Identifier.Trim().ToLowerInvariant()
         );
     }
 
     private static bool _HaveUniqueIds(IList<TenantInfo> tenants)
     {
-        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant => tenant.Id);
+        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
+            string.IsNullOrWhiteSpace(tenant.Id) ? null : tenant.Id
+        );
     }
 }

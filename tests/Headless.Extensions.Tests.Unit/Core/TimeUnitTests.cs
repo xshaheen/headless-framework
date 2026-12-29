@@ -108,6 +108,8 @@ public sealed class TimeUnitTests
     [Theory]
     [InlineData("2147483647h")] // int.MaxValue hours overflows TimeSpan
     [InlineData("2147483647d")] // int.MaxValue days overflows TimeSpan
+    [InlineData("922337203685477581micros")] // overflows TimeSpan ticks (long.MaxValue / 10 + 1)
+    [InlineData("1844674407370955162micros")] // wraps around unchecked long multiplication
     public void try_parse_should_return_false_when_value_exceeds_timespan_range(string value)
     {
         // when
@@ -118,11 +120,13 @@ public sealed class TimeUnitTests
         result.Should().BeNull();
     }
 
-    [Fact]
-    public void should_throw_argument_exception_when_parse_value_exceeds_timespan_range()
+    [Theory]
+    [InlineData("2147483647h")]
+    [InlineData("922337203685477581micros")]
+    public void should_throw_argument_exception_when_parse_value_exceeds_timespan_range(string value)
     {
         // when
-        var action = () => TimeUnit.Parse("2147483647h");
+        var action = () => TimeUnit.Parse(value);
 
         // then
         action.Should().Throw<ArgumentException>();

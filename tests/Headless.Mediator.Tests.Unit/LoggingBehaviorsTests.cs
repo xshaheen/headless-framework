@@ -144,11 +144,12 @@ public sealed class LoggingBehaviorsTests : TestBase
             AbortToken
         );
 
-        // then: the Warning alert carries type names only; payloads are Debug-only
+        // then: the Warning alert carries type names only; payloads are Debug-only, and elapsed time has no bogus "ms" suffix
         result.Should().BeSameAs(response);
         var warning = logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Subject;
         warning.Message.Should().Contain(nameof(SensitiveRequest));
         warning.Message.Should().NotContain("hunter2");
+        warning.Message.Should().NotContain("ms ");
 
         var debug = logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Debug).Subject;
         debug.Message.Should().Contain("hunter2");

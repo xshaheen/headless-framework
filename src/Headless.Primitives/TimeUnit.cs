@@ -89,7 +89,7 @@ public static class TimeUnit
             if (trimmed.EndsWith("micros", StringComparison.OrdinalIgnoreCase))
             {
                 return long.TryParse(trimmed[..^6], CultureInfo.InvariantCulture, out var microseconds)
-                    ? new TimeSpan(microseconds * 10)
+                    ? new TimeSpan(checked(microseconds * 10))
                     : null;
             }
 

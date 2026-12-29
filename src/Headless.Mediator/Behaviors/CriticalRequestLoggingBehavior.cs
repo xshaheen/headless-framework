@@ -72,7 +72,7 @@ internal sealed class CriticalRequestLoggingBehavior(
     >(
         LogLevel.Warning,
         new EventId(3, "Mediator:SlowMessage"),
-        "[Mediator:SlowMessage] {UserId} {Elapsed}ms {MessageName} {ResponseName}"
+        "[Mediator:SlowMessage] {UserId} {Elapsed} {MessageName} {ResponseName}"
     );
 
     private static readonly Action<ILogger, string, object, string, object?, Exception?> _LogPayload =

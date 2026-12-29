@@ -262,9 +262,13 @@ public sealed class Money(decimal amount, string currencyCode)
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns>A <see cref="Money"/> whose amount is the sum of the operands' amounts.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> or <paramref name="right"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="left"/> and <paramref name="right"/> have different currency codes.</exception>
     public static Money operator +(Money left, Money right)
     {
+        Argument.IsNotNull(left);
+        Argument.IsNotNull(right);
+
         if (!string.Equals(left.CurrencyCode, right.CurrencyCode, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Cannot add currencies with different currency codes");
@@ -277,6 +281,7 @@ public sealed class Money(decimal amount, string currencyCode)
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns>A <see cref="Money"/> whose amount is the sum of the operands' amounts.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> or <paramref name="right"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="left"/> and <paramref name="right"/> have different currency codes.</exception>
     public static Money Add(Money left, Money right)
     {
@@ -287,9 +292,13 @@ public sealed class Money(decimal amount, string currencyCode)
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns>A <see cref="Money"/> whose amount is <paramref name="left"/> minus <paramref name="right"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> or <paramref name="right"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="left"/> and <paramref name="right"/> have different currency codes.</exception>
     public static Money operator -(Money left, Money right)
     {
+        Argument.IsNotNull(left);
+        Argument.IsNotNull(right);
+
         if (!string.Equals(left.CurrencyCode, right.CurrencyCode, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Cannot subtract currencies with different currency codes");
@@ -302,6 +311,7 @@ public sealed class Money(decimal amount, string currencyCode)
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns>A <see cref="Money"/> whose amount is <paramref name="left"/> minus <paramref name="right"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> or <paramref name="right"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">Thrown when <paramref name="left"/> and <paramref name="right"/> have different currency codes.</exception>
     public static Money Subtract(Money left, Money right)
     {
@@ -315,7 +325,13 @@ public sealed class Money(decimal amount, string currencyCode)
     /// A <see cref="Money"/> whose amount is <paramref name="left"/>'s amount multiplied by <paramref name="right"/>,
     /// rounded to the currency's minor-unit scale using <see cref="MidpointRounding.ToEven"/>.
     /// </returns>
-    public static Money operator *(Money left, decimal right) => Multiply(left, right);
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
+    public static Money operator *(Money left, decimal right)
+    {
+        Argument.IsNotNull(left);
+
+        return Multiply(left, right);
+    }
 
     /// <summary>Scales a currency amount by a <see cref="decimal"/> factor, keeping the same currency code (commutative form of <c>currency * factor</c>).</summary>
     /// <param name="left">The scalar factor.</param>
@@ -324,15 +340,24 @@ public sealed class Money(decimal amount, string currencyCode)
     /// A <see cref="Money"/> whose amount is <paramref name="right"/>'s amount multiplied by <paramref name="left"/>,
     /// rounded to the currency's minor-unit scale using <see cref="MidpointRounding.ToEven"/>.
     /// </returns>
-    public static Money operator *(decimal left, Money right) => Multiply(right, left);
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="right"/> is <see langword="null"/>.</exception>
+    public static Money operator *(decimal left, Money right)
+    {
+        Argument.IsNotNull(right);
+
+        return Multiply(right, left);
+    }
 
     /// <summary>Scales a currency amount by a <see cref="decimal"/> factor, keeping the same currency code.</summary>
     /// <param name="currency">The currency to scale.</param>
     /// <param name="factor">The scalar factor.</param>
     /// <param name="rounding">The rounding strategy applied to a fractional sub-unit result. Defaults to <see cref="MidpointRounding.ToEven"/>.</param>
     /// <returns>A <see cref="Money"/> whose amount is <paramref name="currency"/>'s amount multiplied by <paramref name="factor"/>, rounded to the currency's minor-unit scale.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="currency"/> is <see langword="null"/>.</exception>
     public static Money Multiply(Money currency, decimal factor, MidpointRounding rounding = MidpointRounding.ToEven)
     {
+        Argument.IsNotNull(currency);
+
         var amount = Math.Round(currency.Amount * factor, _Scale, rounding);
 
         return new Money(amount, currency.CurrencyCode);
@@ -345,17 +370,26 @@ public sealed class Money(decimal amount, string currencyCode)
     /// A <see cref="Money"/> whose amount is <paramref name="left"/>'s amount divided by <paramref name="right"/>,
     /// rounded to the currency's minor-unit scale using <see cref="MidpointRounding.ToEven"/>.
     /// </returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="right"/> is zero.</exception>
-    public static Money operator /(Money left, decimal right) => Divide(left, right);
+    public static Money operator /(Money left, decimal right)
+    {
+        Argument.IsNotNull(left);
+
+        return Divide(left, right);
+    }
 
     /// <summary>Divides a currency amount by a <see cref="decimal"/> divisor, keeping the same currency code.</summary>
     /// <param name="currency">The currency to divide.</param>
     /// <param name="divisor">The scalar divisor.</param>
     /// <param name="rounding">The rounding strategy applied to a fractional sub-unit result. Defaults to <see cref="MidpointRounding.ToEven"/>.</param>
     /// <returns>A <see cref="Money"/> whose amount is <paramref name="currency"/>'s amount divided by <paramref name="divisor"/>, rounded to the currency's minor-unit scale.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="currency"/> is <see langword="null"/>.</exception>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="divisor"/> is zero.</exception>
     public static Money Divide(Money currency, decimal divisor, MidpointRounding rounding = MidpointRounding.ToEven)
     {
+        Argument.IsNotNull(currency);
+
         var amount = Math.Round(currency.Amount / divisor, _Scale, rounding);
 
         return new Money(amount, currency.CurrencyCode);
@@ -369,73 +403,83 @@ public sealed class Money(decimal amount, string currencyCode)
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> follows <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator >(Money left, Money right) => left.CompareTo(right) > 0;
+    public static bool operator >(Money? left, Money? right) => left is not null && left.CompareTo(right) > 0;
 
     /// <summary>Determines whether <paramref name="left"/> sorts after or equal to <paramref name="right"/> in the total order (by code, then amount).</summary>
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> follows or equals <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator >=(Money left, Money right) => left.CompareTo(right) >= 0;
+    public static bool operator >=(Money? left, Money? right) =>
+        left is null ? right is null : left.CompareTo(right) >= 0;
 
     /// <summary>Determines whether <paramref name="left"/> sorts before <paramref name="right"/> in the total order (by code, then amount).</summary>
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> precedes <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator <(Money left, Money right) => left.CompareTo(right) < 0;
+    public static bool operator <(Money? left, Money? right) =>
+        left is null ? right is not null : left.CompareTo(right) < 0;
 
     /// <summary>Determines whether <paramref name="left"/> sorts before or equal to <paramref name="right"/> in the total order (by code, then amount).</summary>
     /// <param name="left">The left operand.</param>
     /// <param name="right">The right operand.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> precedes or equals <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator <=(Money left, Money right) => left.CompareTo(right) <= 0;
+    public static bool operator <=(Money? left, Money? right) => left is null || left.CompareTo(right) <= 0;
 
     /// <summary>Determines whether the amount <paramref name="left"/> is greater than <paramref name="right"/>'s amount.</summary>
     /// <param name="left">The amount on the left.</param>
     /// <param name="right">The currency on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> is greater than <paramref name="right"/>'s amount; otherwise <see langword="false"/>.</returns>
-    public static bool operator >(decimal left, Money right) => left > right.Amount;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="right"/> is <see langword="null"/>.</exception>
+    public static bool operator >(decimal left, Money right) => left > Argument.IsNotNull(right).Amount;
 
     /// <summary>Determines whether the amount <paramref name="left"/> is less than <paramref name="right"/>'s amount.</summary>
     /// <param name="left">The amount on the left.</param>
     /// <param name="right">The currency on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> is less than <paramref name="right"/>'s amount; otherwise <see langword="false"/>.</returns>
-    public static bool operator <(decimal left, Money right) => left < right.Amount;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="right"/> is <see langword="null"/>.</exception>
+    public static bool operator <(decimal left, Money right) => left < Argument.IsNotNull(right).Amount;
 
     /// <summary>Determines whether the amount <paramref name="left"/> is greater than or equal to <paramref name="right"/>'s amount.</summary>
     /// <param name="left">The amount on the left.</param>
     /// <param name="right">The currency on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> is greater than or equal to <paramref name="right"/>'s amount; otherwise <see langword="false"/>.</returns>
-    public static bool operator >=(decimal left, Money right) => left >= right.Amount;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="right"/> is <see langword="null"/>.</exception>
+    public static bool operator >=(decimal left, Money right) => left >= Argument.IsNotNull(right).Amount;
 
     /// <summary>Determines whether the amount <paramref name="left"/> is less than or equal to <paramref name="right"/>'s amount.</summary>
     /// <param name="left">The amount on the left.</param>
     /// <param name="right">The currency on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/> is less than or equal to <paramref name="right"/>'s amount; otherwise <see langword="false"/>.</returns>
-    public static bool operator <=(decimal left, Money right) => left <= right.Amount;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="right"/> is <see langword="null"/>.</exception>
+    public static bool operator <=(decimal left, Money right) => left <= Argument.IsNotNull(right).Amount;
 
     /// <summary>Determines whether <paramref name="left"/>'s amount is greater than the amount <paramref name="right"/>.</summary>
     /// <param name="left">The currency on the left.</param>
     /// <param name="right">The amount on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/>'s amount is greater than <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator >(Money left, decimal right) => left.Amount > right;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
+    public static bool operator >(Money left, decimal right) => Argument.IsNotNull(left).Amount > right;
 
     /// <summary>Determines whether <paramref name="left"/>'s amount is less than the amount <paramref name="right"/>.</summary>
     /// <param name="left">The currency on the left.</param>
     /// <param name="right">The amount on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/>'s amount is less than <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator <(Money left, decimal right) => left.Amount < right;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
+    public static bool operator <(Money left, decimal right) => Argument.IsNotNull(left).Amount < right;
 
     /// <summary>Determines whether <paramref name="left"/>'s amount is greater than or equal to the amount <paramref name="right"/>.</summary>
     /// <param name="left">The currency on the left.</param>
     /// <param name="right">The amount on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/>'s amount is greater than or equal to <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator >=(Money left, decimal right) => left.Amount >= right;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
+    public static bool operator >=(Money left, decimal right) => Argument.IsNotNull(left).Amount >= right;
 
     /// <summary>Determines whether <paramref name="left"/>'s amount is less than or equal to the amount <paramref name="right"/>.</summary>
     /// <param name="left">The currency on the left.</param>
     /// <param name="right">The amount on the right.</param>
     /// <returns><see langword="true"/> if <paramref name="left"/>'s amount is less than or equal to <paramref name="right"/>; otherwise <see langword="false"/>.</returns>
-    public static bool operator <=(Money left, decimal right) => left.Amount <= right;
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="left"/> is <see langword="null"/>.</exception>
+    public static bool operator <=(Money left, decimal right) => Argument.IsNotNull(left).Amount <= right;
 
     #endregion
 

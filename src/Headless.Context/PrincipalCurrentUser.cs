@@ -27,7 +27,25 @@ public sealed class PrincipalCurrentUser(ClaimsPrincipal? principal) : ICurrentU
     public ClaimsPrincipal? Principal => principal;
 
     /// <inheritdoc/>
-    public bool IsAuthenticated => principal?.Identity?.IsAuthenticated == true;
+    public bool IsAuthenticated => _HasAuthenticatedIdentity(principal);
+
+    private static bool _HasAuthenticatedIdentity(ClaimsPrincipal? principal)
+    {
+        if (principal is null)
+        {
+            return false;
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <inheritdoc/>
     public UserId? UserId

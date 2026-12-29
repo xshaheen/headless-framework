@@ -133,6 +133,51 @@ public sealed class ExtraPropertiesRoundTripTests : TestBase
         new Entity().SetProperty("at", value).GetProperty<DateTimeOffset>("at").Should().Be(new DateTimeOffset(value));
     }
 
+    [Fact]
+    public void should_treat_in_memory_unspecified_date_time_as_utc_when_reading_date_time_offset()
+    {
+        var value = new DateTime(2024, 5, 6, 7, 8, 9, DateTimeKind.Unspecified);
+        var entity = new Entity()
+            .SetProperty("at", value)
+            .SetProperty("min", DateTime.MinValue)
+            .SetProperty("max", DateTime.MaxValue);
+
+        var inMemory = entity.GetProperty<DateTimeOffset>("at");
+        var persisted = _RoundTrip(entity).GetProperty<DateTimeOffset>("at");
+
+        inMemory.EqualsExact(new DateTimeOffset(value, TimeSpan.Zero)).Should().BeTrue();
+        inMemory.EqualsExact(persisted).Should().BeTrue();
+        entity.GetProperty<DateTimeOffset>("min").EqualsExact(DateTimeOffset.MinValue).Should().BeTrue();
+        entity.GetProperty<DateTimeOffset>("max").EqualsExact(DateTimeOffset.MaxValue).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_parse_exponent_notation_json_numbers_for_integral_types()
+    {
+        var bag = JsonSerializer.Deserialize<ExtraProperties>(
+            """{"small":1e2,"large":1E+3,"scaled":1.5e2,"zero":0e-100,"maxUlong":1.8446744073709551615e19,"minLong":-9.223372036854775808e18}"""
+        )!;
+        var entity = new Entity(bag);
+
+        entity.GetProperty<int>("small").Should().Be(100);
+        entity.GetProperty<long>("large").Should().Be(1000L);
+        entity.GetProperty<int>("scaled").Should().Be(150);
+        entity.GetProperty<int>("zero").Should().Be(0);
+        entity.GetProperty<ulong>("maxUlong").Should().Be(ulong.MaxValue);
+        entity.GetProperty<long>("minLong").Should().Be(long.MinValue);
+
+        var fractional = new Entity(
+            JsonSerializer.Deserialize<ExtraProperties>(
+                """{"bad":1.5e0,"tiny":1e-29,"veryTiny":1e-100,"rounded":1.00000000000000000000000000001e0,"huge":1e25}"""
+            )!
+        );
+        ((Func<int>)(() => fractional.GetProperty<int>("bad"))).Should().Throw<FormatException>();
+        ((Func<int>)(() => fractional.GetProperty<int>("tiny"))).Should().Throw<FormatException>();
+        ((Func<long>)(() => fractional.GetProperty<long>("veryTiny"))).Should().Throw<FormatException>();
+        ((Func<int>)(() => fractional.GetProperty<int>("rounded"))).Should().Throw<FormatException>();
+        ((Func<long>)(() => fractional.GetProperty<long>("huge"))).Should().Throw<OverflowException>();
+    }
+
     // The bag answers the same before it is stored, when it holds the double, as after, when it holds the JSON number.
     [Fact]
     public void should_read_a_floating_point_number_as_the_decimal_its_text_spells()

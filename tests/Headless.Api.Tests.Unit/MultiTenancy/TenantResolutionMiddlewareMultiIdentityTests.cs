@@ -43,4 +43,23 @@ public sealed class TenantResolutionMiddlewareMultiIdentityTests : TestBase
         // then
         observedTenantId.Should().Be("tenant-multi");
     }
+
+    [Fact]
+    public void should_ignore_unauthenticated_identities_for_custom_tenant_claim_type()
+    {
+        // given - an unauthenticated primary identity carrying a spoofed custom claim and an authenticated secondary identity
+        var options = new HttpTenantResolutionOptions { ClaimType = "org_id" };
+        var mixedPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim("org_id", "spoofed-tenant")]),
+            new ClaimsIdentity([new Claim("org_id", "real-tenant")], "TestAuth"),
+        ]);
+        var anonymousWithClaim = new ClaimsPrincipal(new ClaimsIdentity([new Claim("org_id", "spoofed-tenant")]));
+
+        // when / then
+        TenantClaimReader.GetTenantId(mixedPrincipal, options).Should().Be("real-tenant");
+        TenantClaimReader.GetTenantId(anonymousWithClaim, options).Should().BeNull();
+        TenantIdentifierIntegrityChecker.IsMismatch(anonymousWithClaim, "real-tenant", options).Should().BeFalse();
+        TenantIdentifierIntegrityChecker.IsMismatch(mixedPrincipal, "real-tenant", options).Should().BeFalse();
+        TenantIdentifierIntegrityChecker.IsMismatch(mixedPrincipal, "other-tenant", options).Should().BeTrue();
+    }
 }

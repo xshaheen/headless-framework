@@ -11,11 +11,32 @@ namespace Headless.MultiTenancy;
 /// </summary>
 internal static class TenantSeedUniquenessValidator
 {
-    /// <summary>Whether every value projected from <paramref name="items"/> by <paramref name="selector"/> is unique.</summary>
+    /// <summary>
+    /// Whether every non-null value projected from non-null entries of <paramref name="items"/> by
+    /// <paramref name="selector"/> is unique. Null items and null keys are skipped so element-level
+    /// validation rules report them without crashing the collection-level uniqueness check.
+    /// </summary>
     /// <param name="items">The seed collection to check.</param>
-    /// <param name="selector">Projects each item to the string compared for uniqueness.</param>
-    public static bool HaveUniqueValues<T>(ICollection<T> items, Func<T, string> selector)
+    /// <param name="selector">Projects each non-null item to the string compared for uniqueness, or <see langword="null"/> to skip.</param>
+    public static bool HaveUniqueValues<T>(ICollection<T> items, Func<T, string?> selector)
     {
-        return items.Select(selector).Distinct(StringComparer.Ordinal).Take(items.Count + 1).Count() == items.Count;
+        var seen = new HashSet<string>(items.Count, StringComparer.Ordinal);
+
+        foreach (var item in items)
+        {
+            if (item is null)
+            {
+                continue;
+            }
+
+            var value = selector(item);
+
+            if (value is not null && !seen.Add(value))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

@@ -51,6 +51,34 @@ public sealed class IoTests
             .WithMessage(
                 "Stream \"nonSeekable\" (NonSeekableStream) doesn't support seeking. (Parameter 'nonSeekable')"
             );
+
+        ((Action)(() => Argument.IsAtStartPosition(nonSeekable)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithParameterName("nonSeekable");
+    }
+
+    [Fact]
+    public void should_throw_argument_null_exception_when_stream_guards_receive_null()
+    {
+        Stream? stream = null;
+
+        ((Action)(() => Argument.CanRead(stream!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(stream));
+        ((Action)(() => Argument.CanWrite(stream!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(stream));
+        ((Action)(() => Argument.CanSeek(stream!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(stream));
+        ((Action)(() => Argument.IsAtStartPosition(stream!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(stream));
     }
 
     [Fact]

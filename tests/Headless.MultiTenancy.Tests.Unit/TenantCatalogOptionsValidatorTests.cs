@@ -134,4 +134,17 @@ public sealed class TenantCatalogOptionsValidatorTests
         // then
         result.ShouldHaveValidationErrorFor("IgnoredIdentifiers[1]");
     }
+
+    [Fact]
+    public void should_reject_null_ignored_identifiers_collection()
+    {
+        // given
+        var options = new TenantCatalogOptions { IgnoredIdentifiers = null! };
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.IgnoredIdentifiers);
+    }
 }

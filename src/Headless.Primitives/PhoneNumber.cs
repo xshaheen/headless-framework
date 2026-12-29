@@ -17,10 +17,10 @@ public sealed class PhoneNumber : IEquatable<PhoneNumber>
 
     /// <summary>Initializes a new <see cref="PhoneNumber"/> from a country calling code and national number.</summary>
     /// <param name="countryCode">The country calling code (must be positive).</param>
-    /// <param name="number">The national number (must not be null or empty).</param>
+    /// <param name="number">The national number (must not be null and must contain at least one digit).</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="countryCode"/> is not positive.</exception>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="number"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="number"/> is empty.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="number"/> is empty or contains no digits.</exception>
     public PhoneNumber(int countryCode, string number)
     {
         // The init accessors below own validation and normalization, so object-initializer assignments cannot
@@ -38,16 +38,16 @@ public sealed class PhoneNumber : IEquatable<PhoneNumber>
     }
 
     /// <summary>
-    /// The national (subscriber) number, without the country calling code. Stored in a canonical digits-only
-    /// form so that values differing only in formatting (for example <c>"555-1234"</c> and <c>"5551234"</c>)
-    /// are equal.
+    /// The national (subscriber) number, without the country calling code. Stored in a canonical ASCII digits-only
+    /// form so that values differing only in formatting or numeral script (for example <c>"555-1234"</c>,
+    /// <c>"5551234"</c>, and Arabic-Indic digits) are equal.
     /// </summary>
     /// <exception cref="ArgumentNullException">Thrown when the value is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">Thrown when the value is empty.</exception>
+    /// <exception cref="ArgumentException">Thrown when the value is empty or contains no digits.</exception>
     public string Number
     {
         get;
-        init => field = _CanonicalizeNumber(Argument.IsNotNullOrEmpty(value));
+        init => field = _CanonicalizeNumber(Argument.IsNotNullOrEmpty(value), nameof(value));
     } = null!;
 
     private string? _toStringCache;
@@ -108,25 +108,39 @@ public sealed class PhoneNumber : IEquatable<PhoneNumber>
     }
 
     /// <summary>
-    /// Reduces a national number to its canonical digits-only form, dropping formatting characters such as
-    /// spaces, dashes, parentheses, and a leading <c>+</c> so that equality ignores presentation differences.
+    /// Reduces a national number to its canonical ASCII digits-only form, converting Unicode decimal digits to ASCII
+    /// <c>'0'..'9'</c> and dropping formatting characters such as spaces, dashes, parentheses, and a leading <c>+</c>
+    /// so that equality ignores presentation and script differences.
     /// </summary>
     /// <param name="number">The national number to canonicalize.</param>
-    /// <returns>The digits-only form of <paramref name="number"/>.</returns>
-    private static string _CanonicalizeNumber(string number)
+    /// <param name="paramName">The parameter name for argument validation errors.</param>
+    /// <returns>The ASCII digits-only form of <paramref name="number"/>.</returns>
+    private static string _CanonicalizeNumber(string number, string paramName)
     {
         var digitCount = 0;
+        var allAsciiDigits = true;
 
         foreach (var c in number)
         {
-            if (char.IsDigit(c))
+            if (char.IsAsciiDigit(c))
             {
                 digitCount++;
             }
+            else if (char.IsDigit(c))
+            {
+                digitCount++;
+                allAsciiDigits = false;
+            }
+            else
+            {
+                allAsciiDigits = false;
+            }
         }
 
-        // Common case: already digits-only -> return as-is without allocating.
-        if (digitCount == number.Length)
+        Argument.IsTrue(digitCount > 0, "Phone number must contain at least one digit.", paramName);
+
+        // Common case: already ASCII digits-only -> return as-is without allocating.
+        if (allAsciiDigits)
         {
             return number;
         }
@@ -137,9 +151,13 @@ public sealed class PhoneNumber : IEquatable<PhoneNumber>
 
             foreach (var c in source)
             {
-                if (char.IsDigit(c))
+                if (char.IsAsciiDigit(c))
                 {
                     span[i++] = c;
+                }
+                else if (char.IsDigit(c))
+                {
+                    span[i++] = (char)('0' + CharUnicodeInfo.GetDecimalDigitValue(c));
                 }
             }
         });

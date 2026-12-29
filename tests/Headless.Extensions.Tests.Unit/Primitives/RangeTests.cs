@@ -465,5 +465,70 @@ public sealed class RangeTests
             );
     }
 
+    [Fact]
+    public void should_compare_by_value_in_equality_operators()
+    {
+        var left = new Range<int>(1, 10);
+        var right = new Range<int>(1, 10);
+        var different = new Range<int>(1, 20);
+        Range<int>? absent = null;
+
+        (left == right).Should().BeTrue();
+        (left != right).Should().BeFalse();
+        (left == different).Should().BeFalse();
+        (left != different).Should().BeTrue();
+        (absent == null).Should().BeTrue();
+        (absent == left).Should().BeFalse();
+        (left == absent).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_exception_for_null_range_and_callback_arguments()
+    {
+        var range = new Range<int>(1, 10);
+
+        FluentActions
+            .Invoking(() => range.InclusiveHas((Range<int>)null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("range");
+        FluentActions
+            .Invoking(() => range.ExclusiveHas((Range<int>)null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("range");
+        FluentActions
+            .Invoking(() => range.InRangeLowerInclusive(null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("range");
+        FluentActions
+            .Invoking(() => range.FromExclusiveToInclusiveHas((Range<int>)null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("range");
+        FluentActions
+            .Invoking(() => range.IsOverlap(null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("other");
+        // Validation must happen eagerly before enumeration.
+        FluentActions
+            .Invoking(() => range.RemoveConflictRangeParts(null!, x => x + 1, x => x - 1))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("other");
+        FluentActions
+            .Invoking(() => range.RemoveConflictRangeParts(range, null!, x => x - 1))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("addOne");
+        FluentActions
+            .Invoking(() => range.RemoveConflictRangeParts(range, x => x + 1, null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("subtractOne");
+    }
+
     #endregion
 }

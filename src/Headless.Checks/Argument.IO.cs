@@ -11,11 +11,14 @@ public static partial class Argument
     /// <summary>Throws an <see cref="ArgumentException" /> when <paramref name="stream" /> does not support reading.</summary>
     /// <param name="stream">The argument <see cref="Stream"/> instance to check.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="stream"/> doesn't support reading.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void CanRead(Stream stream, [CallerArgumentExpression(nameof(stream))] string? paramName = null)
     {
+        IsNotNull(stream, paramName: paramName);
+
         if (!stream.CanRead)
         {
             _ThrowForCanRead(stream, paramName);
@@ -25,11 +28,14 @@ public static partial class Argument
     /// <summary>Throws an <see cref="ArgumentException" /> when <paramref name="stream" /> does not support writing.</summary>
     /// <param name="stream">The argument <see cref="Stream"/> instance to check.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="stream"/> doesn't support writing.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void CanWrite(Stream stream, [CallerArgumentExpression(nameof(stream))] string? paramName = null)
     {
+        IsNotNull(stream, paramName: paramName);
+
         if (!stream.CanWrite)
         {
             _ThrowForCanWrite(stream, paramName);
@@ -39,21 +45,25 @@ public static partial class Argument
     /// <summary>Throws an <see cref="ArgumentException" /> when <paramref name="stream" /> does not support seeking.</summary>
     /// <param name="stream">The argument <see cref="Stream"/> instance to check.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="stream"/> doesn't support seeking.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void CanSeek(Stream stream, [CallerArgumentExpression(nameof(stream))] string? paramName = null)
     {
+        IsNotNull(stream, paramName: paramName);
+
         if (!stream.CanSeek)
         {
             _ThrowForCanSeek(stream, paramName);
         }
     }
 
-    /// <summary>Throws an <see cref="ArgumentException" /> when <paramref name="stream" /> is not at the starting position.</summary>
+    /// <summary>Throws an <see cref="ArgumentException" /> when <paramref name="stream" /> does not support seeking or is not at the starting position.</summary>
     /// <param name="stream">The argument <see cref="Stream"/> instance to check.</param>
     /// <param name="paramName">The name of the parameter being checked. Captured automatically by the compiler.</param>
-    /// <exception cref="ArgumentException"><paramref name="stream"/> is not at the starting position.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> doesn't support seeking or is not at the starting position.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void IsAtStartPosition(
@@ -61,6 +71,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(stream))] string? paramName = null
     )
     {
+        CanSeek(stream, paramName);
+
         if (stream.Position != 0)
         {
             _ThrowForIsAtStartPosition(stream, paramName);

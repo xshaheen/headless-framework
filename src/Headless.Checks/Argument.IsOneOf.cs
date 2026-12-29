@@ -42,6 +42,7 @@ public static partial class Argument
     }
 
     /// <inheritdoc cref="IsOneOf{T}(T,System.ReadOnlySpan{T},string?,string?)"/>
+    /// <exception cref="ArgumentNullException"><paramref name="values"/> is <see langword="null"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T IsOneOf<T>(
@@ -51,6 +52,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(values);
+
         if (values.Contains(argument))
         {
             return argument;
@@ -61,6 +64,7 @@ public static partial class Argument
     }
 
     /// <inheritdoc cref="IsOneOf{T}(T,System.ReadOnlySpan{T},string?,string?)"/>
+    /// <exception cref="ArgumentNullException"><paramref name="values"/> is <see langword="null"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T IsOneOf<T>(
@@ -71,6 +75,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(values);
+
         if (comparer is null ? values.Contains(argument) : values.Contains(argument, comparer))
         {
             return argument;
@@ -81,6 +87,7 @@ public static partial class Argument
     }
 
     /// <inheritdoc cref="IsOneOf{T}(T,List{T},IEqualityComparer{T}?,string?,string?)"/>
+    /// <exception cref="ArgumentNullException"><paramref name="validValues"/> is <see langword="null"/>.</exception>
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T IsOneOf<T>(
@@ -91,6 +98,8 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
     {
+        IsNotNull(validValues);
+
         if (validValues.Contains(argument, comparer))
         {
             return argument;
@@ -128,7 +137,7 @@ public static partial class Argument
 
         for (var i = 0; i < loopBoundary; i++)
         {
-            sb.Append(values[i]);
+            sb.Append(values[i].ToInvariantString());
 
             if (i < loopBoundary - 1)
             {
@@ -172,7 +181,7 @@ public static partial class Argument
                 sb.Append(',');
             }
 
-            sb.Append(value);
+            sb.Append(value.ToInvariantString());
             emitted++;
         }
 

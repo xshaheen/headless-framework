@@ -10,9 +10,10 @@ public interface IEntity
     /// <returns>A read-only list of keys.</returns>
     IReadOnlyList<object> GetKeys();
 
-    /// <summary>Returns a colon-delimited composite key string built from <see cref="GetKeys"/>.</summary>
+    /// <summary>Returns a colon-delimited, culture-invariant composite key string built from <see cref="GetKeys"/>.</summary>
     /// <returns>The combined key string.</returns>
-    string GetKey() => string.Join(':', GetKeys());
+    string GetKey() =>
+        string.Join(':', GetKeys().Select(static key => Convert.ToString(key, CultureInfo.InvariantCulture)));
 }
 
 /// <summary>Provides a base implementation for entities that compare equality by ordered keys.</summary>

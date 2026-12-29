@@ -72,10 +72,12 @@ internal sealed class ConfigurationTenantStoreOptionsValidator : AbstractValidat
         RuleFor(x => x.Tenants).NotNull();
 
         RuleForEach(x => x.Tenants)
+            .NotNull()
             .ChildRules(seed =>
             {
                 seed.RuleFor(s => s.Id).NotEmpty();
                 seed.RuleFor(s => s.Identifier).NotEmpty();
+                seed.RuleFor(s => s.ExtraProperties).NotNull();
                 seed.RuleFor(s => s.Identifier)
                     .Must(_MatchDefaultIdentifierShape)
                     .When(s => !string.IsNullOrWhiteSpace(s.Identifier))
@@ -114,12 +116,14 @@ internal sealed class ConfigurationTenantStoreOptionsValidator : AbstractValidat
     private static bool _HaveUniqueNormalizedIdentifiers(IList<ConfigurationTenantSeed> tenants)
     {
         return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
-            tenant.Identifier.Trim().ToLowerInvariant()
+            string.IsNullOrWhiteSpace(tenant.Identifier) ? null : tenant.Identifier.Trim().ToLowerInvariant()
         );
     }
 
     private static bool _HaveUniqueIds(IList<ConfigurationTenantSeed> tenants)
     {
-        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant => tenant.Id);
+        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
+            string.IsNullOrWhiteSpace(tenant.Id) ? null : tenant.Id
+        );
     }
 }

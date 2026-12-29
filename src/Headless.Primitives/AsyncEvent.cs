@@ -359,6 +359,18 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
 
             if (task.IsCompletedSuccessfully)
             {
+                try
+                {
+                    // Consume synchronously completed ValueTasks so pooled IValueTaskSource instances reset/return.
+#pragma warning disable CA1849 // False positive: guarded by IsCompletedSuccessfully so GetResult does not block.
+                    task.GetAwaiter().GetResult();
+#pragma warning restore CA1849
+                }
+                catch (Exception exception)
+                {
+                    (pending ??= []).Add(Task.FromException(exception));
+                }
+
                 continue;
             }
 

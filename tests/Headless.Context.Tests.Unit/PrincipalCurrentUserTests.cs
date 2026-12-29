@@ -123,4 +123,31 @@ public sealed class PrincipalCurrentUserTests
         // then
         sut.FindClaims("role").Should().BeEmpty();
     }
+
+    [Fact]
+    public void should_treat_principal_with_authenticated_secondary_identity_as_authenticated()
+    {
+        // given - unauthenticated primary identity followed by an authenticated secondary identity
+        var userId = new UserId("user-multi");
+        var principal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.UserId, "spoofed"), new Claim(UserClaimTypes.Roles, "fake")]),
+            new ClaimsIdentity(
+                [
+                    new Claim(UserClaimTypes.UserId, userId.ToString()),
+                    new Claim(UserClaimTypes.AccountId, "acc-multi"),
+                    new Claim(UserClaimTypes.AccountType, "service"),
+                    new Claim(UserClaimTypes.Roles, "admin"),
+                ],
+                "TestAuth"
+            ),
+        ]);
+        var sut = new PrincipalCurrentUser(principal);
+
+        // then - authenticated state and claims come from authenticated identities only
+        sut.IsAuthenticated.Should().BeTrue();
+        sut.UserId.Should().Be(userId);
+        sut.AccountId.Should().Be(new Headless.Primitives.AccountId("acc-multi"));
+        sut.AccountType.Should().Be("service");
+        sut.Roles.Should().BeEquivalentTo(["admin"]);
+    }
 }
