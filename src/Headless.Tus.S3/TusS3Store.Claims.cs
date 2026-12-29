@@ -173,18 +173,35 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
         var keys = _Keys();
+        DateTimeOffset? heldUntil = null;
         TusS3CompletedRecord record;
 
         for (var attempt = 1; ; attempt++)
         {
             var read = await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
 
-            if (read is not var (current, etag) || current.ClaimToken != claimToken)
+            if (read is null)
+            {
+                if (heldUntil > _timeProvider.GetUtcNow())
+                {
+                    // The write that committed this consumer's removal landed before its reply was lost, and a
+                    // concurrent cleanup pass finished deleting the upload while this consumer's claim still held.
+                    _stateStore.Forget(keys, fileId);
+
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (read.Value.Record.ClaimToken != claimToken)
             {
                 return false;
             }
 
+            var (current, etag) = read.Value;
             record = current;
+            heldUntil = record.ClaimExpiresAt;
 
             if (record.RemovalClaimedAt is not null)
             {
@@ -229,8 +246,9 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
 
         try
         {
-            // A claimed upload has no working set the store still needs, so nothing is listed.
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: []).ConfigureAwait(false);
+            // A claimed upload has no segments left, so nothing is listed; still include keys.Info(fileId) in the
+            // batch delete so any leftover Committed state object cannot keep the deleted upload readable.
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: [keys.Info(fileId)]).ConfigureAwait(false);
             await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
         }
         catch (Exception e)

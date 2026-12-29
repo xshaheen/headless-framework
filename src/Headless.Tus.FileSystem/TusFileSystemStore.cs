@@ -163,9 +163,20 @@ public sealed partial class TusFileSystemStore
 
     private async Task<long?> _GetUploadLengthAsync(string folder, string fileId, CancellationToken cancellationToken)
     {
+        var store = _StoreFor(folder);
+
+        if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         try
         {
-            return await _StoreFor(folder).GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
+            return await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
         }
         catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
         {
@@ -178,7 +189,27 @@ public sealed partial class TusFileSystemStore
     public async Task<long> GetUploadOffsetAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
-        var stored = await _StoreFor(folder).GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var store = _StoreFor(folder);
+
+        if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return 0;
+        }
+
+        long stored;
+
+        try
+        {
+            stored = await store.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return 0;
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            return 0;
+        }
 
         return await _ReadOffsetAsync(folder, fileId, stored, cancellationToken).ConfigureAwait(false);
     }
@@ -217,9 +248,20 @@ public sealed partial class TusFileSystemStore
     public async Task<string?> GetUploadMetadataAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
+
+        if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         try
         {
-            return await _StoreFor(folder).GetUploadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
+            return await store.GetUploadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
         }
         catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
         {
@@ -353,10 +395,20 @@ public sealed partial class TusFileSystemStore
     public async Task<FileConcat> GetUploadConcatAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
+
+        if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return null!;
+        }
 
         try
         {
-            return await _StoreFor(folder).GetUploadConcatAsync(fileId, cancellationToken).ConfigureAwait(false);
+            return await store.GetUploadConcatAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return null!;
         }
         catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
         {

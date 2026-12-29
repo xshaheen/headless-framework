@@ -19,11 +19,21 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
 {
     private static AzureBlobStorage _CreateStorage(
         Func<Request, string, Response> respond,
-        ILogger<AzureBlobStorage> logger
+        ILogger<AzureBlobStorage> logger,
+        int maxRetries = 0
     )
     {
         var transport = new StubTransport(respond);
-        var options = new BlobClientOptions { Transport = transport, Retry = { MaxRetries = 0 } };
+        var options = new BlobClientOptions
+        {
+            Transport = transport,
+            Retry =
+            {
+                MaxRetries = maxRetries,
+                Delay = TimeSpan.Zero,
+                MaxDelay = TimeSpan.Zero,
+            },
+        };
         var client = new BlobServiceClient(new Uri("https://account.blob.core.windows.net"), options);
 
         return new AzureBlobStorage(
@@ -188,6 +198,172 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
             .BeOfType<RequestFailedException>()
             .Which.Status.Should()
             .Be(500);
+        batchCalls.Should().Be(2);
+        batchBodies[1].Should().Contain("c.txt").And.Contain("d.txt");
+        logger.PartialFailureDeletedCounts.Should().Equal(2);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task bulk_delete_records_transport_and_retry_failures_per_chunk_and_continues_remaining_chunks(
+        int maxRetries
+    )
+    {
+        var chunk1Attempts = 0;
+        var chunk2Attempts = 0;
+        var logger = new RecordingLogger<AzureBlobStorage>();
+
+        await using var sut = _CreateStorage(
+            (request, body) =>
+            {
+                if (
+                    request.Method == RequestMethod.Post
+                    && request.Uri.Query.Contains("comp=batch", StringComparison.Ordinal)
+                )
+                {
+                    if (body.Contains("item-000.txt", StringComparison.Ordinal))
+                    {
+                        chunk1Attempts++;
+
+                        throw maxRetries > 0
+                            ? new IOException("transient connection reset")
+                            : new HttpRequestException("transient connection reset");
+                    }
+
+                    chunk2Attempts++;
+
+                    return _BatchResponse((202, "Accepted"));
+                }
+
+                throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Uri}");
+            },
+            logger,
+            maxRetries
+        );
+
+        var paths = Enumerable.Range(0, 257).Select(static i => $"item-{i:D3}.txt").ToArray();
+
+        var results = await sut.BulkDeleteAsync("mycontainer", paths, AbortToken);
+
+        results.Should().HaveCount(257);
+        results
+            .Take(256)
+            .Should()
+            .AllSatisfy(r =>
+            {
+                r.IsFailed.Should().BeTrue();
+                r.Exception.Should()
+                    .BeOfType(maxRetries > 0 ? typeof(AggregateException) : typeof(HttpRequestException));
+            });
+        results[256].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
+        chunk1Attempts.Should().Be(maxRetries + 1);
+        chunk2Attempts.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task bulk_delete_records_backend_timeout_cancellation_per_chunk_and_propagates_caller_cancellation()
+    {
+        var batchCalls = 0;
+        var logger = new RecordingLogger<AzureBlobStorage>();
+
+        await using var sut = _CreateStorage(
+            (request, _) =>
+            {
+                if (
+                    request.Method == RequestMethod.Post
+                    && request.Uri.Query.Contains("comp=batch", StringComparison.Ordinal)
+                )
+                {
+                    batchCalls++;
+
+                    if (batchCalls == 1)
+                    {
+                        throw new TaskCanceledException("network timeout");
+                    }
+
+                    return _BatchResponse((202, "Accepted"));
+                }
+
+                throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Uri}");
+            },
+            logger
+        );
+
+        var paths = Enumerable.Range(0, 257).Select(static i => $"item-{i:D3}.txt").ToArray();
+
+        var results = await sut.BulkDeleteAsync("mycontainer", paths, AbortToken);
+
+        results.Should().HaveCount(257);
+        results.Take(256).Should().AllSatisfy(r => r.Exception.Should().BeOfType<TaskCanceledException>());
+        results[256].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
+
+        using var cts = new CancellationTokenSource();
+        await using var cancelledSut = _CreateStorage(
+            (_, _) =>
+            {
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            },
+            logger
+        );
+
+        var act = () => cancelledSut.BulkDeleteAsync("mycontainer", ["a.txt"], cts.Token).AsTask();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task delete_all_continues_across_pages_when_a_batch_submit_throws_transport_or_timeout_exception(
+        bool throwTimeout
+    )
+    {
+        var batchCalls = 0;
+        List<string> batchBodies = [];
+        var logger = new RecordingLogger<AzureBlobStorage>();
+
+        await using var sut = _CreateStorage(
+            (request, body) =>
+            {
+                if (request.Method == RequestMethod.Get)
+                {
+                    return request.Uri.Query.Contains("marker=page-2", StringComparison.Ordinal)
+                        ? _ListResponse(["c.txt", "d.txt"])
+                        : _ListResponse(["a.txt", "b.txt"], nextMarker: "page-2");
+                }
+
+                if (
+                    request.Method == RequestMethod.Post
+                    && request.Uri.Query.Contains("comp=batch", StringComparison.Ordinal)
+                )
+                {
+                    batchCalls++;
+                    batchBodies.Add(body);
+
+                    if (batchCalls == 1)
+                    {
+                        throw throwTimeout
+                            ? new TaskCanceledException("network timeout")
+                            : new HttpRequestException("connection reset");
+                    }
+
+                    return _BatchResponse((202, "Accepted"), (202, "Accepted"));
+                }
+
+                throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Uri}");
+            },
+            logger
+        );
+
+        var act = () => sut.DeleteAllAsync(new BlobQuery("mycontainer", pageSize: 2), AbortToken).AsTask();
+
+        var assertion = await act.Should().ThrowAsync<AggregateException>();
+        assertion
+            .Which.InnerExceptions.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeOfType(throwTimeout ? typeof(TaskCanceledException) : typeof(HttpRequestException));
         batchCalls.Should().Be(2);
         batchBodies[1].Should().Contain("c.txt").And.Contain("d.txt");
         logger.PartialFailureDeletedCounts.Should().Equal(2);

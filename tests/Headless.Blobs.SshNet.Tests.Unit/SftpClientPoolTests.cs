@@ -236,6 +236,70 @@ public sealed class SftpClientPoolTests : TestBase
     }
 
     [Theory]
+    [InlineData("socks4://puser:ppass@proxy.local:1081", ProxyTypes.Socks4, 1081)]
+    [InlineData("socks4a://puser:ppass@proxy.local", ProxyTypes.Socks4, 1080)]
+    [InlineData("socks5://puser:ppass@proxy.local:9050", ProxyTypes.Socks5, 9050)]
+    [InlineData("socks5h://puser:ppass@proxy.local", ProxyTypes.Socks5, 1080)]
+    public void should_auto_detect_socks_proxy_type_and_default_port_from_uri_scheme(
+        string proxy,
+        ProxyTypes expectedType,
+        int expectedPort
+    )
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.Proxy = proxy;
+        options.ProxyType = ProxyTypes.None;
+
+        // when
+        var info = SftpClientPool.BuildConnectionInfo(options, privateKey: null);
+
+        // then
+        info.ProxyType.Should().Be(expectedType);
+        info.ProxyHost.Should().Be("proxy.local");
+        info.ProxyPort.Should().Be(expectedPort);
+    }
+
+    [Theory]
+    [InlineData(ProxyTypes.Socks4, "socks4://puser:ppass@proxy.local", 1080)]
+    [InlineData(ProxyTypes.Socks5, "socks5://puser:ppass@proxy.local", 1080)]
+    public void should_default_socks_proxy_port_when_proxy_type_is_explicit_and_port_is_omitted(
+        ProxyTypes proxyType,
+        string proxy,
+        int expectedPort
+    )
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.Proxy = proxy;
+        options.ProxyType = proxyType;
+
+        // when
+        var info = SftpClientPool.BuildConnectionInfo(options, privateKey: null);
+
+        // then
+        info.ProxyType.Should().Be(proxyType);
+        info.ProxyPort.Should().Be(expectedPort);
+    }
+
+    [Theory]
+    [InlineData("ftp://puser:ppass@proxy.local:21")]
+    [InlineData("socks://puser:ppass@proxy.local:1080")]
+    public void should_reject_unsupported_proxy_scheme_when_proxy_type_is_none(string proxy)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.Proxy = proxy;
+        options.ProxyType = ProxyTypes.None;
+
+        // when
+        var act = () => SftpClientPool.BuildConnectionInfo(options, privateKey: null);
+
+        // then
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task should_dispose_client_when_connect_or_working_directory_fails(bool failOnConnect)

@@ -716,7 +716,15 @@ internal class S3BlobStorage(
                         results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (OperationCanceledException oce)
+                    when (oce.CancellationToken == cancellationToken
+                        || oce.CancellationToken == ct
+                        || cancellationToken.IsCancellationRequested
+                    )
+                {
+                    throw;
+                }
+                catch (Exception e)
                 {
                     results[entry.Index] = BlobBulkResult.Failed(entry.Location, e);
                 }
@@ -773,7 +781,12 @@ internal class S3BlobStorage(
                         results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (OperationCanceledException oce)
+                    when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception e)
                 {
                     foreach (var entry in chunk)
                     {
@@ -845,7 +858,12 @@ internal class S3BlobStorage(
             {
                 deleteResponse = await _DeleteObjectsAsync(deleteRequest, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (OperationCanceledException oce)
+                when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
             {
                 (failures ??= []).Add(e);
 
@@ -886,7 +904,10 @@ internal class S3BlobStorage(
                         }
                     }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (Exception e)
+                    when (e is not OperationCanceledException oce
+                        || (oce.CancellationToken != cancellationToken && !cancellationToken.IsCancellationRequested)
+                    )
                 {
                     // If the retry request fails as a whole, keep the first response's per-key errors as the failures.
                     failures ??= [];

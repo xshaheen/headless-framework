@@ -34,12 +34,14 @@ internal sealed class CequensSmsSender(
     // would bleed configuration across keyed instances.
     private readonly CequensSmsOptions _options = optionsMonitor.Get(optionsName);
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private int _disposed;
 
     public async ValueTask<SendSingleSmsResponse> SendAsync(
         SendSingleSmsRequest request,
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Destination);
         Argument.IsNotEmpty(request.Text);
@@ -59,6 +61,7 @@ internal sealed class CequensSmsSender(
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Destinations);
         Argument.IsNotEmpty(request.Destinations);
@@ -97,6 +100,10 @@ internal sealed class CequensSmsSender(
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
         {
             throw;
         }
@@ -302,7 +309,19 @@ internal sealed class CequensSmsSender(
         }
         finally
         {
+            _ReleaseTokenLock();
+        }
+    }
+
+    private void _ReleaseTokenLock()
+    {
+        try
+        {
             _tokenLock.Release();
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+        {
+            // Shutdown disposed the semaphore while a caller held it; do not mask the caller's outcome.
         }
     }
 
@@ -387,6 +406,11 @@ internal sealed class CequensSmsSender(
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _tokenLock.Dispose();
     }
 

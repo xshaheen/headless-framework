@@ -30,15 +30,23 @@ public sealed partial class TusFileSystemStore
     public async Task<DateTimeOffset?> GetExpirationAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
 
-        if (await _IsFinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
+        if (
+            !await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false)
+            || await _IsFinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
+        )
         {
             return null;
         }
 
         try
         {
-            return await _StoreFor(folder).GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
+            return await store.GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
         }
         catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
         {
@@ -93,17 +101,25 @@ public sealed partial class TusFileSystemStore
                 break;
             }
 
-            if (await _IsConsumedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
+            try
             {
-                await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+                if (await _IsConsumedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
+                {
+                    await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+                }
+                else if (
+                    await _IsExpiredUnfinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
+                    && await _RemoveUnfinishedAsync(folder, fileId, beforeRemove: null, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    removed++;
+                }
             }
-            else if (
-                await _IsExpiredUnfinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
-                && await _RemoveUnfinishedAsync(folder, fileId, beforeRemove: null, cancellationToken)
-                    .ConfigureAwait(false)
-            )
+            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                removed++;
+                // One upload's failure must not keep the pass from removing the remaining expired uploads.
+                LogUploadNotRemoved(_logger, e, fileId);
             }
         }
 
@@ -118,7 +134,20 @@ public sealed partial class TusFileSystemStore
             return false;
         }
 
-        var stored = await _StoreFor(folder).GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        long stored;
+
+        try
+        {
+            stored = await _StoreFor(folder).GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException) when (_IsUncreatedTenantFolder(folder))
+        {
+            return false;
+        }
 
         return length == await _ReadOffsetAsync(folder, fileId, stored, cancellationToken).ConfigureAwait(false);
     }

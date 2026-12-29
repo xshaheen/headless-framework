@@ -328,12 +328,22 @@ internal sealed class SftpClientPool : IDisposable
 
         var proxyPassword = string.IsNullOrEmpty(parsedProxyPassword) ? null : parsedProxyPassword;
 
-        var proxyType = options.ProxyType;
-
-        if (proxyType is ProxyTypes.None && proxyUri.Scheme.StartsWith("http", StringComparison.Ordinal))
+        if (!TryResolveProxyType(proxyUri, options.ProxyType, out var proxyType))
         {
-            proxyType = ProxyTypes.Http;
+            throw new InvalidOperationException(
+                $"Unsupported proxy URI scheme '{proxyUri.Scheme}'. Use http, https, socks4, socks4a, socks5, or socks5h, or specify ProxyType explicitly."
+            );
         }
+
+        var proxyPort =
+            proxyUri.Port > 0
+                ? proxyUri.Port
+                : proxyType switch
+                {
+                    ProxyTypes.Socks4 or ProxyTypes.Socks5 => 1080,
+                    ProxyTypes.Http => 80,
+                    _ => throw new InvalidOperationException($"Unable to determine port for proxy type '{proxyType}'."),
+                };
 
         return new ConnectionInfo(
             uri.Host,
@@ -341,11 +351,30 @@ internal sealed class SftpClientPool : IDisposable
             username,
             proxyType,
             proxyUri.Host,
-            proxyUri.Port,
+            proxyPort,
             proxyUsername,
             proxyPassword,
             [.. authenticationMethods]
         );
+    }
+
+    internal static bool TryResolveProxyType(Uri proxyUri, ProxyTypes configuredType, out ProxyTypes proxyType)
+    {
+        if (configuredType is not ProxyTypes.None)
+        {
+            proxyType = configuredType;
+            return true;
+        }
+
+        proxyType = proxyUri.Scheme switch
+        {
+            "http" or "https" => ProxyTypes.Http,
+            "socks4" or "socks4a" => ProxyTypes.Socks4,
+            "socks5" or "socks5h" => ProxyTypes.Socks5,
+            _ => ProxyTypes.None,
+        };
+
+        return proxyType is not ProxyTypes.None;
     }
 
     private bool _Validate(ISftpClient client)

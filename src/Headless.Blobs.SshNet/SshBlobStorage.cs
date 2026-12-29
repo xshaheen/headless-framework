@@ -311,7 +311,12 @@ internal sealed partial class SshBlobStorage(
                         count++;
                     }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (OperationCanceledException oce)
+                    when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception e)
                 {
                     (failures ??= []).Add(e);
                     continue;

@@ -218,6 +218,153 @@ public sealed class TusUploadConsumeTests : TestBase
         (await _ExistsAsync(host, location)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("honors-token")]
+    [InlineData("ignores-token")]
+    [InlineData("direct-delete")]
+    public async Task should_cancel_callback_and_throw_claim_lost_without_deleting_when_leased_file_lock_is_lost(
+        string callbackMode
+    )
+    {
+        // given - a plain store without ITusUploadClaimStore or ITusUploadLifecycleStore (uses file-lock path)
+        // paired with a leased file lock provider whose lease is lost mid-callback
+        using var lockLost = new CancellationTokenSource();
+        var lockProvider = new ControlledLeasedLockProvider(lockLost.Token);
+        var setup = new TusEndpointTestHostSetup
+        {
+            CreateStore = static directory => new TusDiskStore(directory),
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<TimeProvider>(_clock);
+                services.AddSingleton<ILoggerProvider>(_log);
+                services.AddSingleton<tusdotnet.Interfaces.ITusFileLockProvider>(lockProvider);
+            },
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .ConfigureExpiredUploadsCleanup(static options => options.Enabled = false)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = TusEndpointTestHost.DefaultMaxSize;
+                    }),
+            Map = endpoints =>
+            {
+                endpoints.MapHeadlessTus(TusEndpointTestHost.Route);
+                endpoints.MapPost(_Consume + "/{fileId}", (string fileId, ITusUploads uploads, HttpContext context) =>
+                    _call(uploads, fileId, context.RequestAborted)
+                );
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var expectedFileId = TusEndpointTestHost.FileIdOf(location);
+        var observedTokenCancelled = false;
+
+        // when - the leased file lock is lost while the consume callback is executing
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (upload, _, callbackToken) =>
+                    {
+                        await lockLost.CancelAsync();
+                        observedTokenCancelled = callbackToken.IsCancellationRequested;
+
+                        if (string.Equals(callbackMode, "honors-token", StringComparison.Ordinal))
+                        {
+                            callbackToken.ThrowIfCancellationRequested();
+                        }
+                        else if (string.Equals(callbackMode, "direct-delete", StringComparison.Ordinal))
+                        {
+                            await upload.DeleteAsync(AbortToken);
+                        }
+
+                        return TusConsumeDecision.Remove("done");
+                    },
+                    token
+                )
+            );
+
+        // then - callback sees cancellation, TryConsumeAsync throws TusUploadClaimLostException, and upload stays
+        var thrown = await act.Should().ThrowAsync<TusUploadClaimLostException>();
+        thrown.Which.FileId.Should().Be(expectedFileId);
+        observedTokenCancelled.Should().BeTrue();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_propagate_caller_cancellation_when_leased_file_lock_is_not_lost()
+    {
+        // given - plain store with a healthy leased file lock
+        using var lockLost = new CancellationTokenSource();
+        var lockProvider = new ControlledLeasedLockProvider(lockLost.Token);
+        var setup = new TusEndpointTestHostSetup
+        {
+            CreateStore = static directory => new TusDiskStore(directory),
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<TimeProvider>(_clock);
+                services.AddSingleton<ILoggerProvider>(_log);
+                services.AddSingleton<tusdotnet.Interfaces.ITusFileLockProvider>(lockProvider);
+            },
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .ConfigureExpiredUploadsCleanup(static options => options.Enabled = false)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = TusEndpointTestHost.DefaultMaxSize;
+                    }),
+            Map = endpoints =>
+            {
+                endpoints.MapHeadlessTus(TusEndpointTestHost.Route);
+                endpoints.MapPost(_Consume + "/{fileId}", (string fileId, ITusUploads uploads, HttpContext context) =>
+                    _call(uploads, fileId, context.RequestAborted)
+                );
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        using var callerCts = new CancellationTokenSource();
+
+        // when - the caller cancels while the lease is still held
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, _) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (_, _, callbackToken) =>
+                    {
+                        await callerCts.CancelAsync();
+                        callbackToken.ThrowIfCancellationRequested();
+
+                        return TusConsumeDecision.Remove("done");
+                    },
+                    callerCts.Token
+                )
+            );
+
+        // then - caller cancellation propagates instead of being misreported as a lost claim
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+    }
+
+    private sealed class ControlledLeasedLockProvider(CancellationToken lockLostToken)
+        : tusdotnet.Interfaces.ITusFileLockProvider
+    {
+        public Task<tusdotnet.Interfaces.ITusFileLock> AquireLock(string fileId)
+        {
+            return Task.FromResult<tusdotnet.Interfaces.ITusFileLock>(new ControlledLeasedLock(lockLostToken));
+        }
+
+        private sealed class ControlledLeasedLock(CancellationToken lockLostToken)
+            : tusdotnet.Interfaces.ITusLeasedFileLock
+        {
+            public CancellationToken LockLostToken => lockLostToken;
+
+            public Task<bool> Lock() => Task.FromResult(true);
+
+            public Task ReleaseIfHeld() => Task.CompletedTask;
+        }
+    }
+
     [Fact]
     public async Task should_let_an_upload_be_found_but_not_consumed_while_its_consumer_works()
     {
