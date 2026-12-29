@@ -21,6 +21,7 @@ import {
   StaleNotice as SdkStaleNotice,
   StatCard,
   StatStrip,
+  StatusMark,
   Text,
   Timeline,
   useTraceKey,
@@ -65,6 +66,7 @@ import {
 import { useEffect, useRef, type ReactNode } from 'react'
 import { fetchFunctions, fetchNodes } from './cron.ts'
 import { RunProgress } from './progress.tsx'
+import { workflowStatusMark, workflowsTopic, type WorkflowStatus } from './workflows.ts'
 import {
   attemptTones,
   branchSummary,
@@ -170,6 +172,38 @@ export function useRunsReread(queryKey: readonly unknown[], moves?: (change: Str
       reread()
     }
   })
+}
+
+/**
+ * Keeps a query that shows a workflow's status fresh: a workflow moves without changing the occurrence that started
+ * it, so no run change announces it.
+ */
+export function useWorkflowsReread(queryKey: readonly unknown[], moves: (change: StreamChange) => boolean) {
+  const reread = useSettledRefetch(queryKey)
+
+  useTopics([workflowsTopic])
+  useStreamEvent('change', (change) => {
+    if (change.topic === workflowsTopic && moves(change)) {
+      reread()
+    }
+  })
+  useStreamEvent('subscribed', ({ added }) => {
+    if (added.includes(workflowsTopic)) {
+      reread()
+    }
+  })
+}
+
+/** The live status of the workflow an occurrence started, opening it. */
+export function StartedWorkflow({ id, status }: { id: string; status: WorkflowStatus }) {
+  const mark = workflowStatusMark(status)
+  const label = `Workflow ${mark.label.toLowerCase()}`
+
+  return (
+    <Link to={`/jobs/workflows/${encodeURIComponent(id)}`}>
+      <StatusMark tone={mark.tone} label={label} />
+    </Link>
+  )
 }
 
 /**
@@ -645,6 +679,15 @@ export function RunFields({ run }: { run: Run }) {
             ) : undefined
           }
         />
+        <Optional
+          label="Started workflow"
+          span={2}
+          value={
+            run.workflowInstanceId && run.workflowStatus ? (
+              <StartedWorkflow id={run.workflowInstanceId} status={run.workflowStatus} />
+            ) : undefined
+          }
+        />
       </FieldGrid>
       <FieldGrid label="Identity">
         <GridField label="Function" span={2}>
@@ -1101,6 +1144,7 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // The row carries no chain children and no arguments: both are read once the panel opens, and their tabs show
   // only when the run has them. A step always has its parent, so its Chain tab needs no wait.
   const detail = useDashboardObject({ topic: runsTopic, id: run.id, fetch: () => fetchRun(api, run.id) })
+  useWorkflowsReread(objectKey(runsTopic, run.id), (change) => change.id === run.workflowInstanceId)
   // Wait payloads are hidden in the dashboard; skip the payload query for wait runs so no Arguments tab appears.
   const isWait = Boolean(run.signalName)
   const payload = useRunPayload(run.id, !isWait)

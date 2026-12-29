@@ -42,6 +42,7 @@ export function cronJob(overrides: Partial<CronJob> = {}): CronJob {
     timeZoneId: '',
     isPaused: false,
     definedInCode: false,
+    startsWorkflow: false,
     onOverlap: 'Skip',
     retries: 0,
     nextDueAt: '2026-11-06T01:00:00Z',

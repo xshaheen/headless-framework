@@ -55,7 +55,9 @@ import {
   StaleNotice,
   useFunctions,
   useJobsAttention,
+  StartedWorkflow,
   useRunRemovals,
+  useWorkflowsReread,
 } from '../parts.tsx'
 import {
   fetchRun,
@@ -149,6 +151,7 @@ export default function RunsView() {
     fetchPage: (cursor, request) => fetchRuns(api, filter, cursor, request),
   })
   const items = runs.rows
+  useWorkflowsReread(listKey(runsTopic), (change) => items.some((run) => run.workflowInstanceId === change.id))
   const list = runs.query
   const matches = (run: Run) => runMatches(run, filter, scope)
   const [allMatching, setAllMatching] = useState(false)
@@ -607,9 +610,14 @@ function RunsTable({
         {
           id: 'status',
           header: 'Status',
+          // A recurring workflow's occurrence only records the fire, so how the fire goes is the workflow's status.
           cell: (run) => (
             <CellText>
-              <StatusMark {...runStatusMark(run, pending.labelOf(run))} />
+              {run.workflowInstanceId && run.workflowStatus ? (
+                <StartedWorkflow id={run.workflowInstanceId} status={run.workflowStatus} />
+              ) : (
+                <StatusMark {...runStatusMark(run, pending.labelOf(run))} />
+              )}
             </CellText>
           ),
           kind: 'status',

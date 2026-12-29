@@ -14,7 +14,7 @@ import {
   Text,
   Timestamp,
 } from '@headless/dashboard-sdk/components'
-import { useDashboardKeysetList, useDashboardObject } from '@headless/dashboard-sdk/data'
+import { listKey, useDashboardKeysetList, useDashboardObject } from '@headless/dashboard-sdk/data'
 import { DeleteIcon, PauseIcon, PlayIcon, RecurringIcon, ResumeIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
@@ -23,7 +23,15 @@ import { useStreamEvent } from '@headless/dashboard-sdk/stream'
 import { useEffect, useState } from 'react'
 import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, usableTimeZone, type CronJob } from './cron.ts'
 import { useRunsPerDay } from './insight.tsx'
-import { firstLine, RunProgress, useRefetchOnMount, useRunRemovals, useRunsReread } from './parts.tsx'
+import {
+  firstLine,
+  RunProgress,
+  StartedWorkflow,
+  useRefetchOnMount,
+  useRunRemovals,
+  useRunsReread,
+  useWorkflowsReread,
+} from './parts.tsx'
 import {
   fetchRuns,
   readRunProjection,
@@ -438,6 +446,7 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
     fetchPage: (cursor) => fetchRuns(api, filter, cursor),
   })
   const rows = occurrences.rows
+  useWorkflowsReread(listKey(runsTopic), (change) => rows.some((run) => run.workflowInstanceId === change.id))
 
   if (occurrences.query.isError) {
     return <LoadError message={occurrences.query.error.message} onRetry={() => void occurrences.query.refetch()} />
@@ -472,7 +481,14 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
                 ) : (
                   occurrenceNote(run)
                 ),
-              actions: <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`}>Open run</Link>,
+              actions: (
+                <>
+                  {run.workflowInstanceId && run.workflowStatus ? (
+                    <StartedWorkflow id={run.workflowInstanceId} status={run.workflowStatus} />
+                  ) : null}
+                  <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`}>Open run</Link>
+                </>
+              ),
             }))}
           />
           {occurrences.loadMoreError ? (

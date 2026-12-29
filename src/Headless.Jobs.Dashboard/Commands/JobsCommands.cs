@@ -827,12 +827,70 @@ internal sealed class JobsCommands(
             return (_Skipped(id, refusal), true);
         }
 
+        if (cronJob.WorkflowTemplate is not null)
+        {
+            return await _RunWorkflowNowAsync(cronJob, id, cancellationToken).ConfigureAwait(false);
+        }
+
         var occurrence = await _writer.RunCronJobNowAsync(cronJob.Id, cancellationToken).ConfigureAwait(false);
         await _publisher
             .TryPublishAsync(JobChangeKind.CronJobOccurrence, occurrence, affectsAttention: false, cancellationToken)
             .ConfigureAwait(false);
 
         return await _CronJobChangedAsync(cronJob, id, occurrence.ToString(), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _RunWorkflowNowAsync(
+        CronJobEntity cronJob,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        var started = await _writer.RunRecurringWorkflowNowAsync(cronJob.Id, cancellationToken).ConfigureAwait(false);
+
+        // The store decides under the definition's lock, so it can refuse what the check above allowed.
+        if (started.Outcome != RecurringWorkflowRunNowOutcome.Started)
+        {
+            var reason =
+                started.Outcome == RecurringWorkflowRunNowOutcome.Overlap
+                    ? JobsRules.OverlapForbidden
+                    : JobsRules.DefinitionChanged;
+
+            return (_Skipped(id, reason), true);
+        }
+
+        await _publisher
+            .TryPublishAsync(
+                JobChangeKind.CronJobOccurrence,
+                started.OccurrenceId,
+                affectsAttention: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        await _publisher
+            .TryPublishAsync(
+                JobChangeKind.Workflow,
+                started.WorkflowInstanceId,
+                affectsAttention: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var (row, refused) = await _CronJobChangedAsync(cronJob, id, started.OccurrenceId.ToString(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return (
+            row with
+            {
+                Created = new ObjectRef
+                {
+                    Module = _moduleId,
+                    Kind = JobsViews.WorkflowKind,
+                    Id = started.WorkflowInstanceId.ToString("D"),
+                },
+            },
+            refused
+        );
     }
 
     private async Task<(DashboardRowResult Row, bool Refused)> _PauseAsync(
@@ -986,7 +1044,7 @@ internal sealed class JobsCommands(
         }
 
         var running = await _HasRunningOccurrenceAsync(cronJob, cancellationToken).ConfigureAwait(false);
-        var inProgress = await _HasInProgressOccurrenceAsync(cronJob.Id, cancellationToken).ConfigureAwait(false);
+        var inProgress = await _HasInProgressOccurrenceAsync(cronJob, cancellationToken).ConfigureAwait(false);
 
         return (
             JobsRules.RunNow(cronJob, running),
@@ -1037,7 +1095,7 @@ internal sealed class JobsCommands(
             )
             .ConfigureAwait(false);
 
-        return running.Count > 0;
+        return running.Count > 0 || await _HasUnfinishedWorkflowAsync(cronJob, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(DashboardRowResult Row, bool Refused)> _EditAsync(
@@ -1162,7 +1220,7 @@ internal sealed class JobsCommands(
         CancellationToken cancellationToken
     )
     {
-        var inProgress = await _HasInProgressOccurrenceAsync(cronJob.Id, cancellationToken).ConfigureAwait(false);
+        var inProgress = await _HasInProgressOccurrenceAsync(cronJob, cancellationToken).ConfigureAwait(false);
 
         if (JobsRules.DeleteCron(cronJob, inProgress) is { } refusal)
         {
@@ -1210,21 +1268,28 @@ internal sealed class JobsCommands(
     }
 
     // Unlike the overlap read, only a started occurrence holds a delete: a claimed one has not run any code yet.
-    private async Task<bool> _HasInProgressOccurrenceAsync(Guid cronJobId, CancellationToken cancellationToken)
+    private async Task<bool> _HasInProgressOccurrenceAsync(CronJobEntity cronJob, CancellationToken cancellationToken)
     {
         var running = await _reader
             .CountRunsAsync(
                 new JobRunQuery
                 {
                     Kind = JobRunKind.CronJobOccurrence,
-                    CronJobId = cronJobId,
+                    CronJobId = cronJob.Id,
                     Statuses = [JobStatus.InProgress],
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        return running.Count > 0;
+        return running.Count > 0 || await _HasUnfinishedWorkflowAsync(cronJob, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The workflow's steps are time jobs, so no occurrence status says the last firing is still going.
+    private async Task<bool> _HasUnfinishedWorkflowAsync(CronJobEntity cronJob, CancellationToken cancellationToken)
+    {
+        return cronJob.WorkflowTemplate is not null
+            && await _reader.HasUnfinishedRecurringWorkflowAsync(cronJob.Id, cancellationToken).ConfigureAwait(false);
     }
 
     // A copy runs on this host, so a function it no longer registers, or a request stored under another contract,
@@ -1450,6 +1515,7 @@ internal sealed class JobsCommands(
             JobRequeueOutcome.ChainMember => JobsRules.ChainMember,
             JobRequeueOutcome.SupersededGeneration => JobsRules.SupersededGeneration,
             JobRequeueOutcome.Overlap => JobsRules.OverlapForbidden,
+            JobRequeueOutcome.RecurringWorkflow => JobsRules.RecurringWorkflowRequeue,
             JobRequeueOutcome.Conflict => "Changed since it was read — not requeued again",
             _ => JobsRules.NotRequeueable,
         };

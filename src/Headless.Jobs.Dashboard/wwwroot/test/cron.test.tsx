@@ -358,6 +358,32 @@ describe('jobs recurring jobs list', () => {
     await waitFor(() => expect(view.location().pathname).toBe(`/jobs/runs/${ended.id}`))
   })
 
+  it('shows a recurring workflow’s last run as the workflow’s status, opening the workflow', async () => {
+    const workflow = 'f0000000-0000-0000-0000-000000000001'
+    open(
+      {
+        cronJobs: [
+          cronJob({
+            startsWorkflow: true,
+            lastRun: {
+              id: '0c000000-0000-0000-0000-000000000004',
+              status: 'Succeeded',
+              executedAt: '2026-11-05T09:47:30Z',
+              workflowInstanceId: workflow,
+              workflowStatus: 'Running',
+            },
+          }),
+        ],
+      },
+      { path: 'cron-jobs' },
+    )
+
+    const row = await screen.findByRole('row', { name: /reports\.nightly/ })
+    const last = within(row).getByRole('link', { name: 'Last run of reports.nightly: Running' })
+    expect(last.getAttribute('href')).toBe(`/jobs/workflows/${workflow}`)
+    expect(row.textContent).toContain('Workflow')
+  })
+
   it('leaves the last run blank for a job that never ran', async () => {
     open({ cronJobs: [cronJob()] }, { path: 'cron-jobs' })
 
