@@ -518,6 +518,8 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(JobOptions.CausationId),
                 nameof(JobOptions.Description),
                 nameof(JobOptions.Retries),
+                nameof(JobOptions.MaxLateness),
+                nameof(JobOptions.DisableMaxLateness),
                 nameof(JobOptions.RetryDelays),
                 nameof(JobOptions.OnNodeDeath),
                 nameof(JobOptions.TenantId),

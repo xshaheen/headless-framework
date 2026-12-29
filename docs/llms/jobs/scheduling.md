@@ -159,7 +159,7 @@ builder.Services.AddHeadlessJobs(options =>
 ```csharp
 public sealed class ReminderScheduler(IJobScheduler scheduler)
 {
-    public Task<Guid> RemindAsync(SendReminder reminder, DateTimeOffset at, CancellationToken ct) =>
+    public Task<Guid> RemindAsync(OrderReminderRequest reminder, DateTimeOffset at, CancellationToken ct) =>
         scheduler.ScheduleAsync(reminder, at, options => options.WithMaxLateness(TimeSpan.FromMinutes(10)), ct);
 }
 ```
