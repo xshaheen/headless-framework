@@ -4,6 +4,7 @@ using System.Collections;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Headless.Checks;
 
 namespace System.Diagnostics;
 
@@ -186,7 +187,14 @@ public static class HeadlessProcessExtensions
             }
         }
 
-        return new ProcessResult(exitCode, logs);
+        ProcessOutput[] snapshot;
+
+        lock (logs)
+        {
+            snapshot = [.. logs];
+        }
+
+        return new ProcessResult(exitCode, snapshot);
     }
 
     /// <summary>
@@ -585,15 +593,28 @@ public enum ProcessStreamedOutputType
 #region Run As Task Return Types
 
 /// <summary>The result of running a process to completion via <see cref="HeadlessProcessExtensions.RunAsTaskAsync(ProcessStartInfo,CancellationToken)"/>.</summary>
-/// <param name="exitCode">The process exit code.</param>
-/// <param name="output">The captured standard output and error lines, in the order they were received.</param>
-public sealed class ProcessResult(int exitCode, IReadOnlyList<ProcessOutput> output)
+public sealed class ProcessResult
 {
+    /// <summary>Initializes a new instance of <see cref="ProcessResult"/> with a defensive snapshot of <paramref name="output"/>.</summary>
+    /// <param name="exitCode">The process exit code.</param>
+    /// <param name="output">The captured standard output and error lines, in the order they were received.</param>
+    public ProcessResult(int exitCode, IReadOnlyList<ProcessOutput> output)
+    {
+        ExitCode = exitCode;
+        Output = new ProcessOutputCollection(output);
+    }
+
+    internal ProcessResult(int exitCode, ProcessOutput[] ownedSnapshot)
+    {
+        ExitCode = exitCode;
+        Output = new ProcessOutputCollection(ownedSnapshot);
+    }
+
     /// <summary>Gets the process exit code.</summary>
-    public int ExitCode { get; } = exitCode;
+    public int ExitCode { get; }
 
     /// <summary>Gets the captured standard output and error lines.</summary>
-    public ProcessOutputCollection Output { get; } = new(output);
+    public ProcessOutputCollection Output { get; }
 }
 
 /// <summary>A single captured output line from a completed process run.</summary>
@@ -616,15 +637,21 @@ public sealed record ProcessOutput(ProcessOutputType Type, string Text)
 /// <summary>A read-only, ordered collection of <see cref="ProcessOutput"/> lines captured from a process run.</summary>
 public sealed class ProcessOutputCollection : IReadOnlyList<ProcessOutput>
 {
-    private readonly IReadOnlyList<ProcessOutput> _output;
+    private readonly ProcessOutput[] _output;
 
     internal ProcessOutputCollection(IReadOnlyList<ProcessOutput> output)
     {
-        _output = output;
+        Argument.IsNotNull(output);
+        _output = [.. output];
+    }
+
+    internal ProcessOutputCollection(ProcessOutput[] ownedSnapshot)
+    {
+        _output = ownedSnapshot;
     }
 
     /// <summary>Gets the number of captured output lines.</summary>
-    public int Count => _output.Count;
+    public int Count => _output.Length;
 
     /// <summary>Gets the captured output line at the specified <paramref name="index"/>.</summary>
     /// <param name="index">The zero-based index of the line to retrieve.</param>
@@ -636,7 +663,7 @@ public sealed class ProcessOutputCollection : IReadOnlyList<ProcessOutput>
     /// <returns>An enumerator for the collection.</returns>
     public IEnumerator<ProcessOutput> GetEnumerator()
     {
-        return _output.GetEnumerator();
+        return ((IEnumerable<ProcessOutput>)_output).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator()

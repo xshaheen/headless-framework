@@ -254,9 +254,11 @@ public static class HeadlessRandomExtensions
         public List<T> GenerateRandomizedList<T>(IEnumerable<T> items)
         {
             Argument.IsNotNull(random);
-            Argument.IsNotNullOrEmpty(items);
+            Argument.IsNotNull(items);
 
             var result = items.ToList();
+            Argument.IsNotEmpty(result, paramName: nameof(items));
+
             random.Shuffle(CollectionsMarshal.AsSpan(result));
 
             return result;

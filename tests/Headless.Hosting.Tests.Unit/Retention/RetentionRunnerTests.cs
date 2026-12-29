@@ -376,6 +376,51 @@ public sealed class RetentionRunnerTests : TestBase
         probes[2].Error.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_list_and_run_direct_target_registered_before_add_retention_target_of_same_type()
+    {
+        // given — direct instance of the same concrete type registered before AddRetentionTarget<SameTypeTarget>()
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddSingleton<IRetentionTarget>(new SameTypeTarget("direct.same", deletedCount: 5));
+        services.AddRetentionTarget<SameTypeTarget>();
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var listed = await runner.ListTargetsAsync(AbortToken);
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then — each distinct registration is listed and executed once
+        listed.Select(static t => t.Name).Should().BeEquivalentTo("di.same", "direct.same");
+        summary.HasFailures.Should().BeFalse();
+        summary.Outcomes.Select(static o => o.Name).Should().BeEquivalentTo("di.same", "direct.same");
+        summary.TotalDeletedCount.Should().Be(16);
+    }
+
+    private sealed class SameTypeTarget(string name, int deletedCount) : IRetentionTarget
+    {
+        public SameTypeTarget()
+            : this("di.same", deletedCount: 11) { }
+
+        public string Name => name;
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(
+                new RetentionTargetResult
+                {
+                    DeletedCount = deletedCount,
+                    BatchesExecuted = 1,
+                    HasMore = false,
+                }
+            );
+    }
+
     private sealed class DirectTarget(string name, int deletedCount) : IRetentionTarget
     {
         public string Name => name;

@@ -354,6 +354,36 @@ public sealed class ProcessExtensionsTests : TestBase
         result.ExitCode.Should().Be(0);
     }
 
+    [Fact]
+    public void process_result_snapshots_output_so_late_list_mutation_does_not_break_enumeration()
+    {
+        // given
+        var logs = new List<ProcessOutput>
+        {
+            new(ProcessOutputType.StandardOutput, "line-1"),
+            new(ProcessOutputType.StandardError, "line-2"),
+        };
+        var result = new ProcessResult(0, logs);
+
+        // when — mutate the source list mid-enumeration as a late stdio callback would after drain timeout
+        using var enumerator = result.Output.GetEnumerator();
+        enumerator.MoveNext().Should().BeTrue();
+        var first = enumerator.Current;
+
+        logs.Add(new ProcessOutput(ProcessOutputType.StandardOutput, "late-line"));
+
+        var rest = new List<ProcessOutput>();
+        while (enumerator.MoveNext())
+        {
+            rest.Add(enumerator.Current);
+        }
+
+        // then
+        first.Should().Be(new ProcessOutput(ProcessOutputType.StandardOutput, "line-1"));
+        rest.Should().Equal(new ProcessOutput(ProcessOutputType.StandardError, "line-2"));
+        result.Output.Should().HaveCount(2);
+    }
+
     /// <summary>
     /// A shell whose background child writes the marker file once its long sleep ends. The child inherits the
     /// redirected output, and the enumeration ends only when every holder of that pipe is gone. So a child that survives

@@ -43,9 +43,45 @@ public static class HeadlessOptionsServiceCollectionExtensions
             where TOptions : class
             where TValidator : class, IValidator<TOptions>
         {
-            services.TryAddEnumerable(
-                new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime)
-            );
+            Argument.IsNotNull(services);
+
+            var autoDescriptors = _FindDefaultValidatorDescriptors(services);
+
+            // Replace a default descriptor that AddOptions<TOptions, TValidator> added earlier so calling
+            // AddOptionValidator(..., Scoped/Transient/Singleton) after AddOptions matches the reverse order.
+            if (
+                autoDescriptors is not null
+                && autoDescriptors.Entries.Remove((typeof(IValidator<TOptions>), typeof(TValidator)), out var autoIface)
+            )
+            {
+                var updated = new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime);
+                var index = services.IndexOf(autoIface);
+
+                if (index >= 0)
+                {
+                    services[index] = updated;
+                }
+            }
+            else
+            {
+                services.TryAddEnumerable(
+                    new ServiceDescriptor(typeof(IValidator<TOptions>), typeof(TValidator), lifetime)
+                );
+            }
+
+            if (
+                autoDescriptors is not null
+                && autoDescriptors.Entries.Remove((typeof(TValidator), typeof(TValidator)), out var autoConcrete)
+            )
+            {
+                var updated = new ServiceDescriptor(typeof(TValidator), typeof(TValidator), lifetime);
+                var index = services.IndexOf(autoConcrete);
+
+                if (index >= 0)
+                {
+                    services[index] = updated;
+                }
+            }
 
             return services;
         }
@@ -209,26 +245,80 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             if (string.Equals(optionName, Options.Options.DefaultName, StringComparison.Ordinal))
             {
+                var hasValidator = services.Any(static d =>
+                    !d.IsKeyedService
+                    && d.ServiceType == typeof(IValidator<TOptions>)
+                    && d.ImplementationType == typeof(TOptionValidator)
+                );
+
+                if (!hasValidator)
+                {
+                    var descriptor = new ServiceDescriptor(
+                        typeof(IValidator<TOptions>),
+                        typeof(TOptionValidator),
+                        ServiceLifetime.Singleton
+                    );
+                    services.Add(descriptor);
+                    _GetDefaultValidatorDescriptors(services).Entries[
+                        (typeof(IValidator<TOptions>), typeof(TOptionValidator))
+                    ] = descriptor;
+                }
+
                 return services
-                    .AddOptionValidator<TOptions, TOptionValidator>()
                     .AddOptions<TOptions>(optionName)
                     ._ValidateFunc(validation)
                     .ValidateFluentValidation()
                     .ValidateOnStart();
             }
 
-            var validatorLifetime = services
-                .FirstOrDefault(static d =>
+            var registeredLifetime = services
+                .LastOrDefault(static d =>
                     !d.IsKeyedService
                     && d.ServiceType == typeof(IValidator<TOptions>)
                     && d.ImplementationType == typeof(TOptionValidator)
                 )
-                ?.Lifetime
-                ?? ServiceLifetime.Singleton;
+                ?.Lifetime;
 
-            services.TryAdd(
-                new ServiceDescriptor(typeof(TOptionValidator), typeof(TOptionValidator), validatorLifetime)
-            );
+            // TypedFluentValidationValidateOptions resolves TOptionValidator inside a fresh scope, so defaulting to
+            // Transient avoids captive-dependency errors if the validator takes scoped dependencies or is registered
+            // after AddOptions.
+            var validatorLifetime = registeredLifetime ?? ServiceLifetime.Transient;
+            var concreteKey = (typeof(TOptionValidator), typeof(TOptionValidator));
+            var existingAuto = _FindDefaultValidatorDescriptors(services);
+
+            if (existingAuto is not null && existingAuto.Entries.TryGetValue(concreteKey, out var autoConcrete))
+            {
+                if (registeredLifetime is { } explicitLifetime && autoConcrete.Lifetime != explicitLifetime)
+                {
+                    var updated = new ServiceDescriptor(
+                        typeof(TOptionValidator),
+                        typeof(TOptionValidator),
+                        explicitLifetime
+                    );
+                    var index = services.IndexOf(autoConcrete);
+
+                    if (index >= 0)
+                    {
+                        services[index] = updated;
+                    }
+
+                    existingAuto.Entries.Remove(concreteKey);
+                }
+            }
+            else if (!services.Any(static d => !d.IsKeyedService && d.ServiceType == typeof(TOptionValidator)))
+            {
+                var descriptor = new ServiceDescriptor(
+                    typeof(TOptionValidator),
+                    typeof(TOptionValidator),
+                    validatorLifetime
+                );
+                services.Add(descriptor);
+
+                if (registeredLifetime is null)
+                {
+                    _GetDefaultValidatorDescriptors(services).Entries[concreteKey] = descriptor;
+                }
+            }
 
             var builder = services.AddOptions<TOptions>(optionName)._ValidateFunc(validation);
 
@@ -803,6 +893,31 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         #endregion
+    }
+
+    private static DefaultOptionValidatorDescriptors? _FindDefaultValidatorDescriptors(IServiceCollection services)
+    {
+        return services
+                .FirstOrDefault(static d =>
+                    !d.IsKeyedService && d.ServiceType == typeof(DefaultOptionValidatorDescriptors)
+                )
+                ?.ImplementationInstance as DefaultOptionValidatorDescriptors;
+    }
+
+    private static DefaultOptionValidatorDescriptors _GetDefaultValidatorDescriptors(IServiceCollection services)
+    {
+        if (_FindDefaultValidatorDescriptors(services) is not { } descriptors)
+        {
+            descriptors = new DefaultOptionValidatorDescriptors();
+            services.AddSingleton(descriptors);
+        }
+
+        return descriptors;
+    }
+
+    private sealed class DefaultOptionValidatorDescriptors
+    {
+        public Dictionary<(Type ServiceType, Type ImplementationType), ServiceDescriptor> Entries { get; } = [];
     }
 
     private sealed class NoOpOptionsChangeTokenSource<TOptions>(string? name) : IOptionsChangeTokenSource<TOptions>

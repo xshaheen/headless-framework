@@ -60,6 +60,45 @@ public sealed class FileHelperTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task save_to_local_file_batch_enumerates_single_pass_sequence_once()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+
+        try
+        {
+            await using var first = new MemoryStream("one"u8.ToArray());
+            await using var second = new MemoryStream("two"u8.ToArray());
+            var enumerations = 0;
+
+            IEnumerable<(Stream BlobStream, string BlobName)> singlePass()
+            {
+                enumerations++;
+                if (enumerations > 1)
+                {
+                    yield break;
+                }
+
+                yield return (first, "one.txt");
+                yield return (second, "two.txt");
+            }
+
+            var failures = await singlePass().SaveToLocalFileAsync(directory, AbortToken);
+
+            enumerations.Should().Be(1);
+            failures.Should().HaveCount(2).And.AllSatisfy(f => f.Should().BeNull());
+            (await File.ReadAllTextAsync(Path.Combine(directory, "one.txt"), AbortToken)).Should().Be("one");
+            (await File.ReadAllTextAsync(Path.Combine(directory, "two.txt"), AbortToken)).Should().Be("two");
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

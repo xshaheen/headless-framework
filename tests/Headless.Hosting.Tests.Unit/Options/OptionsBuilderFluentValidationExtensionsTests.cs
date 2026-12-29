@@ -712,6 +712,82 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
             .ContainSingle("Property MyOptions[empty-bad].PropertyName: Name is required.");
     }
 
+    [Fact]
+    public void should_resolve_scoped_validator_for_named_options_regardless_of_registration_order()
+    {
+        // given — AddOptions before AddOptionValidator(..., Scoped)
+        var optionsFirst = new ServiceCollection();
+        optionsFirst.AddScoped<ScopedRuleDependency>();
+        optionsFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+        optionsFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+
+        // given — AddOptionValidator(..., Scoped) before AddOptions
+        var validatorFirst = new ServiceCollection();
+        validatorFirst.AddScoped<ScopedRuleDependency>();
+        validatorFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+        validatorFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+
+        // given — earlier Singleton IValidator overridden by a later Scoped IValidator before AddOptions
+        var overriddenToScoped = new ServiceCollection();
+        overriddenToScoped.AddScoped<ScopedRuleDependency>();
+        overriddenToScoped.AddSingleton<IValidator<MyOptions>, ScopedMyOptionsValidator>();
+        overriddenToScoped.AddScoped<IValidator<MyOptions>, ScopedMyOptionsValidator>();
+        overriddenToScoped
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+
+        // given — default options AddOptions before AddOptionValidator(..., Scoped)
+        var defaultOptionsFirst = new ServiceCollection();
+        defaultOptionsFirst.AddScoped<ScopedRuleDependency>();
+        defaultOptionsFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>()
+            .Configure(static o => o.PropertyName = "ok");
+        defaultOptionsFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+
+        var spOptions = new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true };
+
+        using var provider1 = optionsFirst.BuildServiceProvider(spOptions);
+        using var provider2 = validatorFirst.BuildServiceProvider(spOptions);
+        using var provider3 = overriddenToScoped.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true }
+        );
+        using var provider4 = defaultOptionsFirst.BuildServiceProvider(spOptions);
+
+        // when & then
+        provider1.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider2.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider3.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider4.GetRequiredService<IOptions<MyOptions>>().Value.PropertyName.Should().Be("ok");
+
+        // and when — AddOptions before AddOptionValidator(..., Singleton) still honors Singleton lifetime
+        var singletonSync = new ServiceCollection();
+        singletonSync.AddOptions<MyOptions, MyOptionsValidator>("named").Configure(static o => o.PropertyName = "ok");
+        singletonSync.AddOptionValidator<MyOptions, MyOptionsValidator>(ServiceLifetime.Singleton);
+        singletonSync
+            .Single(static d => !d.IsKeyedService && d.ServiceType == typeof(MyOptionsValidator))
+            .Lifetime.Should()
+            .Be(ServiceLifetime.Singleton);
+    }
+
+    private sealed class ScopedRuleDependency
+    {
+        public string RequiredPrefix => "ok";
+    }
+
+    private sealed class ScopedMyOptionsValidator : AbstractValidator<MyOptions>
+    {
+        public ScopedMyOptionsValidator(ScopedRuleDependency dependency)
+        {
+            RuleFor(x => x.PropertyName)
+                .Must(name => name is not null && name.StartsWith(dependency.RequiredPrefix, StringComparison.Ordinal))
+                .WithMessage("Name must match scoped prefix.");
+        }
+    }
+
     private static IConfigurationRoot _BuildConfig(params (string Key, string? Value)[] entries)
     {
         return new ConfigurationBuilder()

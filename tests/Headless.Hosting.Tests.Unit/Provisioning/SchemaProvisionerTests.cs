@@ -424,6 +424,157 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         unreachableOpened.Should().BeFalse("verifying database A must not touch unselected database B");
     }
 
+    [Fact]
+    public async Task should_invalidate_cached_verification_after_provision_and_delete_on_reused_provisioner()
+    {
+        // given — reuse the same provisioner across Verify -> Provision -> Verify -> Delete -> Verify
+        await using var provider = _Provider(_Declared());
+        var resource = await _SingleAsync(provider);
+
+        // when / then — before provisioning, VerifyAsync fails
+        await FluentActions
+            .Awaiting(() => resource.VerifyAsync(AbortToken))
+            .Should()
+            .ThrowAsync<ResourceProvisioningException>();
+
+        // when / then — after ProvisionAsync on the same instance, VerifyAsync must succeed
+        await resource.ProvisionAsync(AbortToken);
+        await resource.VerifyAsync(AbortToken);
+
+        // when / then — after DeleteAsync on the same instance, VerifyAsync must fail again
+        await resource.DeleteAsync(AbortToken);
+        await FluentActions
+            .Awaiting(() => resource.VerifyAsync(AbortToken))
+            .Should()
+            .ThrowAsync<ResourceProvisioningException>();
+    }
+
+    [Fact]
+    public async Task should_honor_each_concurrent_callers_cancellation_token_during_shared_verify()
+    {
+        // given — two features share one HostVerification on a connection that blocks in OpenAsync until released
+        var widgetsTemplate = _db.Contribution("Widgets", "s", _CreateWidgets);
+        var gadgetsTemplate = _db.Contribution("Gadgets", "s", _CreateGadgets);
+        await new SchemaRunner([widgetsTemplate, gadgetsTemplate], timeProvider: _db.Clock).ApplyAsync(AbortToken);
+
+        var openEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        System.Data.Common.DbConnection createGated() =>
+            new GatedDbConnection(widgetsTemplate.CreateConnection(), openEntered, allowOpen);
+
+        var widgets = new SchemaContribution("Widgets", widgetsTemplate.Dialect, createGated, "s", [_CreateWidgets]);
+        var gadgets = new SchemaContribution("Gadgets", gadgetsTemplate.Dialect, createGated, "s", [_CreateGadgets]);
+
+        await using var provider = _Provider(widgets, gadgets);
+        var provisioners = await provider
+            .GetServices<IResourceProvisionerSource>()
+            .Single()
+            .GetProvisionersAsync(AbortToken);
+        var widgetsProvisioner = provisioners.Single(static p =>
+            string.Equals(p.Name, "Sqlite/s/Widgets", StringComparison.Ordinal)
+        );
+        var gadgetsProvisioner = provisioners.Single(static p =>
+            string.Equals(p.Name, "Sqlite/s/Gadgets", StringComparison.Ordinal)
+        );
+
+        using var cts1 = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        // when — caller 1 starts the shared verify, caller 2 joins, then caller 1 cancels while caller 2 stays active
+        var verify1 = widgetsProvisioner.VerifyAsync(cts1.Token);
+        await openEntered.Task.WaitAsync(AbortToken);
+
+        var verify2 = gadgetsProvisioner.VerifyAsync(cts2.Token);
+        await cts1.CancelAsync();
+
+        // then — caller 1 cancels immediately without canceling caller 2's shared verification
+        await FluentActions.Awaiting(() => verify1).Should().ThrowAsync<OperationCanceledException>();
+        verify2.IsCompleted.Should().BeFalse();
+
+        allowOpen.SetResult();
+        await verify2;
+
+        // and when — caller 2 cancels while caller 1 stays active on a subsequent pass
+        var openEntered2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowOpen2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        System.Data.Common.DbConnection createGated2() =>
+            new GatedDbConnection(widgetsTemplate.CreateConnection(), openEntered2, allowOpen2);
+        var widgets2 = new SchemaContribution("Widgets", widgetsTemplate.Dialect, createGated2, "s", [_CreateWidgets]);
+        var gadgets2 = new SchemaContribution("Gadgets", gadgetsTemplate.Dialect, createGated2, "s", [_CreateGadgets]);
+
+        await using var provider2 = _Provider(widgets2, gadgets2);
+        var provisioners2 = await provider2
+            .GetServices<IResourceProvisionerSource>()
+            .Single()
+            .GetProvisionersAsync(AbortToken);
+        var w2 = provisioners2.Single(static p => string.Equals(p.Name, "Sqlite/s/Widgets", StringComparison.Ordinal));
+        var g2 = provisioners2.Single(static p => string.Equals(p.Name, "Sqlite/s/Gadgets", StringComparison.Ordinal));
+
+        using var cts3 = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        using var cts4 = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        var verify3 = w2.VerifyAsync(cts3.Token);
+        await openEntered2.Task.WaitAsync(AbortToken);
+        var verify4 = g2.VerifyAsync(cts4.Token);
+
+        await cts4.CancelAsync();
+
+        await FluentActions.Awaiting(() => verify4).Should().ThrowAsync<OperationCanceledException>();
+        verify3.IsCompleted.Should().BeFalse();
+
+        allowOpen2.SetResult();
+        await verify3;
+    }
+
+    private sealed class GatedDbConnection(
+        System.Data.Common.DbConnection inner,
+        TaskCompletionSource openEntered,
+        TaskCompletionSource allowOpen
+    ) : System.Data.Common.DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString
+        {
+            get => inner.ConnectionString;
+            set => inner.ConnectionString = value;
+        }
+
+        public override string Database => inner.Database;
+        public override string DataSource => inner.DataSource;
+        public override string ServerVersion => inner.ServerVersion;
+        public override System.Data.ConnectionState State => inner.State;
+
+        public override void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
+
+        public override void Close() => inner.Close();
+
+        public override void Open() => inner.Open();
+
+        public override async Task OpenAsync(CancellationToken cancellationToken)
+        {
+            openEntered.TrySetResult();
+            await allowOpen.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await inner.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        protected override System.Data.Common.DbTransaction BeginDbTransaction(
+            System.Data.IsolationLevel isolationLevel
+        ) => inner.BeginTransaction(isolationLevel);
+
+        protected override System.Data.Common.DbCommand CreateDbCommand() => inner.CreateCommand();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class UnreachableDbConnection(Action onOpen) : System.Data.Common.DbConnection
     {
         [AllowNull]

@@ -216,12 +216,39 @@ public static class CultureHelper
         out bool invalidIsUICulture
     )
     {
+        return TryResolveTags(
+            explicitCulture,
+            explicitUICulture,
+            captureAmbient,
+            maxLength,
+            TryGetCultureInfo,
+            out resolvedCulture,
+            out resolvedUICulture,
+            out invalidTag,
+            out invalidIsUICulture
+        );
+    }
+
+    internal delegate bool TryResolveCulture(string? cultureCode, [NotNullWhen(true)] out CultureInfo? culture);
+
+    internal static bool TryResolveTags(
+        string? explicitCulture,
+        string? explicitUICulture,
+        bool captureAmbient,
+        int maxLength,
+        TryResolveCulture resolveCulture,
+        out string? resolvedCulture,
+        out string? resolvedUICulture,
+        out string? invalidTag,
+        out bool invalidIsUICulture
+    )
+    {
         invalidTag = null;
         invalidIsUICulture = false;
 
         if (explicitCulture is not null)
         {
-            if (!_TryValidateExplicitTag(explicitCulture, maxLength, out var normalizedCulture))
+            if (!_TryValidateExplicitTag(explicitCulture, maxLength, resolveCulture, out var normalizedCulture))
             {
                 resolvedCulture = null;
                 resolvedUICulture = null;
@@ -231,7 +258,7 @@ public static class CultureHelper
 
             if (explicitUICulture is not null)
             {
-                if (!_TryValidateExplicitTag(explicitUICulture, maxLength, out var normalizedUICulture))
+                if (!_TryValidateExplicitTag(explicitUICulture, maxLength, resolveCulture, out var normalizedUICulture))
                 {
                     resolvedCulture = null;
                     resolvedUICulture = null;
@@ -252,7 +279,7 @@ public static class CultureHelper
 
         if (explicitUICulture is not null)
         {
-            if (!_TryValidateExplicitTag(explicitUICulture, maxLength, out var normalizedUICulture))
+            if (!_TryValidateExplicitTag(explicitUICulture, maxLength, resolveCulture, out var normalizedUICulture))
             {
                 resolvedCulture = null;
                 resolvedUICulture = null;
@@ -281,10 +308,11 @@ public static class CultureHelper
     private static bool _TryValidateExplicitTag(
         string tag,
         int maxLength,
+        TryResolveCulture resolveCulture,
         [NotNullWhen(true)] out string? normalizedName
     )
     {
-        if (tag.Length > maxLength || !TryGetCultureInfo(tag, out var culture))
+        if (tag.Length > maxLength || !resolveCulture(tag, out var culture) || culture.Name.Length > maxLength)
         {
             normalizedName = null;
             return false;

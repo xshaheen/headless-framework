@@ -129,11 +129,14 @@ public static class HeadlessFluentValidationExtensions
         this IEnumerable<ValidationFailure> failures
     )
     {
+        Argument.IsNotNull(failures);
+
         return failures
             .GroupBy(
                 // Two rules can spell one property differently (a nameof and a camelCase literal), and both name the same
-                // field in the response, so the key is made camelCase before it groups.
-                failure => failure.PropertyName.CamelizePropertyPath(),
+                // field in the response, so the key is made camelCase before it groups. A manually built failure can also
+                // carry a null PropertyName, which normalizes to the empty model-level key.
+                failure => (failure.PropertyName ?? string.Empty).CamelizePropertyPath(),
                 failure =>
                 {
                     var paramsDictionary = _ToResponseParams(failure.FormattedMessagePlaceholderValues);
