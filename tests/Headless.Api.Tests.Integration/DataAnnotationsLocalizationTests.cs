@@ -543,7 +543,7 @@ namespace Tests.ShadowedAttributes
 
     /// <summary>An application attribute that shares a built-in attribute's name without deriving from it.</summary>
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
-    public sealed class LengthAttribute() : ValidationAttribute("The {0} value has the wrong size.")
+    internal sealed class LengthAttribute() : ValidationAttribute("The {0} value has the wrong size.")
     {
         public override bool IsValid(object? value) => false;
     }
