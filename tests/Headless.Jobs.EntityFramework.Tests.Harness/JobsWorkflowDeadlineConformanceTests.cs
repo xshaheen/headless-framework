@@ -424,7 +424,11 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         }
     }
 
-    /// <summary>Returns the last non-empty description read before <paramref name="stopToken"/> fired.</summary>
+    /// <summary>Returns the last two non-empty descriptions read before <paramref name="stopToken"/> fired.</summary>
+    /// <remarks>
+    /// Two, because a sample can run in the moment after the hung read is cancelled and before the sampler is stopped.
+    /// It no longer shows the block, so it must not be the only one kept.
+    /// </remarks>
     private async Task<string?> _SampleWhileWaitingAsync(
         IServiceProvider services,
         Guid workflowId,
@@ -432,7 +436,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         CancellationToken stopToken
     )
     {
-        string? last = null;
+        var last = new Queue<string>(capacity: 2);
 
         try
         {
@@ -448,7 +452,12 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
                 // A sample cut off by the stop only reports the cancellation, so it must not replace a complete one.
                 if (!string.IsNullOrEmpty(sample) && !stopToken.IsCancellationRequested)
                 {
-                    last = sample;
+                    if (last.Count == 2)
+                    {
+                        last.Dequeue();
+                    }
+
+                    last.Enqueue(sample);
                 }
 
                 // real-wait: the sampling cadence; the stop token ends it as soon as the wait ends.
@@ -457,7 +466,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         }
         catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { }
 
-        return last;
+        return string.Join("\n[earlier sample above, later below]", last);
     }
 
     private static async Task<string?> _BestEffortAsync(Func<Task<string?>> describe)
@@ -488,50 +497,54 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             .ExecuteAsync(async () =>
             {
                 await db.Database.OpenConnectionAsync(ct);
-                string? description;
-
-                // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
-                await using (
-                    var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadUncommitted, ct)
-                )
+                try
                 {
-                    var instance = await db.Set<JobWorkflowInstanceEntity>()
-                        .AsNoTracking()
-                        .Where(x => x.Id == workflowId)
-                        .Select(x => new
-                        {
-                            x.Status,
-                            x.Revision,
-                            x.DeadlineAt,
-                        })
-                        .FirstOrDefaultAsync(ct);
-                    var completion = await db.Set<TimeJobEntity>()
-                        .AsNoTracking()
-                        .Where(x => x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction)
-                        .Select(x => new
-                        {
-                            x.Status,
-                            LeaseState = x.Lease.State,
-                            x.Lease.Holder,
-                            x.RetryCount,
-                            x.ScheduledAt,
-                            x.UpdatedAt,
-                        })
-                        .FirstOrDefaultAsync(ct);
+                    // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
+                    await using (
+                        var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadUncommitted, ct)
+                    )
+                    {
+                        var instance = await db.Set<JobWorkflowInstanceEntity>()
+                            .AsNoTracking()
+                            .Where(x => x.Id == workflowId)
+                            .Select(x => new
+                            {
+                                x.Status,
+                                x.Revision,
+                                x.DeadlineAt,
+                            })
+                            .FirstOrDefaultAsync(ct);
+                        var completion = await db.Set<TimeJobEntity>()
+                            .AsNoTracking()
+                            .Where(x =>
+                                x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction
+                            )
+                            .Select(x => new
+                            {
+                                x.Status,
+                                LeaseState = x.Lease.State,
+                                x.Lease.Holder,
+                                x.RetryCount,
+                                x.ScheduledAt,
+                                x.UpdatedAt,
+                            })
+                            .FirstOrDefaultAsync(ct);
 
-                    description =
-                        $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
-                        + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
-                        + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
+                        return $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
+                            + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
+                            + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
+                    }
                 }
-
-                // SQL Server keeps a session's isolation level when the pool reuses the connection, so put it back.
-                await using (var restore = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
+                finally
                 {
-                    await restore.CommitAsync(ct);
+                    // SQL Server keeps a session's isolation level when the pool reuses the connection, so put it back.
+                    // A failed or cancelled read must not skip this.
+                    await using var restore = await db.Database.BeginTransactionAsync(
+                        IsolationLevel.ReadCommitted,
+                        CancellationToken.None
+                    );
+                    await restore.CommitAsync(CancellationToken.None);
                 }
-
-                return description;
             });
     }
 

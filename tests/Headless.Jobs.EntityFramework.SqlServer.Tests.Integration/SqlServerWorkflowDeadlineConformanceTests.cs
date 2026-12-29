@@ -34,10 +34,11 @@ public abstract class SqlServerWorkflowDeadlineConformanceTestsBase<TFixture>(TF
         ORDER BY r.session_id;
         """;
 
+    // Distinct rows, so one session holding many key locks cannot crowd the others out of the report.
     // A lock holder that is idle between statements has no request, so the list above cannot show what it last ran.
     private const string _HeldLocksSql = """
         SET LOCK_TIMEOUT 2000;
-        SELECT TOP (50) CONCAT(
+        SELECT DISTINCT TOP (50) CONCAT(
             'spid=', s.session_id, ' session=', s.status, ' openTransactions=', s.open_transaction_count,
             ' object=', OBJECT_NAME(COALESCE(p.object_id,
                 CASE WHEN l.resource_type = 'OBJECT' THEN l.resource_associated_entity_id END)),
@@ -49,7 +50,7 @@ public abstract class SqlServerWorkflowDeadlineConformanceTestsBase<TFixture>(TF
         LEFT JOIN sys.partitions AS p WITH (NOLOCK) ON p.hobt_id = l.resource_associated_entity_id
         WHERE l.resource_database_id = DB_ID() AND l.resource_type <> 'DATABASE' AND l.request_status = 'GRANT'
             AND l.request_mode NOT IN ('S', 'IS', 'Sch-S') AND s.open_transaction_count > 0 AND s.session_id <> @@SPID
-        ORDER BY s.session_id;
+        ORDER BY 1;
         """;
 
     protected override async Task<string?> DiagnoseTimeoutAsync(
