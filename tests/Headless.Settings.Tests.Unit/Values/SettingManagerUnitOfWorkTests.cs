@@ -391,6 +391,48 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         _bus.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(UnitOfWorkState.Completed)]
+    [InlineData(UnitOfWorkState.Failed)]
+    [InlineData(UnitOfWorkState.Completing)]
+    public async Task should_refuse_inactive_unit_when_enlisted_delete_targets_a_read_only_provider(
+        UnitOfWorkState state
+    )
+    {
+        // given
+        _valueProviderManager.Providers.Returns([
+            new FakeReadOnlySettingValueProvider { Name = SettingValueProviderNames.Configuration },
+        ]);
+        _unit.State.Returns(state);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, SettingValueProviderNames.Configuration, "tenant-a", AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_allow_enlisted_delete_targeting_a_read_only_provider_on_active_unit()
+    {
+        // given
+        _valueProviderManager.Providers.Returns([
+            new FakeReadOnlySettingValueProvider { Name = SettingValueProviderNames.Configuration },
+        ]);
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.DeleteAsync(_unit, SettingValueProviderNames.Configuration, "tenant-a", AbortToken);
+
+        // then
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_publish_resolved_provider_key_after_commit_for_enlisted_ambient_write_and_global_delete()
     {

@@ -319,7 +319,7 @@ public static class SetupFeatures
         services.AddOrReplaceFallbackSingleton<ICurrentTenant, NullCurrentTenant, CurrentTenant>();
         services.TryAddTransient<IClientVisibleFeaturesReader, ClientVisibleFeaturesReader>();
 
-        services.AddSingleton<IMethodInvocationFeatureCheckerService, MethodInvocationFeatureCheckerService>();
+        services.TryAddSingleton<IMethodInvocationFeatureCheckerService, MethodInvocationFeatureCheckerService>();
 
         // [RequiresFeature] is authorization data, so this handler is the gate: no HTTP-specific registration
         // exists to forget. A singleton over the singleton IFeatureManager, so a replacement manager must be one too;

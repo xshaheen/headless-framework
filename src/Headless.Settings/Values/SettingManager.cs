@@ -1155,6 +1155,11 @@ internal sealed class SettingManager(
             // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
             var enlistable = providers.OfType<ISettingValueProvider>().Select(_Enlistable).ToList();
 
+            if (enlistable.Count == 0)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting delete");
+            }
+
             foreach (var provider in enlistable)
             {
                 var capturedKey = new CapturedSettingProviderKey();

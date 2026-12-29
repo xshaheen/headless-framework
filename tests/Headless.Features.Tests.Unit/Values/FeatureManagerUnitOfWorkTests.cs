@@ -424,6 +424,42 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         _bus.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(UnitOfWorkState.Completed)]
+    [InlineData(UnitOfWorkState.Failed)]
+    [InlineData(UnitOfWorkState.Completing)]
+    public async Task should_refuse_inactive_unit_when_enlisted_delete_targets_a_read_only_provider(
+        UnitOfWorkState state
+    )
+    {
+        // given
+        _valueProviderManager.ValueProviders.Returns([new ConstantProvider("true")]);
+        _unit.State.Returns(state);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, FeatureValueProviderNames.DefaultValue, "tenant-a", AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_allow_enlisted_delete_targeting_a_read_only_provider_on_active_unit()
+    {
+        // given
+        _valueProviderManager.ValueProviders.Returns([new ConstantProvider("true")]);
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.DeleteAsync(_unit, FeatureValueProviderNames.DefaultValue, "tenant-a", AbortToken);
+
+        // then
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
     private FeatureDefinition _Define(string name)
     {
         var definition = new FeatureDefinition(name);

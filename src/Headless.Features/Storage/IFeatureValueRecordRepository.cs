@@ -36,7 +36,7 @@ public interface IFeatureValueRecordRepository
     /// </summary>
     /// <param name="name">The feature name to look up.</param>
     /// <param name="providerName">The value provider name to filter by, or <see langword="null"/> to include all providers.</param>
-    /// <param name="providerKey">The provider-specific scope key to filter by, or <see langword="null"/> for provider-global values.</param>
+    /// <param name="providerKey">The provider-specific scope key to filter by, or <see langword="null"/> to include all keys.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A list of all matching <see cref="FeatureValueRecord"/> instances.</returns>
     Task<List<FeatureValueRecord>> FindAllAsync(

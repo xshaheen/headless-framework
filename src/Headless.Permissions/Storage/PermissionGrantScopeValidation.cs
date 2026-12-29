@@ -55,24 +55,6 @@ internal static class PermissionGrantScopeValidation
         return ValidateTenantId(tenantId);
     }
 
-    public static string? ValidateNamesAndProviderKeysScope(
-        string providerName,
-        IReadOnlyCollection<string> providerKeys,
-        string? tenantId
-    )
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNull(providerKeys);
-        var validatedTenant = ValidateTenantId(tenantId);
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
-
-        return validatedTenant;
-    }
-
     public static string? ValidatePrefixScope(string providerName, string providerKeyPrefix, string? tenantId)
     {
         Argument.IsPortableKey(providerName);

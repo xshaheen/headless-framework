@@ -37,11 +37,11 @@ public interface IFeatureManager
     /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A <see cref="FeatureValue"/> containing the resolved value and the provider that supplied it.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="feature"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">
-    /// The feature is not defined, the specified provider is not registered, or the provider is read-only
-    /// and <paramref name="fallback"/> is <see langword="false"/>.
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="feature"/> is <see langword="null"/>, or <paramref name="providerName"/> is <see langword="null"/>
+    /// when <paramref name="fallback"/> is <see langword="false"/>.
     /// </exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined.</exception>
     Task<FeatureValue> GetValueAsync(
         Feature feature,
         string? providerName = null,
@@ -72,7 +72,6 @@ public interface IFeatureManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A read-only list of <see cref="FeatureValue"/> instances — one per registered feature.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The specified provider is not registered.</exception>
     Task<IReadOnlyList<FeatureValue>> GetAllAsync(
         string providerName,
         string? providerKey = null,

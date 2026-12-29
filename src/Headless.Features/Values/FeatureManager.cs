@@ -898,32 +898,39 @@ internal sealed class FeatureManager(
                 removedGroups.Add(providerKey, removedNames);
             }
         }
-
-        // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
-        var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
-
-        foreach (var provider in enlistable)
+        else
         {
-            var capturedKey = new CapturedFeatureProviderKey();
-            IReadOnlyList<string> removedNames;
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
 
-            using (CapturedFeatureProviderKey.CaptureInto(capturedKey))
+            if (enlistable.Count == 0)
             {
-                removedNames = await provider
-                    .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
-                    .ConfigureAwait(false);
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature delete");
             }
 
-            if (removedNames.Count > 0)
+            foreach (var provider in enlistable)
             {
-                var effectiveKey = await _ResolveEffectiveKeyAsync(
-                        provider,
-                        providerKey,
-                        capturedKey,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                removedGroups.Add(effectiveKey, removedNames);
+                var capturedKey = new CapturedFeatureProviderKey();
+                IReadOnlyList<string> removedNames;
+
+                using (CapturedFeatureProviderKey.CaptureInto(capturedKey))
+                {
+                    removedNames = await provider
+                        .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (removedNames.Count > 0)
+                {
+                    var effectiveKey = await _ResolveEffectiveKeyAsync(
+                            provider,
+                            providerKey,
+                            capturedKey,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    removedGroups.Add(effectiveKey, removedNames);
+                }
             }
         }
 

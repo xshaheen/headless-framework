@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Context;
 
 namespace Headless.Permissions.Testing;
@@ -35,8 +36,21 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(permissions);
+        Argument.IsNotNull(currentUser);
+
+        if (permissions.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyList<GrantedPermissionResult>>([]);
+        }
+
         return Task.FromResult<IReadOnlyList<GrantedPermissionResult>>(
-            permissions.Select(x => new GrantedPermissionResult(x.Name, isGranted: true)).ToList()
+            Argument
+                .HasNoNulls(permissions)
+                .Select(x => x.Name)
+                .Distinct(StringComparer.Ordinal)
+                .Select(name => new GrantedPermissionResult(name, isGranted: true))
+                .ToList()
         );
     }
 
