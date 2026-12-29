@@ -25,6 +25,8 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
 {
     private const int _ConcurrentUnits = 10;
     private const int _InjectedTransientErrorNumber = 50001;
+    private const int _DeadlockVictimErrorNumber = 1205;
+    private const int _MaxRetryCount = 15;
 
     [Fact]
     public async Task should_commit_pooled_ef_and_raw_sql_enlistment_atomically_across_retries_with_zero_leaked_transactions()
@@ -48,8 +50,10 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
             builder.Services.AddFeatureDefinitionProvider<SinglePoolFeatureDefinitionProvider>();
             builder.Services.AddHeadlessDbContextPool<SinglePoolDomainDbContext>(options =>
                 options.UseSqlServer(connectionString, static sql =>
+                    // Headroom for SQL Server 1205 key-range deadlocks during concurrent first-time scope inserts
+                    // alongside the injected 50001 fault.
                     sql.EnableRetryOnFailure(
-                        maxRetryCount: 3,
+                        maxRetryCount: _MaxRetryCount,
                         maxRetryDelay: TimeSpan.FromMilliseconds(50),
                         errorNumbersToAdd: [_InjectedTransientErrorNumber]
                     )
@@ -82,6 +86,8 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
 
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
                 var attempts = new int[_ConcurrentUnits];
+                var faultInjected = new int[_ConcurrentUnits];
+                var deadlockRetries = new int[_ConcurrentUnits];
 
                 await Task.WhenAll(
                     Enumerable
@@ -101,78 +107,112 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
                                 db,
                                 async (unit, ct) =>
                                 {
-                                    var attempt = Interlocked.Increment(ref attempts[index]);
-                                    var efConnection = (SqlConnection)db.Database.GetDbConnection();
-                                    var resource = (IRelationalUnitOfWorkResource)unit.Resource!;
-                                    var uowConnection = (SqlConnection)resource.Connection;
-                                    var uowTransaction = (SqlTransaction)resource.Transaction;
+                                    Interlocked.Increment(ref attempts[index]);
 
-                                    var efSpid = await _SessionIdAsync(efConnection, uowTransaction, ct);
-                                    var uowSpid = await _SessionIdAsync(uowConnection, uowTransaction, ct);
-                                    uowSpid
-                                        .Should()
-                                        .Be(efSpid, "EF and enlisted raw SQL must share one SQL Server session");
-
-                                    if (attempt == 1)
+                                    try
                                     {
-                                        db.Items.Add(new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a1Code });
+                                        var efConnection = (SqlConnection)db.Database.GetDbConnection();
+                                        var resource = (IRelationalUnitOfWorkResource)unit.Resource!;
+                                        var uowConnection = (SqlConnection)resource.Connection;
+                                        var uowTransaction = (SqlTransaction)resource.Transaction;
+
+                                        var efSpid = await _SessionIdAsync(efConnection, uowTransaction, ct);
+                                        var uowSpid = await _SessionIdAsync(uowConnection, uowTransaction, ct);
+                                        uowSpid
+                                            .Should()
+                                            .Be(efSpid, "EF and enlisted raw SQL must share one SQL Server session");
+
+                                        if (Volatile.Read(ref faultInjected[index]) == 0)
+                                        {
+                                            db.Items.Add(
+                                                new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a1Code }
+                                            );
+                                            await db.SaveChangesAsync(ct);
+                                            await unit.Settings.SetForTenantAsync(
+                                                SinglePoolSettingDefinitionProvider.MarkerSetting,
+                                                $"v1-{index}",
+                                                tenantId,
+                                                cancellationToken: ct
+                                            );
+                                            await unit.Permissions.GrantToRoleAsync(
+                                                SinglePoolPermissionDefinitionProvider.MarkerPermission,
+                                                a1Role,
+                                                ct
+                                            );
+                                            await unit.Features.SetForTenantAsync(
+                                                SinglePoolFeatureDefinitionProvider.MarkerFeature,
+                                                $"f1-{index}",
+                                                tenantId,
+                                                cancellationToken: ct
+                                            );
+
+                                            await using var fault = new SqlCommand(
+                                                $"THROW {_InjectedTransientErrorNumber}, 'injected transient retry', 1;",
+                                                uowConnection,
+                                                uowTransaction
+                                            );
+
+                                            try
+                                            {
+                                                await fault.ExecuteNonQueryAsync(ct);
+                                            }
+                                            catch (SqlException ex) when (ex.Number == _InjectedTransientErrorNumber)
+                                            {
+                                                Interlocked.Increment(ref faultInjected[index]);
+                                                throw;
+                                            }
+                                        }
+
+                                        (await db.Items.AsNoTracking().AnyAsync(x => x.Code == a1Code, ct))
+                                            .Should()
+                                            .BeFalse(
+                                                "the fault-injected attempt must have rolled back cleanly before retrying"
+                                            );
+
+                                        db.Items.Add(new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a2Code });
                                         await db.SaveChangesAsync(ct);
                                         await unit.Settings.SetForTenantAsync(
                                             SinglePoolSettingDefinitionProvider.MarkerSetting,
-                                            $"v1-{index}",
+                                            $"v2-{index}",
                                             tenantId,
                                             cancellationToken: ct
                                         );
                                         await unit.Permissions.GrantToRoleAsync(
                                             SinglePoolPermissionDefinitionProvider.MarkerPermission,
-                                            a1Role,
+                                            a2Role,
                                             ct
                                         );
                                         await unit.Features.SetForTenantAsync(
                                             SinglePoolFeatureDefinitionProvider.MarkerFeature,
-                                            $"f1-{index}",
+                                            $"f2-{index}",
                                             tenantId,
                                             cancellationToken: ct
                                         );
-
-                                        await using var fault = new SqlCommand(
-                                            $"THROW {_InjectedTransientErrorNumber}, 'injected transient retry', 1;",
-                                            uowConnection,
-                                            uowTransaction
-                                        );
-                                        await fault.ExecuteNonQueryAsync(ct);
                                     }
-
-                                    (await db.Items.AsNoTracking().AnyAsync(x => x.Code == a1Code, ct))
-                                        .Should()
-                                        .BeFalse("attempt 1 must have rolled back cleanly before attempt 2");
-
-                                    db.Items.Add(new SinglePoolDomainItem { Id = Guid.NewGuid(), Code = a2Code });
-                                    await db.SaveChangesAsync(ct);
-                                    await unit.Settings.SetForTenantAsync(
-                                        SinglePoolSettingDefinitionProvider.MarkerSetting,
-                                        $"v2-{index}",
-                                        tenantId,
-                                        cancellationToken: ct
-                                    );
-                                    await unit.Permissions.GrantToRoleAsync(
-                                        SinglePoolPermissionDefinitionProvider.MarkerPermission,
-                                        a2Role,
-                                        ct
-                                    );
-                                    await unit.Features.SetForTenantAsync(
-                                        SinglePoolFeatureDefinitionProvider.MarkerFeature,
-                                        $"f2-{index}",
-                                        tenantId,
-                                        cancellationToken: ct
-                                    );
+                                    catch (Exception ex) when (_IsDeadlockVictim(ex))
+                                    {
+                                        Interlocked.Increment(ref deadlockRetries[index]);
+                                        throw;
+                                    }
                                 },
                                 AbortToken
                             );
                         })
                 );
 
-                attempts.Should().OnlyContain(static count => count == 2);
+                // Concurrent first-time scope inserts on SQL Server can trigger transient 1205 deadlock retries in
+                // addition to the injected 50001 fault; any other retry cause still fails the exact attempt count.
+                for (var i = 0; i < _ConcurrentUnits; i++)
+                {
+                    faultInjected[i].Should().Be(1);
+                    attempts[i]
+                        .Should()
+                        .Be(
+                            2 + deadlockRetries[i],
+                            "unit {0} should only retry for the injected fault and SQL Server 1205 deadlocks",
+                            i
+                        );
+                }
 
                 await using (var verifyScope = host.Services.CreateAsyncScope())
                 {
@@ -279,5 +319,31 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
         await using var command = new SqlCommand("SELECT @@SPID;", connection, transaction);
 
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+    }
+
+    private static bool _IsDeadlockVictim(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is not SqlException sqlException)
+            {
+                continue;
+            }
+
+            if (sqlException.Number == _DeadlockVictimErrorNumber)
+            {
+                return true;
+            }
+
+            for (var i = 0; i < sqlException.Errors.Count; i++)
+            {
+                if (sqlException.Errors[i].Number == _DeadlockVictimErrorNumber)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }
