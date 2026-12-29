@@ -92,7 +92,7 @@ public sealed class SqliteTimeJobUpdateTests(SqliteJobsCoordinationFixture fixtu
     {
         var ct = AbortToken;
         // Sub-millisecond ticks on the host clock mirror normal TimeProvider.GetUtcNow() precision on AddAsync.
-        var clockAheadBySubMillisecond = (await Fixture.ReadStoreUtcNowAsync(ct)).AddSeconds(5).AddTicks(4567);
+        var clockAheadBySubMillisecond = (await Fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(10).AddTicks(4567);
         await using var host = await Fixture.StartHostAsync(
             "node-sqlite-same-ms",
             timeProvider: new FrozenNodeClock(clockAheadBySubMillisecond),
@@ -101,13 +101,12 @@ public sealed class SqliteTimeJobUpdateTests(SqliteJobsCoordinationFixture fixtu
         var manager = host.TimeJobs;
         var persistence = host.Persistence;
 
-        var dueNow = await Fixture.ReadStoreUtcNowAsync(ct);
         var added = await manager.AddAsync(
             new TimeJobEntity
             {
                 Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
                 Description = "before edit",
-                ScheduledAt = dueNow,
+                ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
             },
             ct
         );
@@ -119,6 +118,7 @@ public sealed class SqliteTimeJobUpdateTests(SqliteJobsCoordinationFixture fixtu
             .Subject;
         var copy = (await persistence.GetTimeJobByIdAsync(jobId, ct))!;
         copy.Description = "after edit";
+        copy.ScheduledAt = await Fixture.ReadStoreUtcNowAsync(ct);
 
         var updated = await manager.UpdateAsync(copy, ct);
         updated.IsSucceeded.Should().BeTrue(updated.Exception?.ToString());
