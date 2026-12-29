@@ -428,6 +428,26 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("public sealed class DynamicHandler : IDomainEventHandler<dynamic> { @dynamic }")]
+    [InlineData(
+        "public sealed class DynamicHandler(IDomainEventHandler<dynamic> inner) : IDomainEventHandler<dynamic> { @dynamic }"
+    )]
+    public void should_report_ha017_for_dynamic_domain_event_handler(string declaration)
+    {
+        var driver = _Run(declaration, out var compilation);
+
+        _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA017 DynamicHandler:");
+        _Registered(driver).Should().Equal(_ValidCall);
+        compilation
+            .Where(d =>
+                d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     /// <summary>Compiles a source in which <c>@Event</c> stands for the method that handles the event.</summary>
     private static GeneratorDriver _Run(
         string declaration,

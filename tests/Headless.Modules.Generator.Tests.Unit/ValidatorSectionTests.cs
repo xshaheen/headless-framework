@@ -156,6 +156,10 @@ public sealed partial class ValidatorSectionTests : TestBase
     [InlineData("services.AddScoped<IValidator<Place>>(_ => { V made = new(\"EGP\"); return made; });")]
     [InlineData("var made = new V(\"EGP\"); services.AddSingleton<IValidator<Place>>(sp => { _ = sp; return made; });")]
     [InlineData("services.AddScoped<IValidator<Place>>(sp => { V made; made = new V(\"EGP\"); return made; });")]
+    [InlineData("services.AddScoped<IValidator<Place>>(sp => { V made; made = new(\"EGP\"); return made; });")]
+    [InlineData(
+        "services.AddScoped<IValidator<Place>>(sp => { IValidator<Place>? made = null; if (sp is not null) made = new V(\"EGP\"); return made!; });"
+    )]
     [InlineData(
         "services.AddScoped<IValidator<Place>>(sp => { IValidator<Place> made; made = new V(\"EGP\"); return made; });"
     )]

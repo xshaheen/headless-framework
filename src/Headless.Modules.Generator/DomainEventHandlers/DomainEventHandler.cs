@@ -102,7 +102,7 @@ internal sealed record DomainEventHandler(
             return DomainEventHandlerKind.Struct;
         }
 
-        return payload.IsAbstract || payload.SpecialType is SpecialType.System_Object
+        return payload.IsAbstract || payload is { SpecialType: SpecialType.System_Object } or IDynamicTypeSymbol
             ? DomainEventHandlerKind.AbstractEvent
             : null;
     }

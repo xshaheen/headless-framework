@@ -141,7 +141,7 @@ internal static class MiddlewareParser
             priority,
             RoleTypeNames.Of(middlewareType),
             middlewareType.ToDisplayString(),
-            _GetMetadataName(middlewareType),
+            _GetMetadataName(compilation, middlewareType),
             middlewareType.TypeKind is TypeKind.Class
                 && !middlewareType.IsAbstract
                 && SymbolEqualityComparer.Default.Equals(middlewareType.ContainingAssembly, compilation.Assembly),
@@ -223,12 +223,12 @@ internal static class MiddlewareParser
         return syntaxReference?.SyntaxTree.GetLocation(syntaxReference.Span);
     }
 
-    private static string _GetMetadataName(INamedTypeSymbol symbol)
+    private static string _GetMetadataName(Compilation compilation, INamedTypeSymbol symbol)
     {
         var names = new Stack<string>();
         for (var current = symbol; current is not null; current = current.ContainingType)
         {
-            names.Push(_GetMetadataSegment(current));
+            names.Push(_GetMetadataSegment(compilation, current));
         }
 
         var namespaceName = symbol.ContainingNamespace.IsGlobalNamespace
@@ -239,22 +239,24 @@ internal static class MiddlewareParser
             : $"{namespaceName}.{string.Join("+", names)}";
     }
 
-    private static string _GetMetadataSegment(INamedTypeSymbol symbol)
+    private static string _GetMetadataSegment(Compilation compilation, INamedTypeSymbol symbol)
     {
         if (symbol.TypeArguments.Length == 0)
         {
             return symbol.MetadataName;
         }
 
-        return $"{symbol.MetadataName}[{string.Join(",", symbol.TypeArguments.Select(_GetTypeIdentity))}]";
+        return $"{symbol.MetadataName}[{string.Join(",", symbol.TypeArguments.Select(argument => _GetTypeIdentity(compilation, argument)))}]";
     }
 
-    private static string _GetTypeIdentity(ITypeSymbol symbol) =>
+    private static string _GetTypeIdentity(Compilation compilation, ITypeSymbol symbol) =>
         symbol switch
         {
-            INamedTypeSymbol namedType => $"{namedType.ContainingAssembly.Name}:{_GetMetadataName(namedType)}",
+            IDynamicTypeSymbol => _GetTypeIdentity(compilation, compilation.GetSpecialType(SpecialType.System_Object)),
+            INamedTypeSymbol namedType =>
+                $"{namedType.ContainingAssembly.Name}:{_GetMetadataName(compilation, namedType)}",
             IArrayTypeSymbol arrayType =>
-                $"{_GetTypeIdentity(arrayType.ElementType)}[{new string(',', arrayType.Rank - 1)}]",
+                $"{_GetTypeIdentity(compilation, arrayType.ElementType)}[{new string(',', arrayType.Rank - 1)}]",
             _ => RoleTypeNames.Of(symbol),
         };
 }

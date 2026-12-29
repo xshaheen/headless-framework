@@ -1203,6 +1203,55 @@ public sealed partial class JobSectionTests
             .Equal("global::Shop.GenericExecuteMiddleware<global::System.Collections.Generic.List<object>>");
     }
 
+    [Fact]
+    public void should_report_hf015_when_generic_middleware_duplicates_dynamic_and_object_type_arguments()
+    {
+        var driver = JobGeneratorTestHelper.Run(
+            """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            [assembly: JobExecuteMiddleware<Shop.GenericExecuteMiddleware<List<dynamic>>>]
+            [assembly: JobExecuteMiddleware<Shop.GenericExecuteMiddleware<List<object>>>]
+
+            namespace Shop;
+
+            public sealed class GenericExecuteMiddleware<T> : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(
+                    JobExecuteContext context,
+                    JobExecuteNext next,
+                    CancellationToken cancellationToken
+                ) => next(cancellationToken);
+            }
+
+            [Job("shop.dynamic-dup")]
+            public sealed class DynamicDupJob : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            }
+            """,
+            out var diagnostics
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle(diagnostic => string.Equals(diagnostic.Id, "HF015", StringComparison.Ordinal));
+        diagnostics
+            .Where(d =>
+                d.Severity == DiagnosticSeverity.Error
+                && d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) is true
+            )
+            .Should()
+            .BeEmpty();
+        _MiddlewareClassRegistrations(driver)
+            .Should()
+            .Equal("global::Shop.GenericExecuteMiddleware<global::System.Collections.Generic.List<object>>");
+    }
+
     [Theory]
     [InlineData(
         "file sealed record SyncArgs; [Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncArgs> { ValueTask IJob<SyncArgs>.ExecuteAsync(JobContext<SyncArgs> c, CancellationToken t) => default; }",
