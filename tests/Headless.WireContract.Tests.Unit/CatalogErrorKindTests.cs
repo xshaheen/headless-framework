@@ -43,6 +43,7 @@ public sealed class CatalogErrorKindTests : TestBase
             "g:invalid_parameter_value",
             "g:tabular_byte_limit_exceeded",
             "g:tabular_column_limit_exceeded",
+            "g:tabular_formula_error",
             "g:tabular_import_handler_not_found",
             "g:tabular_invalid_archive",
             "g:tabular_invalid_encoding",
