@@ -431,4 +431,61 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
             (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_accept_and_serve_l1_direct_writes_after_clock_ahead_peer_flush_or_clear(bool flushAll)
+    {
+        // given — peer invalidation arrives with a timestamp 30s ahead of this node's local clock
+        var (cache, l1, _, _) = CreateCache();
+        var futureTimestamp = FakeTime.GetUtcNow() + TimeSpan.FromSeconds(30);
+        await cache.HandleInvalidationAsync(
+            new CacheInvalidationMessage
+            {
+                InstanceId = "clock-ahead-peer",
+                FlushAll = flushAll,
+                Clear = !flushAll,
+                Timestamp = futureTimestamp,
+            },
+            AbortToken
+        );
+
+        var ttl = TimeSpan.FromMinutes(5);
+
+        // when / then — direct L1 writes succeed and stay readable on the lagging node
+        (await l1.UpsertAsync("upsert", "v1", ttl, AbortToken)).Should().BeTrue();
+        (await l1.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1");
+
+        (
+            await l1.UpsertAllAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["upsert-all"] = "v2" },
+                ttl,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        (await l1.GetAsync<string>("upsert-all", AbortToken)).Value.Should().Be("v2");
+
+        (await l1.TryInsertAsync("try-insert", "v3", ttl, AbortToken)).Should().BeTrue();
+        (await l1.GetAsync<string>("try-insert", AbortToken)).Value.Should().Be("v3");
+
+        (
+            await l1.TryInsertAllAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["try-insert-all"] = "v4" },
+                ttl,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        (await l1.GetAsync<string>("try-insert-all", AbortToken)).Value.Should().Be("v4");
+
+        (await l1.TryReplaceAsync("upsert", "v1-replaced", ttl, AbortToken)).Should().BeTrue();
+        (await l1.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1-replaced");
+
+        (await l1.TryReplaceIfEqualAsync("upsert", "v1-replaced", "v1-cas", ttl, AbortToken)).Should().BeTrue();
+        (await l1.GetAsync<string>("upsert", AbortToken)).Value.Should().Be("v1-cas");
+    }
 }

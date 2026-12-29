@@ -183,7 +183,8 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Clear, CacheInvalidationDirection.Receive);
-            await _ApplyClearAsync(message.Timestamp ?? _timeProvider.GetUtcNow()).ConfigureAwait(false);
+            await _ApplyClearAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), isPeerInvalidation: true)
+                .ConfigureAwait(false);
 
             return;
         }
@@ -332,9 +333,12 @@ public sealed partial class HybridCache(
     /// Applies a clear to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. Both tiers keep their
     /// fail-safe reserves, unlike a flush.
     /// </summary>
-    private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt)
+    private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt, bool isPeerInvalidation = false)
     {
-        _BumpClearOrFlushGeneration();
+        if (isPeerInvalidation)
+        {
+            _RecordPeerClearTimestamp(invalidatedAt);
+        }
 
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
         {
@@ -343,6 +347,14 @@ public sealed partial class HybridCache(
 
         if (LocalCache is ISeedableTagMarkerCache l1Markers)
         {
+            // A local ClearAsync always postdates earlier local writes, so bump the clear/flush generation. A peer
+            // Clear may arrive delayed with an older timestamp than newer pending recovery writes, so it is ordered
+            // by timestamp via RecoveryQueue.OnIncomingInvalidation and the seeded L1/L2 clear markers instead.
+            if (!isPeerInvalidation)
+            {
+                _BumpClearOrFlushGeneration();
+            }
+
             // Bump the global L1 fill-ordering generation so an in-flight read from a non-IFactoryCacheStore L2
             // (which has no birth-time metadata) drops its pre-clear fill instead of re-seeding L1 post-clear.
             _ = _L1ForAll();
@@ -350,6 +362,7 @@ public sealed partial class HybridCache(
         }
         else
         {
+            _BumpClearOrFlushGeneration();
             await _L1ForAll().ClearAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }

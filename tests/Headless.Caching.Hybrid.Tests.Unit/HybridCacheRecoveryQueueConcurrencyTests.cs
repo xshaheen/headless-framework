@@ -185,6 +185,70 @@ public sealed class HybridCacheRecoveryQueueConcurrencyTests : TestBase
         logs.Entries.Should().NotContain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error);
     }
 
+    [Fact]
+    public async Task should_not_drop_preserved_item_as_obsolete_when_process_runs_during_flush_preserving_pending()
+    {
+        // given — a queued SetEntry whose L1 presence is cleared by flushL1 and then restored by RestoreToL1
+        using var queue = _CreateQueue();
+        var l1Present = true;
+        var replayed = false;
+        var flushClearedL1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFlush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        ValueTask<bool> isCurrent(CancellationToken _) => new(Volatile.Read(ref l1Present));
+
+        queue.Enqueue(
+            "k",
+            HybridCacheRecoveryKind.SetEntry,
+            _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5),
+            async ct =>
+            {
+                if (!await isCurrent(ct))
+                {
+                    return HybridCacheRecoveryReplayOutcome.Obsolete;
+                }
+
+                replayed = true;
+                return HybridCacheRecoveryReplayOutcome.Replayed;
+            },
+            isCurrent: isCurrent,
+            restoreToL1: _ =>
+            {
+                Volatile.Write(ref l1Present, true);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        // when — FlushPreservingPendingAsync clears L1 and pauses before RestoreToL1, while ProcessAsync ticks
+        var flushTask = queue
+            .FlushPreservingPendingAsync(
+                async ct =>
+                {
+                    Volatile.Write(ref l1Present, false);
+                    flushClearedL1.TrySetResult();
+                    await releaseFlush.Task.WaitAsync(ct);
+                },
+                AbortToken
+            )
+            .AsTask();
+
+        await flushClearedL1.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        var processTask = queue.ProcessAsync(AbortToken);
+        await Task.Yield();
+        releaseFlush.TrySetResult();
+
+        await flushTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await processTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then — ProcessAsync must not observe the mid-flush empty L1 and drop the preserved item as obsolete
+        replayed
+            .Should()
+            .BeTrue("ProcessAsync must serialize with FlushPreservingPendingAsync so preserved items replay");
+        Volatile.Read(ref l1Present).Should().BeTrue();
+        queue.Count.Should().Be(0);
+    }
+
     private HybridCacheRecoveryQueue _CreateQueue()
     {
         return new(

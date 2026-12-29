@@ -585,6 +585,202 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
             inner.FlushAsync(cancellationToken);
     }
 
+    private sealed class MutableBox
+    {
+        public int Value { get; set; }
+    }
+
+    [Fact]
+    public async Task should_evict_overtaken_framed_l1_fill_under_clone_values_for_reference_equality_type()
+    {
+        // given — CloneValues=true with a reference-equality DTO; peer invalidation fires during L1 fill
+        var key = Faker.Random.AlphaNumeric(10);
+        HybridCache? cache = null;
+        var invalidated = false;
+        using var l1 = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                CloneValues = true,
+                SizeCalculator = _ =>
+                {
+                    if (!invalidated && cache is not null)
+                    {
+                        invalidated = true;
+                        cache
+                            .HandleInvalidationAsync(
+                                new CacheInvalidationMessage { InstanceId = "peer", Key = key },
+                                AbortToken
+                            )
+                            .AsTask()
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+
+                    return 1;
+                },
+            }
+        );
+        using var l2 = new GatedRemoteCache(_timeProvider);
+        await l2.UpsertAsync(key, new MutableBox { Value = 1 }, TimeSpan.FromMinutes(5), AbortToken);
+        await using var hybrid = _CreateCache(l1, l2);
+        cache = hybrid;
+
+        // when — cold read fills L1 while peer invalidation overtakes it mid-write
+        var read = await hybrid.GetAsync<MutableBox>(key, AbortToken);
+
+        // then — the overtaken fill must be evicted from L1 despite CloneValues cloning on read-back
+        invalidated.Should().BeTrue();
+        read.Value!.Value.Should().Be(1);
+        (await l1.GetAsync<MutableBox>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_evict_overtaken_plain_l1_fill_under_clone_values_for_reference_equality_type()
+    {
+        // given — plain IRemoteCache (non-IFactoryCacheStore) and CloneValues=true with a reference-equality DTO
+        var key = Faker.Random.AlphaNumeric(10);
+        HybridCache? cache = null;
+        var invalidated = false;
+        using var l1 = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                CloneValues = true,
+                SizeCalculator = _ =>
+                {
+                    if (!invalidated && cache is not null)
+                    {
+                        invalidated = true;
+                        cache
+                            .HandleInvalidationAsync(
+                                new CacheInvalidationMessage { InstanceId = "peer", Key = key },
+                                AbortToken
+                            )
+                            .AsTask()
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+
+                    return 1;
+                },
+            }
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<MutableBox>(key, Arg.Any<CancellationToken>())
+            .Returns(
+                new ValueTask<CacheValueWithExpiration<MutableBox>>(
+                    new CacheValueWithExpiration<MutableBox>(
+                        new CacheValue<MutableBox>(new MutableBox { Value = 1 }, hasValue: true),
+                        TimeSpan.FromMinutes(5)
+                    )
+                )
+            );
+        await using var hybrid = _CreateCache(l1, l2);
+        cache = hybrid;
+
+        // when
+        var read = await hybrid.GetAsync<MutableBox>(key, AbortToken);
+
+        // then — overtaken plain fill must be evicted from L1
+        invalidated.Should().BeTrue();
+        read.Value!.Value.Should().Be(1);
+        (await l1.GetAsync<MutableBox>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_preserve_newer_concurrent_write_over_overtaken_l1_fill_under_clone_values()
+    {
+        // given — a newer write lands right after the stale fill commits to L1
+        var key = Faker.Random.AlphaNumeric(10);
+        using var innerL1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
+        var l1 = new PostSetHookInMemoryCache(innerL1);
+        using var l2 = new GatedRemoteCache(_timeProvider);
+        await l2.UpsertAsync(key, new MutableBox { Value = 1 }, TimeSpan.FromMinutes(5), AbortToken);
+        await using var hybrid = _CreateCache(l1, l2);
+
+        var replaced = false;
+        l1.AfterSetEntry = async hookKey =>
+        {
+            if (replaced || !string.Equals(hookKey, key, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            replaced = true;
+            await hybrid.UpsertAsync(key, new MutableBox { Value = 2 }, TimeSpan.FromMinutes(5), AbortToken);
+        };
+
+        // when
+        _ = await hybrid.GetAsync<MutableBox>(key, AbortToken);
+
+        // then — rollback of the overtaken fill must keep the newer concurrent write intact
+        replaced.Should().BeTrue();
+        (await innerL1.GetAsync<MutableBox>(key, AbortToken)).Value!.Value.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_queue_degraded_scalar_upsert_under_clone_values_when_unrelated_l1_generation_moves()
+    {
+        // given — CloneValues=true L1 with an unrelated global L1 generation bump during degraded scalar UpsertAsync
+        var key = Faker.Random.AlphaNumeric(10);
+        HybridCache? cache = null;
+        var bumped = false;
+        using var l1 = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                CloneValues = true,
+                SizeCalculator = _ =>
+                {
+                    if (!bumped && cache is not null)
+                    {
+                        bumped = true;
+                        // Bumps global L1 generation without touching `key`.
+                        cache
+                            .HandleInvalidationAsync(
+                                new CacheInvalidationMessage { InstanceId = "peer", Keys = ["other-key"] },
+                                AbortToken
+                            )
+                            .AsTask()
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+
+                    return 1;
+                },
+            }
+        );
+        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
+        using var l2 = new TogglableRemoteCache(l2Inner);
+        var publisher = Substitute.For<IHybridCacheBackplane>();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+        await using var hybrid = new HybridCache(
+            l1,
+            l2,
+            publisher,
+            new HybridCacheOptions { InstanceId = "this-node", EnableAutoRecovery = true },
+            timeProvider: _timeProvider
+        );
+        cache = hybrid;
+
+        // when — degraded scalar upsert writes a reference-equality DTO to L1
+        l2.FailWrites = true;
+        var updated = await hybrid.UpsertAsync(key, new MutableBox { Value = 42 }, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then — write must still be queued and replay to L2 upon recovery
+        bumped.Should().BeTrue();
+        updated.Should().BeTrue();
+        hybrid.RecoveryQueue!.Contains(key).Should().BeTrue();
+
+        l2.FailWrites = false;
+        _timeProvider.Advance(TimeSpan.FromSeconds(5));
+        await hybrid.RecoveryQueue.ProcessAsync(AbortToken);
+        (await l2Inner.GetAsync<MutableBox>(key, AbortToken)).Value!.Value.Should().Be(42);
+    }
+
     private HybridCache _CreateCache(IInMemoryCache l1, IRemoteCache l2)
     {
         var publisher = Substitute.For<IHybridCacheBackplane>();

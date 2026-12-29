@@ -72,6 +72,46 @@ public sealed partial class HybridCache
         var subscriptionGapFlushGeneration = _CaptureSubscriptionGapFlushGeneration();
         var resolvedWriteGeneration = writeGeneration ?? RecoveryQueue.NextWriteGeneration();
         var writtenAt = _timeProvider.GetUtcNow();
+
+        if (LocalCache is IStampedCacheStore stampedStore)
+        {
+            _ = _L1For(key, out var stampedGeneration);
+            var (stampedCommitted, stampedConcurrencyStamp, stampedPhysicalExpiresAt, stampedCreatedAt) =
+                await stampedStore
+                    .UpsertWithStampAsync(key, value, expiration, cancellationToken)
+                    .ConfigureAwait(false);
+
+            if (!stampedCommitted)
+            {
+                return new ScalarUpsertSnapshot(
+                    writtenAt,
+                    stampedGeneration,
+                    resolvedWriteGeneration,
+                    ConcurrencyStamp: null,
+                    PhysicalExpiresAt: null,
+                    StoredInL1: false,
+                    clearOrFlushGeneration,
+                    subscriptionGapFlushGeneration
+                );
+            }
+
+            if (stampedCreatedAt is { } createdAtFromStore)
+            {
+                writtenAt = new DateTimeOffset(createdAtFromStore, TimeSpan.Zero);
+            }
+
+            return new ScalarUpsertSnapshot(
+                writtenAt,
+                stampedGeneration,
+                resolvedWriteGeneration,
+                stampedConcurrencyStamp,
+                stampedPhysicalExpiresAt,
+                StoredInL1: true,
+                clearOrFlushGeneration,
+                subscriptionGapFlushGeneration
+            );
+        }
+
         var committed = await _L1For(key, out var generation)
             .UpsertAsync(key, value, expiration, cancellationToken)
             .ConfigureAwait(false);
@@ -236,7 +276,7 @@ public sealed partial class HybridCache
     {
         return async ct =>
         {
-            if (_CaptureClearOrFlushGeneration() != clearOrFlushGeneration)
+            if (_CaptureClearOrFlushGeneration() != clearOrFlushGeneration || _IsBeforePeerClear(writtenAt))
             {
                 return false;
             }
@@ -361,7 +401,7 @@ public sealed partial class HybridCache
                         CreatedAt = restoredCreatedAt,
                     };
 
-                    var (committed, physicalStamp) = await _SetLocalEntryAsync(
+                    var (committed, physicalStamp, restoredStamp) = await _SetLocalEntryAsync(
                             l1Store,
                             key,
                             l1Entry,
@@ -372,8 +412,8 @@ public sealed partial class HybridCache
 
                     if (committed)
                     {
-                        var refreshedStamp = await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key)
-                            .ConfigureAwait(false);
+                        var refreshedStamp = restoredStamp
+                            ?? await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key).ConfigureAwait(false);
                         stampBox!.Update(refreshedStamp, physicalStamp);
                     }
                 }
@@ -419,11 +459,6 @@ public sealed partial class HybridCache
                 deadline,
                 async ct =>
                 {
-                    if (!await isCurrent(ct).ConfigureAwait(false))
-                    {
-                        return HybridCacheRecoveryReplayOutcome.Obsolete;
-                    }
-
                     var now = _timeProvider.GetUtcNow();
                     if (expiration.HasValue && deadline <= now)
                     {
@@ -489,17 +524,57 @@ public sealed partial class HybridCache
         return (await LocalCache.GetAsync<T>(key, CancellationToken.None).ConfigureAwait(false)).HasValue;
     }
 
-    private void _QueueSetEntryRecovery<T>(
+    private async ValueTask _QueueFramedWriteRecoveryAsync<T>(
         string key,
         CacheStoreEntryWrite<T> entry,
         DateTime? l1PhysicalStamp,
         string? l1ConcurrencyStamp,
+        (long Global, long Key) l1Generation,
+        long clearOrFlushGeneration,
+        long subscriptionGapFlushGeneration,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
+    )
+    {
+        // A non-positive Duration stamps expiry at or before writeTimestamp and evicts the key across every provider.
+        // Queue it as a Remove recovery item rather than an already-expired SetEntry that the queue would drop.
+        var effectiveExpiry = entry.SlidingExpiration is null ? entry.PhysicalExpiresAt : entry.LogicalExpiresAt;
+        if (!entry.IsRestamp && effectiveExpiry <= writeTimestamp.UtcDateTime)
+        {
+            _QueueRemoveRecovery(key, writeGeneration, writeTimestamp);
+            return;
+        }
+
+        await _QueueSetEntryRecoveryAsync(
+                key,
+                entry with
+                {
+                    ExpectedConcurrencyStamp = null,
+                },
+                l1PhysicalStamp,
+                l1ConcurrencyStamp,
+                l1Generation,
+                clearOrFlushGeneration,
+                subscriptionGapFlushGeneration,
+                writeGeneration,
+                writeTimestamp
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask _QueueSetEntryRecoveryAsync<T>(
+        string key,
+        CacheStoreEntryWrite<T> entry,
+        DateTime? l1PhysicalStamp,
+        string? l1ConcurrencyStamp,
+        (long Global, long Key) l1Generation,
+        long clearOrFlushGeneration,
+        long subscriptionGapFlushGeneration,
         long? writeGeneration,
         DateTimeOffset writeTimestamp
     )
     {
         var queue = RecoveryQueue!;
-        var clearOrFlushGeneration = _CaptureClearOrFlushGeneration();
         var storedInL1 =
             !entry.SkipMemoryCacheWrite && (LocalCache is not IFactoryCacheStore || l1PhysicalStamp.HasValue);
 
@@ -536,7 +611,7 @@ public sealed partial class HybridCache
                         Tags = entry.Tags,
                     };
 
-                    var (committed, physicalStamp) = await _SetLocalEntryAsync(
+                    var (committed, physicalStamp, restoredStamp) = await _SetLocalEntryAsync(
                             l1Store,
                             key,
                             l1Entry,
@@ -547,8 +622,8 @@ public sealed partial class HybridCache
 
                     if (committed)
                     {
-                        var refreshedStamp = await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key)
-                            .ConfigureAwait(false);
+                        var refreshedStamp = restoredStamp
+                            ?? await _TryReadL1ConcurrencyStampAsync<T>(l1Store, key).ConfigureAwait(false);
                         stampBox!.Update(refreshedStamp, physicalStamp);
                     }
                 }
@@ -566,19 +641,35 @@ public sealed partial class HybridCache
             }
             : null;
 
+        if (
+            storedInL1
+            && !_L1GenerationHolds(key, l1Generation)
+            && !await isCurrent(CancellationToken.None).ConfigureAwait(false)
+        )
+        {
+            // A subscription-gap flush may have wiped L1 while a background or L1-guarded L2 write was in flight: if
+            // nothing locally mutated this key or cleared/flushed the cache and L1 is now empty, restore L1 before
+            // enqueueing so the replay's L1 stamp guard stays satisfied.
+            var wipedOnlyBySubscriptionGap =
+                _L1KeyGenerationHolds(key, l1Generation.Key)
+                && _CaptureClearOrFlushGeneration() == clearOrFlushGeneration
+                && _CaptureSubscriptionGapFlushGeneration() != subscriptionGapFlushGeneration
+                && !await _HasL1EntryAsync<T>(key).ConfigureAwait(false);
+
+            if (!wipedOnlyBySubscriptionGap)
+            {
+                return;
+            }
+
+            await restoreToL1!(CancellationToken.None).ConfigureAwait(false);
+        }
+
         queue.Enqueue(
             key,
             HybridCacheRecoveryKind.SetEntry,
             new DateTimeOffset(DateTime.SpecifyKind(entry.PhysicalExpiresAt, DateTimeKind.Utc)),
             async ct =>
             {
-                // L1 is the source of truth when stored in L1: only replay while it still holds the exact live entry
-                // this write produced (a different stamp or logical invalidation means the queued write is obsolete).
-                if (!await isCurrent(ct).ConfigureAwait(false))
-                {
-                    return HybridCacheRecoveryReplayOutcome.Obsolete;
-                }
-
                 if (l2Cache is IFactoryCacheStore l2Store)
                 {
                     // The descriptor carries absolute UTC stamps, so it replays unchanged.
@@ -629,10 +720,10 @@ public sealed partial class HybridCache
         );
     }
 
-    private void _QueueRemoveRecovery(string key, long? writeGeneration)
+    private void _QueueRemoveRecovery(string key, long? writeGeneration, DateTimeOffset? timestamp = null)
     {
         var queue = RecoveryQueue!;
-        var removeTimestamp = _timeProvider.GetUtcNow();
+        var removeTimestamp = timestamp ?? _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, removeTimestamp, allowLogicallyExpiredReserve: false);
 
         queue.Enqueue(
@@ -658,10 +749,10 @@ public sealed partial class HybridCache
         );
     }
 
-    private void _QueueExpireRecovery(string key, long? writeGeneration)
+    private void _QueueExpireRecovery(string key, long? writeGeneration, DateTimeOffset? timestamp = null)
     {
         var queue = RecoveryQueue!;
-        var expireTimestamp = _timeProvider.GetUtcNow();
+        var expireTimestamp = timestamp ?? _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, expireTimestamp, allowLogicallyExpiredReserve: true);
 
         queue.Enqueue(

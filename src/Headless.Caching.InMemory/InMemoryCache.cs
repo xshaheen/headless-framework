@@ -32,6 +32,7 @@ namespace Headless.Caching;
 public sealed class InMemoryCache
     : IInMemoryCache,
         IFactoryCacheStore,
+        IStampedCacheStore,
         ISeedableTagMarkerCache,
         IHybridTagHistory,
         IBufferCache,
@@ -223,6 +224,7 @@ public sealed class InMemoryCache
             return new ValueTask<bool>(result: false);
         }
 
+        var state = CurrentState;
         // Single clock read reused for the expiry, the entry's last-access stamp, and maintenance scheduling —
         // the hot write path previously fetched the clock three times.
         var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
@@ -243,21 +245,54 @@ public sealed class InMemoryCache
             _shouldClone,
             _shouldThrowOnSerializationError,
             entrySize,
+            createdAt: _DirectWriteCreatedAt(state, nowTicks),
             nowTicksOverride: nowTicks
         );
 
-        // Invoke the write first (its synchronous portion commits the entry), then fire Set. The zero/negative
-        // expiration path returns above without reaching this metric, so a delete never fires Set (Codex P2).
+        // Invoke the write first (its synchronous portion commits the entry), then fire Set only when the write
+        // actually committed. The zero/negative expiration path returns above without reaching this metric.
         var writeTask = _SetInternalAsync(key, entry, nowTicks: nowTicks);
 
-        // A write refused at capacity faults before it commits anything, so it is neither a write nor a Set.
-        if (!writeTask.IsFaulted)
+        if (writeTask.IsCompletedSuccessfully)
+        {
+            if (writeTask.Result)
+            {
+                CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationUpsert, CachingMetrics.TierL1);
+                _events.OnSet(callerKey);
+            }
+
+            return writeTask;
+        }
+
+        if (writeTask.IsFaulted)
+        {
+            return writeTask;
+        }
+
+        return _CompleteUpsertAsync(writeTask, callerKey);
+    }
+
+    private async ValueTask<bool> _CompleteUpsertAsync(ValueTask<bool> writeTask, string callerKey)
+    {
+        var committed = await writeTask.ConfigureAwait(false);
+
+        if (committed)
         {
             CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationUpsert, CachingMetrics.TierL1);
             _events.OnSet(callerKey);
         }
 
-        return writeTask;
+        return committed;
+    }
+
+    private static DateTime _DirectWriteCreatedAt(CacheState state, long nowTicks)
+    {
+        var markerFloor = Math.Max(
+            Volatile.Read(ref state.ClearGenerationTicks),
+            Volatile.Read(ref state.FlushGenerationTicks)
+        );
+
+        return new DateTime(Math.Max(nowTicks, markerFloor), DateTimeKind.Utc);
     }
 
     /// <inheritdoc />
@@ -349,6 +384,7 @@ public sealed class InMemoryCache
                 _shouldClone,
                 _shouldThrowOnSerializationError,
                 entrySize,
+                createdAt: _DirectWriteCreatedAt(state, nowTicks),
                 nowTicksOverride: nowTicks
             );
 
@@ -421,6 +457,7 @@ public sealed class InMemoryCache
             return new ValueTask<bool>(result: false);
         }
 
+        var state = CurrentState;
         // Single clock read reused for the expiry, the entry's birth/last-access stamp, and maintenance
         // scheduling — mirrors UpsertAsync so the add-only write path fetches the clock once, not three times.
         var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
@@ -441,6 +478,7 @@ public sealed class InMemoryCache
             _shouldClone,
             _shouldThrowOnSerializationError,
             entrySize,
+            createdAt: _DirectWriteCreatedAt(state, nowTicks),
             nowTicksOverride: nowTicks
         );
 
@@ -498,6 +536,7 @@ public sealed class InMemoryCache
                 _shouldClone,
                 _shouldThrowOnSerializationError,
                 entrySize,
+                createdAt: _DirectWriteCreatedAt(state, nowTicks),
                 nowTicksOverride: nowTicks
             );
 
@@ -637,8 +676,9 @@ public sealed class InMemoryCache
                     _shouldClone,
                     _shouldThrowOnSerializationError,
                     entrySize,
-                    // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
-                    createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
+                    // Direct write stamps a fresh birth time floored to clear/flush markers so clock-ahead peer
+                    // invalidations do not immediately hide this newer write.
+                    createdAt: _DirectWriteCreatedAt(state, nowTicks),
                     nowTicksOverride: nowTicks
                 );
             });
@@ -740,8 +780,9 @@ public sealed class InMemoryCache
                     _shouldClone,
                     _shouldThrowOnSerializationError,
                     newSize,
-                    // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
-                    createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
+                    // Direct write stamps a fresh birth time floored to clear/flush markers so clock-ahead peer
+                    // invalidations do not immediately hide this newer write.
+                    createdAt: _DirectWriteCreatedAt(state, nowTicks),
                     nowTicksOverride: nowTicks
                 );
             });
@@ -1075,9 +1116,7 @@ public sealed class InMemoryCache
         bool isSet = false
     )
     {
-        var createdAt = source is null
-            ? new DateTime(Math.Max(nowTicks, Volatile.Read(ref state.ClearGenerationTicks)), DateTimeKind.Utc)
-            : source.CreatedAt;
+        var createdAt = source is null ? _DirectWriteCreatedAt(state, nowTicks) : source.CreatedAt;
 
         return new CacheEntry(
             value,
@@ -2648,12 +2687,119 @@ public sealed class InMemoryCache
         return _SetEntryCoreWithResultAsync(key, entry);
     }
 
+    ValueTask<(bool Committed, string? ConcurrencyStamp)> IStampedCacheStore.SetEntryWithStampAsync<T>(
+        string key,
+        in CacheStoreEntryWrite<T> entry,
+        CancellationToken cancellationToken
+    )
+        where T : default
+    {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return _SetEntryCoreWithStampAsync(key, entry);
+    }
+
+    async ValueTask<(
+        bool Committed,
+        string? ConcurrencyStamp,
+        DateTime? PhysicalExpiresAt,
+        DateTime? CreatedAt
+    )> IStampedCacheStore.UpsertWithStampAsync<T>(
+        string key,
+        T? value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken
+    )
+        where T : default
+    {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsPositiveOrZero(expiration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var callerKey = key;
+        key = _GetKey(key);
+
+        if (expiration is { Ticks: <= 0 })
+        {
+            _RemoveExpiredKey(CurrentState, key);
+            return (false, null, null, null);
+        }
+
+        var state = CurrentState;
+        var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
+        var expiresAt = expiration.HasValue
+            ? _ExpiresAt(new DateTime(nowTicks, DateTimeKind.Utc), expiration.Value)
+            : (DateTime?)null;
+        var entrySize = _CalculateEntrySize(value);
+
+        if (!_ValidateEntrySize(entrySize))
+        {
+            return (false, null, null, null);
+        }
+
+        var entry = new CacheEntry(
+            value,
+            expiresAt,
+            _timeProvider,
+            _shouldClone,
+            _shouldThrowOnSerializationError,
+            entrySize,
+            createdAt: _DirectWriteCreatedAt(state, nowTicks),
+            nowTicksOverride: nowTicks
+        );
+
+        var committed = await _SetInternalAsync(key, entry, nowTicks: nowTicks).ConfigureAwait(false);
+
+        if (!committed)
+        {
+            return (false, null, null, null);
+        }
+
+        CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationUpsert, CachingMetrics.TierL1);
+        _events.OnSet(callerKey);
+
+        return (true, entry.ConcurrencyStamp, entry.PhysicalExpiresAt, entry.CreatedAt);
+    }
+
+    ValueTask<bool> IStampedCacheStore.RemoveIfStampMatchesAsync(
+        string key,
+        string expectedConcurrencyStamp,
+        CancellationToken cancellationToken
+    )
+    {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsNotNullOrEmpty(expectedConcurrencyStamp);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var state = CurrentState;
+        key = _GetKey(key);
+
+        return new ValueTask<bool>(
+            state.Entries.TryGetValue(key, out var existingEntry)
+                && string.Equals(existingEntry.ConcurrencyStamp, expectedConcurrencyStamp, StringComparison.Ordinal)
+                && _TryRemoveEntry(state, key, existingEntry)
+        );
+    }
+
     private async ValueTask<bool> _SetEntryCoreWithResultAsync<T>(string key, CacheStoreEntryWrite<T> entry)
+    {
+        var (committed, _) = await _SetEntryCoreWithStampAsync(key, entry).ConfigureAwait(false);
+        return committed;
+    }
+
+    private async ValueTask<(bool Committed, string? ConcurrencyStamp)> _SetEntryCoreWithStampAsync<T>(
+        string key,
+        CacheStoreEntryWrite<T> entry
+    )
     {
         var tagged = entry.Tags is { Count: > 0 };
         if (tagged && !_TryBeginTaggedWrite(entry))
         {
-            return false;
+            return (false, null);
         }
 
         try
@@ -2672,25 +2818,28 @@ public sealed class InMemoryCache
 
                 if (_IsFlushed(state, entry.CreatedAt, entry.TagTimestampResolutionTicks))
                 {
-                    return false;
+                    return (false, null);
                 }
 
                 if (entry.ExpectedConcurrencyStamp is not { } expiredExpectedStamp)
                 {
                     _RemoveExpiredKey(state, key);
-                    return true;
+                    return (true, null);
                 }
 
-                return state.Entries.TryGetValue(key, out var existingEntry)
+                var evicted =
+                    state.Entries.TryGetValue(key, out var existingEntry)
                     && string.Equals(existingEntry.ConcurrencyStamp, expiredExpectedStamp, StringComparison.Ordinal)
                     && _TryRemoveExpiredEntry(state, key, existingEntry);
+
+                return (evicted, null);
             }
 
             var entrySize = _CalculateEntrySize(entry.Value);
 
             if (!_ValidateEntrySize(entrySize))
             {
-                return false;
+                return (false, null);
             }
 
             var cacheEntry = new CacheEntry(
@@ -2711,13 +2860,11 @@ public sealed class InMemoryCache
                 tagTimestampResolutionTicks: entry.TagTimestampResolutionTicks
             );
 
-            if (entry.ExpectedConcurrencyStamp is { } expectedStamp)
-            {
-                return await _SetInternalIfStampMatchesAsync(key, cacheEntry, expectedStamp, now.Ticks)
-                    .ConfigureAwait(false);
-            }
+            var committed = entry.ExpectedConcurrencyStamp is { } expectedStamp
+                ? await _SetInternalIfStampMatchesAsync(key, cacheEntry, expectedStamp, now.Ticks).ConfigureAwait(false)
+                : await _SetInternalAsync(key, cacheEntry).ConfigureAwait(false);
 
-            return await _SetInternalAsync(key, cacheEntry).ConfigureAwait(false);
+            return committed ? (true, cacheEntry.ConcurrencyStamp) : (false, null);
         }
         finally
         {
@@ -3892,6 +4039,7 @@ public sealed class InMemoryCache
             bool shouldClone,
             bool shouldThrowOnSerializationError = true,
             long size = 0,
+            DateTime? createdAt = null,
             long nowTicksOverride = -1
         )
             : this(
@@ -3903,12 +4051,13 @@ public sealed class InMemoryCache
                 shouldClone,
                 shouldThrowOnSerializationError,
                 size,
-                // Direct-write paths (Upsert/TryInsert/UpsertAll/Increment/SetAdd/SetIf*) flow through this
-                // constructor: stamp a birth time so a prior tag/clear marker does not invalidate the new value.
-                createdAt: new DateTime(
-                    nowTicksOverride >= 0 ? nowTicksOverride : timeProvider.GetUtcNow().UtcDateTime.Ticks,
-                    DateTimeKind.Utc
-                ),
+                // Direct-write paths (Upsert/TryInsert/UpsertAll/TryInsertAll) flow through this constructor:
+                // stamp a birth time so a prior tag/clear/flush marker does not invalidate the new value.
+                createdAt: createdAt
+                    ?? new DateTime(
+                        nowTicksOverride >= 0 ? nowTicksOverride : timeProvider.GetUtcNow().UtcDateTime.Ticks,
+                        DateTimeKind.Utc
+                    ),
                 nowTicksOverride: nowTicksOverride
             ) { }
 

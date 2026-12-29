@@ -163,6 +163,7 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     }
 
     [Theory]
+    [InlineData("upsert-all", _BothKeys)]
     [InlineData("try-insert-all", _BothKeys)]
     [InlineData("remove-all", _BothKeys)]
     [InlineData("remove-by-prefix", _Prefix)]

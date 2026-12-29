@@ -28,6 +28,7 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
     private readonly ConcurrentDictionary<string, RecoveryItem> _items = new(StringComparer.Ordinal);
     private readonly Lock _admissionLock = new();
     private readonly Lock _lifecycleLock = new();
+    private readonly SemaphoreSlim _flushGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _disposeToken;
     private readonly ITimer _timer;
@@ -156,6 +157,17 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
                     return;
                 }
 
+                // Marker bumps are raise-only by intent timestamp (EnqueuedAt): an out-of-order failure of an older
+                // bump must never replace a queued newer (or same-timestamp) bump for the same marker key.
+                if (
+                    existing.Kind == HybridCacheRecoveryKind.MarkerBump
+                    && kind == HybridCacheRecoveryKind.MarkerBump
+                    && existing.EnqueuedAt >= item.EnqueuedAt
+                )
+                {
+                    return;
+                }
+
                 // A queued value op must survive a publish for the same key: displacing it would lose the value
                 // permanently while its replay already covers the invalidation. The one exception is the value
                 // op currently being replayed — its L2 write has already landed, so a residual publish is the
@@ -235,6 +247,45 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
+    /// Clears pending items whose keys match <paramref name="prefix"/> after a successful L2 prefix removal,
+    /// keeping any item with a strictly newer <paramref name="writeGeneration"/> and exempting synthetic marker bumps.
+    /// </summary>
+    public void OnSuccessfulL2PrefixOperation(string prefix, long? writeGeneration = null)
+    {
+        if (_items.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var pair in _items)
+        {
+            var item = pair.Value;
+
+            if (
+                item.Kind == HybridCacheRecoveryKind.MarkerBump
+                || !pair.Key.StartsWith(prefix, StringComparison.Ordinal)
+            )
+            {
+                continue;
+            }
+
+            if (
+                writeGeneration.HasValue
+                && item.WriteGeneration.HasValue
+                && writeGeneration.Value < item.WriteGeneration.Value
+            )
+            {
+                continue;
+            }
+
+            if (_items.TryRemove(pair))
+            {
+                _logger.LogAutoRecoveryItemSuperseded(pair.Key, item.Kind);
+            }
+        }
+    }
+
+    /// <summary>
     /// Clears a queued <see cref="HybridCacheRecoveryKind.MarkerBump"/> after a successful live marker write, but
     /// ONLY when this write's generation (<paramref name="writtenAt"/>) is at least as new as the queued bump's
     /// intent timestamp. Marker bumps of different generations for the same tag coalesce onto one synthetic key, and
@@ -279,11 +330,19 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
             item.Kind != HybridCacheRecoveryKind.MarkerBump
             && (message.Timestamp is null || item.EnqueuedAt < message.Timestamp.Value);
 
-        if (message.FlushAll)
+        if (message.FlushAll || message.Clear)
         {
             foreach (var pair in _items)
             {
-                if (isConflicting(pair.Value))
+                if (
+                    isConflicting(pair.Value)
+                    && (
+                        message.FlushAll
+                        || pair.Value.Kind
+                            is HybridCacheRecoveryKind.SetEntry
+                                or HybridCacheRecoveryKind.PublishInvalidation
+                    )
+                )
                 {
                     _TryRemoveConflicting(pair);
                 }
@@ -402,12 +461,52 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
 
             HybridCacheRecoveryReplayOutcome outcome;
 
-            // Mark the in-flight item so a residual publish enqueued from inside its own replay (post-replay
-            // publish failure) is allowed to replace it instead of being subsumed by it.
-            Volatile.Write(ref _replaying, item);
-
             try
             {
+                if (item.IsCurrent is not null)
+                {
+                    bool stillCurrent;
+                    var itemStillPresent = false;
+
+                    // Serialize L1 staleness checks with FlushPreservingPendingAsync so a replay pass cannot observe
+                    // the mid-flush empty L1 (or pre-update stamp box) and drop a preserved write as obsolete. The
+                    // gate is released before item.Replay so it is never held across network I/O.
+                    await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    try
+                    {
+                        if (_items.TryGetValue(pair.Key, out var live) && ReferenceEquals(live, item))
+                        {
+                            itemStillPresent = true;
+                            stillCurrent = await item.IsCurrent(cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            stillCurrent = false;
+                        }
+                    }
+                    finally
+                    {
+                        _flushGate.Release();
+                    }
+
+                    if (!itemStillPresent)
+                    {
+                        continue;
+                    }
+
+                    if (!stillCurrent)
+                    {
+                        _items.TryRemove(pair);
+                        _logger.LogAutoRecoveryItemObsolete(item.Key, item.Kind);
+                        continue;
+                    }
+                }
+
+                // Mark the in-flight item so a residual publish enqueued from inside its own replay (post-replay
+                // publish failure) is allowed to replace it instead of being subsumed by it.
+                Volatile.Write(ref _replaying, item);
+
                 outcome = await item.Replay(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -550,6 +649,7 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
         if (Interlocked.Exchange(ref _ctsDisposed, 1) == 0)
         {
             _disposeCts.Dispose();
+            _flushGate.Dispose();
         }
     }
 
@@ -670,40 +770,54 @@ internal sealed class HybridCacheRecoveryQueue : IAsyncDisposable, IDisposable
         CancellationToken cancellationToken
     )
     {
-        var survivors = new List<RecoveryItem>();
-
-        foreach (var pair in _items)
+        if (Volatile.Read(ref _isDisposed) != 0)
         {
-            var item = pair.Value;
-
-            if (item.RestoreToL1 is null)
-            {
-                continue;
-            }
-
-            if (item.IsCurrent is not null && !await item.IsCurrent(cancellationToken).ConfigureAwait(false))
-            {
-                if (_items.TryRemove(pair))
-                {
-                    _logger.LogAutoRecoveryItemObsolete(item.Key, item.Kind);
-                }
-
-                continue;
-            }
-
-            survivors.Add(item);
+            return;
         }
 
-        await flushL1(cancellationToken).ConfigureAwait(false);
+        await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var item in survivors)
+        try
         {
-            if (!_items.TryGetValue(item.Key, out var current) || !ReferenceEquals(current, item))
+            var survivors = new List<RecoveryItem>();
+
+            foreach (var pair in _items)
             {
-                continue;
+                var item = pair.Value;
+
+                if (item.RestoreToL1 is null)
+                {
+                    continue;
+                }
+
+                if (item.IsCurrent is not null && !await item.IsCurrent(cancellationToken).ConfigureAwait(false))
+                {
+                    if (_items.TryRemove(pair))
+                    {
+                        _logger.LogAutoRecoveryItemObsolete(item.Key, item.Kind);
+                    }
+
+                    continue;
+                }
+
+                survivors.Add(item);
             }
 
-            await item.RestoreToL1!(cancellationToken).ConfigureAwait(false);
+            await flushL1(cancellationToken).ConfigureAwait(false);
+
+            foreach (var item in survivors)
+            {
+                if (!_items.TryGetValue(item.Key, out var current) || !ReferenceEquals(current, item))
+                {
+                    continue;
+                }
+
+                await item.RestoreToL1!(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _flushGate.Release();
         }
     }
 

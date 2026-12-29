@@ -140,6 +140,28 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
         return _GuardWrite(() => base.TryInsertAllAsync(value, expiration, cancellationToken));
     }
 
+    public override ValueTask<bool> TryInsertAsync<T>(
+        string key,
+        T? value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+        where T : default
+    {
+        return _GuardWrite(() => base.TryInsertAsync(key, value, expiration, cancellationToken));
+    }
+
+    public override ValueTask<bool> TryReplaceAsync<T>(
+        string key,
+        T? value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+        where T : default
+    {
+        return _GuardWrite(() => base.TryReplaceAsync(key, value, expiration, cancellationToken));
+    }
+
     public override ValueTask<bool> TryReplaceIfEqualAsync<T>(
         string key,
         T? expected,
@@ -325,6 +347,16 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
         RemoveAttempts++;
 
         return _GuardWrite(() => base.ExpireAsync(key, cancellationToken));
+    }
+
+    public override ValueTask<bool> RemoveIfEqualAsync<T>(
+        string key,
+        T? expected,
+        CancellationToken cancellationToken = default
+    )
+        where T : default
+    {
+        return _GuardWrite(() => base.RemoveIfEqualAsync(key, expected, cancellationToken));
     }
 
     public override ValueTask<int> RemoveAllAsync(
