@@ -46,58 +46,10 @@ public sealed class ModuleEndpointsTests : TestBase
     }
 
     [Fact]
-    public void should_never_map_a_group_again_without_the_policy_it_was_mapped_under()
-    {
-        // given
-        using var services = _Services(services => services.AddModule<ShopModule>());
-        var app = new TestEndpointRouteBuilder(services);
-
-        // when
-        app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<OrderEndpoints>();
-        app.MapEndpoints();
-
-        // then
-        _Routes(app).Should().Equal("/admin/orders", "/customers");
-        _Policy(app, "/admin/orders").Should().Be("Admins");
-        _Policy(app, "/customers").Should().BeNull();
-    }
-
-    [Fact]
-    public void should_never_map_a_group_again_when_its_policy_is_on_an_outer_route_group()
-    {
-        using var services = _Services(services => services.AddModule<ShopModule>());
-        var app = new TestEndpointRouteBuilder(services);
-
-        app.MapGroup("/api").RequireAuthorization("Admins").MapGroup("/v1").MapEndpoints<OrderEndpoints>();
-        app.MapEndpoints();
-
-        _Routes(app).Should().Equal("/api/v1/orders", "/customers");
-        _Policy(app, "/api/v1/orders").Should().Be("Admins");
-    }
-
-    [Fact]
-    public void should_never_map_a_group_again_when_its_base_was_mapped_under_a_policy()
+    public void should_map_the_groups_that_inherit_their_map_method()
     {
         // given groups that run the Map method of a base, one of them generic
         using var services = _Services(services => services.AddModule<InheritingModule>());
-        var app = new TestEndpointRouteBuilder(services);
-
-        // when
-        app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<HealthBase>();
-        app.MapEndpoints();
-
-        // then
-        _Routes(app).Should().BeEquivalentTo("/admin/health", "/Int32", "/String");
-        _Policy(app, "/admin/health").Should().Be("Admins");
-    }
-
-    [Fact]
-    public void should_map_the_endpoints_of_a_shared_base_once_when_two_modules_derive_from_it()
-    {
-        // given
-        using var services = _Services(services =>
-            services.AddModule<InheritingModule>().AddModule<OtherInheritingModule>()
-        );
         var app = new TestEndpointRouteBuilder(services);
 
         // when
@@ -105,74 +57,22 @@ public sealed class ModuleEndpointsTests : TestBase
 
         // then
         _Routes(app).Should().BeEquivalentTo("/health", "/Int32", "/String");
-        var mapAgain = () => app.MapGroup("/admin").MapEndpoints<OtherHealthEndpoints>();
-        mapAgain.Should().Throw<InvalidOperationException>().WithMessage("*OtherHealthEndpoints*already mapped*");
     }
 
     [Fact]
-    public void should_put_every_group_of_one_module_under_a_prefix_and_a_policy()
+    public void should_put_every_group_under_the_prefix_and_policy_of_the_route_group()
     {
         // given
         using var services = _Services(services => services.AddModule<ShopModule>().AddModule<BillingModule>());
         var app = new TestEndpointRouteBuilder(services);
 
-        // when one group already has a place of its own
-        app.MapEndpoints<OrderEndpoints>();
-        app.MapGroup("/shop").RequireAuthorization("Staff").MapEndpoints<ShopModule>();
-        app.MapEndpoints();
-
-        // then
-        _Routes(app).Should().BeEquivalentTo("/orders", "/shop/customers", "/invoices");
-        _Policy(app, "/shop/customers").Should().Be("Staff");
-        _Policy(app, "/invoices").Should().BeNull();
-    }
-
-    [Fact]
-    public void should_refuse_a_policy_for_a_group_that_is_already_mapped_without_it()
-    {
-        // given
-        using var services = _Services(services => services.AddModule<ShopModule>());
-        var app = new TestEndpointRouteBuilder(services);
-        app.MapEndpoints();
-
         // when
-        var mapGroup = () => app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<OrderEndpoints>();
-        var mapModule = () => app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<ShopModule>();
+        app.MapGroup("/api").RequireAuthorization("Staff").MapEndpoints();
 
         // then
-        mapGroup
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*OrderEndpoints*already mapped*move it before*MapEndpoints()*");
-        mapModule.Should().Throw<InvalidOperationException>().WithMessage("*ShopModule*already mapped*");
-        _Routes(app).Should().Equal("/customers", "/orders");
-    }
-
-    [Fact]
-    public void should_map_a_group_that_another_group_nests_only_there()
-    {
-        // given a module whose first group maps the second one under its own policy
-        using var services = _Services(services => services.AddModule<NestingModule>());
-        var app = new TestEndpointRouteBuilder(services);
-
-        // when
-        app.MapEndpoints();
-
-        // then
-        _Routes(app).Should().Equal("/nested/invoices");
-        _Policy(app, "/nested/invoices").Should().Be("Staff");
-    }
-
-    [Fact]
-    public void should_refuse_to_nest_a_group_that_is_already_mapped()
-    {
-        using var services = _Services(services => services.AddModule<NestingModule>());
-        var app = new TestEndpointRouteBuilder(services);
-        app.MapEndpoints<InvoiceEndpoints>();
-
-        var act = () => app.MapEndpoints();
-
-        act.Should().Throw<InvalidOperationException>().WithMessage("*InvoiceEndpoints*already mapped*");
+        _Routes(app).Should().Equal("/api/customers", "/api/orders", "/api/invoices");
+        _Policy(app, "/api/orders").Should().Be("Staff");
+        _Policy(app, "/api/invoices").Should().Be("Staff");
     }
 
     [Fact]
@@ -228,23 +128,21 @@ public sealed class ModuleEndpointsTests : TestBase
     }
 
     [Fact]
-    public async Task should_stop_the_start_of_an_application_that_leaves_a_group_unmapped()
+    public async Task should_stop_the_start_of_an_application_that_never_maps_its_groups()
     {
         // given
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddModule<ShopModule>();
         await using var app = builder.Build();
-        app.MapEndpoints<OrderEndpoints>();
 
         // when
         var act = () => app.StartAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .WithMessage("*CustomerEndpoints*app.MapEndpoints()*")
-            .And.Message.Should()
-            .NotContain("OrderEndpoints");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*CustomerEndpoints*OrderEndpoints*app.MapEndpoints()*"
+        );
     }
 
     [Theory]
@@ -306,9 +204,9 @@ public sealed class ModuleEndpointsTests : TestBase
     }
 
     [Fact]
-    public void should_keep_the_groups_of_parallel_hosts_apart()
+    public void should_keep_the_mappings_of_parallel_hosts_apart()
     {
-        // given one host maps a group under a policy, and the other maps everything at the root
+        // given one host maps its groups under a prefix, and the other maps them at the root
         Parallel.For(0, 32, index =>
         {
             using var services = _Services(services => services.AddModule<ShopModule>());
@@ -316,12 +214,16 @@ public sealed class ModuleEndpointsTests : TestBase
 
             if (index % 2 == 0)
             {
-                app.MapGroup("/admin").MapEndpoints<OrderEndpoints>();
+                app.MapGroup("/admin").MapEndpoints();
+            }
+            else
+            {
+                app.MapEndpoints();
             }
 
-            app.MapEndpoints();
-
-            _Routes(app).Should().Equal(index % 2 == 0 ? ["/admin/orders", "/customers"] : ["/customers", "/orders"]);
+            _Routes(app)
+                .Should()
+                .Equal(index % 2 == 0 ? ["/admin/customers", "/admin/orders"] : ["/customers", "/orders"]);
         });
     }
 
@@ -341,64 +243,46 @@ public sealed class ModuleEndpointsTests : TestBase
 
     private static string _Route(RouteEndpoint endpoint) => endpoint.RoutePattern.RawText!;
 
-    private sealed class ShopModule : IModule, IEndpointGroup
+    private sealed class ShopModule : IModule
     {
         static void IModule.Register(IServiceCollection services) =>
-            GeneratedEndpointGroups.Record<ShopModule>(services, typeof(CustomerEndpoints), typeof(OrderEndpoints));
-
-        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints)
-        {
-            GeneratedEndpointGroups.MapUnlessMapped<CustomerEndpoints>(endpoints);
-            GeneratedEndpointGroups.MapUnlessMapped<OrderEndpoints>(endpoints);
-        }
-    }
-
-    private sealed class BillingModule : IModule, IEndpointGroup
-    {
-        static void IModule.Register(IServiceCollection services) =>
-            GeneratedEndpointGroups.Record<BillingModule>(services, typeof(InvoiceEndpoints));
-
-        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints) =>
-            GeneratedEndpointGroups.MapUnlessMapped<InvoiceEndpoints>(endpoints);
-    }
-
-    private sealed class NestingModule : IModule, IEndpointGroup
-    {
-        static void IModule.Register(IServiceCollection services) =>
-            GeneratedEndpointGroups.Record<NestingModule>(services, typeof(AreaEndpoints), typeof(InvoiceEndpoints));
-
-        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints)
-        {
-            GeneratedEndpointGroups.MapUnlessMapped<AreaEndpoints>(endpoints);
-            GeneratedEndpointGroups.MapUnlessMapped<InvoiceEndpoints>(endpoints);
-        }
-    }
-
-    private sealed class InheritingModule : IModule, IEndpointGroup
-    {
-        static void IModule.Register(IServiceCollection services) =>
-            GeneratedEndpointGroups.Record<InheritingModule>(
+            GeneratedEndpointGroups.Record(
                 services,
+                static endpoints =>
+                {
+                    GeneratedEndpointGroups.Map<CustomerEndpoints>(endpoints);
+                    GeneratedEndpointGroups.Map<OrderEndpoints>(endpoints);
+                },
+                typeof(CustomerEndpoints),
+                typeof(OrderEndpoints)
+            );
+    }
+
+    private sealed class BillingModule : IModule
+    {
+        static void IModule.Register(IServiceCollection services) =>
+            GeneratedEndpointGroups.Record(
+                services,
+                GeneratedEndpointGroups.Map<InvoiceEndpoints>,
+                typeof(InvoiceEndpoints)
+            );
+    }
+
+    private sealed class InheritingModule : IModule
+    {
+        static void IModule.Register(IServiceCollection services) =>
+            GeneratedEndpointGroups.Record(
+                services,
+                static endpoints =>
+                {
+                    GeneratedEndpointGroups.Map<HealthEndpoints>(endpoints);
+                    GeneratedEndpointGroups.Map<NumberEndpoints>(endpoints);
+                    GeneratedEndpointGroups.Map<TextEndpoints>(endpoints);
+                },
                 typeof(HealthEndpoints),
                 typeof(NumberEndpoints),
                 typeof(TextEndpoints)
             );
-
-        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints)
-        {
-            GeneratedEndpointGroups.MapUnlessMapped<HealthEndpoints>(endpoints);
-            GeneratedEndpointGroups.MapUnlessMapped<NumberEndpoints>(endpoints);
-            GeneratedEndpointGroups.MapUnlessMapped<TextEndpoints>(endpoints);
-        }
-    }
-
-    private sealed class OtherInheritingModule : IModule, IEndpointGroup
-    {
-        static void IModule.Register(IServiceCollection services) =>
-            GeneratedEndpointGroups.Record<OtherInheritingModule>(services, typeof(OtherHealthEndpoints));
-
-        static void IEndpointGroup.Map(IEndpointRouteBuilder endpoints) =>
-            GeneratedEndpointGroups.MapUnlessMapped<OtherHealthEndpoints>(endpoints);
     }
 
     private abstract class HealthBase : IEndpointGroup
@@ -407,8 +291,6 @@ public sealed class ModuleEndpointsTests : TestBase
     }
 
     private sealed class HealthEndpoints : HealthBase;
-
-    private sealed class OtherHealthEndpoints : HealthBase;
 
     // One value type and one reference type, because the runtime compiles their static methods differently.
     private abstract class TypedBase<T> : IEndpointGroup
@@ -420,12 +302,6 @@ public sealed class ModuleEndpointsTests : TestBase
     private sealed class NumberEndpoints : TypedBase<int>;
 
     private sealed class TextEndpoints : TypedBase<string>;
-
-    private sealed class AreaEndpoints : IEndpointGroup
-    {
-        public static void Map(IEndpointRouteBuilder endpoints) =>
-            endpoints.MapGroup("/nested").RequireAuthorization("Staff").MapEndpoints<InvoiceEndpoints>();
-    }
 
     private sealed class CustomerEndpoints : IEndpointGroup
     {

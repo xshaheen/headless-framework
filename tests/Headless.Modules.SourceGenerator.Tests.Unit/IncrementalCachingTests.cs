@@ -263,7 +263,7 @@ public sealed class IncrementalCachingTests : TestBase
             )
             .SourceText.ToString()
             .Should()
-            .Contain("MapUnlessMapped<global::Added>");
+            .Contain("GeneratedEndpointGroups.Map<global::Added>(endpoints)");
         // The module calls the section, whatever the section holds.
         IncrementalGeneratorAssertions.AssertStepsReused(result, ["Module"]);
     }

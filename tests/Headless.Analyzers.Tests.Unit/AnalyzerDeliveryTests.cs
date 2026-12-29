@@ -249,9 +249,9 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
                 public static class GeneratedEndpointGroups
                 {
-                    public static void Record<T>(IServiceCollection services, params System.Type[] groups) { }
+                    public static void Record(IServiceCollection services, System.Action<IEndpointRouteBuilder> map, params System.Type[] groups) { }
 
-                    public static void MapUnlessMapped<T>(IEndpointRouteBuilder endpoints) where T : IEndpointGroup { }
+                    public static void Map<T>(IEndpointRouteBuilder endpoints) where T : IEndpointGroup { }
                 }
             }
             """;

@@ -287,7 +287,7 @@ A class that breaks a rule, such as one with a counter or a cached token, is rep
 The package adds analyzers to every C# project that reaches it, through any number of packages, once each. Mark your own outcome types or methods with `[MustUse]` (in `Headless.Checks`) so ignoring their return value fails the build with `HF3001`; pass optional guidance text (`[MustUse("check IsAccepted before continuing")]`) to include it in the message. All rules report errors, except HF2006, which warns. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
 
 - [HE004](diagnostics.md#he004): a Minimal API handler returns a raw `Result`.
-- [HE006](diagnostics.md#he006) and [HE007](diagnostics.md#he007): an endpoint group is mapped by hand, or under a condition that does not leave it out.
+- [HE006](diagnostics.md#he006): an endpoint group is mapped by hand.
 - [HE008](diagnostics.md#he008): a middleware is added before one that has to see the request first.
 - [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005) and [HF2007](diagnostics.md#hf2007)–[HF2010](diagnostics.md#hf2010): a write, a send, or an enqueue that [leaves the unit of work](unit-of-work.md#build-errors-for-a-write-that-leaves-the-unit).
 - [HF2006](diagnostics.md#hf2006): a unit of work that would begin on a context already tracking entities.

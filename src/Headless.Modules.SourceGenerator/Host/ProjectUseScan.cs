@@ -67,14 +67,11 @@ internal static class ProjectUseScan
     // Each type argument is a use of its own, because one call may add several modules.
     private static bool _IsAddedModule(TypeSyntax type) =>
         type.Parent is TypeArgumentListSyntax { Parent: GenericNameSyntax method } arguments
-        && method.Identifier.ValueText switch
-        {
-            // It maps the endpoints of a module and does not add it.
-            "MapEndpoints" => false,
-            "AddModule" when arguments.Arguments.Count == 1 => true,
+        && (
+            (method.Identifier.ValueText is "AddModule" && arguments.Arguments.Count == 1)
             // A wrapper of the application, such as AddFeature<Reports.AppModule>().
-            _ => _IsModuleName(type) && _IsMethod(method),
-        };
+            || (_IsModuleName(type) && _IsMethod(method))
+        );
 
     // ILogger<Reports.AppModule> and Cache<Reports.AppModule>.Clear() name a type. A method is called or handed over.
     private static bool _IsMethod(GenericNameSyntax name)

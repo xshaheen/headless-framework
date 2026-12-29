@@ -23,7 +23,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - `result.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, and, for a `Result`, `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. It writes the value, or no body for a `Result`. The `location` overloads add a `Location` field. They return `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult` for a `Result`, which publishes only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
 - `ISender.DispatchAsync(request, ct)`, `ISender.DispatchCreatedAsync(request, value => location, ct)`, and `ISender.DispatchAcceptedAsync(request, ct)` or `DispatchAcceptedAsync(request, location, ct)`: send an `IRequest` of [`Headless.Mediator`](../mediator.md) whose handler returns `Result<T>` or `Result`, and return the matching HTTP result. A `null` request answers 400 without reaching the mediator.
 - `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest`: map a route whose whole handler is bind, dispatch, respond, for an `IRequest` of [`Headless.Mediator`](../mediator.md). `MapPostRequestFromParameters`, `MapPutRequestFromParameters`, and `MapPatchRequestFromParameters` bind a write from the route, the query string, and one body member. `<TRequest, TResponse>` returns 200 with the value. `<TRequest>` returns 204. The `MapPost*<TRequest, TResponse>(pattern, value => location)` overloads return 201. The request's handler may return `Result<TResponse>` or `Result`, or the plain `TResponse`, or nothing at all as an `IRequest`: the same call maps either, because the compiler picks the overload whose constraint the request's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
-- `IEndpointGroup` and `app.MapEndpoints()`: one class declares a set of endpoints, and one call maps every such class of the added modules. `MapEndpoints<TGroup>()` maps one of them under a prefix or a policy. See [Endpoint groups](#endpoint-groups).
+- `IEndpointGroup` and `app.MapEndpoints()`: one class declares a set of endpoints, and one call maps every such class of the added modules. See [Endpoint groups](#endpoint-groups).
 - `MapGetLocaleValues<TEnum>(pattern)`: maps a GET route that reads `IEnumLocaleAccessor`, returns 200 OK with `CollectionEnvelope<EnumLocale<TEnum>>` (`{ "items": [...] }`), and applies `VaryByAcceptLanguage()` so shared caches vary by `Accept-Language`.
 - `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the request leaves out an optional argument of that type, and throws `InvalidOperationException` when the handler takes no such argument. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
@@ -168,21 +168,15 @@ A new group needs no other edit: the next build adds it to the module, and `MapE
 
 #### Put groups under a prefix or a policy
 
-Map them on a route group first, then let `MapEndpoints()` map the rest:
+To put every group under one prefix or policy, call `MapEndpoints()` on that route group:
 
 ```csharp
-app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<AdminEndpoints>();     // one group
-app.MapGroup("/billing").RequireAuthorization().MapEndpoints<Billing.AppModule>();        // the groups of one project
-app.MapEndpoints();                                                                       // every other group
+app.MapGroup("/v1").RequireAuthorization().MapEndpoints();
 ```
 
-- **A group maps once per application**, so `MapEndpoints()` never adds a second copy of its routes outside the policy. Groups that inherit one `Map` from the same base type count as one.
-- **To leave a group out in production, return from its own `Map`**: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`. A condition around `MapEndpoints<TGroup>()` does not leave it out, because `MapEndpoints()` then maps it with no prefix or policy. The build reports that as HE007 when it sees both calls. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
-- **Keep the order.** `MapEndpoints<AdminEndpoints>()` throws `InvalidOperationException` when the group is already mapped, because its policy could no longer apply. `MapEndpoints<Billing.AppModule>()` skips the groups that an earlier call mapped on its own.
-- **For one policy on every group**, map them all on the route group: `app.MapGroup("/v1").RequireAuthorization().MapEndpoints()`.
-- **Never call `OrderEndpoints.Map(app)` yourself.** The application then does not know that the group is mapped, and `MapEndpoints()` maps it again without your prefix and policy. The build reports it as HE006.
-- **A group that maps another group** calls `endpoints.MapEndpoints<InnerEndpoints>()` in its `Map`. Map the outer group by name before `MapEndpoints()`, or the start fails when the inner one happened to map first.
-- **In a test host**, `app.MapEndpoints<OrderEndpoints>()` maps one group alone and needs no module.
+- **For a prefix or policy on one group**, apply it inside that group's `Map`: `var admin = endpoints.MapGroup("/admin").RequireAuthorization("Admins");`, or `endpoints.MapApiSurface("admin")` for an [API surface](#api-surfaces).
+- **To leave a group out in production, return from its own `Map`**: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`.
+- **Never call `OrderEndpoints.Map(app)` yourself.** `MapEndpoints()` maps every group of the added modules once, so a direct call maps its routes a second time, outside the route group and policies of `MapEndpoints()`. The build reports it as [HE006](../diagnostics.md#he006).
 
 #### Build errors
 
@@ -192,9 +186,8 @@ A mistake in a group or in how it is mapped fails the build. [Headless diagnosti
 - [HE003](../diagnostics.md#he003): a group that generated code cannot see.
 - [HE005](../diagnostics.md#he005): a group that runs another type's `Map`.
 - [HE006](../diagnostics.md#he006): a direct call to a group's `Map`.
-- [HE007](../diagnostics.md#he007): a condition around `MapEndpoints<TGroup>()` that does not leave the group out.
 
-A project that sets `GenerateHeadlessAppModule` to `false` gets HE004, HE006, and HE007 only. HE007 then covers the groups of the other projects whose modules it maps.
+A project that sets `GenerateHeadlessAppModule` to `false` gets HE004 and HE006 only.
 
 If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with `AddModule` and `MapEndpoints()`.
 

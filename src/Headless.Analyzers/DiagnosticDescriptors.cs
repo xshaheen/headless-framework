@@ -120,18 +120,6 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
-    public static readonly DiagnosticDescriptor ConditionalEndpointGroup = new(
-        "HE007",
-        _Resource("ConditionalEndpointGroupTitle"),
-        _Resource("ConditionalEndpointGroupMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("ConditionalEndpointGroupDescription"),
-        helpLinkUri: _HelpLinkBase + "he007",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor MiddlewareOrder = new(
         "HE008",
         _Resource("MiddlewareOrderTitle"),

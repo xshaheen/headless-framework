@@ -36,7 +36,7 @@ public sealed class DirectEndpointGroupMapAnalyzerTests : TestBase
         var diagnostic = diagnostics.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HE006");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
-        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain(group).And.Contain("MapEndpoints<");
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain(group).And.Contain("MapEndpoints()");
         diagnostic
             .Location.SourceTree!.GetText(AbortToken)
             .ToString(diagnostic.Location.SourceSpan)
@@ -45,7 +45,7 @@ public sealed class DirectEndpointGroupMapAnalyzerTests : TestBase
     }
 
     [Theory]
-    [InlineData("app.MapEndpoints<Orders>();")]
+    [InlineData("app.MapEndpoints();")]
     // Other methods of the same name.
     [InlineData("Orders.Map(1);")]
     [InlineData("Mapper.Map(app);")]
