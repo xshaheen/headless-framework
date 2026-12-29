@@ -36,7 +36,7 @@
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Primitives\Headless.Primitives.csproj" />
     <ProjectReference
-      Include="..\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj"
+      Include="..\Headless.Primitives.Generator\Headless.Primitives.Generator.csproj"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       PrivateAssets="all"

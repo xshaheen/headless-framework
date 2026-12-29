@@ -856,15 +856,15 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 | [Headless.DevInbox.Dashboard](src/Headless.DevInbox.Dashboard/README.md) | الـ Dev inbox module في الـ dashboard: الـ emails والـ SMS والـ push notifications اللي الـ host التقطها في الـ Development |
 | [Headless.Docs](src/Headless.Docs/README.md) | guides الـ framework كـ files جوه package، عشان الـ coding agent يقراها offline |
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | Extensions لـ FluentValidation |
-| [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Source generator للـ primitive types |
-| [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | الـ abstractions بتاعة الـ generator |
-| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | Source generator لكتالوجات الأخطاء والرسائل والنصوص المترجمة من ملفات JSON |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | أدوات للـ .NET hosting |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | الـ side-effect classes المعلنة للـ outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | أدوات geospatial |
 | [Headless.PhoneNumbers](src/Headless.PhoneNumbers/README.md) | تنسيق أرقام التليفونات والـ normalization والـ validation بتاعتها (libphonenumber) |
 | [Headless.Primitives](src/Headless.Primitives/README.md) | Value objects، والـ result pattern، وpaging models، وdomain primitives |
+| [Headless.Primitives.Generator](src/Headless.Primitives.Generator/README.md) | Source generator للـ primitive types |
+| [Headless.Primitives.Generator.Abstractions](src/Headless.Primitives.Generator.Abstractions/README.md) | الـ abstractions بتاعة الـ generator |
 | [Headless.Redis](src/Headless.Redis/README.md) | أدوات لـ Redis |
+| [Headless.Resources.Generator](src/Headless.Resources.Generator/README.md) | Source generator لكتالوجات الأخطاء والرسائل والنصوص المترجمة من ملفات JSON |
 | [Headless.Sitemaps](src/Headless.Sitemaps/README.md) | توليد XML sitemaps |
 | [Headless.Slugs](src/Headless.Slugs/README.md) | توليد الـ URL slugs |
 | [Headless.Urls](src/Headless.Urls/README.md) | Fluent URL builder وparser |

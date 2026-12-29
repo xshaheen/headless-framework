@@ -15,7 +15,7 @@
     <ProjectReference Include="..\..\src\Headless.Caching.Abstractions\Headless.Caching.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference
-      Include="..\..\src\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj"
+      Include="..\..\src\Headless.Primitives.Generator\Headless.Primitives.Generator.csproj"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
     />

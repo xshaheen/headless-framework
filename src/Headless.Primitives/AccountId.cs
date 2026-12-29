@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel.DataAnnotations.Schema;
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 namespace Headless.Primitives;
 

@@ -2,8 +2,8 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using Headless.Generator.Primitives;
 using Headless.OpenApi;
+using Headless.Primitives.Generator;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.OpenApi;

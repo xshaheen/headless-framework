@@ -1,0 +1,7 @@
+﻿<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts and shared abstractions for Headless primitives support.</Description>
+    <PackageTags>headless;generator;primitives;abstractions;dotnet</PackageTags>
+    <RootNamespace>Headless.Primitives.Generator</RootNamespace>
+  </PropertyGroup>
+</Project>

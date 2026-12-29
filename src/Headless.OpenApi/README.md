@@ -12,7 +12,7 @@ For [file downloads](https://github.com/xshaheen/headless-framework/blob/main/do
 
 ## Publish your application's error and message codes
 
-Declare error and message codes with `Headless.Generator.Resources` (zero-reflection assembly registration) or in a public static `*ErrorCodes` class as `public const string` fields. The document's root `x-headless-error-codes` and `x-headless-message-codes` tables discover your application's project assemblies and referenced Headless packages deterministically alongside `ProducesErrorCode` declarations, excluding unrelated third-party packages. For an external package or unloaded assembly outside that graph, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly))`.
+Declare error and message codes with `Headless.Resources.Generator` (zero-reflection assembly registration) or in a public static `*ErrorCodes` class as `public const string` fields. The document's root `x-headless-error-codes` and `x-headless-message-codes` tables discover your application's project assemblies and referenced Headless packages deterministically alongside `ProducesErrorCode` declarations, excluding unrelated third-party packages. For an external package or unloaded assembly outside that graph, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly))`.
 
 Optionally declare an error code and its HTTP problem status on an endpoint so the operation's `x-headless-problem-codes` lists it for generated clients:
 

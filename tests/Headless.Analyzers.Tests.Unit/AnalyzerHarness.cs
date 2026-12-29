@@ -55,7 +55,7 @@ internal static class AnalyzerHarness
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(Result).Assembly,
             typeof(Headless.Checks.Argument).Assembly,
-            typeof(Headless.Generator.Primitives.IPrimitive<>).Assembly,
+            typeof(Headless.Primitives.Generator.IPrimitive<>).Assembly,
             typeof(ICache).Assembly,
             typeof(IDistributedLock).Assembly,
             typeof(DistributedLockExtensions).Assembly,

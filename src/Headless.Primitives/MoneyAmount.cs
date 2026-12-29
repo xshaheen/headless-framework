@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.InteropServices;
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 namespace Headless.Primitives;
 

@@ -25,7 +25,7 @@
       consumer: false still states what the project adds, sends, and handles, and one that means nothing is reported.
     -->
     <ItemGroup Condition="'$(GenerateHeadlessAppModule)' == ''">
-      <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', 'Headless.Modules.SourceGenerator'))" />
+      <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', 'Headless.Modules.Generator'))" />
     </ItemGroup>
   </Target>
   <ItemGroup>

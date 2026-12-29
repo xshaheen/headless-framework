@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 using Headless.Reflection;
 
 namespace Microsoft.EntityFrameworkCore;

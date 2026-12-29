@@ -21,12 +21,12 @@
   <!-- The error code check reads what the generator writes, so its tests use a generated catalog. -->
   <ItemGroup>
     <ProjectReference
-      Include="..\..\src\Headless.Generator.Resources\Headless.Generator.Resources.csproj"
+      Include="..\..\src\Headless.Resources.Generator\Headless.Resources.Generator.csproj"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       PrivateAssets="all"
     />
   </ItemGroup>
-  <Import Project="..\..\src\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.props" />
-  <Import Project="..\..\src\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.targets" />
+  <Import Project="..\..\src\Headless.Resources.Generator\buildTransitive\Headless.Resources.Generator.props" />
+  <Import Project="..\..\src\Headless.Resources.Generator\buildTransitive\Headless.Resources.Generator.targets" />
 </Project>

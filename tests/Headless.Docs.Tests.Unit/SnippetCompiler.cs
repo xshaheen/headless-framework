@@ -4,11 +4,10 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Headless.Analyzers;
-using Headless.Generator.Primitives;
-using Headless.Generator.Resources;
-using Headless.Generator.Resources.Diagnostics;
-using Headless.Modules.SourceGenerator;
-using Headless.UnitOfWork.Analyzers;
+using Headless.Modules.Generator;
+using Headless.Primitives.Generator;
+using Headless.Resources.Generator;
+using Headless.Resources.Generator.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -284,7 +283,7 @@ internal static partial class SnippetCompiler
                 []
             ),
             ['H', 'F', '1', ..] => new(
-                ["Headless.Generator.Primitives", "Headless.Primitives"],
+                ["Headless.Primitives.Generator", "Headless.Primitives"],
                 () => new PrimitiveGenerator().AsSourceGenerator(),
                 []
             ),

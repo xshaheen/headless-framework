@@ -41,7 +41,7 @@ Headless.Api.MinimalApi
 Headless.Caching.Abstractions
 Headless.Domain
 Headless.EntityFramework
-Headless.Generator.Resources
+Headless.Resources.Generator
 Headless.Jobs.Abstractions
 Headless.Mediator
 Headless.Messaging.Abstractions

@@ -3,7 +3,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
-using Headless.Generator.Primitives;
+using Headless.Primitives.Generator;
 
 namespace Headless.Primitives.Internal;
 

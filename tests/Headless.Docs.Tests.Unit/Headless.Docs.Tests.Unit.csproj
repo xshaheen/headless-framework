@@ -12,10 +12,9 @@
   </ItemGroup>
   <ItemGroup Label="Every project that declares a diagnostic">
     <ProjectReference Include="..\..\src\Headless.Analyzers\Headless.Analyzers.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Generator.Resources\Headless.Generator.Resources.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
-    <ProjectReference Include="..\..\src\Headless.UnitOfWork.Analyzers\Headless.UnitOfWork.Analyzers.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Primitives.Generator\Headless.Primitives.Generator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Resources.Generator\Headless.Resources.Generator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Modules.Generator\Headless.Modules.Generator.csproj" />
   </ItemGroup>
   <ItemGroup Label="What the guide's snippets compile against">
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
@@ -27,7 +26,7 @@
     <ProjectReference Include="..\..\src\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Generator.Primitives.Abstractions\Headless.Generator.Primitives.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Primitives.Generator.Abstractions\Headless.Primitives.Generator.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.Abstractions\Headless.Idempotency.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
@@ -45,7 +44,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
-    <ProjectReference Include="..\Headless.SourceGenerators.Tests.Harness\Headless.SourceGenerators.Tests.Harness.csproj" />
+    <ProjectReference Include="..\Headless.Generators.Tests.Harness\Headless.Generators.Tests.Harness.csproj" />
   </ItemGroup>
   <ItemGroup Label="Packed by DocsPackageTests, so they must be built first">
     <ProjectReference Include="..\..\src\Headless.Checks\Headless.Checks.csproj" />

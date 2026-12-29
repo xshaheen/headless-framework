@@ -1,0 +1,219 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Immutable;
+using Headless.Generators;
+using Headless.Primitives.Generator.Diagnostics;
+using Headless.Primitives.Generator.Helpers;
+using Headless.Primitives.Generator.Models;
+using Headless.Primitives.Generator.Shared;
+using Microsoft.CodeAnalysis;
+
+namespace Headless.Primitives.Generator;
+
+/// <summary>A static class responsible for executing the generation of code for primitive types.</summary>
+internal static class Emitter
+{
+    /// <summary>Executes the generation of primitives based on the provided parameters.</summary>
+    /// <param name="context">The source production context.</param>
+    /// <param name="typesToGenerate">The list of primitive type infos to generate.</param>
+    /// <param name="assemblyName">The name of the assembly.</param>
+    /// <param name="globalOptions">The global options for primitive generation.</param>
+    internal static void Execute(
+        in SourceProductionContext context,
+        in ImmutableArray<PrimitiveTypeInfo> typesToGenerate,
+        in string assemblyName,
+        in PrimitiveGlobalOptions globalOptions
+    )
+    {
+        context.CancellationToken.ThrowIfCancellationRequested();
+
+        if (typesToGenerate.IsDefaultOrEmpty)
+        {
+            return;
+        }
+
+        var efValueConverterTypes = new List<GeneratorData>(typesToGenerate.Length);
+        var dapperConverterTypes = new List<GeneratorData>(typesToGenerate.Length);
+
+        // A partial primitive whose parts each carry a base list is discovered once per part; generate it once.
+        var generated = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var info in typesToGenerate)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+
+            if (!generated.Add(info.FullyQualifiedName))
+            {
+                continue;
+            }
+
+            try
+            {
+                var generatorData = GeneratorData.FromTypeInfo(info, globalOptions);
+
+                if (!_ProcessType(generatorData, globalOptions, context))
+                {
+                    continue;
+                }
+
+                if (globalOptions.GenerateJsonConverters)
+                {
+                    context.AddJsonConverter(generatorData);
+                }
+
+                if (globalOptions.GenerateTypeConverters)
+                {
+                    context.AddTypeConverter(generatorData);
+                }
+
+                if (globalOptions.GenerateEntityFrameworkValueConverters)
+                {
+                    context.AddEntityFrameworkValueConverter(generatorData);
+                    efValueConverterTypes.Add(generatorData);
+                }
+
+                if (globalOptions.GenerateDapperConverters)
+                {
+                    context.AddDapperTypeHandlerConverter(generatorData);
+                    dapperConverterTypes.Add(generatorData);
+                }
+
+                if (globalOptions.GenerateMessagePackFormatters)
+                {
+                    context.AddMessagePackFormatter(generatorData);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
+        }
+
+        // Add helpers independently so one failing primitive or helper does not suppress the rest.
+        var addAssemblyAttribute = true;
+
+        if (globalOptions.GenerateEntityFrameworkValueConverters && efValueConverterTypes.Count > 0)
+        {
+            try
+            {
+                context.AddEntityFrameworkValueConvertersHelper(
+                    assemblyName,
+                    efValueConverterTypes,
+                    addAssemblyAttribute
+                );
+                addAssemblyAttribute = false;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
+        }
+
+        if (globalOptions.GenerateDapperConverters && dapperConverterTypes.Count > 0)
+        {
+            try
+            {
+                context.AddDapperTypeHandlersHelper(assemblyName, dapperConverterTypes, addAssemblyAttribute);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Processes the generation of code for a specific data type.
+    /// </summary>
+    /// <param name="data">The GeneratorData containing information about the data type.</param>
+    /// <param name="options">The PrimitiveGlobalOptions for code generation.</param>
+    /// <param name="context">The SourceProductionContext for reporting diagnostics.</param>
+    /// <returns>True if the code generation process was successful, otherwise, false.</returns>
+    private static bool _ProcessType(
+        GeneratorData data,
+        PrimitiveGlobalOptions options,
+        SourceProductionContext context
+    )
+    {
+        var builder = new SourceCodeBuilder();
+        var isSuccess = _ProcessConstructor(data, builder);
+
+        if (!isSuccess)
+        {
+            return false;
+        }
+
+        context.AddPrimateImplementation(data, builder.ToString(), options);
+
+        return true;
+    }
+
+    /// <summary>Processes the constructor for a specified class.</summary>
+    /// <param name="data">The GeneratorData containing information about the data type.</param>
+    /// <param name="builder">The SourceCodeBuilder for generating source code.</param>
+    /// <returns>A boolean indicating whether the constructor processing was successful.</returns>
+    private static bool _ProcessConstructor(GeneratorData data, SourceCodeBuilder builder)
+    {
+        // Note: Constructor validation (HasDefaultConstructor, HasConstructorWithParam) was previously done
+        // using symbol analysis. Since we can't do that without symbols, we generate the code and
+        // rely on the C# compiler to catch any constructor conflicts.
+        // The generator will still produce valid code, and any conflicts will be reported by the compiler.
+
+        var underlyingTypeName = data.PrimitiveTypeFriendlyName;
+
+        builder.AppendLine(
+            $"private {underlyingTypeName} _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException(\"The domain value has not been initialized\", this);"
+        );
+
+        builder.NewLine();
+
+        builder.AppendDebuggerBrowsableNeverAttribute();
+        builder.AppendLine($"private readonly {underlyingTypeName} _value;");
+        builder.NewLine();
+
+        builder.AppendDebuggerBrowsableNeverAttribute();
+        builder.AppendLine("private readonly bool _isInitialized;");
+        builder.NewLine();
+
+        builder.AppendSummary(
+            $"Initializes a new instance of the <see cref=\"{data.ClassName}\"/> class by validating the specified <see cref=\"{underlyingTypeName}\"/> value using <see cref=\"Validate\"/> static method."
+        );
+
+        builder.AppendParamDescription("value", "The value to be validated.");
+
+        builder.Append($"public {data.ClassName}({underlyingTypeName} value) : this(value, true) {{ }}").NewLine(2);
+
+        builder.AppendLine($"private {data.ClassName}({underlyingTypeName} value, bool validate)").OpenBracket();
+        builder.AppendLine("if (validate)").OpenBracket();
+        builder.AppendLine($"ValidateOrThrow({data.WrapInParent("value")});");
+        builder.CloseBracket().AppendLine("_value = value;").AppendLine("_isInitialized = true;").CloseBracket();
+
+        builder.NewLine();
+
+        var primitiveTypeIsValueType = data.PrimitiveTypeIsValueType;
+
+        if (!primitiveTypeIsValueType)
+        {
+            builder.AppendNullableDisable();
+        }
+
+        builder
+            .AppendLine("[Obsolete(\"Primitive cannot be created using empty Constructor\", true)]")
+            .Append("public ")
+            .Append(data.ClassName)
+            .AppendLine("() { }");
+
+        if (!primitiveTypeIsValueType)
+        {
+            builder.AppendNullableEnable();
+        }
+
+        return true;
+    }
+}

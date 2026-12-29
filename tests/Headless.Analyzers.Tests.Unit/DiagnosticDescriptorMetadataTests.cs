@@ -4,12 +4,13 @@ using System.Reflection;
 using Headless.Analyzers;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tests;
 
 /// <summary>
-/// Keeps every rule consistent: text comes from resources. Release tracking of IDs and severities is enforced separately
-/// at build time.
+/// Keeps every rule consistent: text comes from resources and severities match the contract. Release tracking of IDs
+/// and severities is enforced separately at build time.
 /// </summary>
 public sealed class DiagnosticDescriptorMetadataTests : TestBase
 {
@@ -64,15 +65,71 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_declare_exactly_the_unit_of_work_rules()
+    {
+        // No rule covers sequences: a sequence name's configured mode, not the receiver, decides gap-free numbering.
+        string[] unitOfWorkIds =
+        [
+            "HF2001",
+            "HF2002",
+            "HF2003",
+            "HF2004",
+            "HF2005",
+            "HF2006",
+            "HF2007",
+            "HF2008",
+            "HF2009",
+            "HF2010",
+        ];
+
+        _Descriptors().Select(descriptor => descriptor.Id).Should().Contain(unitOfWorkIds);
+        new DiagnosticAnalyzer[]
+        {
+            new AutonomousReceiverAnalyzer(),
+            new SendInsideBlockAnalyzer(),
+            new EnqueueAfterBlockAnalyzer(),
+            new TrackedContextAnalyzer(),
+        }
+            .SelectMany(analyzer => analyzer.SupportedDiagnostics)
+            .Select(descriptor => descriptor.Id)
+            .Should()
+            .BeEquivalentTo(unitOfWorkIds);
+    }
+
     [Theory]
     [MemberData(nameof(DiagnosticIds))]
-    public void should_read_text_from_resources(string id)
+    public void should_read_text_from_resources_and_use_expected_category_and_severity(string id)
     {
         var descriptor = _Descriptors().Single(item => string.Equals(item.Id, id, StringComparison.Ordinal));
 
-        LocalizableString[] texts = [descriptor.Title, descriptor.MessageFormat, descriptor.Description];
-        texts.Should().AllBeOfType<LocalizableResourceString>();
-        texts.Should().OnlyContain(text => text.ToString(CultureInfo.InvariantCulture).Length > 0);
+        descriptor.Title.Should().BeOfType<LocalizableResourceString>();
+        descriptor.MessageFormat.Should().BeOfType<LocalizableResourceString>();
+        descriptor.Description.Should().BeOfType<LocalizableResourceString>();
+        descriptor
+            .Title.ToString(CultureInfo.InvariantCulture)
+            .Should()
+            .NotBeNullOrWhiteSpace()
+            .And.NotEndWith("Title");
+        descriptor
+            .MessageFormat.ToString(CultureInfo.InvariantCulture)
+            .Should()
+            .NotBeNullOrWhiteSpace()
+            .And.NotEndWith("Message");
+        descriptor
+            .Description.ToString(CultureInfo.InvariantCulture)
+            .Should()
+            .NotBeNullOrWhiteSpace()
+            .And.NotEndWith("Description");
+        descriptor.Category.Should().Be("Headless.Analyzers");
+        // The tracked-context rule reads which path may run, so it warns; every other rule names a call that is there.
+        descriptor
+            .DefaultSeverity.Should()
+            .Be(
+                string.Equals(id, "HF2006", StringComparison.Ordinal)
+                    ? DiagnosticSeverity.Warning
+                    : DiagnosticSeverity.Error
+            );
         descriptor.IsEnabledByDefault.Should().BeTrue();
     }
 

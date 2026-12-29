@@ -16,21 +16,20 @@ namespace Tests;
 [Collection<PackageFeedCollection>]
 public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed) : TestBase
 {
-    private const string _GeneratorFileName = "Headless.Modules.SourceGenerator.dll";
+    private const string _GeneratorFileName = "Headless.Modules.Generator.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
     private const string _DocsProject = "src/Headless.Docs/Headless.Docs.csproj";
     private const string _EmailProject = "src/Headless.Emails.Abstractions/Headless.Emails.Abstractions.csproj";
     private const string _PrimitivesProject = "src/Headless.Primitives/Headless.Primitives.csproj";
     private const string _PrimitivesAbstractionsProject =
-        "src/Headless.Generator.Primitives.Abstractions/Headless.Generator.Primitives.Abstractions.csproj";
+        "src/Headless.Primitives.Generator.Abstractions/Headless.Primitives.Generator.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
 
     // What every project gets, whether or not it asks for a module.
     private static readonly string[] _AnalyzerFileNames =
     [
         "Headless.Analyzers.dll",
-        "Headless.UnitOfWork.Analyzers.dll",
-        "Headless.UnitOfWork.Analyzers.CodeFixes.dll",
+        "Headless.Analyzers.CodeFixes.dll",
     ];
 
     // The jobs contracts and every package they bring.

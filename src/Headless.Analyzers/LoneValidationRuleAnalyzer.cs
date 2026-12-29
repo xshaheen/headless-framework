@@ -18,7 +18,7 @@ namespace Headless.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class LoneValidationRuleAnalyzer : DiagnosticAnalyzer
 {
-    private const string _CatalogGenerator = "Headless.Generator.Resources";
+    private const string _CatalogGenerator = "Headless.Resources.Generator";
 
     // What a Result, a Result<T>, or a throw takes an error through.
     private static readonly string[] _AnswerNames =

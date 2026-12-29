@@ -203,12 +203,12 @@ fi
 
 # Source no project owns in the graph, such as a folder several projects compile as shared source, is still judged by
 # the changed-line floors, so a change to it collects a report even when the only changed project is a test project.
-mkdir -p src/Headless.SourceGenerators.Shared
-printf 'line 1\nline 2\n' > src/Headless.SourceGenerators.Shared/Shared.cs
-git add src/Headless.SourceGenerators.Shared/Shared.cs
+mkdir -p src/Headless.Generators.Shared
+printf 'line 1\nline 2\n' > src/Headless.Generators.Shared/Shared.cs
+git add src/Headless.Generators.Shared/Shared.cs
 git commit -qm 'Shared source'
 base=$(git rev-parse HEAD)
-printf 'line 1\nchanged 2\n' > src/Headless.SourceGenerators.Shared/Shared.cs
+printf 'line 1\nchanged 2\n' > src/Headless.Generators.Shared/Shared.cs
 cat > bundle/affected.json <<JSON
 {"base": "$base", "changed_projects": ["tests/Headless.Core.Tests.Unit/Headless.Core.Tests.Unit.csproj"]}
 JSON
@@ -220,7 +220,7 @@ printf 'PASS: coverage is collected for a changed src/ line that no changed proj
 
 # With only test projects changed, the summary once listed every assembly the selected tests loaded. That list held no
 # floor, so such a change collects nothing too. The shared-source edit above is committed first: it is not this change.
-git add src/Headless.SourceGenerators.Shared/Shared.cs
+git add src/Headless.Generators.Shared/Shared.cs
 git commit -qm 'Shared source becomes the comparison base'
 base=$(git rev-parse HEAD)
 cat > bundle/affected.json <<JSON

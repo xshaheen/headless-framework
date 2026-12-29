@@ -81,7 +81,7 @@
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
   <ItemGroup Label="Generators the examples rely on, run in-process by the test">
-    <ProjectReference Include="..\..\src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Modules.Generator\Headless.Modules.Generator.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />

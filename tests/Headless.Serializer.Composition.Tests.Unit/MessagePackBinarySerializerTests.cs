@@ -537,7 +537,7 @@ public sealed class MessagePackBinarySerializerTests
         // then
         act.Should()
             .Throw<MessagePackSerializationException>()
-            .WithInnerException<Headless.Generator.Primitives.InvalidPrimitiveValueException>();
+            .WithInnerException<Headless.Primitives.Generator.InvalidPrimitiveValueException>();
     }
 
     [Fact]

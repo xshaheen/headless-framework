@@ -314,15 +314,15 @@
         <Project Path="tests\Headless.Fencing.EntityFramework.Tests.Integration\Headless.Fencing.EntityFramework.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/Generators/">
-        <Project Path="src\Headless.Generator.Primitives.Abstractions\Headless.Generator.Primitives.Abstractions.csproj" />
-        <Project Path="src\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj" />
-        <Project Path="src\Headless.Generator.Resources\Headless.Generator.Resources.csproj" />
+        <Project Path="src\Headless.Primitives.Generator.Abstractions\Headless.Primitives.Generator.Abstractions.csproj" />
+        <Project Path="src\Headless.Primitives.Generator\Headless.Primitives.Generator.csproj" />
+        <Project Path="src\Headless.Resources.Generator\Headless.Resources.Generator.csproj" />
     </Folder>
     <Folder Name="/Generators/Tests/">
-        <Project Path="tests/Headless.Generator.Primitives.Abstractions.Tests.Unit/Headless.Generator.Primitives.Abstractions.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Generator.Primitives.Tests.Unit/Headless.Generator.Primitives.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Generator.Resources.Tests.Unit/Headless.Generator.Resources.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.SourceGenerators.Tests.Harness/Headless.SourceGenerators.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.Primitives.Generator.Abstractions.Tests.Unit/Headless.Primitives.Generator.Abstractions.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Primitives.Generator.Tests.Unit/Headless.Primitives.Generator.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Resources.Generator.Tests.Unit/Headless.Resources.Generator.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Generators.Tests.Harness/Headless.Generators.Tests.Harness.csproj" />
     </Folder>
     <Folder Name="/HtmlRendering/">
         <Project Path="src/Headless.HtmlRendering.Abstractions/Headless.HtmlRendering.Abstractions.csproj" />
@@ -440,8 +440,9 @@
         <Project Path="src\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
         <Project Path="src/Headless.FluentValidation/Headless.FluentValidation.csproj" />
         <Project Path="src\Headless.Analyzers\Headless.Analyzers.csproj" />
+        <Project Path="src\Headless.Analyzers.CodeFixes\Headless.Analyzers.CodeFixes.csproj" />
         <Project Path="src\Headless.Checks\Headless.Checks.csproj" />
-        <Project Path="src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
+        <Project Path="src\Headless.Modules.Generator\Headless.Modules.Generator.csproj" />
         <Project Path="src\Headless.AppMap.Generator\Headless.AppMap.Generator.csproj" />
         <Project Path="src\Headless.Domain\Headless.Domain.csproj" />
         <Project Path="src\Headless.Hosting\Headless.Hosting.csproj" />
@@ -459,7 +460,7 @@
         <Project Path="tests\Headless.Http.Resilience.Tests.Unit\Headless.Http.Resilience.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Analyzers.Tests.Unit\Headless.Analyzers.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Checks.Tests.Unit\Headless.Checks.Tests.Unit.csproj" />
-        <Project Path="tests\Headless.Modules.SourceGenerator.Tests.Unit\Headless.Modules.SourceGenerator.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Modules.Generator.Tests.Unit\Headless.Modules.Generator.Tests.Unit.csproj" />
         <Project Path="tests\Headless.AppMap.Generator.Tests.Unit\Headless.AppMap.Generator.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Context.Tests.Unit\Headless.Context.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Domain.Tests.Unit\Headless.Domain.Tests.Unit.csproj" />
@@ -824,13 +825,10 @@
     </Folder>
     <Folder Name="/UnitOfWork/">
         <Project Path="src/Headless.UnitOfWork.Abstractions/Headless.UnitOfWork.Abstractions.csproj" />
-        <Project Path="src/Headless.UnitOfWork.Analyzers/Headless.UnitOfWork.Analyzers.csproj" />
-        <Project Path="src/Headless.UnitOfWork.Analyzers.CodeFixes/Headless.UnitOfWork.Analyzers.CodeFixes.csproj" />
         <Project Path="src/Headless.UnitOfWork/Headless.UnitOfWork.csproj" />
         <Project Path="src/Headless.UnitOfWork.EntityFramework/Headless.UnitOfWork.EntityFramework.csproj" />
     </Folder>
     <Folder Name="/UnitOfWork/Tests/">
-        <Project Path="tests/Headless.UnitOfWork.Analyzers.Tests.Unit/Headless.UnitOfWork.Analyzers.Tests.Unit.csproj" />
         <Project Path="tests/Headless.UnitOfWork.EntityFramework.Tests.Unit/Headless.UnitOfWork.EntityFramework.Tests.Unit.csproj" />
         <Project Path="tests/Headless.UnitOfWork.Tests.Harness/Headless.UnitOfWork.Tests.Harness.csproj" />
         <Project Path="tests/Headless.UnitOfWork.Tests.Unit/Headless.UnitOfWork.Tests.Unit.csproj" />
