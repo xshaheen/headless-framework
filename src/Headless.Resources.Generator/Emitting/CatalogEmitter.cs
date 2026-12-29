@@ -240,9 +240,12 @@ internal static class CatalogEmitter
         sb.CloseBracket();
         sb.CloseBracket();
 
-        var hintName = string.IsNullOrEmpty(target.Namespace)
-            ? $"{target.ClassName}.ErrorLocalizer.g.cs"
-            : $"{target.Namespace}.{target.ClassName}.ErrorLocalizer.g.cs";
+        // Roslyn rejects '@' in hint names, so drop keyword escapes from the generated file name.
+        var safeNs = target.Namespace.Replace("@", string.Empty);
+        var safeClass = target.ClassName.Replace("@", string.Empty);
+        var hintName = string.IsNullOrEmpty(safeNs)
+            ? $"{safeClass}.ErrorLocalizer.g.cs"
+            : $"{safeNs}.{safeClass}.ErrorLocalizer.g.cs";
 
         context.AddSource(hintName, sb.ToSourceText());
     }

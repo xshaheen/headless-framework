@@ -39,6 +39,7 @@ internal static class TypeNames
     public const string MessagePackWriter = "global::MessagePack.MessagePackWriter";
     public const string MessagePackReader = "global::MessagePack.MessagePackReader";
     public const string MessagePackSerializerOptions = "global::MessagePack.MessagePackSerializerOptions";
+    public const string MessagePackSerializationException = "global::MessagePack.MessagePackSerializationException";
     public const string MessagePackFormatterResolverExtensions = "global::MessagePack.FormatterResolverExtensions";
     public const string ModelConfigurationBuilder = "global::Microsoft.EntityFrameworkCore.ModelConfigurationBuilder";
     public const string ValueConverter = "global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter";

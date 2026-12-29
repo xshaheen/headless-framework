@@ -30,6 +30,7 @@ public sealed class BytePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.Ty
             short shortValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)shortValue),
             int intValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)intValue),
             long longValue and <= byte.MaxValue and >= byte.MinValue => new global::Headless.Primitives.BytePrimitive((byte)longValue),
+            decimal decimalValue and <= byte.MaxValue and >= byte.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.BytePrimitive((byte)decimalValue),
             string stringValue when !string.IsNullOrEmpty(stringValue) && byte.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.BytePrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to BytePrimitive"),
         };

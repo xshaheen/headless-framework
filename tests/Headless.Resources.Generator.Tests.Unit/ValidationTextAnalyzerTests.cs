@@ -112,6 +112,95 @@ public sealed class ValidationTextAnalyzerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_HRESX101_for_injected_child_validators_attached_via_set_validator_or_include()
+    {
+        // given
+        const string source = """
+            public record Line(string Sku);
+
+            public sealed record SpecialLine(string Sku, string Note) : Line(Sku);
+
+            public sealed record Tag(string Label);
+
+            public sealed class LineValidator : AbstractValidator<Line>
+            {
+                public LineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("injected child validator");
+            }
+
+            public sealed class ExtraLineValidator : AbstractValidator<Line>
+            {
+                public ExtraLineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("factory child validator");
+            }
+
+            public sealed class SpecialLineValidator : AbstractValidator<SpecialLine>
+            {
+                public SpecialLineValidator() => RuleFor(x => x.Note).NotEmpty().WithMessage("polymorphic child validator");
+            }
+
+            public sealed class TagValidator : AbstractValidator<Tag>
+            {
+                public static readonly TagValidator Instance = new();
+
+                public TagValidator() => RuleFor(x => x.Label).NotEmpty().WithMessage("singleton child validator");
+            }
+
+            public interface INamedOrder { string Name { get; } }
+
+            public sealed record CreateOrder(string Name, Line Line, Line ExtraLine, Line PolymorphicLine, Tag[] Tags) : INamedOrder, IRequest;
+
+            public sealed class SharedNameValidator : AbstractValidator<INamedOrder>
+            {
+                public SharedNameValidator() => RuleFor(x => x.Name).NotEmpty().WithMessage("included validator");
+            }
+
+            public sealed class CreateOrderValidator : AbstractValidator<CreateOrder>
+            {
+                public CreateOrderValidator(
+                    LineValidator lineValidator,
+                    ExtraLineValidator extraLineValidator,
+                    SpecialLineValidator specialLineValidator,
+                    SharedNameValidator sharedNameValidator
+                )
+                {
+                    Include(sharedNameValidator);
+                    RuleFor(x => x.Line).SetValidator(lineValidator);
+                    RuleFor(x => x.ExtraLine).SetValidator(_ => extraLineValidator);
+                    RuleFor(x => x.PolymorphicLine).SetInheritanceValidator(v => v.Add(specialLineValidator));
+                    RuleForEach(x => x.Tags).SetValidator(TagValidator.Instance);
+                }
+            }
+
+            public sealed class OrderOptions { public Line Line { get; set; } = new(""); }
+
+            public sealed class OptionsLineValidator : AbstractValidator<Line>
+            {
+                public OptionsLineValidator() => RuleFor(x => x.Sku).NotEmpty().WithMessage("options child validator");
+            }
+
+            public sealed class OrderOptionsValidator : AbstractValidator<OrderOptions>
+            {
+                public OrderOptionsValidator(OptionsLineValidator optionsLineValidator) =>
+                    RuleFor(x => x.Line).SetValidator(optionsLineValidator);
+            }
+            """;
+
+        // when
+        var diagnostics = await _AnalyzeAsync(source);
+
+        // then
+        diagnostics
+            .Select(_TextAt)
+            .Should()
+            .BeEquivalentTo(
+                "\"injected child validator\"",
+                "\"factory child validator\"",
+                "\"polymorphic child validator\"",
+                "\"singleton child validator\"",
+                "\"included validator\""
+            );
+    }
+
+    [Fact]
     public async Task should_report_the_text_of_a_rule_whose_code_belongs_to_another_rule()
     {
         // given
@@ -293,6 +382,92 @@ public sealed class ValidationTextAnalyzerTests : TestBase
         one.Should().BeEmpty();
         twoCatalogs.Should().BeEmpty();
         skipped.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_report_HRESX101_for_concatenated_conditional_coalesced_and_switch_messages()
+    {
+        // given
+        const string source = """
+            public sealed record CreateOrder(string Name, bool IsVip, string? Note, int Kind) : IRequest<int>
+            {
+                public sealed class Validator : AbstractValidator<CreateOrder>
+                {
+                    private const int Max = 5;
+
+                    public Validator()
+                    {
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => "The name " + name + " is too long.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? "VIP name is required." : "Name is required.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? OrderText.Hint() : "Fallback name is required.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? "Default name error.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Kind switch { 1 => "Kind one error.", _ => OrderText.Hint() });
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => $"The name {name}" + " is invalid.");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage((_, name) => ("Wrapped " + name));
+
+                        // Localized or non-word expressions stay accepted.
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(_ => OrderText.Hint() + " (" + Max + ")");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.IsVip ? OrderText.Hint() : OrderText.Hint());
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? OrderText.Hint());
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Note ?? "");
+                        RuleFor(x => x.Name).NotEmpty().WithMessage(x => x.Kind switch { 1 => OrderText.Hint(), _ => OrderText.Hint() });
+                    }
+                }
+            }
+            """;
+
+        // when
+        var diagnostics = await _AnalyzeAsync(source);
+
+        // then
+        diagnostics
+            .Where(d => string.Equals(d.Id, "HRESX101", StringComparison.Ordinal))
+            .Select(_TextAt)
+            .Should()
+            .BeEquivalentTo(
+                "\"The name \" + name + \" is too long.\"",
+                "\"VIP name is required.\"",
+                "\"Fallback name is required.\"",
+                "\"Default name error.\"",
+                "\"Kind one error.\"",
+                "$\"The name {name}\" + \" is invalid.\"",
+                "\"Wrapped \" + name"
+            );
+    }
+
+    [Fact]
+    public async Task should_report_HRESX101_when_neutral_catalog_uses_per_file_neutral_culture_metadata()
+    {
+        // given
+        var source = _Command(".WithMessage(\"The name is too long.\")");
+        var customNeutralMetadata = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)
+        {
+            ["/proj/Resources/Order.custom.res.json"] = new(StringComparer.Ordinal)
+            {
+                ["build_metadata.AdditionalFiles.NeutralCulture"] = "custom",
+            },
+        };
+
+        // when
+        var twoLanguages = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English), ("/proj/Resources/Order.ar.res.json", _Arabic)],
+            customNeutralMetadata
+        );
+        var singleLanguage = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English)],
+            customNeutralMetadata
+        );
+        var withoutMetadata = await _AnalyzeAsync(
+            source,
+            [("/proj/Resources/Order.custom.res.json", _English), ("/proj/Resources/Order.ar.res.json", _Arabic)]
+        );
+
+        // then
+        twoLanguages.Should().ContainSingle(d => d.Id == "HRESX101");
+        singleLanguage.Should().BeEmpty();
+        withoutMetadata.Should().BeEmpty();
     }
 
     private static string _Command(string message) => $$"""

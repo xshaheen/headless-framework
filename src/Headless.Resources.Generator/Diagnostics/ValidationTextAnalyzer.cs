@@ -59,7 +59,12 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
         {
             if (ResourceCatalogGenerator.IsCatalog(file, options.AnalyzerConfigOptionsProvider))
             {
-                var (directory, stem, _) = CatalogModelBuilder.SplitFilePath(file.Path, global.NeutralCulture);
+                var neutralCulture = ResourceCatalogGenerator.ReadNeutralCulture(
+                    file,
+                    options.AnalyzerConfigOptionsProvider,
+                    global.NeutralCulture
+                );
+                var (directory, stem, _) = CatalogModelBuilder.SplitFilePath(file.Path, neutralCulture);
 
                 // One file for each language, so the second file of a catalog is its second language.
                 if (!catalogs.Add($"{directory}/{stem}"))
@@ -117,15 +122,37 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
                     _uses.Add((member, method.OriginalDefinition));
                 }
             }
+            else if (_IsFluentValidation(method.ContainingType))
+            {
+                if (
+                    string.Equals(method.Name, "WithMessage", StringComparison.Ordinal)
+                    && call.Arguments.Length > 0
+                    && _TextOf(call.Arguments[call.Arguments.Length - 1].Value) is { } text
+                    && !_HasErrorCode(call)
+                )
+                {
+                    _texts.Add((member, text));
+                }
+                else if (method.Name is "SetValidator" or "Include")
+                {
+                    _RecordValidatorArguments(member, call);
+                }
+            }
             else if (
-                string.Equals(method.Name, "WithMessage", StringComparison.Ordinal)
-                && _IsFluentValidation(method.ContainingType)
-                && call.Arguments.Length > 0
-                && _TextOf(call.Arguments[call.Arguments.Length - 1].Value) is { } text
-                && !_HasErrorCode(call)
+                string.Equals(method.Name, "Add", StringComparison.Ordinal)
+                && method.ContainingType
+                    is {
+                        Name: "PolymorphicValidator",
+                        ContainingNamespace:
+                        {
+                            Name: "Validators",
+                            ContainingNamespace:
+                            { Name: "FluentValidation", ContainingNamespace.IsGlobalNamespace: true },
+                        },
+                    }
             )
             {
-                _texts.Add((member, text));
+                _RecordValidatorArguments(member, call);
             }
         }
 
@@ -225,6 +252,41 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
         private static bool _IsFluentValidation(ITypeSymbol type) =>
             type.ContainingNamespace is { Name: "FluentValidation", ContainingNamespace.IsGlobalNamespace: true };
 
+        private void _RecordValidatorArguments(ISymbol member, IInvocationOperation call)
+        {
+            foreach (var argument in call.Arguments)
+            {
+                _RecordValidatorsFromOperation(member, argument.Value);
+            }
+        }
+
+        private void _RecordValidatorsFromOperation(ISymbol member, IOperation value)
+        {
+            while (value is IConversionOperation or IDelegateCreationOperation)
+            {
+                value = value is IConversionOperation conversion
+                    ? conversion.Operand
+                    : ((IDelegateCreationOperation)value).Target;
+            }
+
+            if (value.Type is INamedTypeSymbol type && _IsHere(type) && _IsValidator(type))
+            {
+                _uses.Add((member, type.OriginalDefinition));
+                return;
+            }
+
+            if (value is IAnonymousFunctionOperation lambda)
+            {
+                foreach (var result in lambda.Body.Descendants().OfType<IReturnOperation>())
+                {
+                    if (ReferenceEquals(_FunctionAround(result), lambda) && result.ReturnedValue is { } returned)
+                    {
+                        _RecordValidatorsFromOperation(member, returned);
+                    }
+                }
+            }
+        }
+
         /// <summary>
         /// Whether the options of the same rule set an error code, by which an <c>IErrorDescriptionLocalizer</c> can
         /// translate the message.
@@ -280,11 +342,15 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
 
         private static SyntaxNode? _TextOf(IOperation value)
         {
-            while (value is IConversionOperation or IDelegateCreationOperation)
+            while (value is IConversionOperation or IDelegateCreationOperation or IParenthesizedOperation)
             {
-                value = value is IConversionOperation conversion
-                    ? conversion.Operand
-                    : ((IDelegateCreationOperation)value).Target;
+                value = value switch
+                {
+                    IConversionOperation conversion => conversion.Operand,
+                    IDelegateCreationOperation delegateCreation => delegateCreation.Target,
+                    IParenthesizedOperation parenthesized => parenthesized.Operand,
+                    _ => value,
+                };
             }
 
             if (value is IAnonymousFunctionOperation lambda)
@@ -297,13 +363,29 @@ public sealed class ValidationTextAnalyzer : DiagnosticAnalyzer
                     .FirstOrDefault(text => text is not null);
             }
 
+            if (value is { ConstantValue: { HasValue: true, Value: string constantText } })
+            {
+                return _HasWords(constantText) ? value.Syntax : null;
+            }
+
             return value switch
             {
                 IInterpolatedStringOperation interpolated
                     when interpolated
                         .Parts.OfType<IInterpolatedStringTextOperation>()
                         .Any(part => _HasWords(part.Text)) => value.Syntax,
-                { ConstantValue: { HasValue: true, Value: string text } } when _HasWords(text) => value.Syntax,
+                IInterpolatedStringAdditionOperation interpolatedAdd
+                    when _TextOf(interpolatedAdd.Left) is not null || _TextOf(interpolatedAdd.Right) is not null =>
+                    value.Syntax,
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary
+                    when _TextOf(binary.LeftOperand) is not null || _TextOf(binary.RightOperand) is not null =>
+                    value.Syntax,
+                IConditionalOperation conditional => _TextOf(conditional.WhenTrue)
+                    ?? (conditional.WhenFalse is not null ? _TextOf(conditional.WhenFalse) : null),
+                ICoalesceOperation coalesce => _TextOf(coalesce.Value) ?? _TextOf(coalesce.WhenNull),
+                ISwitchExpressionOperation switchExpr => switchExpr
+                    .Arms.Select(arm => _TextOf(arm.Value))
+                    .FirstOrDefault(text => text is not null),
                 _ => null,
             };
         }

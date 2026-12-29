@@ -608,7 +608,7 @@ internal static class MethodGeneratorEmitter
             .AppendLine(
                 isString
                     ? $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : new(s);"
-                    : $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => Parse(s.AsSpan(), provider);"
+                    : $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : Parse(s.AsSpan(), provider);"
             );
 
         #endregion
@@ -662,33 +662,30 @@ internal static class MethodGeneratorEmitter
 
         #region bool TryParse(string? s, IFormatProvider? provider, out T result)
 
+        builder
+            .AppendInheritDoc()
+            .AppendLine(
+                $"public static bool TryParse([NotNullWhen(true)] string? s, {TypeNames.IFormatProvider}? provider, [MaybeNullWhen(false)] out {dataClassName} result)"
+            )
+            .OpenBracket()
+            .AppendLine("if (s is null)")
+            .OpenBracket()
+            .AppendLine("result = default;")
+            .AppendLine("return false;")
+            .CloseBracket()
+            .NewLine();
+
         if (isString)
         {
             // Mirrors the span overload without copying the string the caller already owns.
-            builder
-                .AppendInheritDoc()
-                .AppendLine(
-                    $"public static bool TryParse([NotNullWhen(true)] string? s, {TypeNames.IFormatProvider}? provider, [MaybeNullWhen(false)] out {dataClassName} result)"
-                )
-                .OpenBracket()
-                .AppendLine("if (s is null)")
-                .OpenBracket()
-                .AppendLine("result = default;")
-                .AppendLine("return false;")
-                .CloseBracket()
-                .NewLine();
-
             _AppendTryCreateResult(builder, data, "s");
-            builder.CloseBracket();
         }
         else
         {
-            builder
-                .AppendInheritDoc()
-                .AppendLine(
-                    $"public static bool TryParse([NotNullWhen(true)] string? s, {TypeNames.IFormatProvider}? provider, [MaybeNullWhen(false)] out {dataClassName} result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);"
-                );
+            builder.AppendLine("return TryParse(s.AsSpan(), provider, out result);");
         }
+
+        builder.CloseBracket();
 
         #endregion
     }

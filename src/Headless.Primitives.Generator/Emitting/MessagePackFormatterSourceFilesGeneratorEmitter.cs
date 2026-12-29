@@ -84,6 +84,17 @@ internal static class MessagePackFormatterSourceFilesGeneratorEmitter
                 .CloseBracket()
                 .NewLine();
         }
+        else if (!data.PrimitiveTypeIsValueType)
+        {
+            builder
+                .AppendLine("if (reader.TryReadNil())")
+                .OpenBracket()
+                .AppendLine(
+                    $"throw new {TypeNames.MessagePackSerializationException}(\"Unexpected nil value when deserializing {data.UnescapedClassName}.\");"
+                )
+                .CloseBracket()
+                .NewLine();
+        }
 
         // Nil was consumed above, so a reference-type underlying value read here is never null.
         var suppressNull = data.PrimitiveTypeIsValueType ? "" : "!";

@@ -138,6 +138,43 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_HRESX010_for_duplicate_wire_code_in_internal_nested_error_codes_class()
+    {
+        const string catalogJson = """
+            {
+              "name": "Order",
+              "prefix": "order",
+              "namespace": "Demo",
+              "errors": {
+                "conflict": {
+                  "already_cancelled": "Order is already cancelled."
+                }
+              }
+            }
+            """;
+
+        const string handwrittenCodes = """
+            namespace Demo;
+
+            internal static class LegacyOrderErrorCodes
+            {
+                internal static class Payment
+                {
+                    internal const string AlreadyCancelled = "order:already_cancelled";
+                }
+            }
+            """;
+
+        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+            csharpSources: [("/proj/LegacyOrderErrorCodes.cs", handwrittenCodes)],
+            additionalFiles: [("/proj/Order.res.json", catalogJson)],
+            cancellationToken: AbortToken
+        );
+
+        diagnostics.Should().ContainSingle(d => d.Id == "HRESX010");
+    }
+
+    [Fact]
     public async Task should_report_HRESX100_on_concatenated_string_literals_and_allow_constant_expressions()
     {
         const string source = """
@@ -181,6 +218,47 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
             .Select(d => d.GetMessage())
             .Should()
             .Contain(m => m.Contains("order:payment:dup", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_report_HRESX100_for_conditional_coalesced_switch_and_interpolated_addition_error_codes()
+    {
+        const string source = """
+            using Headless.Primitives;
+
+            namespace Demo;
+
+            public static class SampleErrorCodes
+            {
+                public const string Known = "sample:known";
+                public const string Other = "sample:other";
+            }
+
+            public static class Usage
+            {
+                public static void Examples(bool flag, string? dynamicCode, int kind)
+                {
+                    _ = new ConflictError(flag ? "sample:raw_true" : SampleErrorCodes.Known, "Raw.");
+                    _ = new ConflictError(flag ? SampleErrorCodes.Known : "sample:raw_false", "Raw.");
+                    _ = Error.Conflict(dynamicCode ?? "sample:raw_coalesce", "Raw.");
+                    _ = Error.Conflict(kind switch { 1 => "sample:raw_switch", _ => SampleErrorCodes.Known }, "Raw.");
+                    _ = Error.Conflict($"sample:{kind}" + $"_{flag}", "Raw.");
+
+                    // Valid: all branches resolve to declared constants or variables.
+                    _ = new ConflictError(flag ? SampleErrorCodes.Known : SampleErrorCodes.Other, "Ok.");
+                    _ = Error.Conflict(dynamicCode ?? SampleErrorCodes.Known, "Ok.");
+                    _ = Error.Conflict(kind switch { 1 => SampleErrorCodes.Known, _ => SampleErrorCodes.Other }, "Ok.");
+                }
+            }
+            """;
+
+        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+            [("/proj/Usage.cs", source)],
+            cancellationToken: AbortToken
+        );
+
+        var hresx100 = diagnostics.Where(d => string.Equals(d.Id, "HRESX100", StringComparison.Ordinal)).ToList();
+        hresx100.Should().HaveCount(5);
     }
 
     [Fact]

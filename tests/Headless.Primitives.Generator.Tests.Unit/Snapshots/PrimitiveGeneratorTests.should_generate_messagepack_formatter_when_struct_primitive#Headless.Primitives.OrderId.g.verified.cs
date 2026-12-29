@@ -169,7 +169,7 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static OrderId Parse(string s, global::System.IFormatProvider? provider) => Parse(s.AsSpan(), provider);
+    public static OrderId Parse(string s, global::System.IFormatProvider? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : Parse(s.AsSpan(), provider);
 
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out OrderId result)
@@ -191,7 +191,16 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
     }
 
     /// <inheritdoc/>
-    public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out OrderId result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+    public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out OrderId result)
+    {
+        if (s is null)
+        {
+            result = default;
+            return false;
+        }
+
+        return TryParse(s.AsSpan(), provider, out result);
+    }
 
     #endregion
 

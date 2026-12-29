@@ -91,6 +91,7 @@ internal static class DapperSourceFilesGeneratorEmitter
                 $"short shortValue and <= byte.MaxValue and >= byte.MinValue => new {primitiveName}((byte)shortValue)",
                 $"int intValue and <= byte.MaxValue and >= byte.MinValue => new {primitiveName}((byte)intValue)",
                 $"long longValue and <= byte.MaxValue and >= byte.MinValue => new {primitiveName}((byte)longValue)",
+                $"decimal decimalValue and <= byte.MaxValue and >= byte.MinValue when decimal.Truncate(decimalValue) == decimalValue => new {primitiveName}((byte)decimalValue)",
                 $"string stringValue when !string.IsNullOrEmpty(stringValue) && byte.TryParse(stringValue, {StaticValues.InvariantCulture}, out var result) => new {primitiveName}(result)",
             ],
             PrimitiveUnderlyingType.SByte =>

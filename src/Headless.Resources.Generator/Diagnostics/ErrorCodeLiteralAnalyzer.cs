@@ -143,10 +143,12 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
 
     private static bool _IsRawStringLiteral(IOperation value, out string literalText)
     {
-        // Unwrap implicit conversions.
-        while (value is IConversionOperation conversion && conversion.IsImplicit)
+        // Unwrap implicit conversions and parentheses.
+        while (value is IConversionOperation { IsImplicit: true } or IParenthesizedOperation)
         {
-            value = conversion.Operand;
+            value = value is IConversionOperation conversion
+                ? conversion.Operand
+                : ((IParenthesizedOperation)value).Operand;
         }
 
         if (value is ILiteralOperation { ConstantValue: { HasValue: true, Value: string text } })
@@ -162,6 +164,15 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        if (value is IInterpolatedStringAdditionOperation interpolatedAdd)
+        {
+            if (_IsRawStringLiteral(interpolatedAdd.Left, out _) || _IsRawStringLiteral(interpolatedAdd.Right, out _))
+            {
+                literalText = interpolatedAdd.Syntax.ToString();
+                return true;
+            }
+        }
+
         if (value is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary)
         {
             if (_IsRawStringLiteral(binary.LeftOperand, out _) || _IsRawStringLiteral(binary.RightOperand, out _))
@@ -170,6 +181,29 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                     ? folded
                     : binary.Syntax.ToString();
                 return true;
+            }
+        }
+
+        if (value is IConditionalOperation conditional)
+        {
+            return _IsRawStringLiteral(conditional.WhenTrue, out literalText)
+                || (conditional.WhenFalse is not null && _IsRawStringLiteral(conditional.WhenFalse, out literalText));
+        }
+
+        if (value is ICoalesceOperation coalesce)
+        {
+            return _IsRawStringLiteral(coalesce.Value, out literalText)
+                || _IsRawStringLiteral(coalesce.WhenNull, out literalText);
+        }
+
+        if (value is ISwitchExpressionOperation switchExpr)
+        {
+            foreach (var arm in switchExpr.Arms)
+            {
+                if (_IsRawStringLiteral(arm.Value, out literalText))
+                {
+                    return true;
+                }
             }
         }
 
@@ -277,7 +311,10 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                     codeOwners.Add(code, (qualifiedName, location, isGenerated));
                 }
             }
-            else if (member is INamedTypeSymbol nested && nested.DeclaredAccessibility == Accessibility.Public)
+            else if (
+                member is INamedTypeSymbol nested
+                && nested.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal
+            )
             {
                 _CollectConstantsRecursive(nested, isGenerated, codeOwners, context);
             }

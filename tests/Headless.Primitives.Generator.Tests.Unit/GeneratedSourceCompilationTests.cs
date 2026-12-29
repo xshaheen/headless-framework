@@ -1178,6 +1178,190 @@ public sealed class GeneratedSourceCompilationTests : TestBase
     }
 
     [Fact]
+    public void should_reject_null_in_parse_and_try_parse_for_nested_string_and_non_string_primitives()
+    {
+        // given
+        const string source = """
+            using Headless.Primitives.Generator;
+
+            namespace Billing;
+
+            [PrimitiveLength(0, 50)]
+            public sealed partial class OptionalNote : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class Tag : IPrimitive<OptionalNote>
+            {
+                public static PrimitiveValidationResult Validate(OptionalNote value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Quantity : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Flag : IPrimitive<bool>
+            {
+                public static PrimitiveValidationResult Validate(bool value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Letter : IPrimitive<char>
+            {
+                public static PrimitiveValidationResult Validate(char value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var tagType = assembly.GetType("Billing.Tag", throwOnError: true)!;
+        var quantityType = assembly.GetType("Billing.Quantity", throwOnError: true)!;
+        var flagType = assembly.GetType("Billing.Flag", throwOnError: true)!;
+        var letterType = assembly.GetType("Billing.Letter", throwOnError: true)!;
+
+        // then: nested string primitive accepts "" when parent allows it, but rejects null in both TryParse and Parse
+        var (parsedEmpty, emptyTag) = _TryParse(tagType, "", CultureInfo.InvariantCulture);
+        parsedEmpty.Should().BeTrue();
+        emptyTag!.ToString().Should().BeEmpty();
+
+        var (parsedNullTag, nullTagResult) = _TryParse(tagType, null!, CultureInfo.InvariantCulture);
+        parsedNullTag.Should().BeFalse();
+        nullTagResult.Should().BeNull();
+
+        foreach (var type in new[] { tagType, quantityType, flagType, letterType })
+        {
+            _TryParse(type, null!, CultureInfo.InvariantCulture).Created.Should().BeFalse();
+
+            FluentActions
+                .Invoking(() => _Parse(type, null!))
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<ArgumentNullException>();
+        }
+
+        // and: valid inputs still parse for non-string primitives
+        _Parse(quantityType, "42").ToString().Should().Be("42");
+        _Parse(flagType, "true").ToString().Should().Be("True");
+        _Parse(letterType, "a").ToString().Should().Be("a");
+    }
+
+    [Fact]
+    public void should_omit_utf8_span_formattable_when_primitive_declares_custom_to_string()
+    {
+        // given
+        const string source = """
+            using System;
+            using System.Text;
+            using System.Text.Unicode;
+            using Headless.Primitives.Generator;
+
+            namespace Billing;
+
+            public readonly partial struct Pin : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+                public static string ToString(int value) => "****";
+            }
+
+            public readonly partial struct PlainNumber : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+
+            public static class Utf8FormattingProbe
+            {
+                public static string FormatPin(int value)
+                {
+                    var pin = new Pin(value);
+                    Span<byte> buffer = stackalloc byte[32];
+                    Utf8.TryWrite(buffer, $"{pin}", out var written);
+                    return Encoding.UTF8.GetString(buffer[..written]);
+                }
+
+                public static string FormatPlain(int value)
+                {
+                    var plain = new PlainNumber(value);
+                    Span<byte> buffer = stackalloc byte[32];
+                    Utf8.TryWrite(buffer, $"{plain}", out var written);
+                    return Encoding.UTF8.GetString(buffer[..written]);
+                }
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source, preprocessorSymbols: ["NET8_0_OR_GREATER"]);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var pinType = assembly.GetType("Billing.Pin", throwOnError: true)!;
+        var plainType = assembly.GetType("Billing.PlainNumber", throwOnError: true)!;
+        var probeType = assembly.GetType("Billing.Utf8FormattingProbe", throwOnError: true)!;
+
+        // then: masked primitive omits IUtf8SpanFormattable and formats using custom ToString in UTF-8 interpolation
+        typeof(IUtf8SpanFormattable).IsAssignableFrom(pinType).Should().BeFalse();
+        typeof(ISpanFormattable).IsAssignableFrom(pinType).Should().BeFalse();
+        probeType.GetMethod("FormatPin")!.Invoke(null, [1234]).Should().Be("****");
+
+        // and: numeric primitive without custom ToString still implements IUtf8SpanFormattable
+        typeof(IUtf8SpanFormattable).IsAssignableFrom(plainType).Should().BeTrue();
+        probeType.GetMethod("FormatPlain")!.Invoke(null, [1234]).Should().Be("1234");
+    }
+
+    [Fact]
+    public void should_reject_messagepack_nil_for_struct_string_primitive()
+    {
+        // given
+        const string source = """
+            using Headless.Primitives.Generator;
+
+            namespace Billing;
+
+            #pragma warning disable HF1016
+            public readonly partial struct StructCode : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            #pragma warning restore HF1016
+
+            public sealed partial class ClassCode : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+        var structCodeType = assembly.GetType("Billing.StructCode", throwOnError: true)!;
+        var nullableStructCodeType = typeof(Nullable<>).MakeGenericType(structCodeType);
+        var classCodeType = assembly.GetType("Billing.ClassCode", throwOnError: true)!;
+        var nilPayload = MessagePackSerializer.Serialize<string?>(null, cancellationToken: AbortToken);
+
+        // then: non-nullable struct string primitive rejects nil instead of creating an initialized null-backed struct
+        FluentActions
+            .Invoking(() =>
+                MessagePackSerializer.Deserialize(structCodeType, nilPayload, cancellationToken: AbortToken)
+            )
+            .Should()
+            .Throw<MessagePackSerializationException>();
+
+        // and: nullable struct and reference-type string primitives still deserialize nil as null
+        MessagePackSerializer
+            .Deserialize(nullableStructCodeType, nilPayload, cancellationToken: AbortToken)
+            .Should()
+            .BeNull();
+        MessagePackSerializer.Deserialize(classCodeType, nilPayload, cancellationToken: AbortToken).Should().BeNull();
+
+        // and: non-nil string round-trips through the struct formatter
+        var valid = Activator.CreateInstance(structCodeType, ["ABC-1"])!;
+        var packed = MessagePackSerializer.Serialize(structCodeType, valid, cancellationToken: AbortToken);
+        MessagePackSerializer.Deserialize(structCodeType, packed, cancellationToken: AbortToken).Should().Be(valid);
+    }
+
+    [Fact]
     public void should_throw_invalid_primitive_value_exception_from_string_helpers_on_default_struct_primitive()
     {
         // given
@@ -1378,6 +1562,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
     }
 
     [Theory]
+    [InlineData("byte")]
     [InlineData("sbyte")]
     [InlineData("short")]
     [InlineData("ushort")]
